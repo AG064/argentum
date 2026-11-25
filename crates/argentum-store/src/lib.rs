@@ -53,6 +53,7 @@ pub use grant_lookup::MAX_AUTHORIZATION_GRANTS;
 mod message_search;
 mod module_settings;
 pub use module_settings::ModuleSettings;
+mod model_tiers;
 mod spend_limits;
 pub use spend_limits::{month_start, SPEND_WARNING_PERCENT};
 mod review;
@@ -4173,6 +4174,7 @@ impl Store {
         spend_limits::migrate(&connection)?;
         imports::migrate(&connection)?;
         memory::migrate(&connection)?;
+        model_tiers::migrate(&connection)?;
         // The legacy bounded-counter rebuild needs foreign keys disabled before
         // its own transaction, so it stays outside the schema transaction.
         working_context::upgrade_run_limit(&connection)?;
@@ -6383,6 +6385,8 @@ mod tests {
         // imported MCP server drafts, memory notes and agent module settings a
         // table each, with an index for the notes.
         assert_eq!((tables, indexes), (42, 31));
+        // imported MCP server drafts and model tiers a table each.
+        assert_eq!((tables, indexes), (41, 30));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

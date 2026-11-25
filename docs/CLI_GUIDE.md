@@ -118,6 +118,10 @@ In chat:
   `/memory delete N` change them, and `/memory export` prints them as Markdown. Notes are
   stored with the project's data, not in the repository, and a note that looks like it holds
   a secret is refused.
+- `/tiers` shows the project's model tiers. `/tier add NAME MODEL [PROFILE]` and
+  `/tier remove NAME` change them, and `/tier use planning|editing|summaries NAME|selected`
+  picks the tier for a step. A tier only picks the model on the provider the run already
+  uses; it never changes permissions. Run details show which model each step used.
 - `/queue` shows prompts waiting behind the active run. `/queue continue` and
   `/queue discard` resume or drop them. A failed or cancelled run pauses the queue.
 - Esc closes a panel without sending your draft. During a run, Esc or `/stop` cancels the
