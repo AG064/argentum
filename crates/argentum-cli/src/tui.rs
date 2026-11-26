@@ -817,6 +817,8 @@ impl TuiState {
                 }
                 if std::mem::take(&mut self.memory_listing) {
                     self.append_system(&memory_listing(&self.memory_notes));
+                }
+            }
             AppEvent::ModelTiersLoaded {
                 settings,
                 selected_profile_id,
@@ -1406,6 +1408,7 @@ impl TuiState {
                 TuiAction::Redraw
             }
         }
+    }
     /// `/tiers`, `/tier add NAME MODEL [PROFILE]`, `/tier remove NAME`,
     /// `/tier use STEP NAME|selected`. Changes go to the runtime, which checks
     /// them and refuses a profile that is not set up.
@@ -3308,6 +3311,10 @@ fn memory_listing(notes: &[argentum_domain::memory::MemoryNote]) -> String {
             index + 1,
             note.text,
             note.author.as_str()
+        ));
+    }
+    text
+}
 /// The tiers as `/tiers` shows them.
 fn tiers_listing(settings: &argentum_domain::model_tiers::ModelTierSettings) -> String {
     use argentum_domain::model_tiers::ModelStep;
