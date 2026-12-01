@@ -530,6 +530,7 @@ few suggest. Shell completion is not included.
 | `extensions activate` | extensions | Activate an extension in the local owner console | `extensions` build |
 | `extensions disable` | extensions | Disable an extension | `extensions` build |
 | `extensions remove` | extensions | Remove an extension registration | `extensions` build |
+| `extensions import-draft` | extensions | Save an imported MCP server as an inactive definition | `extensions` build |
 | `extensions key` | extensions | Save a secure extension service key | `extensions` build |
 | `extensions prepare-media` | extensions | Prepare a private extension image directory | `extensions` build |
 | `artifacts tools` | artifacts | List local artifact tools | `artifacts` build |

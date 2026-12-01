@@ -189,6 +189,22 @@ are used, including ideas from Claude Code and Codex.
 - **Limits page:** Settings shows every limit and lets you change it, and
   `argentum` accepts the same settings from a file and on the command line.
 
+### Agent modules
+
+Each off by default, behind its own switch, built on the agent module
+mechanism (`docs/AGENT_MODULES.md`):
+
+- **Hooks:** your own commands before or after a tool, at run start and at run
+  stop, kept only in the owner's settings and run under the same approvals and
+  process limits. A failing hook before a tool stops that tool call.
+- **Skills marketplace:** browse a public catalog the project publishes, see
+  each skill's source, checksum and what it can do, and install it with its
+  checksum verified. No account and no telemetry; nothing installs without your
+  approval, and installing grants nothing.
+- **Worktree per session:** a Git worktree for each session, so parallel
+  sessions in one repository do not collide.
+- **Language server diagnostics:** errors, types and symbols for the agent.
+
 ### Model use
 
 - **Prompt caching:** requests mark the parts that stay the same, so providers
@@ -285,20 +301,9 @@ are used, including ideas from Claude Code and Codex.
   commands, supplemental Rust checks, the local model add-on, installing
   updates from the app), a signed and notarized macOS app, then an iOS app.
 - **Signing:** code-signed Windows releases.
-- **More agent modules,** in this order, each off by default and behind its own
-  switch:
-  - a skills marketplace: browse a catalog the project publishes, see each
-    skill's source, checksum and what it can do, and install it with its
-    checksum verified. No account, and installing grants nothing;
-  - helpers: the agent hands part of a task to a helper with its own context
-    and budget, and gets back only the result;
-  - hooks: your own commands before or after a tool, at run start and at run
-    stop, under the same approvals and process limits;
-  - a Git worktree per session, so parallel sessions in one repository do not
-    collide;
-  - language server diagnostics: errors, types and symbols for the agent;
-  - scheduled tasks, an approval reviewer that only suggests and never
-    approves, a timeline of a run, and fork or replay of a session.
+- **More agent modules:** scheduled tasks, an approval reviewer that only
+  suggests and never approves, a timeline of a run, and fork or replay of a
+  session, each off by default and behind its own switch.
 - **Terminal sessions:** long-running commands the agent can start, read and
   type into, such as a dev server or a test watcher.
 - **Stronger verification:** checks that a verified file is not a link and is

@@ -74,15 +74,15 @@ module adds a manifest and an implementation, not new branches in the runtime.
 
 | Order | Module | State |
 | --- | --- | --- |
-| 1 | `web-fetch`, `web-search` | Built in this change |
+| 1 | `web-fetch`, `web-search` | Built |
 | 2 | `images` | Built. See below |
 | 3 | `mcp-and-skills` | Built. The existing extension host is in the standard build, and its switch is the existing `extension.external` capability (`existing_capability: true` in the manifest). `argentum extensions import-draft` turns an imported server into a reviewed definition |
-| 4 | Skills marketplace | Planned. See below |
-| 5 | Helpers (subagents) | Planned. See below |
-| 6 | Hooks | Planned. Owner-written commands before or after a tool, at run start and at run stop, run through the existing process runner and approvals |
-| 7 | Worktree per session | Planned. Uses the existing `git worktree` operation, with the session bound to its own worktree root |
-| 8 | Language server diagnostics | Planned. A language server runs as an approved process and reports errors, types and symbols |
-| 9 | Scheduled tasks, approval reviewer, run timeline, fork and replay | Planned. The reviewer only suggests and never grants |
+| 4 | Skills marketplace | Planned for 0.1.5. See below |
+| 5 | Helpers (subagents) | Planned for 0.1.5. See below |
+| 6 | Hooks | Planned for 0.1.5. Owner-written commands before or after a tool, at run start and at run stop, run through the existing process runner and approvals |
+| 7 | Worktree per session | Planned for 0.1.5. Uses the existing `git worktree` operation, with the session bound to its own worktree root |
+| 8 | Language server diagnostics | Planned for 0.1.5. A language server runs as an approved process and reports errors, types and symbols |
+| 9 | Scheduled tasks, approval reviewer, run timeline, fork and replay | Planned for a later release. The reviewer only suggests and never grants |
 
 ## Tools that need the runtime
 

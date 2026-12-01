@@ -1869,6 +1869,13 @@ impl LocalCommandHandle {
         Ok(self.runtime.extension_records()?)
     }
     #[cfg(feature = "extensions")]
+    pub fn imported_mcp_server(
+        &self,
+        name: &str,
+    ) -> Result<Option<argentum_domain::imports::ImportedMcpServer>, HostError> {
+        Ok(self.runtime.imported_mcp_server(name)?)
+    }
+    #[cfg(feature = "extensions")]
     pub fn extension_readiness(&self) -> Result<Vec<serde_json::Value>, HostError> {
         Ok(self.runtime.extension_readiness()?)
     }

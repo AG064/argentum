@@ -34,6 +34,32 @@ A build made with `--no-default-features` leaves the MCP client out. The
 browser adapter source and lock file. They do not include Node, browser
 binaries, profiles, credentials or extension definitions.
 
+## Servers imported from other agents
+
+`argentum import` keeps MCP servers it finds in Claude Code, Codex and OpenCode
+settings as drafts, off, with the names of their environment variables and
+headers but never the values. Turn one into a definition with:
+
+```powershell
+& $exe extensions import-draft NAME [--program PATH_TO_NPX_CMD] [--allow tool1,tool2] --workspace $ws --database $db
+```
+
+- The draft becomes a package with no code (`plugin.json`, a `LICENSE` note and
+  an `mcp.json` declaring the one server), installed with its checksum like any
+  package, and the definition is saved inactive. Nothing starts and nothing is
+  contacted.
+- A local program needs its absolute path when the draft names a bare command
+  such as `npx`. The definition pins that file's SHA-256. Local programs run on
+  Windows only.
+- A remote server must be https. Its host is resolved now and the addresses are
+  pinned with the exact origin. If the draft had headers, enter the key with
+  `extensions key NAMESPACE` at the masked prompt; it goes to the credential
+  store.
+- Environment values are never copied, and a local program starts with a
+  cleared environment.
+- Activate it after review with `extensions activate NAMESPACE`, typing
+  `ACTIVATE`. Only the tools listed with `--allow` can be called.
+
 ## Packages
 
 A package is a folder with a root `plugin.json` that follows the Agent Plugins
