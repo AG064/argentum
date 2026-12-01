@@ -247,7 +247,9 @@ The JSON report has these fields:
 - `checks`: an ordered list. Each entry has `id`, `required`, `ok` and `detail`.
 - `local_probe`: the local report, or `null`.
 
-Required checks: `database_exists`, `database_openable`, `schema_current`.
+Required checks: `database_exists`, `database_openable`, `schema_current`,
+`schema_columns`. `schema_columns` fails when a database at the expected schema
+version lacks a column that recovery reads, such as `event_log.run_id`.
 
 Advisory checks: `workspace_exists`, `workspace_initialized`, `provider_ready`,
 `harness_configured`, `recovery_clear`.
