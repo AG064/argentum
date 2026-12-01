@@ -197,6 +197,11 @@ pub(super) const COMMANDS: &[Command] = &[
     cmd!(
         "/memory",
         "Project memory notes: add, edit N, delete N, export",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/tiers",
         "Model per task: tiers and the tier each step uses",
         "conversation",
