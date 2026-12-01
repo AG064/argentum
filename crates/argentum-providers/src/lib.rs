@@ -19,8 +19,8 @@ pub use chatgpt::ChatGptAssistantState;
 use futures_util::StreamExt;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, RETRY_AFTER};
 use reqwest_eventsource::Event;
-use sse::EventStream;
 use serde::{Deserialize, Serialize};
+use sse::EventStream;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio::sync::Mutex as AsyncMutex;
@@ -2217,7 +2217,7 @@ impl OpenAiCompatibleProvider {
             None
         };
         while let Some(event) = source.next().await {
-            match event {
+            match event.map_err(|error| *error) {
                 Ok(Event::Open) => {
                     response_opened = true;
                 }

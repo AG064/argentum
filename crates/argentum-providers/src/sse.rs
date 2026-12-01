@@ -21,9 +21,13 @@ use url::Url;
 
 use crate::rate_limits;
 
+/// One item of a provider's event stream. The error is boxed: the transport
+/// error holds the whole response, which is too large to return by value.
+pub(crate) type EventItem = Result<Event, Box<Error>>;
+
 /// A provider's event stream, opened with the request already sent.
 pub(crate) struct EventStream {
-    inner: Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send>>,
+    inner: Pin<Box<dyn Stream<Item = EventItem> + Send>>,
 }
 
 impl EventStream {
@@ -37,7 +41,8 @@ impl EventStream {
             let response = match request.header(ACCEPT, "text/event-stream").send().await {
                 Ok(response) => response,
                 Err(error) => {
-                    return stream::once(async move { Err(Error::Transport(error)) }).boxed();
+                    return stream::once(async move { Err(Box::new(Error::Transport(error))) })
+                        .boxed();
                 }
             };
             rate_limits::record_reply_headers(&endpoint, response.headers());
@@ -51,19 +56,21 @@ impl EventStream {
 
 /// The events of a sent reply: a status failure, or open, then messages, then
 /// the end marker that `EventSource` also yields.
-fn events_of(response: Response) -> BoxStream<'static, Result<Event, Error>> {
+fn events_of(response: Response) -> BoxStream<'static, EventItem> {
     let status = response.status();
     if !status.is_success() {
-        return stream::once(async move { Err(Error::InvalidStatusCode(status, response)) })
-            .boxed();
+        return stream::once(
+            async move { Err(Box::new(Error::InvalidStatusCode(status, response))) },
+        )
+        .boxed();
     }
-    let messages = response
-        .bytes_stream()
-        .eventsource()
-        .map(|item| item.map(Event::Message).map_err(Error::from));
+    let messages = response.bytes_stream().eventsource().map(|item| {
+        item.map(Event::Message)
+            .map_err(|error| Box::new(Error::from(error)))
+    });
     stream::once(async { Ok(Event::Open) })
         .chain(messages)
-        .chain(stream::once(async { Err(Error::StreamEnded) }))
+        .chain(stream::once(async { Err(Box::new(Error::StreamEnded)) }))
         .boxed()
 }
 
@@ -75,7 +82,7 @@ impl EventStream {
 }
 
 impl Stream for EventStream {
-    type Item = Result<Event, Error>;
+    type Item = EventItem;
 
     fn poll_next(
         mut self: Pin<&mut Self>,
