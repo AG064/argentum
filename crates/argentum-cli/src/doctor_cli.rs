@@ -220,6 +220,7 @@ pub fn build(workspace: &Path, database: Option<PathBuf>, probe_local: bool) -> 
     };
     verification.count = verification.fixed_runners.len();
     let mut local_probe = None;
+    let mut missing_columns: Vec<&'static str> = Vec::new();
 
     if database_exists {
         match Store::open_existing_read_only(&database_path) {
@@ -228,23 +229,45 @@ pub fn build(workspace: &Path, database: Option<PathBuf>, probe_local: bool) -> 
                 match store.schema_version() {
                     Ok(version) => {
                         database.schema_version = Some(version);
-                        if version == SCHEMA_VERSION {
-                            database.status = "ok";
-                            let project_id = populate_initialized(
-                                &store,
-                                &workspace_path,
-                                &mut workspace_report,
-                                &mut providers,
-                                &mut harness,
-                                &mut verification,
-                                &mut recovery,
-                            );
-                            if probe_local {
-                                local_probe =
-                                    Some(build_local_probe(&store, project_id, &workspace_path));
-                            }
-                        } else {
+                        if version != SCHEMA_VERSION {
                             database.status = "schema_mismatch";
+                        } else {
+                            // The version alone is not enough: a database can carry
+                            // the expected version and still lack a column that
+                            // recovery reads (issue #41).
+                            match store.missing_schema_columns() {
+                                Ok(missing) if missing.is_empty() => {
+                                    database.status = "ok";
+                                    let project_id = populate_initialized(
+                                        &store,
+                                        &workspace_path,
+                                        &mut workspace_report,
+                                        &mut providers,
+                                        &mut harness,
+                                        &mut verification,
+                                        &mut recovery,
+                                    );
+                                    if probe_local {
+                                        local_probe = Some(build_local_probe(
+                                            &store,
+                                            project_id,
+                                            &workspace_path,
+                                        ));
+                                    }
+                                }
+                                Ok(missing) => {
+                                    database.status = "schema_mismatch";
+                                    database.error = Some(format!(
+                                        "schema {SCHEMA_VERSION} is missing columns: {}",
+                                        missing.join(", ")
+                                    ));
+                                    missing_columns = missing;
+                                }
+                                Err(error) => {
+                                    database.status = "unreadable";
+                                    database.error = Some(error.to_string());
+                                }
+                            }
                         }
                     }
                     Err(error) => {
@@ -280,6 +303,16 @@ pub fn build(workspace: &Path, database: Option<PathBuf>, probe_local: bool) -> 
         detail: match database.schema_version {
             Some(version) => format!("schema {version}; expected {SCHEMA_VERSION}"),
             None => "schema version was not readable".into(),
+        },
+    });
+    checks.push(CheckReport {
+        id: "schema_columns",
+        required: true,
+        ok: missing_columns.is_empty(),
+        detail: if missing_columns.is_empty() {
+            "required columns present".into()
+        } else {
+            format!("missing columns: {}", missing_columns.join(", "))
         },
     });
     checks.push(CheckReport {

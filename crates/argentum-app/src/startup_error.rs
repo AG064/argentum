@@ -15,7 +15,7 @@ pub fn startup_error_message(error_value: &(dyn std::error::Error + 'static)) ->
         error_value.downcast_ref::<NativeHostError>(),
         Some(NativeHostError::RecoveryRequired)
     ) {
-        return "Argentum did not close cleanly last time and could not recover this data on its own. Close any other copy, then run 'argentum recovery inspect' for this database and follow the command it gives.".into();
+        return "Argentum did not close cleanly last time and could not recover this data on its own. Close any other copy, then run 'argentum recovery inspect' for this database and follow the command it gives. If that command also fails, nothing has been changed; run 'argentum doctor --json' and check the database status it reports.".into();
     }
     if matches!(
         error_value.downcast_ref::<NativeHostError>(),

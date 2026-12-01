@@ -165,10 +165,37 @@ fn current_schema_is_healthy_and_reports_stable_check_ids() {
             "database_exists",
             "database_openable",
             "schema_current",
+            "schema_columns",
             "workspace_initialized",
             "provider_ready",
             "harness_configured",
             "recovery_clear",
         ]
     );
+}
+
+#[test]
+fn doctor_reports_a_database_at_the_expected_version_that_lacks_a_column() {
+    let directory = tempfile::tempdir().expect("directory");
+    let workspace = directory.path().join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let database = directory.path().join("argentum.db");
+    drop(argentum_store::Store::open(&database).expect("store"));
+    rusqlite::Connection::open(&database)
+        .expect("connection")
+        .execute_batch("ALTER TABLE event_log DROP COLUMN run_id;")
+        .expect("drop run_id");
+
+    let output = run_doctor(&workspace, &database);
+    let report = parse(&output);
+    assert_eq!(report["database"]["schema_version"], 23);
+    assert_eq!(report["database"]["status"], "schema_mismatch");
+    assert_eq!(report["healthy"], false);
+    assert!(report["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .any(|check| check["id"] == "schema_columns"
+            && check["required"] == true
+            && check["ok"] == false));
 }

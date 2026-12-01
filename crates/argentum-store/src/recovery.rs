@@ -1119,6 +1119,38 @@ fn table_exists_on(connection: &Connection, table: &str) -> Result<bool, StoreEr
     )?)
 }
 
+fn column_exists_on(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<bool, StoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
+        |row| row.get(0),
+    )?)
+}
+
+impl Store {
+    /// Columns that recovery reads but that an otherwise current database can
+    /// lack. Read-only, so `doctor` can report them without repairing anything.
+    pub fn missing_schema_columns(&self) -> Result<Vec<&'static str>, StoreError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| StoreError::LockPoisoned)?;
+        let mut missing = Vec::new();
+        if !column_exists_on(&connection, "event_log", "run_id")? {
+            missing.push("event_log.run_id");
+        }
+        Ok(missing)
+    }
+}
+
+#[cfg(test)]
+#[path = "recovery_schema_tests.rs"]
+mod schema_tests;
+
 fn legacy_work_ambiguities_on(
     connection: &Connection,
     project_id: Option<Uuid>,
@@ -1305,12 +1337,26 @@ impl Store {
                     mutation_performed: false,
                 });
             }
+            let run_id_column = column_exists_on(&connection, "event_log", "run_id")?;
             let store_id = read_store_id_on(&connection)?;
             let active = read_active_host_on(&connection, store_id)?;
-            let ownership = inspect_owner_evidence(active.as_ref(), store_id, &physical);
+            // Without the column no run-scoped event can be read, so the owner
+            // evidence cannot be judged here. Opening the store for the host
+            // adds the column; inspection itself never changes the schema.
+            let ownership = if run_id_column {
+                inspect_owner_evidence(active.as_ref(), store_id, &physical)
+            } else {
+                unsupported_owner_evidence(
+                    OwnershipOutcome::OwnershipUnknown,
+                    "event_log_run_id_missing",
+                )
+            };
             let (runs, runs_truncated) = recovery_runs_on(&connection)?;
-            let (legacy_ambiguities, legacy_ambiguities_truncated) =
-                legacy_ambiguities_on(&connection, None, None)?;
+            let (legacy_ambiguities, legacy_ambiguities_truncated) = if run_id_column {
+                legacy_ambiguities_on(&connection, None, None)?
+            } else {
+                (Vec::new(), false)
+            };
             let (legacy_work_ambiguities, legacy_work_ambiguities_truncated) =
                 legacy_work_ambiguities_on(&connection, None, None, false)?;
             Ok(RecoveryInspection {
