@@ -416,6 +416,9 @@ impl UiHandle {
             // Model tiers are set in `argentum chat` for now; which model each
             // step used shows in run details.
             AppEvent::ModelStepChosen { .. } | AppEvent::ModelTiersLoaded { .. } => {}
+            // Local response timing is exposed through the event API for a
+            // later desktop view; the current client shows nothing for it.
+            AppEvent::LocalResponseTiming { .. } => {}
             // The current Slint client has no supplemental-check surface. The
             // typed receipt remains in the shared store/review; it is not a
             // task-terminal event or independent proof of task correctness.

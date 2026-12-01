@@ -1636,6 +1636,9 @@ pub enum ProviderEvent {
     ToolCall(ModelToolCall),
     AssistantContinuation(Box<MinimaxAssistantState>),
     Usage(ModelUsage),
+    /// The local llama.cpp server's own timing for this response. Sent once,
+    /// after the answer, and only when the server reports it.
+    LocalTiming(argentum_domain::LocalResponseTiming),
     Completed,
 }
 
@@ -2304,6 +2307,7 @@ impl OpenAiCompatibleProvider {
             ExplicitReasoningAccumulator::new(self.initial_reasoning_details_mode());
         let mut explicit_reasoning_tags = ReasoningTagFilter::default();
         let mut usage = usage_accounting::StreamUsage::default();
+        let mut local_timing = None;
         let mut tool_calls = ToolCallAccumulator::default();
         let mut served_model_sent = false;
         let deepseek_thinking =
@@ -2372,6 +2376,13 @@ impl OpenAiCompatibleProvider {
                         return Err(ProviderError::InvalidResponse(
                             "provider returned multiple completion choices".into(),
                         ));
+                    }
+                    if let Some(timing) = chunk
+                        .timings
+                        .as_ref()
+                        .and_then(local_speed::llama_cpp_timing)
+                    {
+                        local_timing = Some(timing);
                     }
                     if let Some(chunk_usage) = chunk.usage {
                         let final_report = chunk.choices.is_empty()
@@ -2542,6 +2553,12 @@ impl OpenAiCompatibleProvider {
         for call in calls {
             sender
                 .send(ProviderEvent::ToolCall(call))
+                .await
+                .map_err(|_| ProviderError::ConsumerClosed)?;
+        }
+        if let Some(timing) = local_timing {
+            sender
+                .send(ProviderEvent::LocalTiming(timing))
                 .await
                 .map_err(|_| ProviderError::ConsumerClosed)?;
         }
@@ -4733,6 +4750,9 @@ struct ChatCompletionChunk {
     choices: Vec<ChatStreamChoice>,
     #[serde(default)]
     usage: Option<serde_json::Value>,
+    /// llama.cpp adds its per-response timing here. Other servers omit it.
+    #[serde(default)]
+    timings: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -6560,7 +6580,7 @@ mod tests {
         let mut reasoning = String::new();
         while let Some(event) = receiver.recv().await {
             match event {
-                ProviderEvent::ServedModel(_) => {}
+                ProviderEvent::ServedModel(_) | ProviderEvent::LocalTiming(_) => {}
                 ProviderEvent::Delta(delta) => visible.push_str(&delta),
                 ProviderEvent::ReasoningDelta(delta) => reasoning.push_str(&delta),
                 ProviderEvent::ImageInputAccepted { .. } => {

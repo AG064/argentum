@@ -6011,6 +6011,9 @@ fn print_human_event(event: argentum_domain::AppEvent) {
     match event {
         argentum_domain::AppEvent::AssistantDelta { text, .. } => print!("{text}"),
         argentum_domain::AppEvent::Error { message, .. } => eprintln!("Error: {message}"),
+        argentum_domain::AppEvent::LocalResponseTiming { timing, .. } => {
+            eprintln!("{}", timing.summary_line());
+        }
         argentum_domain::AppEvent::ApprovalRequested(request) => eprintln!(
             "Approval required: {} {} (id: {})",
             request.action, request.target, request.id

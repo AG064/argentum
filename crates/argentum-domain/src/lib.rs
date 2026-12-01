@@ -3029,6 +3029,59 @@ pub enum AppCommand {
 #[deprecated(note = "use AppCommand; commands are shared by every frontend")]
 pub type UiCommand = AppCommand;
 
+/// Timing for one local model response. The server fields come from the
+/// local llama.cpp server's own report. The first-token and total times are
+/// measured by Argentum on this computer. A value nobody measured or reported
+/// stays `None` and is shown as unavailable, never estimated.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalResponseTiming {
+    /// Prompt tokens the server processed in prefill.
+    pub prompt_tokens: Option<u64>,
+    pub prefill_ms: Option<f64>,
+    pub prefill_tokens_per_second: Option<f64>,
+    /// From sending the request to the first reasoning or answer text.
+    pub first_token_ms: Option<f64>,
+    pub output_tokens: Option<u64>,
+    pub generation_ms: Option<f64>,
+    pub generation_tokens_per_second: Option<f64>,
+    /// From sending the request to the end of the response.
+    pub total_ms: Option<f64>,
+}
+
+impl Eq for LocalResponseTiming {}
+
+impl LocalResponseTiming {
+    /// One line for people. Missing values read as unavailable.
+    pub fn summary_line(&self) -> String {
+        fn seconds(ms: Option<f64>) -> String {
+            ms.map_or_else(
+                || "unavailable".into(),
+                |ms| format!("{:.2} s", ms / 1000.0),
+            )
+        }
+        fn rate(value: Option<f64>) -> String {
+            value.map_or_else(
+                || "unavailable".into(),
+                |value| format!("{value:.1} tokens/s"),
+            )
+        }
+        fn count(value: Option<u64>) -> String {
+            value.map_or_else(|| "unavailable".into(), |value| value.to_string())
+        }
+        format!(
+            "Local model timing: prefill {} tokens in {} ({}); first token {}; output {} tokens, generation {} ({}); total {}",
+            count(self.prompt_tokens),
+            seconds(self.prefill_ms),
+            rate(self.prefill_tokens_per_second),
+            seconds(self.first_token_ms),
+            count(self.output_tokens),
+            seconds(self.generation_ms),
+            rate(self.generation_tokens_per_second),
+            seconds(self.total_ms),
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AppEvent {
     ExtensionOperationRecorded {
@@ -3090,6 +3143,13 @@ pub enum AppEvent {
         status: Option<u16>,
         planned_delay_ms: Option<u64>,
         stop_reason: Option<String>,
+    },
+    /// Timing for one completed local model response.
+    LocalResponseTiming {
+        session_id: SessionId,
+        run_id: RunId,
+        request_id: Uuid,
+        timing: Box<LocalResponseTiming>,
     },
     SteeringChanged(SteeringStatus),
     PlatformAuthorityChanged(PlatformAuthoritySnapshot),
@@ -3423,6 +3483,7 @@ impl AppEvent {
             Self::GoalRequestAccounting { .. } => "goal_request_accounting",
             Self::ContextRequestAccounted { .. } => "context_request_accounted",
             Self::ModelRequestAttempt { .. } => "model_request_attempt",
+            Self::LocalResponseTiming { .. } => "local_response_timing",
             Self::ModelStepChosen { .. } => "model_step_chosen",
             Self::SteeringChanged(_) => "steering_changed",
             Self::PlatformAuthorityChanged(_) => "platform_authority_changed",
