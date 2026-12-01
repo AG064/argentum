@@ -153,15 +153,14 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
                     line: vec![Default::default(); width.get() as usize],
                 })
             };
-            // Argentum change (issue #42): winit asked for a redraw, but Slint had nothing dirty.
+            // Argentum change (issue #42): winit asked for a redraw but Slint had nothing dirty.
             // Windows can drop the window contents (after WM_PAINT, a DWM or display change, or
             // an overlay), and the buffer then keeps stale pixels because the age says it is
             // reusable. Render the whole window once with a new buffer so every pixel is
             // presented again.
             if !retried && region.iter().next().is_none() {
                 retried = true;
-                self.renderer
-                    .set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+                self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
                 continue;
             }
             break region;
@@ -195,8 +194,7 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
     fn occluded(&self, _: bool) {
         // On X11 and Windows, the buffer is completely cleared when the window is hidden
         // and the buffer age doesn't respect that, so clean the partial rendering cache
-        self.renderer
-            .set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
     }
 
     fn resume(
@@ -206,13 +204,11 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         _window_adapter_weak: std::rc::Weak<crate::winitwindowadapter::WinitWindowAdapter>,
     ) -> Result<Arc<winit::window::Window>, PlatformError> {
         let winit_window =
-            active_event_loop
-                .create_window(window_attributes)
-                .map_err(|winit_os_error| {
-                    PlatformError::from(format!(
-                        "Error creating native window for software rendering: {winit_os_error}"
-                    ))
-                })?;
+            active_event_loop.create_window(window_attributes).map_err(|winit_os_error| {
+                PlatformError::from(format!(
+                    "Error creating native window for software rendering: {winit_os_error}"
+                ))
+            })?;
         let winit_window = Arc::new(winit_window);
 
         let context = softbuffer::Context::new(winit_window.clone())

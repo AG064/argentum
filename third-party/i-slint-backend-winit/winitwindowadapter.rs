@@ -114,10 +114,7 @@ fn filter_out_zero_width_or_height(
             v
         }
     }
-    winit::dpi::LogicalSize {
-        width: filter(size.width),
-        height: filter(size.height),
-    }
+    winit::dpi::LogicalSize { width: filter(size.width), height: filter(size.height) }
 }
 
 /// The smallest integer logical size whose physical size is at least
@@ -133,16 +130,10 @@ fn round_up_logical(logical: f64, scale_factor: f64) -> f64 {
     // For positive x, round(x) = floor(x + 0.5), so the physical size reaches
     // the target integer ceil(target) once result * scale_factor >= ceil(target) - 0.5.
     let target = logical * scale_factor;
-    let result = logical
-        .ceil()
-        .max(((target.ceil() - 0.5) / scale_factor).ceil());
+    let result = logical.ceil().max(((target.ceil() - 0.5) / scale_factor).ceil());
     // The division can land an ulp below the exact quotient, making the outer
     // ceil() undershoot by one; verify against the actual rounding.
-    if (result * scale_factor).round() < target {
-        result + 1.
-    } else {
-        result
-    }
+    if (result * scale_factor).round() < target { result + 1. } else { result }
 }
 
 #[test]
@@ -221,16 +212,8 @@ fn window_is_resizable(
     max_size: Option<corelib::api::LogicalSize>,
 ) -> bool {
     if let Some((
-        corelib::api::LogicalSize {
-            width: min_width,
-            height: min_height,
-            ..
-        },
-        corelib::api::LogicalSize {
-            width: max_width,
-            height: max_height,
-            ..
-        },
+        corelib::api::LogicalSize { width: min_width, height: min_height, .. },
+        corelib::api::LogicalSize { width: max_width, height: max_height, .. },
     )) = min_size.zip(max_size)
     {
         min_width < max_width || min_height < max_height
@@ -535,9 +518,7 @@ impl WinitWindowAdapter {
             touch_finger_ids: Default::default(),
         });
 
-        self_rc
-            .shared_backend_data
-            .register_inactive_window((self_rc.clone()) as _);
+        self_rc.shared_backend_data.register_inactive_window((self_rc.clone()) as _);
 
         self_rc
     }
@@ -652,8 +633,7 @@ impl WinitWindowAdapter {
         }
 
         let winit_window =
-            self.renderer
-                .resume(active_event_loop, window_attributes, self.self_weak.clone())?;
+            self.renderer.resume(active_event_loop, window_attributes, self.self_weak.clone())?;
         self.first_frame_presented.set(false);
 
         // Push the host shell's color scheme and accent color to the SlintContext.
@@ -689,10 +669,8 @@ impl WinitWindowAdapter {
             .dispatch_event_with_result(WindowEvent::ScaleFactorChanged { scale_factor })?;
 
         #[cfg(target_os = "ios")]
-        let (content_view, keyboard_curve_self) = (
-            crate::ios::content_view(&winit_window),
-            self.self_weak.clone(),
-        );
+        let (content_view, keyboard_curve_self) =
+            (crate::ios::content_view(&winit_window), self.self_weak.clone());
 
         #[cfg(target_os = "ios")]
         crate::ios::attach_window_to_scene(&content_view);
@@ -818,10 +796,8 @@ impl WinitWindowAdapter {
                 // Note: Don't register the window in inactive_windows for re-creation later, as creating the window
                 // on wayland implies making it visible. Unfortunately, winit won't allow creating a window on wayland
                 // that's not visible.
-                self.shared_backend_data
-                    .watch_hidden_window(&last_window_rc);
-                self.shared_backend_data
-                    .unregister_window(Some(last_window_rc.id()));
+                self.shared_backend_data.watch_hidden_window(&last_window_rc);
+                self.shared_backend_data.unregister_window(Some(last_window_rc.id()));
             }
             WinitWindowOrNone::None(ref attributes) => {
                 attributes.borrow_mut().visible = false;
@@ -832,9 +808,7 @@ impl WinitWindowAdapter {
     }
 
     pub(crate) fn window_attributes() -> Result<WindowAttributes, PlatformError> {
-        let mut attrs = WindowAttributes::default()
-            .with_transparent(true)
-            .with_visible(false);
+        let mut attrs = WindowAttributes::default().with_transparent(true).with_visible(false);
 
         // Only until the component's own title reaches the window
         attrs = attrs.with_title(i_slint_core::window::application_name().to_string());
@@ -910,10 +884,7 @@ impl WinitWindowAdapter {
         f: impl FnOnce(&super::ios::KeyboardCurveSampler) -> R,
     ) -> Option<R> {
         let winit_window_or_none = self.winit_window_or_none.borrow();
-        if let WinitWindowOrNone::HasWindow {
-            keyboard_curve_sampler,
-            ..
-        } = &*winit_window_or_none
+        if let WinitWindowOrNone::HasWindow { keyboard_curve_sampler, .. } = &*winit_window_or_none
         {
             Some(f(keyboard_curve_sampler))
         } else {
@@ -923,10 +894,7 @@ impl WinitWindowAdapter {
 
     #[cfg(muda)]
     fn menubar(&self) -> Option<vtable::VRc<MenuVTable>> {
-        self.menubar_weak
-            .borrow()
-            .as_ref()
-            .and_then(vtable::VWeak::upgrade)
+        self.menubar_weak.borrow().as_ref().and_then(vtable::VWeak::upgrade)
     }
 
     #[cfg(muda)]
@@ -940,9 +908,7 @@ impl WinitWindowAdapter {
             return;
         };
         let mut maybe_muda_adapter = maybe_muda_adapter.borrow_mut();
-        let Some(muda_adapter) = maybe_muda_adapter.as_mut() else {
-            return;
-        };
+        let Some(muda_adapter) = maybe_muda_adapter.as_mut() else { return };
         let menubar = self.menubar();
         muda_adapter.rebuild_menu(winit_window, menubar.as_ref(), MudaType::Menubar);
     }
@@ -956,10 +922,7 @@ impl WinitWindowAdapter {
                     Some(muda_adapter)
                 }
                 (
-                    WinitWindowOrNone::HasWindow {
-                        context_menu_muda_adapter,
-                        ..
-                    },
+                    WinitWindowOrNone::HasWindow { context_menu_muda_adapter, .. },
                     MudaType::Context,
                 ) => Some(context_menu_muda_adapter),
                 (WinitWindowOrNone::None(..), _) => None,
@@ -968,9 +931,7 @@ impl WinitWindowAdapter {
             return;
         };
         let maybe_muda_adapter = maybe_muda_adapter.borrow();
-        let Some(muda_adapter) = maybe_muda_adapter.as_ref() else {
-            return;
-        };
+        let Some(muda_adapter) = maybe_muda_adapter.as_ref() else { return };
         match muda_type {
             MudaType::Menubar => {
                 let Some(menu) = self.menubar() else { return };
@@ -1036,11 +997,7 @@ impl WinitWindowAdapter {
 
     pub fn resize_event(&self, size: winit::dpi::PhysicalSize<u32>) -> Result<(), PlatformError> {
         self.pending_resize_event_after_show.set(false);
-        if self
-            .physical_size_before_scale_factor
-            .get()
-            .is_some_and(|requested| requested != size)
-        {
+        if self.physical_size_before_scale_factor.get().is_some_and(|requested| requested != size) {
             self.physical_size_before_scale_factor.set(None);
         }
         // When a window is minimized on Windows, we get a move event to an off-screen position
@@ -1053,8 +1010,7 @@ impl WinitWindowAdapter {
             let scale_factor = WindowInner::from_pub(self.window()).scale_factor();
 
             let size = physical_size.to_logical(scale_factor);
-            self.window()
-                .dispatch_event_with_result(WindowEvent::Resized { size })?;
+            self.window().dispatch_event_with_result(WindowEvent::Resized { size })?;
 
             WindowInner::from_pub(self.window())
                 .set_window_item_safe_area(self.safe_area_inset().to_logical(scale_factor));
@@ -1077,9 +1033,7 @@ impl WinitWindowAdapter {
     }
 
     pub fn set_accent_color(&self, color: Color) {
-        WindowInner::from_pub(self.window())
-            .context()
-            .set_accent_color(color);
+        WindowInner::from_pub(self.window()).context().set_accent_color(color);
     }
 
     fn query_system_accent_color() -> Color {
@@ -1140,9 +1094,7 @@ impl WinitWindowAdapter {
     }
 
     pub fn set_color_scheme(&self, scheme: ColorScheme) {
-        WindowInner::from_pub(self.window())
-            .context()
-            .set_color_scheme(scheme);
+        WindowInner::from_pub(self.window()).context().set_color_scheme(scheme);
 
         // Update the menubar theme
         #[cfg(all(target_os = "windows", muda))]
@@ -1171,15 +1123,11 @@ impl WinitWindowAdapter {
 
     #[cfg(target_os = "ios")]
     pub fn set_platform_default_font_size(&self, size: i_slint_core::lengths::LogicalLength) {
-        WindowInner::from_pub(self.window())
-            .context()
-            .set_platform_default_font_size(Some(size));
+        WindowInner::from_pub(self.window()).context().set_platform_default_font_size(Some(size));
     }
 
     pub fn window_state_event(&self) {
-        let Some(winit_window) = self.winit_window_or_none.borrow().as_window() else {
-            return;
-        };
+        let Some(winit_window) = self.winit_window_or_none.borrow().as_window() else { return };
 
         if let Some(minimized) = winit_window.is_minimized() {
             self.minimized.set(minimized);
@@ -1217,9 +1165,7 @@ impl WinitWindowAdapter {
         std::cell::Ref::filter_map(
             self.winit_window_or_none.try_borrow().ok()?,
             |wor: &WinitWindowOrNone| match wor {
-                WinitWindowOrNone::HasWindow {
-                    accesskit_adapter, ..
-                } => Some(accesskit_adapter),
+                WinitWindowOrNone::HasWindow { accesskit_adapter, .. } => Some(accesskit_adapter),
                 WinitWindowOrNone::None(..) => None,
             },
         )
@@ -1231,14 +1177,10 @@ impl WinitWindowAdapter {
         self_weak: Weak<Self>,
         callback: impl FnOnce(&RefCell<crate::accesskit::AccessKitAdapter>),
     ) {
-        let Some(self_) = self_weak.upgrade() else {
-            return;
-        };
+        let Some(self_) = self_weak.upgrade() else { return };
         let winit_window_or_none = self_.winit_window_or_none.borrow();
         match &*winit_window_or_none {
-            WinitWindowOrNone::HasWindow {
-                accesskit_adapter, ..
-            } => callback(accesskit_adapter),
+            WinitWindowOrNone::HasWindow { accesskit_adapter, .. } => callback(accesskit_adapter),
             WinitWindowOrNone::None(..) => {}
         }
     }
@@ -1248,13 +1190,12 @@ impl WinitWindowAdapter {
     #[cfg(target_os = "macos")]
     fn setup_macos_color_observer(&self) {
         let self_weak = self.self_weak.clone();
-        let block = block2::RcBlock::new(
-            move |_: core::ptr::NonNull<objc2_foundation::NSNotification>| {
+        let block =
+            block2::RcBlock::new(move |_: core::ptr::NonNull<objc2_foundation::NSNotification>| {
                 if let Some(adapter) = self_weak.upgrade() {
                     adapter.update_accent_color();
                 }
-            },
-        );
+            });
         let observer = unsafe {
             objc2_foundation::NSNotificationCenter::defaultCenter()
                 .addObserverForName_object_queue_usingBlock(
@@ -1377,19 +1318,12 @@ impl WinitWindowAdapter {
             }
             WinitWindowEvent::Focused(have_focus) => {
                 // Work around https://github.com/rust-windowing/winit/issues/4371
-                let have_focus = if cfg!(target_os = "macos") {
-                    winit_window.has_focus()
-                } else {
-                    have_focus
-                };
+                let have_focus =
+                    if cfg!(target_os = "macos") { winit_window.has_focus() } else { have_focus };
                 self.activation_changed(have_focus)?;
             }
 
-            WinitWindowEvent::KeyboardInput {
-                event,
-                is_synthetic,
-                ..
-            } => {
+            WinitWindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 let key_code = event.logical_key.clone();
                 // For now: Match Qt's behavior of mapping command to control and control to meta (LWin/RWin).
                 let swap_cmd_ctrl = i_slint_core::is_apple_platform();
@@ -1515,21 +1449,19 @@ impl WinitWindowAdapter {
                 self.dispatch_internal_event(event);
             }
             WinitWindowEvent::CursorMoved { position, .. } => {
-                self.current_resize_direction
-                    .set(handle_cursor_move_for_resize(
-                        winit_window,
-                        position,
-                        self.current_resize_direction.get(),
-                        runtime_window
-                            .window_item()
-                            .map_or(Default::default(), |w| w.as_pin_ref().resize_border_width()),
-                    ));
+                self.current_resize_direction.set(handle_cursor_move_for_resize(
+                    winit_window,
+                    position,
+                    self.current_resize_direction.get(),
+                    runtime_window
+                        .window_item()
+                        .map_or(Default::default(), |w| w.as_pin_ref().resize_border_width()),
+                ));
                 let position = position.to_logical(runtime_window.scale_factor() as f64);
                 let cursor_pos = euclid::point2(position.x, position.y);
                 self.cursor_pos.set(cursor_pos);
                 // winit sends this event at a very high frequency, so coalesce the moves.
-                self.shared_backend_data
-                    .buffer_mouse_move(&self.self_weak, cursor_pos);
+                self.shared_backend_data.buffer_mouse_move(&self.self_weak, cursor_pos);
             }
             WinitWindowEvent::CursorLeft { .. } => {
                 // On the html canvas, we don't get the mouse move or release event when outside the canvas. So we have no choice but canceling the event
@@ -1593,20 +1525,15 @@ impl WinitWindowAdapter {
                 self.dispatch_internal_event(ev);
             }
             WinitWindowEvent::Touch(touch) => {
-                let location = touch
-                    .location
-                    .to_logical(runtime_window.scale_factor() as f64);
+                let location = touch.location.to_logical(runtime_window.scale_factor() as f64);
                 let position = euclid::point2(location.x, location.y);
                 let finger_id = match touch.phase {
-                    winit::event::TouchPhase::Started | winit::event::TouchPhase::Moved => Some(
-                        self.touch_finger_ids
-                            .borrow_mut()
-                            .id_for((touch.device_id, touch.id)),
-                    ),
-                    winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => self
-                        .touch_finger_ids
-                        .borrow_mut()
-                        .take((touch.device_id, touch.id)),
+                    winit::event::TouchPhase::Started | winit::event::TouchPhase::Moved => {
+                        Some(self.touch_finger_ids.borrow_mut().id_for((touch.device_id, touch.id)))
+                    }
+                    winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => {
+                        self.touch_finger_ids.borrow_mut().take((touch.device_id, touch.id))
+                    }
                 };
                 if let Some(finger_id) = finger_id {
                     self.dispatch_internal_event(corelib::platform::InternalEvent::Touch {
@@ -1616,10 +1543,7 @@ impl WinitWindowAdapter {
                     });
                 }
             }
-            WinitWindowEvent::ScaleFactorChanged {
-                scale_factor,
-                mut inner_size_writer,
-            } => {
+            WinitWindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
                 if std::env::var("SLINT_SCALE_FACTOR").is_err() {
                     self.window().dispatch_event_with_result(
                         corelib::platform::WindowEvent::ScaleFactorChanged {
@@ -1698,13 +1622,9 @@ impl WinitWindowAdapter {
         }
 
         self.shown.set(visibility);
-        self.pending_resize_event_after_show
-            .set(!matches!(visibility, WindowVisibility::Hidden));
+        self.pending_resize_event_after_show.set(!matches!(visibility, WindowVisibility::Hidden));
         self.pending_redraw.set(false);
-        if matches!(
-            visibility,
-            WindowVisibility::ShownFirstTime | WindowVisibility::Shown
-        ) {
+        if matches!(visibility, WindowVisibility::ShownFirstTime | WindowVisibility::Shown) {
             let recreating_window = matches!(visibility, WindowVisibility::Shown);
 
             let Some(winit_window) = self.winit_window() else {
@@ -1805,17 +1725,12 @@ impl WinitWindowAdapter {
             self.context_menu.take();
 
             // Wayland doesn't support hiding a window, only destroying it entirely.
-            if self
-                .winit_window_or_none
-                .borrow()
-                .as_window()
-                .is_some_and(|winit_window| {
-                    use raw_window_handle::HasWindowHandle;
-                    winit_window.window_handle().is_ok_and(|h| {
-                        matches!(h.as_raw(), raw_window_handle::RawWindowHandle::Wayland(..))
-                    }) || std::env::var_os("SLINT_DESTROY_WINDOW_ON_HIDE").is_some()
-                })
-            {
+            if self.winit_window_or_none.borrow().as_window().is_some_and(|winit_window| {
+                use raw_window_handle::HasWindowHandle;
+                winit_window.window_handle().is_ok_and(|h| {
+                    matches!(h.as_raw(), raw_window_handle::RawWindowHandle::Wayland(..))
+                }) || std::env::var_os("SLINT_DESTROY_WINDOW_ON_HIDE").is_some()
+            }) {
                 self.suspend()?;
                 // Note: Don't register the window in inactive_windows for re-creation later, as creating the window
                 // on wayland implies making it visible. Unfortunately, winit won't allow creating a window on wayland
@@ -1851,25 +1766,15 @@ impl WinitWindowAdapter {
         std::future::poll_fn(move |context| {
             let Some(self_) = self_weak.upgrade() else {
                 return std::task::Poll::Ready(Err(
-                    "Unable to obtain winit window from destroyed window"
-                        .to_string()
-                        .into(),
+                    "Unable to obtain winit window from destroyed window".to_string().into(),
                 ));
             };
             match self_.winit_window() {
                 Some(window) => std::task::Poll::Ready(Ok(window)),
                 None => {
                     let waker = context.waker();
-                    if !self_
-                        .window_existence_wakers
-                        .borrow()
-                        .iter()
-                        .any(|w| w.will_wake(waker))
-                    {
-                        self_
-                            .window_existence_wakers
-                            .borrow_mut()
-                            .push(waker.clone());
+                    if !self_.window_existence_wakers.borrow().iter().any(|w| w.will_wake(waker)) {
+                        self_.window_existence_wakers.borrow_mut().push(waker.clone());
                     }
                     std::task::Poll::Pending
                 }
@@ -1899,10 +1804,9 @@ impl WindowAdapter for WinitWindowAdapter {
     fn position(&self) -> Option<corelib::api::PhysicalPosition> {
         match &*self.winit_window_or_none.borrow() {
             WinitWindowOrNone::HasWindow { window, .. } => match window.outer_position() {
-                Ok(outer_position) => Some(corelib::api::PhysicalPosition::new(
-                    outer_position.x,
-                    outer_position.y,
-                )),
+                Ok(outer_position) => {
+                    Some(corelib::api::PhysicalPosition::new(outer_position.x, outer_position.y))
+                }
                 Err(_) => None,
             },
             WinitWindowOrNone::None(attributes) => {
@@ -1947,11 +1851,8 @@ impl WindowAdapter for WinitWindowAdapter {
 
     fn request_redraw(&self) {
         if !self.pending_redraw.replace(true)
-            && let WinitWindowOrNone::HasWindow {
-                window,
-                frame_throttle,
-                ..
-            } = &*self.winit_window_or_none.borrow()
+            && let WinitWindowOrNone::HasWindow { window, frame_throttle, .. } =
+                &*self.winit_window_or_none.borrow()
         {
             frame_throttle.request_throttled_redraw(window);
         }
@@ -2103,15 +2004,11 @@ impl WindowAdapter for WinitWindowAdapter {
         winit_window_or_none.set_resizable(resizable);
         // Important: Filter out (temporary?) zero width/heights, to avoid attempting to create a zero surface. For example, with wayland
         // the client-side rendering ends up passing a zero width/height to the renderer.
-        let winit_min_inner = new_constraints
-            .min
-            .map(logical_size_to_winit)
-            .map(filter_out_zero_width_or_height);
+        let winit_min_inner =
+            new_constraints.min.map(logical_size_to_winit).map(filter_out_zero_width_or_height);
         winit_window_or_none.set_min_inner_size(winit_min_inner, sf as f64);
-        let winit_max_inner = new_constraints
-            .max
-            .map(logical_size_to_winit)
-            .map(filter_out_zero_width_or_height);
+        let winit_max_inner =
+            new_constraints.max.map(logical_size_to_winit).map(filter_out_zero_width_or_height);
         winit_window_or_none.set_max_inner_size(winit_max_inner, sf as f64);
 
         if !platform_dictates_window_size() {
@@ -2120,9 +2017,8 @@ impl WindowAdapter for WinitWindowAdapter {
 
         // Auto-resize to the preferred size if users (SlintPad) requests it
         #[cfg(target_arch = "wasm32")]
-        if let Some(canvas) = winit_window_or_none
-            .as_window()
-            .and_then(|winit_window| winit_window.canvas())
+        if let Some(canvas) =
+            winit_window_or_none.as_window().and_then(|winit_window| winit_window.canvas())
         {
             if is_preferred_sized_canvas(&canvas) {
                 let pref = new_constraints.preferred;
@@ -2180,11 +2076,7 @@ impl WindowAdapterInternal for WinitWindowAdapter {
                 BuiltInMouseCursor::NwseResize => winit::window::CursorIcon::NwseResize,
                 _ => winit::window::CursorIcon::Default,
             }),
-            MouseCursorInner::CustomMouseCursor {
-                image,
-                hotspot_x,
-                hotspot_y,
-            } => {
+            MouseCursorInner::CustomMouseCursor { image, hotspot_x, hotspot_y } => {
                 // Render scalable sources (SVG) at the display resolution so the cursor stays crisp.
                 let scale = self.window().scale_factor();
                 let source_size = image.size();
@@ -2254,9 +2146,8 @@ impl WindowAdapterInternal for WinitWindowAdapter {
         match request {
             corelib::window::InputMethodRequest::Enable(..) => {
                 let mut vkh = self.virtual_keyboard_helper.borrow_mut();
-                let Some(canvas) = self
-                    .winit_window()
-                    .and_then(|winit_window| winit_window.canvas())
+                let Some(canvas) =
+                    self.winit_window().and_then(|winit_window| winit_window.canvas())
                 else {
                     return;
                 };
@@ -2281,8 +2172,7 @@ impl WindowAdapterInternal for WinitWindowAdapter {
 
     #[cfg(muda)]
     fn setup_menubar(&self, menubar: vtable::VRc<MenuVTable>) {
-        self.menubar_weak
-            .replace(Some(vtable::VRc::downgrade(&menubar)));
+        self.menubar_weak.replace(Some(vtable::VRc::downgrade(&menubar)));
 
         if let WinitWindowOrNone::HasWindow { muda_adapter, .. } =
             &*self.winit_window_or_none.borrow()
@@ -2311,10 +2201,8 @@ impl WindowAdapterInternal for WinitWindowAdapter {
         // Set before showing: on Windows the activation event can arrive before this returns.
         self.context_menu.replace(Some(context_menu_item));
 
-        if let WinitWindowOrNone::HasWindow {
-            context_menu_muda_adapter,
-            ..
-        } = &*self.winit_window_or_none.borrow()
+        if let WinitWindowOrNone::HasWindow { context_menu_muda_adapter, .. } =
+            &*self.winit_window_or_none.borrow()
         {
             // On Windows, we must destroy the muda menu before re-creating a new one
             drop(context_menu_muda_adapter.borrow_mut().take());
@@ -2336,9 +2224,7 @@ impl WindowAdapterInternal for WinitWindowAdapter {
 
     #[cfg(enable_accesskit)]
     fn handle_focus_change(&self, _old: Option<ItemRc>, _new: Option<ItemRc>) {
-        let Some(accesskit_adapter_cell) = self.accesskit_adapter() else {
-            return;
-        };
+        let Some(accesskit_adapter_cell) = self.accesskit_adapter() else { return };
         if let Ok(mut a) = accesskit_adapter_cell.try_borrow_mut() {
             a.handle_focus_item_change();
         }
@@ -2346,9 +2232,7 @@ impl WindowAdapterInternal for WinitWindowAdapter {
 
     #[cfg(enable_accesskit)]
     fn register_item_tree(&self, _: ItemTreeRefPin) {
-        let Some(accesskit_adapter_cell) = self.accesskit_adapter() else {
-            return;
-        };
+        let Some(accesskit_adapter_cell) = self.accesskit_adapter() else { return };
         // If the accesskit_adapter is already borrowed, this means the new items were created when the tree was built and there is no need to re-visit them
         if let Ok(mut a) = accesskit_adapter_cell.try_borrow_mut() {
             a.reload_tree();
@@ -2361,9 +2245,7 @@ impl WindowAdapterInternal for WinitWindowAdapter {
         component: ItemTreeRef,
         _: &mut dyn Iterator<Item = core::pin::Pin<ItemRef<'_>>>,
     ) {
-        let Some(accesskit_adapter_cell) = self.accesskit_adapter() else {
-            return;
-        };
+        let Some(accesskit_adapter_cell) = self.accesskit_adapter() else { return };
         if let Ok(mut a) = accesskit_adapter_cell.try_borrow_mut() {
             a.unregister_item_tree(component);
         };
@@ -2427,10 +2309,7 @@ impl WindowAdapterInternal for WinitWindowAdapter {
 impl Drop for WinitWindowAdapter {
     fn drop(&mut self) {
         self.shared_backend_data.unregister_window(
-            self.winit_window_or_none
-                .borrow()
-                .as_window()
-                .map(|winit_window| winit_window.id()),
+            self.winit_window_or_none.borrow().as_window().map(|winit_window| winit_window.id()),
         );
 
         #[cfg(target_os = "macos")]
@@ -2495,36 +2374,20 @@ fn query_wasm_accent_color() -> Color {
         let document = window.document()?;
         let element = document.create_element("span").ok()?;
         let html_element: &web_sys::HtmlElement = element.dyn_ref()?;
-        html_element
-            .style()
-            .set_property("color", "AccentColor")
-            .ok()?;
+        html_element.style().set_property("color", "AccentColor").ok()?;
         // If the browser doesn't support AccentColor, the property won't be set
-        if html_element
-            .style()
-            .get_property_value("color")
-            .ok()?
-            .is_empty()
-        {
+        if html_element.style().get_property_value("color").ok()?.is_empty() {
             return None;
         }
         html_element.style().set_property("display", "none").ok()?;
         document.body()?.append_child(&element).ok()?;
-        let color_str = window
-            .get_computed_style(&element)
-            .ok()??
-            .get_property_value("color")
-            .ok()?;
+        let color_str =
+            window.get_computed_style(&element).ok()??.get_property_value("color").ok()?;
         element.remove();
         // Parse "rgb(r, g, b)" computed color string
         let inner = color_str.strip_prefix("rgb(")?.strip_suffix(')')?;
         let mut parts = inner.split(',').map(|p| p.trim().parse::<u8>().ok());
-        Some(Color::from_argb_u8(
-            255,
-            parts.next()??,
-            parts.next()??,
-            parts.next()??,
-        ))
+        Some(Color::from_argb_u8(255, parts.next()??, parts.next()??, parts.next()??))
     })()
     .unwrap_or_default()
 }
@@ -2541,14 +2404,8 @@ fn is_preferred_sized_canvas(canvas: &web_sys::HtmlCanvasElement) -> bool {
 #[cfg(target_family = "wasm")]
 fn canvas_has_explicit_size_set(canvas: &web_sys::HtmlCanvasElement) -> bool {
     let style = canvas.style();
-    if !style
-        .get_property_value("width")
-        .unwrap_or_default()
-        .is_empty()
-        || !style
-            .get_property_value("height")
-            .unwrap_or_default()
-            .is_empty()
+    if !style.get_property_value("width").unwrap_or_default().is_empty()
+        || !style.get_property_value("height").unwrap_or_default().is_empty()
     {
         return true;
     }
