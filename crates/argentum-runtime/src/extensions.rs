@@ -1639,6 +1639,17 @@ impl super::RuntimeService {
     pub fn extension_records(&self) -> Result<Vec<ExtensionRecord>, super::RuntimeError> {
         Ok(self.store.extension_records(self.project_id)?)
     }
+    /// An MCP server draft found by `argentum import`, read only.
+    pub fn imported_mcp_server(
+        &self,
+        name: &str,
+    ) -> Result<Option<argentum_domain::imports::ImportedMcpServer>, super::RuntimeError> {
+        Ok(self
+            .store
+            .imported_mcp_servers(self.project_id)?
+            .into_iter()
+            .find(|server| server.name == name))
+    }
     pub fn extension_receipts(
         &self,
         run: Option<Uuid>,

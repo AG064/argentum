@@ -17,6 +17,8 @@ mod doctor_cli;
 mod extension_browser_cli;
 #[cfg(feature = "extensions")]
 mod extension_cli;
+#[cfg(feature = "extensions")]
+mod extension_draft;
 mod import_cli;
 mod json_contract;
 mod local_readiness;

@@ -108,7 +108,7 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
                     .into(),
             );
         }
-        println!("extensions inspect --source DIR\nextensions install --source DIR --sha256 DIGEST --source-id ID --revision REV --workspace DIR [--database FILE]\nextensions configure --file DEFINITION.json --workspace DIR [--database FILE]\nextensions browser setup --source extensions/browser --node FILE --origin http://127.0.0.1:PORT [--origin ...] [--artifact-directory DIR] [--preview-workspace DIR --preview-port PORT] [--reviewed-stylesheet REL_PATH] [--browser-cache DIR] [--input FILE ...] --workspace DIR [--database FILE]\nextensions browser status [--json] --workspace DIR [--database FILE]\nextensions browser check [--json] [--handshake] --workspace DIR [--database FILE]\nextensions browser prepare [--json] [--install --confirm-network] --workspace DIR [--database FILE]\nextensions list|status --workspace DIR [--database FILE] [--json]\nextensions receipts [--run-id ID] --workspace DIR [--database FILE]\nextensions activate|disable|remove NAMESPACE --workspace DIR [--database FILE]\nextensions key|prepare-media NAMESPACE --workspace DIR [--database FILE]\nConfiguration updates remove activation. Activation requires an interactive owner review; model/JSONL input cannot authorize it. Browser setup is inert and loopback-only; the optional first-party local browser workflow is documented in docs/EXTENSIONS_BROWSER.md.");
+        println!("extensions inspect --source DIR\nextensions install --source DIR --sha256 DIGEST --source-id ID --revision REV --workspace DIR [--database FILE]\nextensions configure --file DEFINITION.json --workspace DIR [--database FILE]\nextensions import-draft NAME [--program FILE] [--allow TOOL,TOOL] --workspace DIR [--database FILE]\nextensions browser setup --source extensions/browser --node FILE --origin http://127.0.0.1:PORT [--origin ...] [--artifact-directory DIR] [--preview-workspace DIR --preview-port PORT] [--reviewed-stylesheet REL_PATH] [--browser-cache DIR] [--input FILE ...] --workspace DIR [--database FILE]\nextensions browser status [--json] --workspace DIR [--database FILE]\nextensions browser check [--json] [--handshake] --workspace DIR [--database FILE]\nextensions browser prepare [--json] [--install --confirm-network] --workspace DIR [--database FILE]\nextensions list|status --workspace DIR [--database FILE] [--json]\nextensions receipts [--run-id ID] --workspace DIR [--database FILE]\nextensions activate|disable|remove NAMESPACE --workspace DIR [--database FILE]\nextensions key|prepare-media NAMESPACE --workspace DIR [--database FILE]\nConfiguration updates remove activation. Activation requires an interactive owner review; model/JSONL input cannot authorize it. Browser setup is inert and loopback-only; the optional first-party local browser workflow is documented in docs/EXTENSIONS_BROWSER.md.");
         return Ok(());
     }
     let action = &values[0];
@@ -216,6 +216,8 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
                 "--reviewed-stylesheet",
                 "--browser-cache",
                 "--license",
+                "--program",
+                "--allow",
             ]
             .contains(&value.as_str())
             {
@@ -314,7 +316,7 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
                 let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
                 let cache = paths.data_dir.join("extensions").join(identity);
                 std::fs::create_dir_all(&cache)?;
-                argentum_execution::ensure_owner_only_directory(&cache)?;
+                private_directory(&cache)?;
                 let inspected = package::install(&source, &cache, digest)?;
                 let receipt = serde_json::json!({"schema_version":1,"source_id":source_id,"source_revision":revision,"provenance":"owner_declared_not_upstream_signature_verified","package_sha256":inspected.digest,"execution_authorized":false});
                 let receipt_path = cache.join(format!("{}.receipt.json", inspected.digest));
@@ -327,6 +329,44 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
                     Err(error) => return Err(error.into()),
                 }
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({"receipt":receipt,"package_root":cache.join(&inspected.digest),"next":"configure an exact reviewed definition; installation is not execution approval"}))?);
+            }
+            "import-draft" => {
+                let name = subject.as_deref().ok_or("import-draft requires the draft's name, as `argentum import` listed it")?;
+                let server = local.imported_mcp_server(name)?.ok_or("no imported MCP server has that name; run `argentum import` first")?;
+                let program = flags.get("--program").map(PathBuf::from);
+                let allowed_tools: Vec<String> = flags.get("--allow").map(|tools| tools.split(',').map(str::trim).filter(|tool| !tool.is_empty()).map(str::to_owned).collect()).unwrap_or_default();
+                let addresses = match &server.transport {
+                    argentum_domain::imports::ImportedMcpTransport::Http { url } => resolve_https_addresses(url),
+                    argentum_domain::imports::ImportedMcpTransport::Stdio { .. } => Vec::new(),
+                };
+                let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
+                let cache = paths.data_dir.join("extensions").join(identity);
+                let drafts = cache.join("drafts");
+                std::fs::create_dir_all(&drafts)?;
+                private_directory(&cache)?;
+                let staging = drafts.join(format!("{}-{}", name, uuid::Uuid::new_v4()));
+                crate::extension_draft::write_package(&server, &staging, program.as_deref())?;
+                let inspected = package::inspect(&staging)?;
+                let installed = package::install(&staging, &cache, &inspected.digest);
+                let _ = std::fs::remove_dir_all(&staging);
+                let installed = installed?;
+                let definition = crate::extension_draft::definition(
+                    &server,
+                    &cache.join(&installed.digest),
+                    &installed.digest,
+                    &workspace,
+                    crate::extension_draft::DraftChoices { program: program.as_deref(), allowed_tools, addresses },
+                )?;
+                let namespace = definition.namespace.clone();
+                println!("{}", serde_json::to_string_pretty(&local.configure_extension(definition).await?)?);
+                println!("Draft {name} from {} saved inactive as {namespace}. Nothing started and nothing was contacted.", server.origin.label());
+                if !server.env_names.is_empty() {
+                    println!("The draft was given environment variables ({}). Their values were not copied, and a local program starts with a cleared environment.", server.env_names.join(", "));
+                }
+                if !server.header_names.is_empty() {
+                    println!("The draft was given request headers ({}). Their values were not copied. Enter the key at the masked prompt: argentum extensions key {namespace}", server.header_names.join(", "));
+                }
+                println!("Review it, then activate it: argentum extensions activate {namespace}");
             }
             "configure" => {
                 let file = PathBuf::from(flags.get("--file").ok_or("configure requires --file")?);
@@ -433,6 +473,53 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
         buffered_json.as_deref(),
         &mut io::stdout().lock(),
     )
+}
+
+/// Make a folder only its owner can use. Windows checks the access list; on
+/// Unix the folder is set to mode 0700, which only its owner can do.
+fn private_directory(path: &std::path::Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        argentum_execution::ensure_owner_only_directory(path)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::symlink_metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(io::Error::other(
+                "the extension folder is not a plain folder",
+            ));
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        if std::fs::symlink_metadata(path)?.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::other("the extension folder is not private"));
+        }
+        Ok(())
+    }
+}
+
+/// The addresses an https MCP server resolves to now, pinned at activation.
+fn resolve_https_addresses(url: &str) -> Vec<String> {
+    use std::net::ToSocketAddrs;
+    let Ok(parsed) = url::Url::parse(url) else {
+        return Vec::new();
+    };
+    let (Some(host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) else {
+        return Vec::new();
+    };
+    if parsed.scheme() != "https" {
+        return Vec::new();
+    }
+    (host.trim_start_matches('[').trim_end_matches(']'), port)
+        .to_socket_addrs()
+        .map(|addresses| {
+            addresses
+                .map(|address| address.to_string())
+                .take(16)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

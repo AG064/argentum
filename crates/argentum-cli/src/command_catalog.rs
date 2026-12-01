@@ -885,6 +885,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "extensions",
+        &["extensions", "import-draft"],
+        "Save an imported MCP server as an inactive definition",
+        Gate::Extensions,
+        true,
+    ),
+    cmd(
+        "extensions",
         &["extensions", "key"],
         "Save a secure extension service key",
         Gate::Extensions,
