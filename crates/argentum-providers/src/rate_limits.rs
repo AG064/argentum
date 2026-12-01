@@ -15,8 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use argentum_domain::{ProviderRateLimits, RateLimitWindow};
 use reqwest::header::HeaderMap;
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
 use url::Url;
 
 /// The header names one window uses, for each family of providers.

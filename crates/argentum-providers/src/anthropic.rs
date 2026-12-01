@@ -982,7 +982,7 @@ impl AnthropicProvider {
         let mut response_opened = false;
         let mut state = MessagesStream::default();
         while let Some(event) = source.next().await {
-            match event {
+            match event.map_err(|error| *error) {
                 Ok(Event::Open) => response_opened = true,
                 Ok(Event::Message(message)) => {
                     for output in state.push(&message.data)? {

@@ -788,7 +788,11 @@ impl TuiState {
                         &self.model_endpoint,
                     ) {
                         Some(limits) => {
-                            format!("Used {} tokens. {}", usage.total_tokens, limits.summary(now))
+                            format!(
+                                "Used {} tokens. {}",
+                                usage.total_tokens,
+                                limits.summary(now)
+                            )
                         }
                         None => format!("Used {} tokens", usage.total_tokens),
                     };
