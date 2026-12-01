@@ -118,3 +118,7 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2
 # sandboxed Rust check used up its 60 second limit. Release builds are optimized anyway.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Patched Slint winit backend, see third-party/README.md and issue #42.
+[patch.crates-io]
+i-slint-backend-winit = { path = "third-party/i-slint-backend-winit" }

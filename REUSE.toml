@@ -51,3 +51,11 @@ path = ["platforms/android/gradle/wrapper/**", "platforms/android/gradlew", "pla
 precedence = "override"
 SPDX-FileCopyrightText = "Gradle, Inc. and contributors"
 SPDX-License-Identifier = "Apache-2.0"
+
+# Slint's winit backend, copied from crates.io 1.18.1 and patched for issue #42. See
+# third-party/README.md. The file headers and the LICENSES folder inside the copy stay as upstream.
+[[annotations]]
+path = "third-party/i-slint-backend-winit/**"
+precedence = "override"
+SPDX-FileCopyrightText = "SixtyFPS GmbH and Slint contributors; 2026 AG064 (issue #42 changes)"
+SPDX-License-Identifier = "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"
