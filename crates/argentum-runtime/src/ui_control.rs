@@ -314,8 +314,19 @@ impl RuntimeService {
     }
 
     pub(super) fn publish_provider_usage(&self) -> Result<(), RuntimeError> {
+        let profiles = self.store.provider_profiles(self.project_id)?;
+        let mut rows = self.store.provider_usage(self.project_id)?;
+        for row in &mut rows {
+            // The provider's own limits, from its latest reply in this process.
+            row.rate_limits = profiles
+                .iter()
+                .find(|profile| profile.id == row.profile_id)
+                .and_then(|profile| {
+                    argentum_providers::rate_limits::latest_rate_limits(&profile.endpoint)
+                });
+        }
         self.publish_transient(AppEvent::ProviderUsageLoaded {
-            rows: self.store.provider_usage(self.project_id)?,
+            rows,
             daily: self.store.usage_by_day(self.project_id, 30)?,
             projects: self.store.projects_overview(self.project_id)?,
         });

@@ -130,13 +130,15 @@ The first stable release, for Windows x64 and Android arm64:
   apply, so a step never sends the conversation to another provider. A tier's
   model is used only when its known context window holds the run's limits.
 
+- **Provider limits:** the requests and tokens left in a provider's rate-limit
+  window, and when it resets, from the headers of replies you already receive.
+  Shown in `argentum chat` after each reply. Kept in memory only; nothing is
+  requested or sent. See `docs/PROVIDERS.md`.
+
 ## Planned for 0.1.1
 
 - **Exact token counts:** counting with each provider's own tokenizer where one
   is available offline.
-- **Provider limits:** each provider's own usage limits where it reports them,
-  such as requests and tokens per minute or a subscription's usage window,
-  with how much is left and when it resets.
 - **Dependencies:** sha2 0.11, and Android Gradle plugin 9.5 with Gradle 9.9,
   once their checksums are added to the Android build's dependency
   verification.

@@ -2504,6 +2504,7 @@ impl Store {
                     compaction_tokens: 0,
                     month_tokens: 0,
                     monthly_limit: None,
+                    rate_limits: None,
                 });
             let total_tokens = if usage.turn_total.is_some() {
                 let consumed = usage.consumed();
@@ -2545,6 +2546,7 @@ impl Store {
                     compaction_tokens: 0,
                     month_tokens: 0,
                     monthly_limit: None,
+                    rate_limits: None,
                 });
             entry.input_tokens = entry
                 .input_tokens
@@ -2579,6 +2581,7 @@ impl Store {
                     compaction_tokens: 0,
                     month_tokens: 0,
                     monthly_limit: None,
+                    rate_limits: None,
                 })
                 .monthly_limit = u64::try_from(limit).ok();
         }

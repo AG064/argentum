@@ -18,7 +18,8 @@ use bytes::Bytes;
 pub use chatgpt::ChatGptAssistantState;
 use futures_util::StreamExt;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, RETRY_AFTER};
-use reqwest_eventsource::{Event, EventSource};
+use reqwest_eventsource::Event;
+use sse::EventStream;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -35,6 +36,7 @@ pub use capabilities::{
     ProviderCapabilityResolution,
 };
 mod local_backend;
+pub mod rate_limits;
 pub use local_backend::{
     AndroidForegroundStop, AndroidLlamaCppBackend, LlamaCppSidecarBackend, LocalBackendLease,
     LocalBackendStatus, LocalInferenceBackend,
@@ -50,6 +52,7 @@ pub use local_speed::{LocalSpeedMeasurement, SPEED_OUTPUT_TOKENS, SPEED_PROMPT};
 mod minimax_continuation;
 pub use minimax_continuation::{ContinuationScope, MinimaxAssistantState};
 mod sidecar_protocol;
+mod sse;
 pub use sidecar_protocol::{
     parse_sidecar_context, sidecar_context_for_limit, SIDECAR_CONTEXT_TOKENS,
     SIDECAR_CONTEXT_VARIANTS,
@@ -2291,11 +2294,9 @@ impl OpenAiCompatibleProvider {
         if let Some(api_key) = &self.api_key {
             request_builder = request_builder.bearer_auth(api_key.expose());
         }
-        let mut source =
-            EventSource::new(request_builder).map_err(|_| ProviderError::StreamSetup)?;
-        // reqwest-eventsource otherwise reconnects indefinitely. Retry ownership
-        // belongs to the runtime, where accounting and cancellation are visible.
-        source.set_retry_policy(Box::new(reqwest_eventsource::retry::Never));
+        // The stream never reconnects. Retry ownership belongs to the runtime,
+        // where accounting and cancellation are visible.
+        let mut source = EventStream::open(request_builder, self.endpoint.clone());
         let mut response_opened = false;
         let mut saw_terminal_chunk = false;
         let mut response_truncated = false;
@@ -6799,6 +6800,36 @@ mod tests {
         );
         assert_eq!(receiver.recv().await, Some(ProviderEvent::Completed));
         let _ = server.finish();
+    }
+
+    #[tokio::test]
+    async fn a_streamed_reply_records_the_rate_limits_in_its_headers() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nx-ratelimit-limit-requests: 500\r\nx-ratelimit-remaining-requests: 499\r\nx-ratelimit-reset-requests: 2s\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let server = spawn_mock_server(response, Duration::ZERO);
+        let provider = test_provider(&server.endpoint, None);
+        let (sender, mut receiver) = mpsc::channel(8);
+
+        provider
+            .stream(empty_model_request(), sender)
+            .await
+            .expect("text stream");
+        while receiver.recv().await.is_some() {}
+        let endpoint = server.endpoint.clone();
+        let _ = server.finish();
+
+        let seen = crate::rate_limits::latest_rate_limits(&endpoint)
+            .expect("the reply's limits are recorded for its endpoint");
+        let requests = seen.requests.expect("request window");
+        assert_eq!(requests.limit, Some(500));
+        assert_eq!(requests.remaining, Some(499));
+        assert_eq!(seen.tokens, None);
     }
 
     #[test]

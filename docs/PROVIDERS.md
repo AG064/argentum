@@ -73,6 +73,40 @@ November 2026; providers change their model lists often.
 | --- | --- | --- | --- | --- | --- |
 | [OpenAI compatible](https://platform.openai.com/docs/api-reference/chat) | `openai-compatible` | You give it | `model` | None | Your own server, such as llama-server. You give its address, model, and context size. |
 
+## Rate limits
+
+Argentum reads the rate-limit headers that a provider sends on the replies you
+already receive. It sends no request for them.
+
+- OpenAI-style headers: `x-ratelimit-limit-requests`,
+  `x-ratelimit-remaining-requests`, `x-ratelimit-reset-requests`, and the same
+  three for `tokens`. A reset is a duration such as `6m0s`.
+- Anthropic-style headers: `anthropic-ratelimit-requests-limit`,
+  `anthropic-ratelimit-requests-remaining`, `anthropic-ratelimit-requests-reset`,
+  and the same for `tokens`. A reset is an RFC 3339 time.
+
+`argentum chat` shows the latest values on its status line after each reply,
+with how long ago that reply arrived. Limits from a reply rejected with HTTP 429
+are read too. The desktop app reads the same values through the usage rows
+described below.
+
+For a program that reads them, see `argentum_providers::rate_limits`:
+
+- `latest_rate_limits(endpoint: &str) -> Option<ProviderRateLimits>` returns
+  the latest values this process saw from an endpoint. The endpoint is parsed
+  as a URL, and a missing trailing slash is ignored.
+- `ProviderRateLimits` (in `argentum_domain`) holds optional `requests` and
+  `tokens` windows, each with `limit`, `remaining` and
+  `resets_at_unix_seconds`, and `observed_at_unix_seconds`.
+- `ProviderRateLimits::summary(now_unix_seconds)` gives one line for display.
+- `ProviderUsageRow.rate_limits` (sent in `AppEvent::ProviderUsageLoaded`) is
+  filled from the profile's endpoint when the usage list is published.
+
+The values are kept in memory for the running process only. They are not
+written to the store, logged or sent. A new process shows nothing until a reply
+arrives. Argentum does not read subscription usage windows, and a provider that
+sends no rate-limit headers shows none.
+
 ## Not supported
 
 These need a sign-in scheme other than an API key, so they are not available yet.
