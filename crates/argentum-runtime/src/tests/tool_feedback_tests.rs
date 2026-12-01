@@ -2096,9 +2096,15 @@ fn builtin_catalog_bytes(needs: WorkspaceNeeds) -> (usize, usize) {
     let registry = ToolRegistry::with_builtins(WorkspaceManager::new(
         CapabilityBroker::new(root.path(), ApprovalPolicy::default()).unwrap(),
     ));
+    // What the model is offered under the default policy: a tool whose
+    // capability starts off, such as the extension tool in a build with
+    // extensions, is not in the catalog until the owner turns it on.
+    let harness = argentum_harness::HarnessRegistry::built_in().unwrap();
+    let policy = harness.reconcile_execution_policy(&HarnessExecutionPolicy::default());
     let definitions = registry
         .descriptors()
         .iter()
+        .filter(|descriptor| harness.capability_is_enabled(&policy, &descriptor.capability_id))
         .filter(|descriptor| needs.offers(&descriptor.id))
         .filter_map(model_tool_definition)
         .collect::<Vec<_>>();
