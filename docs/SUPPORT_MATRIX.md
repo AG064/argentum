@@ -107,8 +107,9 @@ differ:
 | Updates | The app tells you when a new version is out. Installing it from the app is Windows-only, so download the new files yourself |
 | Supplemental Rust checks (`check_rust`) | Not available. They need a Windows AppContainer |
 | Local model add-on | Not available. Run llama.cpp, Ollama, LM Studio or vLLM yourself and add it as a provider |
-| Windows desktop control, extensions and MCP builds, local PDF artifacts | Windows-only builds |
-| Owner-only file permission checks | Windows-only. They are used only by the optional extension and artifact features above |
+| Windows desktop control, local PDF artifacts | Windows-only builds |
+| MCP servers and skills | In every build, off by default. Skills and HTTPS MCP servers work. Local MCP programs (stdio) and the Playwright browser adapter are Windows-only and refused elsewhere |
+| Owner-only file permission checks | Windows-only. Extension image folders and the browser adapter need them, so they refuse to start elsewhere |
 | Desktop UI tests | Two window tests are skipped on macOS, because Slint must open windows on the main thread there |
 | Known open issue | One terminal test that picks a provider, model and context in `argentum chat` fails on the macOS CI runners: the model list request is closed before the reply arrives. It is skipped on macOS until it is diagnosed, so treat model selection in `argentum chat` on macOS as untested |
 
@@ -135,7 +136,8 @@ address, default model, and key variable, is in [PROVIDERS.md](PROVIDERS.md).
 | Feature | Where |
 | --- | --- |
 | Windows desktop control | In the `argentum-genesis-desktop-control` download. See [WINDOWS_APPLICATION_CONTROL.md](WINDOWS_APPLICATION_CONTROL.md) |
-| Extensions, MCP servers, and the Playwright browser adapter | In the `argentum-genesis-desktop-control` download. Node.js and the browser are installed separately. See [EXTENSIONS_BROWSER.md](EXTENSIONS_BROWSER.md) |
+| MCP servers and skills | In every download, off by default. On Android, MCP servers over HTTPS only, and no local MCP programs. See [EXTENSIONS_BROWSER.md](EXTENSIONS_BROWSER.md) |
+| Playwright browser adapter | In the `argentum-genesis-desktop-control` download, Windows only. Node.js and the browser are installed separately |
 | Local PDF artifacts | Build from source. See [LOCAL_ARTIFACTS.md](LOCAL_ARTIFACTS.md) |
 | On-device models on Android | Build from source. See [ANDROID_HOST.md](ANDROID_HOST.md) |
 

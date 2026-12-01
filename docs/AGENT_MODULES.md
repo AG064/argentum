@@ -76,7 +76,7 @@ module adds a manifest and an implementation, not new branches in the runtime.
 | --- | --- | --- |
 | 1 | `web-fetch`, `web-search` | Built in this change |
 | 2 | `images` | Built. See below |
-| 3 | MCP servers and skills | Planned. Today they are in the `extensions` build only. The module moves the existing extension host into the standard build behind `module.extensions` |
+| 3 | `mcp-and-skills` | Built. The existing extension host is in the standard build, and its switch is the existing `extension.external` capability (`existing_capability: true` in the manifest). `argentum extensions import-draft` turns an imported server into a reviewed definition |
 | 4 | Skills marketplace | Planned. See below |
 | 5 | Helpers (subagents) | Planned. See below |
 | 6 | Hooks | Planned. Owner-written commands before or after a tool, at run start and at run stop, run through the existing process runner and approvals |

@@ -12,7 +12,10 @@ name = "argentum_cli"
 path = "src/lib.rs"
 
 [features]
-default = []
+# The MCP client and portable skills are in the standard build. They stay
+# inert until the owner turns on the extension.external capability and
+# activates each server.
+default = ["extensions"]
 local-llama-cpp = ["argentum-providers/local-llama-cpp"]
 extensions = ["argentum-runtime/extensions", "dep:argentum-extensions", "dep:argentum-execution"]
 desktop-control = ["extensions", "argentum-extensions/desktop-control", "argentum-tools/desktop-control", "argentum-runtime/desktop-control"]

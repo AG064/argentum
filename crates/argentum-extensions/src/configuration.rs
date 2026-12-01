@@ -259,6 +259,12 @@ pub fn admit(
                     "working_directory_not_in_reviewed_package_or_workspace",
                 ));
             }
+            // Local programs run only where Argentum can contain them: a
+            // Windows job object with process, CPU and memory limits. Checked
+            // last, so every other reason is reported first.
+            if !cfg!(windows) {
+                return Err(rejected("local_programs_need_windows_process_containment"));
+            }
             Some(
                 ProcessSpec::argv(program, args.clone(), cwd_path)?
                     .with_environment(environment.clone())?,
@@ -272,6 +278,11 @@ pub fn admit(
         } => {
             if definition.trust != ExtensionTrust::ReviewedRemoteService {
                 return Err(rejected("HTTP_requires_reviewed_remote_service_boundary"));
+            }
+            // Android reaches MCP servers over HTTPS only, never a plain HTTP
+            // loopback demo.
+            if cfg!(target_os = "android") && *local_demo {
+                return Err(rejected("android_requires_https_mcp"));
             }
             let declaration = inspection
                 .servers
@@ -403,6 +414,13 @@ mod tests {
         std::fs::create_dir(&workspace).unwrap();
         let (package, digest) = package(root.path(), "sample", false);
         let definition = stdio_definition(&package, &digest, &workspace);
+        if !cfg!(windows) {
+            assert_eq!(
+                reason(admit(&definition, &workspace)),
+                "local_programs_need_windows_process_containment"
+            );
+            return;
+        }
         let admitted = admit(&definition, &workspace).unwrap();
         assert!(admitted.still_current());
         assert!(admitted.program_spec.is_some());
@@ -626,7 +644,7 @@ mod tests {
         set(&mut in_package, &|_, _, _, c, _| {
             *c = package.to_string_lossy().into_owned()
         });
-        assert!(admit(&in_package, &workspace).is_ok());
+        assert_eq!(admit(&in_package, &workspace).is_ok(), cfg!(windows));
     }
 
     #[test]

@@ -6,17 +6,33 @@ so the model can check a web page it is building.
 
 ## Where it is available
 
-- The `argentum-genesis-desktop-control-0.1.0-windows-x64.zip` download. That CLI
-  is built with desktop control, which also turns on extensions.
-- A CLI built with `cargo build -p argentum-cli --features extensions`.
-- A portable package made with `scripts/package-windows-cli.ps1 -Extensions`.
-  It includes the browser adapter source and lock file. It does not include
-  Node, browser binaries, profiles, credentials or extension definitions.
+The standard build contains the MCP client and portable skills, off by default.
+Every download of the app and of `argentum` has them, on every platform. They
+stay inert until you turn on the "MCP servers and skills" module
+(`argentum harness capability extension.external enable`) and then configure and
+activate each extension yourself. Until then no MCP program starts, no extension
+endpoint is contacted and no extension file is written.
 
-The default CLI download does not include extensions. Starting a build with
-extensions does not install packages, start a browser or server, download
-anything or contact an extension endpoint. You install, configure and activate
-each extension yourself.
+What works where:
+
+| | Windows | Linux, macOS | Android |
+| --- | --- | --- | --- |
+| Portable skills | Yes | Yes | Yes |
+| MCP servers over HTTPS | Yes | Yes | Yes |
+| Plain HTTP loopback demo server | Yes | Yes | No |
+| Local MCP programs (stdio) | Yes | No | No |
+| Playwright browser adapter | Yes | No | No |
+
+Local programs need a Windows job object to limit them, so elsewhere a stdio
+definition is refused when it is configured. The browser adapter and extension
+image folders need owner-only file permissions, which Argentum checks only on
+Windows, so elsewhere they refuse to start.
+
+A build made with `--no-default-features` leaves the MCP client out. The
+`argentum-genesis-desktop-control` download and a portable package made with
+`scripts/package-windows-cli.ps1 -Extensions` add Windows desktop control and the
+browser adapter source and lock file. They do not include Node, browser
+binaries, profiles, credentials or extension definitions.
 
 ## Packages
 

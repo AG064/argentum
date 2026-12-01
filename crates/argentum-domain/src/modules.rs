@@ -47,6 +47,10 @@ pub struct ModuleManifest {
     pub id: &'static str,
     /// Policy key that turns the module on. It starts disabled.
     pub capability_id: &'static str,
+    /// The harness already registers this capability with its own rules, so
+    /// the manifest only lists the module. Otherwise the harness registers a
+    /// new configurable capability from the manifest.
+    pub existing_capability: bool,
     pub label: &'static str,
     /// What the owner reads before turning the module on.
     pub summary: &'static str,
@@ -73,6 +77,7 @@ const ALLOW_LOCAL_ADDRESSES: ModuleSettingSpec = ModuleSettingSpec {
 pub const WEB_FETCH: ModuleManifest = ModuleManifest {
     id: "web-fetch",
     capability_id: "module.web-fetch",
+    existing_capability: false,
     label: "Web fetch",
     summary: "The agent can read a web page as text. Each host asks first, and page text reaches the model as untrusted data. No scripts run and no cookies are kept.",
     permissions: &[Capability::Network],
@@ -90,6 +95,7 @@ pub const WEB_FETCH: ModuleManifest = ModuleManifest {
 pub const WEB_SEARCH: ModuleManifest = ModuleManifest {
     id: "web-search",
     capability_id: "module.web-search",
+    existing_capability: false,
     label: "Web search",
     summary: "The agent can send a search query to a search address you set, which must answer in the SearXNG JSON format. The search host asks first. Results reach the model as untrusted data.",
     permissions: &[Capability::Network],
@@ -115,6 +121,7 @@ pub const WEB_SEARCH: ModuleManifest = ModuleManifest {
 pub const IMAGES: ModuleManifest = ModuleManifest {
     id: "images",
     capability_id: IMAGES_CAPABILITY,
+    existing_capability: false,
     label: "Images in messages",
     summary: "Attach PNG or JPEG pictures to a message, for a model that reads images. They go only to the model provider you chose, with that message, and are not saved in the session.",
     permissions: &[],
@@ -128,8 +135,23 @@ pub const IMAGES: ModuleManifest = ModuleManifest {
     surfaces: &[SurfaceId::Conversation],
 };
 
+/// MCP servers and portable skills. The switch is the existing
+/// `extension.external` capability; each server still needs its own owner
+/// activation, which pins its program or exact HTTPS origin.
+pub const MCP_AND_SKILLS: ModuleManifest = ModuleManifest {
+    id: "mcp-and-skills",
+    capability_id: "extension.external",
+    existing_capability: true,
+    label: "MCP servers and skills",
+    summary: "Use reviewed MCP servers and portable skills. Each server is activated by you, one at a time, and its tools ask first like built-in tools. Local MCP programs run on Windows only; elsewhere MCP servers are reached over HTTPS.",
+    permissions: &[Capability::UseExtensions],
+    tools: &[],
+    settings: &[],
+    surfaces: &[],
+};
+
 /// Every first-party agent module, in the order Settings lists them.
-pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[WEB_FETCH, WEB_SEARCH, IMAGES];
+pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[WEB_FETCH, WEB_SEARCH, IMAGES, MCP_AND_SKILLS];
 
 pub fn module(id: &str) -> Option<&'static ModuleManifest> {
     FIRST_PARTY_MODULES.iter().find(|module| module.id == id)
@@ -198,7 +220,10 @@ mod tests {
         let mut names = std::collections::BTreeSet::new();
         let mut capabilities = std::collections::BTreeSet::new();
         for module in FIRST_PARTY_MODULES {
-            assert!(module.capability_id.starts_with("module."));
+            assert_eq!(
+                module.capability_id.starts_with("module."),
+                !module.existing_capability
+            );
             assert!(capabilities.insert(module.capability_id));
             for tool in module.tools {
                 assert!(names.insert(tool.name), "duplicate tool {}", tool.name);

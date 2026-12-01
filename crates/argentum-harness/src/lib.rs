@@ -1046,6 +1046,7 @@ fn built_in_capabilities() -> Vec<CapabilityRegistration> {
 fn agent_module_capabilities() -> impl Iterator<Item = CapabilityRegistration> {
     argentum_domain::modules::FIRST_PARTY_MODULES
         .iter()
+        .filter(|module| !module.existing_capability)
         .map(|module| {
             let permissions = module
                 .permissions
@@ -2033,6 +2034,18 @@ mod tests {
             .filter(|surface| surface.visible && surface.configurable)
             .count();
         assert_eq!(on, 1, "a new project has only collapsed reasoning on");
+    }
+
+    #[test]
+    fn every_agent_module_switch_is_a_registered_capability() {
+        let registry = HarnessRegistry::built_in().expect("registry");
+        for module in argentum_domain::modules::FIRST_PARTY_MODULES {
+            let capability = registry
+                .capabilities
+                .get(module.capability_id)
+                .unwrap_or_else(|| panic!("{} has no capability", module.id));
+            assert!(!capability.enabled, "{} starts off", module.id);
+        }
     }
 
     #[test]

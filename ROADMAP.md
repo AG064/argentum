@@ -122,6 +122,13 @@ The first stable release, for Windows x64 and Android arm64:
     composer on Windows or with `argentum run --image`, for a model that reads
     images. Pictures go only to the chosen provider with that message and are
     not saved in the session.
+  - **MCP servers and skills:** the MCP client and portable skills are in the
+    standard build on every platform, off by default, and each server is
+    still activated by you. Local MCP programs run on Windows only; elsewhere
+    MCP servers are reached over HTTPS. `argentum extensions import-draft`
+    turns an MCP server found in Claude Code, Codex or OpenCode into a
+    definition you review and activate; secret values are typed only at a
+    masked prompt.
 - **Model per task:** name tiers for a project, such as cheap or strong, with
   `/tiers` in `argentum chat`, and pick one for planning (a run's first
   request), editing (its later requests) and compaction summaries. Run details
@@ -282,8 +289,6 @@ are used, including ideas from Claude Code and Codex.
 - **Signing:** code-signed Windows releases.
 - **More agent modules,** in this order, each off by default and behind its own
   switch:
-  - MCP servers and portable skills in the standard build, with the same
-    approvals as built-in tools;
   - a skills marketplace: browse a catalog the project publishes, see each
     skill's source, checksum and what it can do, and install it with its
     checksum verified. No account, and installing grants nothing;

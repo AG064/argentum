@@ -66,7 +66,8 @@ Argentum is a single-user app. It limits what the agent can do on your behalf an
 | Interface changes by the agent | Each change asks first and can be undone. The agent cannot change permissions or the approval prompt. |
 | Device pairing | Off until you pair a device. A paired device cannot choose Full Access, and the device doing the work keeps its own approvals. |
 | Android "All files access" | Off. When you turn it on, the app can reach shared storage, and file tools still stay inside the folder you chose. |
-| Windows desktop control and extensions | Only in the separate `argentum-genesis-desktop-control` CLI download. Desktop control can inspect windows and send keys to a Windows application you name. Every desktop action asks first, in every permission profile, and password fields are never read or captured. Extensions, MCP servers, and the Playwright browser adapter run as local programs with your account's access, only after you review and activate them. Node.js and the browser are installed separately. |
+| MCP servers and skills | The default download now contains the MCP client and portable skills, off by default. Nothing starts and nothing is contacted until you turn on the module and activate each server yourself; activation pins a local program by its SHA-256 or a remote server by its exact HTTPS origin. Local MCP programs run with your account's access and only on Windows. On Android, MCP servers are reached over HTTPS only. |
+| Windows desktop control | Only in the separate `argentum-genesis-desktop-control` CLI download. Desktop control can inspect windows and send keys to a Windows application you name. Every desktop action asks first, in every permission profile, and password fields are never read or captured. The Playwright browser adapter runs as a local program with your account's access, only after you review and activate it. Node.js and the browser are installed separately. |
 | Local PDF artifacts | Not in any release file. Optional at build time. |
 | Project memory | Notes are stored in the local database with the project, never in the repository unless you export them. The agent can only add notes, each one paragraph of at most 500 characters, and you can delete any. A note that looks like it holds a key or password is refused. Notes reach the model as data and cannot change permissions or approve anything. |
 | Import from other agents | Reads Claude Code, Codex and OpenCode settings only when you open the import list. Imports only what you tick: MCP servers as drafts that are off, without environment or header values; skills and commands as new files in `.agents/skills`, without `allowed-tools`, never replacing a file. It grants no permission and cannot be started by the agent, over JSONL or from a paired device. |
@@ -84,6 +85,7 @@ Argentum contacts:
 - GitHub, when you press "Refresh speeds" in the model marketplace, for the community speed table
 - a web page, only when you open it in the page reader
 - a web page or your search address, only when the Web fetch or Web search module is on and you approve its host
+- an MCP server, only after you turn on the MCP servers and skills module and activate that server
 
 There is no telemetry.
 
