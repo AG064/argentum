@@ -4,10 +4,27 @@
 
 Folder: `i-slint-backend-winit/`
 
-A copy of the `i-slint-backend-winit` crate from the crates.io release 1.18.1, which Slint
-publishes under `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0`.
-Argentum uses the `GPL-3.0-only` option. The copy is wired in through `[patch.crates-io]` in the
-workspace `Cargo.toml`. The license texts and the file headers are unchanged.
+- Upstream: crates.io `i-slint-backend-winit` 1.18.1, registry source
+  `registry+https://github.com/rust-lang/crates.io-index`, checksum
+  `dae4fcf1b19e9cb109984d2af87d2b9485388c619265bff71dd523133888bee2` (from `Cargo.lock`).
+- Upstream license: `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0`.
+  Argentum uses the `GPL-3.0-only` option. The `LICENSES/` folder and file headers are unchanged.
+- Wired in through `[patch.crates-io]` in the workspace `Cargo.toml`.
+- Left out of the copy, because they are cargo or registry metadata: `.cargo-ok`,
+  `.cargo_vcs_info.json`, `Cargo.lock` and `Cargo.toml.orig`. `Cargo.toml` is the registry
+  file as published.
+
+To see the exact change, run from the repo root:
+
+```powershell
+diff -ru --strip-trailing-cr <registry copy of i-slint-backend-winit-1.18.1> third-party/i-slint-backend-winit
+```
+
+The patch touches `renderer/sw.rs` (about 76 changed lines, mostly the re-indented render block),
+`winitwindowadapter.rs` (5 lines), `lib.rs` (one module line) and the new `redraw_log.rs`. Nothing
+else in the copy differs. Upstream formatting is kept: the files are rustfmt-clean with
+`use_small_heuristics = "Max"`, which is the setting that matches the upstream copy. The
+workspace `cargo fmt --all` run does not format this folder, because it is not a workspace member.
 
 ### What changed, and why
 

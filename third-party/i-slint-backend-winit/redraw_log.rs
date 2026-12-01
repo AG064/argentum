@@ -20,12 +20,7 @@ fn sink() -> Option<&'static Mutex<std::fs::File>> {
     static SINK: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
     SINK.get_or_init(|| {
         let path = std::env::var_os("SLINT_SW_REDRAW_LOG")?;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .ok()
-            .map(Mutex::new)
+        std::fs::OpenOptions::new().create(true).append(true).open(path).ok().map(Mutex::new)
     })
     .as_ref()
 }
