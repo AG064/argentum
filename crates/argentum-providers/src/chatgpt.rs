@@ -448,7 +448,11 @@ impl ChatGptProvider {
                                 .map_err(|_| ProviderError::ConsumerClosed)?;
                             return Ok(());
                         }
-                        "response.incomplete" => return Err(ProviderError::ResponseTruncated),
+                        "response.incomplete" => {
+                            return Err(ProviderError::ResponseTruncated(Box::new(
+                                incomplete_response_report(&value),
+                            )))
+                        }
                         "response.failed" | "error" => {
                             return Err(safe_response_failure(&value))
                         }
@@ -1694,5 +1698,52 @@ mod tests {
             observed.recv_timeout(Duration::from_secs(2)).unwrap();
             worker.join().unwrap();
         }
+    }
+}
+
+/// Reads the reason and token counts from a `response.incomplete` event.
+fn incomplete_response_report(value: &serde_json::Value) -> ResponseTruncation {
+    let usage = value.pointer("/response/usage");
+    let count = |name: &str| {
+        usage
+            .and_then(|usage| usage.get(name))
+            .and_then(serde_json::Value::as_u64)
+    };
+    ResponseTruncation {
+        finish_reason: Some(
+            value
+                .pointer("/response/incomplete_details/reason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("incomplete")
+                .to_owned(),
+        ),
+        input_tokens: count("input_tokens"),
+        output_tokens: count("output_tokens"),
+        ..ResponseTruncation::default()
+    }
+}
+
+#[cfg(test)]
+mod incomplete_report_tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_event_keeps_its_reason_and_usage() {
+        let value = json!({"type":"response.incomplete","response":{"status":"incomplete",
+            "incomplete_details":{"reason":"max_output_tokens"},
+            "usage":{"input_tokens":10,"output_tokens":20,"total_tokens":30}}});
+        let report = incomplete_response_report(&value);
+        assert_eq!(report.finish_reason.as_deref(), Some("max_output_tokens"));
+        assert_eq!(report.input_tokens, Some(10));
+        assert_eq!(report.output_tokens, Some(20));
+        assert_eq!(report.cause(), TruncationCause::OutputLimit);
+    }
+
+    #[test]
+    fn incomplete_event_without_reason_or_usage_reports_unknown_counts() {
+        let report = incomplete_response_report(&json!({"type":"response.incomplete"}));
+        assert_eq!(report.finish_reason.as_deref(), Some("incomplete"));
+        assert_eq!(report.input_tokens, None);
+        assert_eq!(report.output_tokens, None);
     }
 }

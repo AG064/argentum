@@ -384,6 +384,8 @@ pub(crate) enum StreamFailure {
 pub(crate) struct TruncatedUsage {
     pub(crate) observed: Option<ObservedUsage>,
     pub(crate) usage: Option<ModelUsage>,
+    /// The provider's stop reason, such as `max_tokens`.
+    pub(crate) stop_reason: String,
 }
 
 impl From<ProviderError> for StreamFailure {
@@ -756,6 +758,7 @@ impl MessagesStream {
                 return Err(StreamFailure::Truncated(Box::new(TruncatedUsage {
                     observed,
                     usage,
+                    stop_reason: stop_reason.to_owned(),
                 })));
             }
             "refusal" => return Err(invalid("provider response was refused").into()),
@@ -1025,9 +1028,19 @@ impl AnthropicProvider {
         let finish = match state.finish() {
             Ok(finish) => finish,
             Err(StreamFailure::Truncated(truncated)) => {
-                let TruncatedUsage { observed, usage } = *truncated;
+                let TruncatedUsage {
+                    observed,
+                    usage,
+                    stop_reason,
+                } = *truncated;
+                let report = ResponseTruncation {
+                    finish_reason: Some(stop_reason),
+                    input_tokens: usage.as_ref().map(|usage| usage.input_tokens),
+                    output_tokens: usage.as_ref().map(|usage| usage.output_tokens),
+                    ..ResponseTruncation::default()
+                };
                 send_usage(&sender, observed, usage).await?;
-                return Err(ProviderError::ResponseTruncated);
+                return Err(ProviderError::ResponseTruncated(Box::new(report)));
             }
             Err(StreamFailure::Error(error)) => return Err(error),
         };

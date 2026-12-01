@@ -711,7 +711,11 @@ async fn loopback_truncation_returns_an_error_without_tool_calls() {
     let result = provider.stream(empty_model_request(), sender).await;
     let events = collect(receiver).await;
     worker.join().expect("mock server");
-    assert!(matches!(result, Err(ProviderError::ResponseTruncated)));
+    let Err(ProviderError::ResponseTruncated(report)) = result else {
+        panic!("expected a truncation report");
+    };
+    assert_eq!(report.finish_reason.as_deref(), Some("max_tokens"));
+    assert_eq!(report.cause(), crate::TruncationCause::OutputLimit);
     assert!(!events
         .iter()
         .any(|event| matches!(event, ProviderEvent::ToolCall(_) | ProviderEvent::Completed)));

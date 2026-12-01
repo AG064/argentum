@@ -6232,7 +6232,7 @@ impl RuntimeService {
                         {
                             Ok(ModelRound::Cancelled)
                         }
-                        Err(error_value) => Err(error_value.into()),
+                        Err(error_value) => Err(with_request_budget(error_value, prepared).into()),
                     };
                 }
                 event = receiver.recv(), if receiver_open => {
@@ -12282,10 +12282,24 @@ fn unavailable_provider_status(provider_id: &str, display_id: &str) -> ProviderS
     }
 }
 
+/// Adds the output and context limits Argentum applied to this request, so a
+/// truncated reply can say which limit stopped it.
+fn with_request_budget(
+    error_value: ProviderError,
+    prepared: &argentum_providers::PreparedProviderRequest,
+) -> ProviderError {
+    let accounting = prepared.accounting();
+    error_value.with_budget_limits(
+        prepared.request().output_limit,
+        accounting.maximum_output,
+        accounting.usable_context,
+    )
+}
+
 fn provider_probe_failure_detail(label: &str, error_value: &ProviderError) -> String {
     let label = display_provider_label(label);
     match error_value {
-        ProviderError::ResponseTruncated => error_value.to_string(),
+        ProviderError::ResponseTruncated(_) => error_value.to_string(),
         ProviderError::ContextBudgetInvalid(_)
         | ProviderError::ContextAccountingUnsupported(_)
         | ProviderError::CodingCapabilityUnavailable { .. } => error_value.to_string(),
@@ -12412,7 +12426,7 @@ fn known_profile_models(profile: &ProviderProfile) -> Option<Vec<DomainProviderM
 fn provider_catalog_failure_detail(label: &str, error_value: &ProviderError) -> String {
     let label = display_provider_label(label);
     match error_value {
-        ProviderError::ResponseTruncated => error_value.to_string(),
+        ProviderError::ResponseTruncated(_) => error_value.to_string(),
         ProviderError::ContextBudgetInvalid(_)
         | ProviderError::ContextAccountingUnsupported(_)
         | ProviderError::CodingCapabilityUnavailable { .. } => error_value.to_string(),
