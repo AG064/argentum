@@ -963,6 +963,7 @@ mod tests {
                 "database_exists",
                 "database_openable",
                 "schema_current",
+                "schema_columns",
                 "workspace_initialized",
                 "provider_ready",
                 "harness_configured",
@@ -976,7 +977,12 @@ mod tests {
                 .filter(|check| check.required)
                 .map(|check| check.id)
                 .collect::<Vec<_>>(),
-            vec!["database_exists", "database_openable", "schema_current"]
+            vec![
+                "database_exists",
+                "database_openable",
+                "schema_current",
+                "schema_columns"
+            ]
         );
     }
 
