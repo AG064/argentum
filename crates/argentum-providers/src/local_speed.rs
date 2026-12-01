@@ -52,6 +52,7 @@ pub async fn measure_speed(
         system: None,
         history: Vec::new(),
         prompt: SPEED_PROMPT.into(),
+        prompt_images: Vec::new(),
         tools: Vec::new(),
         tool_exchanges: Vec::new(),
     };
