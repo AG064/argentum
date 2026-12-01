@@ -148,12 +148,12 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
 
     /** Back closes Settings, then the drawer, and the app stays open. */
     private void backTest(Activity activity) throws Exception {
-        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        pressBack(activity);
         waitFor("back", STEP_TIMEOUT_MS, s -> s.contains("\"settings_open\":false"));
         command("open_drawer");
         waitFor("back", STEP_TIMEOUT_MS, s -> s.contains("\"drawer_open\":true"));
         screenshot("04-drawer");
-        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        pressBack(activity);
         waitFor("back", STEP_TIMEOUT_MS, s -> s.contains("\"drawer_open\":false")
                 && s.contains("\"back_layer_open\":false"));
         SystemClock.sleep(1000);
@@ -162,6 +162,24 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
         }
         screenshot("05-after-back");
         results.put("back", "pass");
+    }
+
+    /**
+     * Sends one Back key once the app's window has input focus. A key sent
+     * while the window does not have focus yet (for example right after a
+     * panel opened) is dropped by the system, which made this test flaky.
+     * Still exactly one key press: a Back that the app ignores fails the test.
+     */
+    private void pressBack(Activity activity) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + STEP_TIMEOUT_MS;
+        while (!activity.hasWindowFocus()) {
+            if (SystemClock.uptimeMillis() > deadline) {
+                throw new TestFailure("back", "the app window never got input focus");
+            }
+            SystemClock.sleep(100);
+        }
+        waitForIdleSync();
+        sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
     }
 
     /** A message reaches the local fake server and its reply is shown. */
