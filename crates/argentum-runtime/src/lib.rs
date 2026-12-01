@@ -784,6 +784,10 @@ struct ModelRoundState {
     /// When the model began the thinking now streaming, and whether any came.
     thinking_since: Option<std::time::Instant>,
     thought: bool,
+    /// When the first reasoning or answer text arrived in this round.
+    first_output_at: Option<std::time::Instant>,
+    /// The local server's own timing for this round, when it reports one.
+    local_timing: Option<argentum_domain::LocalResponseTiming>,
 }
 
 #[derive(Debug, Default)]
@@ -6165,6 +6169,7 @@ impl RuntimeService {
             .map_err(|_| RuntimeError::ContextBusy)?;
         self.ensure_selected_skill_current(context.skill.as_ref())?;
         let (sender, mut receiver) = mpsc::channel(32);
+        let started = std::time::Instant::now();
         let provider_future = provider.stream_prepared_validated_with_cancellation(
             prepared,
             validation,
@@ -6217,13 +6222,16 @@ impl RuntimeService {
                         return Ok(ModelRound::Cancelled);
                     }
                     return match provider_result {
-                        Ok(()) if round.completed => Ok(ModelRound::Completed {
+                        Ok(()) if round.completed => {
+                            self.publish_local_timing(context, request_id, provider, started, &mut round);
+                            Ok(ModelRound::Completed {
                             text: round.text,
                             reasoning: round.reasoning,
                             continuation: round.continuation,
                             chatgpt_continuation: round.chatgpt_continuation,
                             tool_calls: round.tool_calls,
-                        }),
+                            })
+                        }
                         Ok(()) => Err(ProviderError::InvalidResponse(
                             "provider stream ended before completion".into(),
                         ).into()),
@@ -6252,6 +6260,51 @@ impl RuntimeService {
                 }
             }
         }
+    }
+
+    /// Publishes the timing of a completed local model response. Only local
+    /// llama.cpp and LM Studio providers get one. The server's numbers are
+    /// used as reported. The first-token and total times are measured here.
+    fn publish_local_timing(
+        &self,
+        context: &ModelRunContext,
+        request_id: Uuid,
+        provider: &dyn argentum_providers::ModelProvider,
+        started: std::time::Instant,
+        round: &mut ModelRoundState,
+    ) {
+        if !matches!(
+            provider.status().kind,
+            argentum_domain::ProviderKind::LocalLlamaCpp
+                | argentum_domain::ProviderKind::LocalLmStudio
+        ) {
+            return;
+        }
+        let millis = |duration: std::time::Duration| duration.as_secs_f64() * 1000.0;
+        let mut timing =
+            round
+                .local_timing
+                .take()
+                .unwrap_or(argentum_domain::LocalResponseTiming {
+                    prompt_tokens: None,
+                    prefill_ms: None,
+                    prefill_tokens_per_second: None,
+                    first_token_ms: None,
+                    output_tokens: None,
+                    generation_ms: None,
+                    generation_tokens_per_second: None,
+                    total_ms: None,
+                });
+        timing.first_token_ms = round
+            .first_output_at
+            .map(|at| millis(at.duration_since(started)));
+        timing.total_ms = Some(millis(started.elapsed()));
+        self.publish_transient(AppEvent::LocalResponseTiming {
+            session_id: context.session_id,
+            run_id: context.run_id,
+            request_id,
+            timing: Box::new(timing),
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6348,6 +6401,11 @@ impl RuntimeService {
                 );
             }
             ProviderEvent::Delta(delta) if !round.completed => {
+                if !delta.is_empty() {
+                    round
+                        .first_output_at
+                        .get_or_insert_with(std::time::Instant::now);
+                }
                 if !delta.trim().is_empty() {
                     self.close_thinking(context.run_id, round, stream, publish_deltas);
                 }
@@ -6361,6 +6419,11 @@ impl RuntimeService {
                 }
             }
             ProviderEvent::ReasoningDelta(delta) if !round.completed => {
+                if !delta.is_empty() {
+                    round
+                        .first_output_at
+                        .get_or_insert_with(std::time::Instant::now);
+                }
                 append_bounded_fragment(
                     &mut stream.assistant_reasoning,
                     &mut stream.reasoning_bytes,
@@ -6486,11 +6549,15 @@ impl RuntimeService {
                     request_id,
                 )?));
             }
+            ProviderEvent::LocalTiming(timing) if !round.completed => {
+                round.local_timing = Some(timing);
+            }
             ProviderEvent::Completed if !round.completed => {
                 self.close_thinking(context.run_id, round, stream, publish_deltas);
                 round.completed = true;
             }
-            ProviderEvent::Delta(_)
+            ProviderEvent::LocalTiming(_)
+            | ProviderEvent::Delta(_)
             | ProviderEvent::ReasoningDelta(_)
             | ProviderEvent::ToolCall(_)
             | ProviderEvent::AssistantContinuation(_)
@@ -12741,6 +12808,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::ContextCompactionProgress { .. }
         | AppEvent::ContextRequestAccounted { .. }
         | AppEvent::ModelRequestAttempt { .. }
+        | AppEvent::LocalResponseTiming { .. }
         | AppEvent::ModelStepChosen { .. }
         | AppEvent::SummaryTransportObserved { .. }
         | AppEvent::ExtensionOperationRecorded { .. }
@@ -12876,6 +12944,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         AppEvent::ContextRequestAccounted { run_id, .. }
         | AppEvent::ToolActivity { run_id, .. }
         | AppEvent::ModelRequestAttempt { run_id, .. }
+        | AppEvent::LocalResponseTiming { run_id, .. }
         | AppEvent::ModelStepChosen { run_id, .. }
         | AppEvent::SummaryTransportObserved { run_id, .. }
         | AppEvent::ExtensionOperationRecorded { run_id, .. }

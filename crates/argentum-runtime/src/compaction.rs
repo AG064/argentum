@@ -1630,7 +1630,7 @@ impl SummaryStream {
             ));
         }
         match event {
-            ProviderEvent::ServedModel(_) => {}
+            ProviderEvent::ServedModel(_) | ProviderEvent::LocalTiming(_) => {}
             ProviderEvent::ImageInputAccepted { .. } => {
                 return Err(RuntimeError::ContextCompaction(
                     "summarizer emitted forbidden image input",
