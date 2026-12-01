@@ -1519,7 +1519,7 @@ fn public_failure_reason(error: &RuntimeError) -> String {
     let reason = match error {
         RuntimeError::ContextCompaction(reason) | RuntimeError::ContextBudget(reason) => *reason,
         RuntimeError::ContextTokenCapacity => "compacted request exceeds the validated context",
-        RuntimeError::Provider(ProviderError::ResponseTruncated) => {
+        RuntimeError::Provider(ProviderError::ResponseTruncated(_)) => {
             "summarizer response was truncated"
         }
         RuntimeError::Provider(ProviderError::InvalidResponse(_)) => {
@@ -1785,7 +1785,7 @@ fn summary_stop_code(error: &RuntimeError) -> &'static str {
             "conflicting summary usage" | "summary usage is uncertain",
         ) => "summary_usage_invalid",
         RuntimeError::Provider(ProviderError::RequestCancelled) => "provider_cancelled",
-        RuntimeError::Provider(ProviderError::ResponseTruncated) => "provider_truncated",
+        RuntimeError::Provider(ProviderError::ResponseTruncated(_)) => "provider_truncated",
         RuntimeError::Provider(
             ProviderError::ApiHttpStatus { .. } | ProviderError::TransientHttpStatus { .. },
         ) => "provider_http_error",

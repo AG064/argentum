@@ -93,8 +93,8 @@ pub enum ProviderError {
     Endpoint(#[from] url::ParseError),
     #[error("provider returned an invalid response: {0}")]
     InvalidResponse(String),
-    #[error("response truncated: output limit or context window reached; partial tool calls were not executed")]
-    ResponseTruncated,
+    #[error("{0}")]
+    ResponseTruncated(Box<ResponseTruncation>),
     #[error("local model request is invalid: {0}")]
     InvalidRequest(&'static str),
     #[error("provider returned an error: {0}")]
@@ -194,6 +194,108 @@ pub enum ProviderError {
     LocalBackendBusy,
     #[error("coding_capability_unavailable: {reason}")]
     CodingCapabilityUnavailable { reason: &'static str },
+}
+
+/// What the provider and the request budget show about a reply that stopped
+/// early. A value the provider did not supply stays `None` and is shown as
+/// unavailable, never estimated.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResponseTruncation {
+    /// The finish or stop reason the provider supplied, such as `length`.
+    pub finish_reason: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    /// The total context limit Argentum applied to the request.
+    pub context_limit_tokens: Option<u64>,
+    pub requested_output_tokens: Option<u32>,
+    pub maximum_output_tokens: Option<u32>,
+}
+
+/// The limit that stopped a truncated reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TruncationCause {
+    OutputLimit,
+    ContextWindow,
+    Unknown,
+}
+
+impl ResponseTruncation {
+    /// Names the limit only when the provider's reason or the token counts
+    /// show it. Otherwise the cause is unknown.
+    pub fn cause(&self) -> TruncationCause {
+        match self.finish_reason.as_deref() {
+            Some("max_tokens" | "max_output_tokens") => return TruncationCause::OutputLimit,
+            Some("model_context_window_exceeded" | "context_length_exceeded") => {
+                return TruncationCause::ContextWindow;
+            }
+            _ => {}
+        }
+        if let (Some(output), Some(requested)) = (self.output_tokens, self.requested_output_tokens)
+        {
+            if output >= u64::from(requested) {
+                return TruncationCause::OutputLimit;
+            }
+        }
+        if let (Some(input), Some(output), Some(limit)) = (
+            self.input_tokens,
+            self.output_tokens,
+            self.context_limit_tokens,
+        ) {
+            if input.saturating_add(output) >= limit {
+                return TruncationCause::ContextWindow;
+            }
+        }
+        TruncationCause::Unknown
+    }
+}
+
+impl std::fmt::Display for ResponseTruncation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn shown<T: std::fmt::Display>(value: Option<T>) -> String {
+            value.map_or_else(|| "unavailable".to_owned(), |value| value.to_string())
+        }
+        let finish = shown(self.finish_reason.as_deref());
+        let input = shown(self.input_tokens);
+        let output = shown(self.output_tokens);
+        let context = shown(self.context_limit_tokens);
+        let requested = shown(self.requested_output_tokens);
+        let maximum = shown(self.maximum_output_tokens);
+        match self.cause() {
+            TruncationCause::OutputLimit => write!(
+                formatter,
+                "response truncated: the output limit was reached. Output tokens {output} of requested output limit {requested} (maximum output limit {maximum}); input tokens {input}; provider finish reason {finish}. Raise the output limit to allow a longer reply. Partial tool calls were not executed"
+            ),
+            TruncationCause::ContextWindow => write!(
+                formatter,
+                "response truncated: the context window was reached. Input tokens {input} and output tokens {output} reached the context limit {context}; requested output limit {requested}; provider finish reason {finish}. Shorten the prompt or history, or raise the context limit. Partial tool calls were not executed"
+            ),
+            TruncationCause::Unknown => write!(
+                formatter,
+                "response truncated: cause unknown. The provider did not supply enough to tell the output limit from the context window. Provider finish reason {finish}; input tokens {input}; output tokens {output}; context limit {context}; requested output limit {requested}; maximum output limit {maximum}. Partial tool calls were not executed"
+            ),
+        }
+    }
+}
+
+impl ProviderError {
+    /// Adds the budget limits Argentum applied to the request. Other errors
+    /// are returned unchanged.
+    pub fn with_budget_limits(
+        self,
+        requested_output_tokens: u32,
+        maximum_output_tokens: u32,
+        context_limit_tokens: u64,
+    ) -> Self {
+        match self {
+            Self::ResponseTruncated(mut report) => {
+                report.requested_output_tokens = Some(requested_output_tokens);
+                report.maximum_output_tokens = Some(maximum_output_tokens);
+                report.context_limit_tokens = Some(context_limit_tokens);
+                Self::ResponseTruncated(report)
+            }
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2392,13 +2494,28 @@ impl OpenAiCompatibleProvider {
             // A terminal length frame can precede the provider's usage-only
             // frame. Retain trustworthy accounting, but never complete partial
             // calls, publish reusable continuation state, or report success.
-            if let Some(usage) = usage.complete_components(context_window_tokens) {
-                sender
-                    .send(ProviderEvent::Usage(usage))
-                    .await
-                    .map_err(|_| ProviderError::ConsumerClosed)?;
-            }
-            return Err(ProviderError::ResponseTruncated);
+            let report = match usage.complete_components(context_window_tokens) {
+                Some(usage) => {
+                    let report = ResponseTruncation {
+                        finish_reason: Some("length".into()),
+                        input_tokens: Some(usage.input_tokens),
+                        output_tokens: Some(usage.output_tokens),
+                        context_limit_tokens: context_window_tokens,
+                        ..ResponseTruncation::default()
+                    };
+                    sender
+                        .send(ProviderEvent::Usage(usage))
+                        .await
+                        .map_err(|_| ProviderError::ConsumerClosed)?;
+                    report
+                }
+                None => ResponseTruncation {
+                    finish_reason: Some("length".into()),
+                    context_limit_tokens: context_window_tokens,
+                    ..ResponseTruncation::default()
+                },
+            };
+            return Err(ProviderError::ResponseTruncated(Box::new(report)));
         }
         let trailing = reasoning_filter.finish()?;
         let explicit_trailing = explicit_reasoning_tags.finish()?;
@@ -5458,7 +5575,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         assert!(matches!(
             provider.stream(request, tx).await,
-            Err(ProviderError::ResponseTruncated)
+            Err(ProviderError::ResponseTruncated(_))
         ));
         let mut visible = false;
         while let Some(event) = rx.recv().await {
