@@ -858,6 +858,80 @@ pub struct AccountBalance {
     pub detail: String,
 }
 
+/// One rate-limit window a provider reported in its reply headers. Only what
+/// the reply carried is set; nothing is estimated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateLimitWindow {
+    /// The most the provider allows in the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// What is left in the window when the reply was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
+    /// Unix seconds when the window resets, when the reply said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_unix_seconds: Option<u64>,
+}
+
+/// The rate limits a provider reported in its most recent reply, with the
+/// time that reply arrived. Read from headers the owner already receives;
+/// kept in memory only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderRateLimits {
+    /// Requests allowed per window, as the provider counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<RateLimitWindow>,
+    /// Tokens allowed per window, as the provider counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<RateLimitWindow>,
+    /// Unix seconds when the reply carrying these values arrived.
+    pub observed_at_unix_seconds: u64,
+}
+
+impl ProviderRateLimits {
+    /// The limits as one line for the owner, read at `now_unix_seconds`.
+    pub fn summary(&self, now_unix_seconds: u64) -> String {
+        let mut parts = Vec::new();
+        if let Some(window) = &self.requests {
+            parts.push(rate_window_summary("Requests", window, now_unix_seconds));
+        }
+        if let Some(window) = &self.tokens {
+            parts.push(rate_window_summary("Tokens", window, now_unix_seconds));
+        }
+        let age = now_unix_seconds.saturating_sub(self.observed_at_unix_seconds);
+        parts.push(format!("from the last reply, {} ago", rate_duration(age)));
+        parts.join(". ")
+    }
+}
+
+fn rate_window_summary(name: &str, window: &RateLimitWindow, now_unix_seconds: u64) -> String {
+    let left = match (window.remaining, window.limit) {
+        (Some(remaining), Some(limit)) => format!("{remaining} of {limit} left"),
+        (Some(remaining), None) => format!("{remaining} left"),
+        (None, Some(limit)) => format!("limit {limit}"),
+        (None, None) => "no count".to_owned(),
+    };
+    let reset = match window.resets_at_unix_seconds {
+        Some(at) if at > now_unix_seconds => {
+            format!(", resets in {}", rate_duration(at - now_unix_seconds))
+        }
+        Some(_) => ", reset time passed".to_owned(),
+        None => String::new(),
+    };
+    format!("{name}: {left}{reset}")
+}
+
+/// A short duration such as "45 s", "3 min" or "2 h 5 min".
+fn rate_duration(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds} s")
+    } else if seconds < 3_600 {
+        format!("{} min", seconds / 60)
+    } else {
+        format!("{} h {} min", seconds / 3_600, (seconds % 3_600) / 60)
+    }
+}
+
 /// Token totals reported by one provider profile in this project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderUsageRow {
@@ -876,6 +950,10 @@ pub struct ProviderUsageRow {
     /// The owner's monthly token limit for this profile, if one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_limit: Option<u64>,
+    /// The provider's own rate limits from its most recent reply, when this
+    /// process has received one from the profile's endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limits: Option<ProviderRateLimits>,
 }
 
 /// Reported tokens for one UTC day and model in this workspace.

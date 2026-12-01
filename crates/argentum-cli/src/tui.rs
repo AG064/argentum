@@ -780,7 +780,18 @@ impl TuiState {
                 self.served_model = Some(bounded_text(&model));
                 self.refresh_model_name();
                 if self.active_run_id.is_none() {
-                    self.status = format!("Used {} tokens", usage.total_tokens);
+                    // The provider's own limits from its latest reply, when it sent them.
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |elapsed| elapsed.as_secs());
+                    self.status = match argentum_providers::rate_limits::latest_rate_limits(
+                        &self.model_endpoint,
+                    ) {
+                        Some(limits) => {
+                            format!("Used {} tokens. {}", usage.total_tokens, limits.summary(now))
+                        }
+                        None => format!("Used {} tokens", usage.total_tokens),
+                    };
                 }
             }
             AppEvent::ToolActivity {

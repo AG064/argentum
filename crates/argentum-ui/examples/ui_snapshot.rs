@@ -355,6 +355,7 @@ fn usage(ui: &UiHandle) {
                 compaction_tokens: 0,
                 month_tokens: 41_800,
                 monthly_limit: Some(50_000),
+                rate_limits: None,
             },
             ProviderUsageRow {
                 profile_id: "deepseek".into(),
@@ -365,6 +366,7 @@ fn usage(ui: &UiHandle) {
                 compaction_tokens: 0,
                 month_tokens: 2_100,
                 monthly_limit: None,
+                rate_limits: None,
             },
         ],
     });

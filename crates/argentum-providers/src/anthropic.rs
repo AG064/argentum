@@ -973,10 +973,9 @@ impl AnthropicProvider {
             .post(self.messages_url()?)
             .headers(headers)
             .body(body);
-        let mut source = EventSource::new(request).map_err(|_| ProviderError::StreamSetup)?;
-        // Retry ownership belongs to the runtime, where accounting and
-        // cancellation are visible.
-        source.set_retry_policy(Box::new(reqwest_eventsource::retry::Never));
+        // The stream never reconnects. Retry ownership belongs to the runtime,
+        // where accounting and cancellation are visible.
+        let mut source = EventStream::open(request, self.endpoint.clone());
         let mut response_opened = false;
         let mut state = MessagesStream::default();
         while let Some(event) = source.next().await {
