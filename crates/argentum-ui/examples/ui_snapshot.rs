@@ -750,6 +750,20 @@ fn scenes() -> Vec<Scene> {
             local_requests(ui);
             silver(ui);
         }),
+        s("08-full-usage-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "full");
+            conversation(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+        }),
+        s("08-full-requests-local-timing-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "full");
+            conversation(ui);
+            open_panel(ui, SurfaceId::Requests);
+            local_requests(ui);
+        }),
         s("08-full-requests-local-timing-narrow", (900, 820), |ui| {
             modules(ui, "full");
             conversation(ui);
