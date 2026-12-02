@@ -31,6 +31,14 @@ jobs:
         with:
           toolchain: 1.98.0
           components: rustfmt, clippy
+      # rust-lld links the many test binaries much faster than link.exe. CI only:
+      # the release workflow keeps the default MSVC linker.
+      - name: Use the lld linker
+        shell: pwsh
+        run: |
+          $lld = Join-Path (rustc --print sysroot) "lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
+          if (-not (Test-Path $lld)) { throw "rust-lld.exe not found at $lld" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-on-failure: true
@@ -74,6 +82,14 @@ jobs:
         with:
           toolchain: 1.98.0
           components: rustfmt, clippy
+      # rust-lld links the many test binaries much faster than link.exe. CI only:
+      # the release workflow keeps the default MSVC linker.
+      - name: Use the lld linker
+        shell: pwsh
+        run: |
+          $lld = Join-Path (rustc --print sysroot) "lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
+          if (-not (Test-Path $lld)) { throw "rust-lld.exe not found at $lld" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-on-failure: true
@@ -126,6 +142,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
         with:
           toolchain: 1.98.0
+      # rust-lld links the many test binaries much faster than link.exe. CI only:
+      # the release workflow keeps the default MSVC linker.
+      - name: Use the lld linker
+        shell: pwsh
+        run: |
+          $lld = Join-Path (rustc --print sysroot) "lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
+          if (-not (Test-Path $lld)) { throw "rust-lld.exe not found at $lld" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-on-failure: true
@@ -163,6 +187,14 @@ jobs:
         with:
           toolchain: 1.98.0
           components: rustfmt, clippy
+      # rust-lld links the many test binaries much faster than link.exe. CI only:
+      # the release workflow keeps the default MSVC linker.
+      - name: Use the lld linker
+        shell: pwsh
+        run: |
+          $lld = Join-Path (rustc --print sysroot) "lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
+          if (-not (Test-Path $lld)) { throw "rust-lld.exe not found at $lld" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-on-failure: true
@@ -236,6 +268,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
         with:
           toolchain: 1.98.0
+      # rust-lld links the many test binaries much faster than link.exe. CI only:
+      # the release workflow keeps the default MSVC linker.
+      - name: Use the lld linker
+        shell: pwsh
+        run: |
+          $lld = Join-Path (rustc --print sysroot) "lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
+          if (-not (Test-Path $lld)) { throw "rust-lld.exe not found at $lld" }
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           cache-on-failure: true
