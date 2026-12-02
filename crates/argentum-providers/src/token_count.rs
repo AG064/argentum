@@ -94,7 +94,10 @@ mod tests {
             tokenizer_for(api, "gpt-4.1"),
             Some(OfflineTokenizer::O200kBase)
         );
-        assert_eq!(tokenizer_for(api, "o3-mini"), Some(OfflineTokenizer::O200kBase));
+        assert_eq!(
+            tokenizer_for(api, "o3-mini"),
+            Some(OfflineTokenizer::O200kBase)
+        );
         assert_eq!(
             tokenizer_for(api, "gpt-4-turbo"),
             Some(OfflineTokenizer::Cl100kBase)
@@ -134,6 +137,8 @@ mod tests {
     #[test]
     fn the_method_label_names_the_tokenizer() {
         assert!(OfflineTokenizer::O200kBase.method().contains("o200k_base"));
-        assert!(OfflineTokenizer::Cl100kBase.method().contains("cl100k_base"));
+        assert!(OfflineTokenizer::Cl100kBase
+            .method()
+            .contains("cl100k_base"));
     }
 }

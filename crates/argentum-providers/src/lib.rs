@@ -63,8 +63,8 @@ mod runtime_bundles;
 pub use android_local::AndroidLlamaCppProvider;
 #[cfg(test)]
 mod tls_contract_tests;
-mod tool_contract;
 mod token_count;
+mod tool_contract;
 mod usage_accounting;
 pub use local_models::{
     android_local_model_offers, download_local_model, local_model_adapters,
@@ -4197,9 +4197,10 @@ fn prepare_compatible_wire(
         .ok_or(ProviderError::InvalidRequest("wire accounting overflow"))?;
     // OpenAI's own models are counted with their tokenizer. Every other
     // endpoint keeps the byte-based estimate, labelled as an estimate.
-    let counted = token_count::tokenizer_for(&budget.endpoint, &budget.model).and_then(|tokenizer| {
-        token_count::count_body_tokens(tokenizer, &encoded).map(|count| (tokenizer, count))
-    });
+    let counted =
+        token_count::tokenizer_for(&budget.endpoint, &budget.model).and_then(|tokenizer| {
+            token_count::count_body_tokens(tokenizer, &encoded).map(|count| (tokenizer, count))
+        });
     let mut accounting = match counted {
         Some((tokenizer, count)) => {
             argentum_domain::context_budget::RequestAccounting::from_counted_wire_body(
