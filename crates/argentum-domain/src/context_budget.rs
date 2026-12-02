@@ -478,12 +478,11 @@ mod tests {
         assert_eq!(accounting.accounted_input, 9);
         assert_eq!(accounting.method, "exact_openai_o200k_base_wire_body_v1");
         // The owner's uncertainty allowance still applies on top of the count.
-        assert_eq!(
-            accounting.uncertainty_allowance,
-            budget.uncertainty_tokens
-        );
+        assert_eq!(accounting.uncertainty_allowance, budget.uncertainty_tokens);
         assert_eq!(accounting.wire_bytes(), Some(13));
         // Components that do not match the body are refused.
-        assert!(RequestAccounting::from_counted_wire_body(&budget, body, 9, 4, 0, 10, "x").is_err());
+        assert!(
+            RequestAccounting::from_counted_wire_body(&budget, body, 9, 4, 0, 10, "x").is_err()
+        );
     }
 }
