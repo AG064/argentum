@@ -143,11 +143,12 @@ The first stable release, for Windows x64 and Android arm64:
   window, and when it resets, from the headers of replies you already receive.
   Shown in `argentum chat` after each reply. Kept in memory only; nothing is
   requested or sent. See `docs/PROVIDERS.md`.
+- **Exact token counts:** OpenAI's own models are counted with their tokenizer,
+  embedded in the build, for the serialized request. Other providers keep the
+  byte-based estimate, labelled as one. See `docs/PROVIDERS.md`.
 
 ## Planned for 0.1.1
 
-- **Exact token counts:** counting with each provider's own tokenizer where one
-  is available offline.
 - **Model marketplace:** search GGUF models on Hugging Face from Settings, see
   each repository's quantizations with size, license and context length, and
   download one into the local model folder with resume, a disk space check
