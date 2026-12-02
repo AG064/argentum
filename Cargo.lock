@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-android"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "android-activity 0.6.1",
  "argentum-android-inference",
@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-android-inference"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-security",
  "encoding_rs",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-cli",
  "argentum-devices",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-artifacts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-execution",
  "argentum-extensions",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-browser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "reqwest",
@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-changes"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "hex",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-android-inference",
  "argentum-artifacts",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-devices"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-platform",
  "argentum-security",
@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-domain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-execution"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "argentum-security",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-extensions"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "argentum-execution",
@@ -507,14 +507,14 @@ dependencies = [
 
 [[package]]
 name = "argentum-gitview"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
 ]
 
 [[package]]
 name = "argentum-harness"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "argentum-lifecycle",
@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-import"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "argentum-security",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-lifecycle"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-modules"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-browser",
  "argentum-domain",
@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "android-activity 0.6.1",
  "argentum-domain",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-providers"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-android-inference",
  "argentum-domain",
@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-android-inference",
  "argentum-browser",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-security"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "cap-std",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "directories",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-tools"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "argentum-execution",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "argentum-harness",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-update"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "libc",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-workspaces"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argentum-domain",
  "argentum-security",
