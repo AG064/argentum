@@ -197,8 +197,7 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
 
     /** The window that has input focus, from the window manager, for a failure message. */
     private String focusedWindow() {
-        for (String line : shell("dumpsys window").split("
-")) {
+        for (String line : shell("dumpsys window").split("\n")) {
             if (line.contains("mCurrentFocus=")) {
                 return line.trim();
             }
