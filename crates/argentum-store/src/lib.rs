@@ -4588,7 +4588,7 @@ fn snapshot_ref(
 
 fn digest_bytes(bytes: &[u8]) -> Sha256Digest {
     let digest = Sha256::digest(bytes);
-    Sha256Digest(format!("{digest:x}"))
+    Sha256Digest(hex::encode(digest))
 }
 
 fn parse_uuid(value: &str, label: &str) -> Result<ProjectId, StoreError> {
@@ -5652,7 +5652,7 @@ fn session_filter_code(filter: SessionArchiveFilter) -> char {
 }
 
 fn session_query_digest(query: &str) -> String {
-    format!("{:x}", Sha256::digest(query.as_bytes()))
+    hex::encode(Sha256::digest(query.as_bytes()))
 }
 
 fn encode_session_cursor(

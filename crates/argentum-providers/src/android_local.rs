@@ -124,7 +124,7 @@ impl AndroidLlamaCppProvider {
         hasher.update(format!("{:?}", report.kind()).as_bytes());
         hasher.update(report.context_tokens().to_le_bytes());
         hasher.update((report.max_generated_tokens() as u64).to_le_bytes());
-        Ok(format!("{:x}", hasher.finalize()))
+        Ok(hex::encode(hasher.finalize()))
     }
 
     async fn validate_inference_request(
@@ -666,7 +666,7 @@ fn representation_fingerprint(messages: &[ChatMessage]) -> String {
         hasher.update((message.content().len() as u64).to_le_bytes());
         hasher.update(message.content().as_bytes());
     }
-    let digest = format!("{:x}", hasher.finalize());
+    let digest = hex::encode(hasher.finalize());
     digest[..24].to_owned()
 }
 

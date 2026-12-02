@@ -62,7 +62,7 @@ pub fn approval_binding(
         workspace,
     ))
     .map_err(|_| rejected("invalid_configuration"))?;
-    Ok(Sha256Digest(format!("{:x}", Sha256::digest(bytes))))
+    Ok(Sha256Digest(hex::encode(Sha256::digest(bytes))))
 }
 
 pub fn admit(

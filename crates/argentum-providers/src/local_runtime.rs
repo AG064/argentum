@@ -213,7 +213,7 @@ impl LocalRuntimeLaunchPlan {
         hasher.update(self.port.to_le_bytes());
         hasher.update(self.context_tokens.to_le_bytes());
         hasher.update(self.gpu_layer_policy.as_bytes());
-        Sha256Digest(format!("{:x}", hasher.finalize()))
+        Sha256Digest(hex::encode(hasher.finalize()))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -740,7 +740,7 @@ impl SidecarLease {
         hash.update(self.model_sha256.as_bytes());
         hash.update(self.pid.to_le_bytes());
         hash.update(self.process_started_at.to_le_bytes());
-        format!("{:x}", hash.finalize())
+        hex::encode(hash.finalize())
     }
     pub fn epoch(&self) -> &str {
         &self.epoch

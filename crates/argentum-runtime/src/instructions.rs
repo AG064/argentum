@@ -370,7 +370,7 @@ fn resolve(
                 source: relative_label(&source)?,
                 scope: scope.clone(),
                 order: documents.len(),
-                sha256: format!("{:x}", Sha256::digest(content.as_bytes())),
+                sha256: hex::encode(Sha256::digest(content.as_bytes())),
                 bytes: content.len(),
                 override_selected,
             };

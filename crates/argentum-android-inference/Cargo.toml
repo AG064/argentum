@@ -17,6 +17,7 @@ llama-engine = ["dep:llama-cpp-2", "dep:encoding_rs"]
 [dependencies]
 argentum-security.workspace = true
 sha2.workspace = true
+hex.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

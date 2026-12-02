@@ -116,7 +116,7 @@ async fn contained_engine_drives_shared_read_edit_readback_without_touching_unre
             .success());
     }
     let index_before = std::fs::read(workspace_dir.path().join(".git/index")).unwrap();
-    let target_digest = format!("{:x}", Sha256::digest(b"before\n"));
+    let target_digest = hex::encode(Sha256::digest(b"before\n"));
     let outputs = vec![
         tool_call("read_text", &[("path", serde_json::json!("target.txt"))]),
         tool_call(
@@ -140,7 +140,7 @@ async fn contained_engine_drives_shared_read_edit_readback_without_touching_unre
         model_name,
         model_name,
         model_bytes.len() as u64,
-        &format!("{:x}", Sha256::digest(model_bytes)),
+        &hex::encode(Sha256::digest(model_bytes)),
     )
     .unwrap();
     let (_, _, generation) = argentum_security::host_authority_channel().unwrap();

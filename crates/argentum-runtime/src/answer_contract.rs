@@ -185,7 +185,7 @@ fn normalize_relative_path(value: &str) -> String {
 }
 
 fn digest_bytes(bytes: &[u8]) -> Sha256Digest {
-    Sha256Digest(format!("{:x}", Sha256::digest(bytes)))
+    Sha256Digest(hex::encode(Sha256::digest(bytes)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

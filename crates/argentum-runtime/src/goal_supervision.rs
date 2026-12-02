@@ -232,7 +232,7 @@ impl RuntimeService {
                 read.returned_end_byte,
             ))
             .map_err(|_| RuntimeError::ContextRecording)?;
-            keys.push(format!("{:x}", Sha256::digest(encoded)));
+            keys.push(hex::encode(Sha256::digest(encoded)));
         }
         let mut claims = self
             .active_supervisors
@@ -269,7 +269,7 @@ impl RuntimeService {
             identity.local_backend_generation,
         ))
         .map_err(|_| RuntimeError::ContextCapacity)?;
-        Ok(Sha256Digest(format!("{:x}", Sha256::digest(encoded))))
+        Ok(Sha256Digest(hex::encode(Sha256::digest(encoded))))
     }
 
     pub(super) fn validate_native_configuration(&self, run: RunId) -> Result<(), RuntimeError> {
@@ -1286,13 +1286,10 @@ impl RuntimeService {
                         "model_work_report_invalid"
                     });
                 let mut checkpoint = progress_checkpoint(&invocation, source, &evaluations);
-                let observed = Sha256Digest(format!(
-                    "{:x}",
-                    Sha256::digest(
-                        serde_json::to_vec(&control.observations)
-                            .map_err(|_| RuntimeError::ContextRecording)?
-                    )
-                ));
+                let observed = Sha256Digest(hex::encode(Sha256::digest(
+                    serde_json::to_vec(&control.observations)
+                        .map_err(|_| RuntimeError::ContextRecording)?,
+                )));
                 checkpoint.observation_progress_sha256 = Some(observed.clone());
                 let made_progress = control.observations.len() > control.observations_at_start
                     || invocation
@@ -2450,7 +2447,7 @@ fn normalized_evaluations(evaluations: &[CriterionEvaluation]) -> argentum_domai
             CriterionEvidenceState::Stale => b"stale".as_slice(),
         });
     }
-    argentum_domain::Sha256Digest(format!("{:x}", digest.finalize()))
+    argentum_domain::Sha256Digest(hex::encode(digest.finalize()))
 }
 
 fn evidence_ids(evaluations: &[CriterionEvaluation]) -> Vec<argentum_domain::VerificationId> {

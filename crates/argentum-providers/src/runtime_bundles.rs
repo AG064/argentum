@@ -378,7 +378,7 @@ async fn download_runtime_bundle_inner(
         .map_err(|_| ProviderError::LocalRuntimeDownloadFailed)?;
     drop(file);
 
-    if total_bytes != offer.size_bytes || format!("{:x}", hasher.finalize()) != offer.sha256 {
+    if total_bytes != offer.size_bytes || hex::encode(hasher.finalize()) != offer.sha256 {
         return Err(ProviderError::LocalRuntimeIntegrityMismatch);
     }
     inspect_runtime_archive_before_deadline(
@@ -548,7 +548,7 @@ fn inspect_runtime_archive_bounded(
                 hasher.update(&buffer[..read]);
             }
             if copied != offer.executable_size_bytes
-                || format!("{:x}", hasher.finalize()) != offer.executable_sha256
+                || hex::encode(hasher.finalize()) != offer.executable_sha256
             {
                 return Err(ProviderError::LocalRuntimeIntegrityMismatch);
             }
@@ -789,7 +789,7 @@ fn file_sha256_with_deadline(
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn is_allowed_runtime_download_url(url: &Url) -> bool {
@@ -1117,7 +1117,7 @@ mod tests {
     }
 
     fn digest(bytes: &[u8]) -> &'static str {
-        Box::leak(format!("{:x}", Sha256::digest(bytes)).into_boxed_str())
+        Box::leak(hex::encode(Sha256::digest(bytes)).into_boxed_str())
     }
 
     fn write_archive(

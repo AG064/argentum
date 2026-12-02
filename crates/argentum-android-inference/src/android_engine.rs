@@ -76,7 +76,7 @@ impl AndroidLlamaCppEngine {
             .as_ref()
             .ok_or_else(|| EngineFailure::new("no model is loaded"))?;
         let template = model.chat_template(None).map_err(engine_failure)?;
-        let template_fingerprint = format!("{:x}", Sha256::digest(template.as_c_str().to_bytes()));
+        let template_fingerprint = hex::encode(Sha256::digest(template.as_c_str().to_bytes()));
         let messages = request
             .messages()
             .iter()

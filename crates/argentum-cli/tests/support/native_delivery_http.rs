@@ -153,7 +153,7 @@ fn milestone_native_handoff_delivers_redacted_search_feedback_and_rejects_new_ef
             "\n// api_key PUBLIC_EPHEMERAL_SEARCH is synthetic test text, not a credential.\n",
         );
         std::fs::write(&path, &source).unwrap();
-        let digest = format!("{:x}", sha2::Sha256::digest(source.as_bytes()));
+        let digest = hex::encode(sha2::Sha256::digest(source.as_bytes()));
         json_output(fixture.run(&[
             "goal",
             "limits",

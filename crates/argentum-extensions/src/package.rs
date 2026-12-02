@@ -312,7 +312,7 @@ fn inspection(
     };
     let files: BTreeMap<_, _> = contents
         .iter()
-        .map(|(name, body)| (name.clone(), format!("{:x}", Sha256::digest(body))))
+        .map(|(name, body)| (name.clone(), hex::encode(Sha256::digest(body))))
         .collect();
     let mut digest = Sha256::new();
     digest.update(b"argentum-portable-package/v1\0");
@@ -337,7 +337,7 @@ fn inspection(
     }
     Ok(PackageInspection {
         manifest,
-        digest: format!("{:x}", digest.finalize()),
+        digest: hex::encode(digest.finalize()),
         files,
         bytes,
         skill_paths,

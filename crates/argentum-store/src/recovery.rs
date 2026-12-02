@@ -2405,7 +2405,7 @@ pub(super) fn pinned_physical_identity(
     let index =
         (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow);
     let value = format!("{volume:08x}:{index:016x}");
-    let digest = argentum_domain::Sha256Digest(format!("{:x}", Sha256::digest(value.as_bytes())));
+    let digest = argentum_domain::Sha256Digest(hex::encode(Sha256::digest(value.as_bytes())));
     Ok((
         file,
         PhysicalStoreIdentity {
@@ -2757,7 +2757,7 @@ pub(super) fn pinned_physical_identity(
     let canonical_path = std::fs::canonicalize(path).map_err(io_as_database_error)?;
     let metadata = file.metadata().map_err(io_as_database_error)?;
     let value = format!("{:016x}:{:016x}", metadata.dev(), metadata.ino());
-    let digest = argentum_domain::Sha256Digest(format!("{:x}", Sha256::digest(value.as_bytes())));
+    let digest = argentum_domain::Sha256Digest(hex::encode(Sha256::digest(value.as_bytes())));
     Ok((
         file,
         PhysicalStoreIdentity {

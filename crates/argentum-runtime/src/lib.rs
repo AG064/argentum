@@ -482,12 +482,9 @@ const MAX_CACHED_PROVIDER_CATALOGS: usize = 256;
 type ModelContextKey = (String, String, String);
 
 fn profile_context_binding(profile: &ProviderProfile) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(
-            format!("{:?}\n{}\n{}", profile.kind, profile.id, profile.endpoint).as_bytes()
-        )
-    )
+    hex::encode(Sha256::digest(
+        format!("{:?}\n{}\n{}", profile.kind, profile.id, profile.endpoint).as_bytes(),
+    ))
 }
 
 #[derive(Clone)]
@@ -7732,7 +7729,7 @@ impl RuntimeService {
                 hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
                 hasher.update(part.as_bytes());
             }
-            return Ok(Sha256Digest(format!("{:x}", hasher.finalize())));
+            return Ok(Sha256Digest(hex::encode(hasher.finalize())));
         }
         tool_binding(input)
     }
@@ -10588,7 +10585,7 @@ fn durable_snapshot_digest<T: serde::Serialize>(
     hasher.update(kind.as_bytes());
     hasher.update((serialized.len() as u64).to_le_bytes());
     hasher.update(serialized);
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn durable_snapshot_store_error(error: StoreError) -> RuntimeError {
@@ -11074,8 +11071,10 @@ fn tool_target(input: &ToolInput) -> String {
         ToolInput::InspectUi => "interface".to_owned(),
         ToolInput::UpdateUi { patch } => patch.describe(),
         ToolInput::Extension { operation } => format!(
-            "reviewed extension operation {:x}",
-            Sha256::digest(serde_json::to_vec(operation).unwrap_or_default())
+            "reviewed extension operation {}",
+            hex::encode(Sha256::digest(
+                serde_json::to_vec(operation).unwrap_or_default()
+            ))
         ),
         ToolInput::DesktopListWindows { max_windows } => {
             format!("desktop window enumeration; limit {max_windows}")
@@ -11182,8 +11181,8 @@ fn tool_target(input: &ToolInput) -> String {
         ),
         ToolInput::StartVerification { runner } => format!("fixed runners: {}", runner.id()),
         ToolInput::CheckRust { test_source, .. } => format!(
-            "isolated rust checks: {:x}",
-            Sha256::digest(test_source.as_str().as_bytes())
+            "isolated rust checks: {}",
+            hex::encode(Sha256::digest(test_source.as_str().as_bytes()))
         ),
         ToolInput::PollProcessJob { job_id, .. } | ToolInput::CancelProcessJob { job_id } => {
             format!(
@@ -11243,7 +11242,7 @@ fn git_target(operation: &argentum_domain::GitOperation) -> String {
 
 fn tool_binding(input: &ToolInput) -> Result<Sha256Digest, RuntimeError> {
     let payload = serde_json::to_vec(input).map_err(|_| RuntimeError::ToolBindingUnavailable)?;
-    Ok(Sha256Digest(format!("{:x}", Sha256::digest(payload))))
+    Ok(Sha256Digest(hex::encode(Sha256::digest(payload))))
 }
 
 fn restore_binding(tool_id: &str, binding: &WriteApprovalBinding) -> Sha256Digest {
@@ -11263,7 +11262,7 @@ fn restore_binding(tool_id: &str, binding: &WriteApprovalBinding) -> Sha256Diges
         hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
         hasher.update(part.as_bytes());
     }
-    Sha256Digest(format!("{:x}", hasher.finalize()))
+    Sha256Digest(hex::encode(hasher.finalize()))
 }
 
 fn inspector_surface_is_active(

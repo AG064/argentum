@@ -285,7 +285,7 @@ fn read_document(
     let digest = capture.sha256.unwrap_or_else(|| {
         let mut hasher = Sha256::new();
         hasher.update(capture.bytes.as_deref().unwrap_or_default());
-        format!("{:x}", hasher.finalize())
+        hex::encode(hasher.finalize())
     });
     let bytes = capture.bytes.expect("checked above");
     let text = String::from_utf8(bytes)

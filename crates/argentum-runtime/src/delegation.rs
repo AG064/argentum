@@ -136,7 +136,7 @@ pub(super) fn retained_parent_observation(
         return None;
     }
     let arguments = json!({
-        "brief_sha256": format!("{:x}", Sha256::digest(input.brief.as_bytes())),
+        "brief_sha256": hex::encode(Sha256::digest(input.brief.as_bytes())),
         "brief_bytes": input.brief.len()
     })
     .to_string();

@@ -97,7 +97,10 @@ impl ExtensionLifecycle {
         let session = Arc::clone(&owned);
         let binding = self.kernel.binding();
         use sha2::Digest;
-        let module_id = format!("extension.{:x}", sha2::Sha256::digest(namespace.as_bytes()));
+        let module_id = format!(
+            "extension.{}",
+            hex::encode(sha2::Sha256::digest(namespace.as_bytes()))
+        );
         let module_id = module_id[..42].to_owned();
         let mounted = self
             .kernel

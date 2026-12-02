@@ -52,7 +52,7 @@ pub struct PreparedChange {
 
 pub fn sha256(bytes: &[u8]) -> Sha256Digest {
     let digest = Sha256::digest(bytes);
-    Sha256Digest(format!("{digest:x}"))
+    Sha256Digest(hex::encode(digest))
 }
 
 pub fn capture(bytes: &[u8], limit_bytes: usize) -> CapturedSnapshot {

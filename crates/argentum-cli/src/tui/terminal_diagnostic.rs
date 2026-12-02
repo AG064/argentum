@@ -136,7 +136,7 @@ fn binary_hash(path: &Path) -> io::Result<String> {
         }
         digest.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(hex::encode(digest.finalize()))
 }
 
 /// Run the real terminal input mapper, editor, renderer and guard without a

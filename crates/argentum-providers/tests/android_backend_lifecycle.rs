@@ -143,7 +143,7 @@ async fn contained_qwen_capability_template_parser_and_output_control_share_the_
         model_name,
         model_name,
         model_bytes.len() as u64,
-        &format!("{:x}", Sha256::digest(model_bytes)),
+        &hex::encode(Sha256::digest(model_bytes)),
     )
     .unwrap();
     let (_, _, generation) = argentum_security::host_authority_channel().unwrap();

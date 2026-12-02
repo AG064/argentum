@@ -13,6 +13,7 @@ argentum-security.workspace = true
 cap-std.workspace = true
 regex.workspace = true
 sha2.workspace = true
+hex.workspace = true
 serde.workspace = true
 serde_yaml.workspace = true
 thiserror.workspace = true

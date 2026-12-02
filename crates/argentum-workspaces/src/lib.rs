@@ -460,7 +460,7 @@ impl WorkspaceManager {
             size_bytes: actual_size,
             bytes: (!too_large).then_some(bytes),
             too_large,
-            sha256: Some(format!("{:x}", hasher.finalize())),
+            sha256: Some(hex::encode(hasher.finalize())),
             binary,
         })
     }
@@ -1500,7 +1500,7 @@ impl WorkspaceManager {
             hasher.update(&bytes);
         }
         Ok(WorkspaceRevision {
-            digest: Sha256Digest(format!("{:x}", hasher.finalize())),
+            digest: Sha256Digest(hex::encode(hasher.finalize())),
             file_count: files.len().try_into().unwrap_or(u64::MAX),
             total_bytes,
         })
@@ -1596,7 +1596,7 @@ fn capture_ambient_file(
         size_bytes: actual_size,
         bytes: (!too_large).then_some(bytes),
         too_large,
-        sha256: Some(format!("{:x}", hasher.finalize())),
+        sha256: Some(hex::encode(hasher.finalize())),
         binary,
     })
 }
@@ -1685,7 +1685,7 @@ fn ambient_metadata(absolute: &Path) -> Result<WorkspaceMetadata, WorkspaceError
 fn sha256_digest(bytes: &[u8]) -> Sha256Digest {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    Sha256Digest(format!("{:x}", hasher.finalize()))
+    Sha256Digest(hex::encode(hasher.finalize()))
 }
 
 fn revision_path_is_ignored(path: &Path) -> bool {

@@ -377,7 +377,7 @@ pub fn inspect(
         bound_inspection(&mut inspection);
         let payload = serde_json::to_vec(&(&inspection.window, &inspection.elements))
             .map_err(|_| DesktopError::ElementUnavailable)?;
-        inspection.generation = format!("{:x}", Sha256::digest(payload));
+        inspection.generation = hex::encode(Sha256::digest(payload));
         Ok(inspection)
     })
 }
@@ -628,7 +628,7 @@ pub fn capture_png(
                 width: captured_width,
                 height: captured_height,
                 png_bytes: png.len(),
-                png_sha256: format!("{:x}", Sha256::digest(&png)),
+                png_sha256: hex::encode(Sha256::digest(&png)),
                 png_base64: base64(&png),
                 at_unix_seconds: unix_seconds(),
                 print_window_only: true,

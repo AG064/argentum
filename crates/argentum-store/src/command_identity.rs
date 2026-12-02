@@ -1072,7 +1072,7 @@ pub(super) fn command_fingerprint(version: u16, canonical_command: &[u8]) -> Str
     hasher.update(FINGERPRINT_DOMAIN);
     hasher.update(version.to_be_bytes());
     hasher.update(canonical_command);
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 pub(crate) fn state_name(state: CommandIdentityState) -> &'static str {

@@ -110,7 +110,7 @@ async fn real09_capture_check(managed: bool) {
         if suffix {
             raw.extend_from_slice(b":E");
         }
-        let digest = format!("{:x}", sha2::Sha256::digest(&raw));
+        let digest = hex::encode(sha2::Sha256::digest(&raw));
         let (exit, count, hash, truncated) = if managed {
             let result = ManagedProcess::spawn_with_output(
                 spec,
@@ -280,7 +280,7 @@ fn first_attempt_search_examples_and_existing_edit_forms_match_the_host_parser()
             ToolInput::SearchText { .. } | ToolInput::SearchFilenames { .. }
         ));
     }
-    let digest = format!("{:x}", Sha256::digest(b"status=waiting\r\n"));
+    let digest = hex::encode(Sha256::digest(b"status=waiting\r\n"));
     for shape in [
         json!({"path":"note.txt","expected_sha256":digest,"old_text":"waiting","new_text":"ready"}),
         json!({"path":"note.txt","expected_sha256":digest,"old_text":"status=waiting\n","new_text":"status=ready\n","newline_mode":"preserve"}),
@@ -350,7 +350,7 @@ async fn first_attempt_mixed_edit_feedback_reaches_next_request_then_valid_edit_
     let root = tempfile::tempdir().unwrap();
     let source = "// keep é中\r\nstatus=waiting\\t\r\n// neighbor\r\n";
     std::fs::write(root.path().join("note.txt"), source).unwrap();
-    let digest = format!("{:x}", Sha256::digest(source.as_bytes()));
+    let digest = hex::encode(Sha256::digest(source.as_bytes()));
     let calls = vec![
         call(
             "read",
@@ -676,7 +676,7 @@ async fn confirmed_edit_preview_reaches_next_request_and_exposes_removed_neighbo
             "edit-with-context-loss",
             "edit_text",
             json!({
-                "path": "source.rs", "expected_sha256": format!("{:x}", Sha256::digest(before.as_bytes())),
+                "path": "source.rs", "expected_sha256": hex::encode(Sha256::digest(before.as_bytes())),
                 "start_line": 4097, "line_count": 2, "replacement_lines": ["pub fn value() -> u32 { 2 }"],
             }),
         ),
@@ -684,7 +684,7 @@ async fn confirmed_edit_preview_reaches_next_request_and_exposes_removed_neighbo
             "correct-neighbor",
             "edit_text",
             json!({
-                "path": "source.rs", "expected_sha256": format!("{:x}", Sha256::digest(missing_neighbor.as_bytes())),
+                "path": "source.rs", "expected_sha256": hex::encode(Sha256::digest(missing_neighbor.as_bytes())),
                 "old_text": "pub fn value() -> u32 { 2 }\r\n",
                 "new_text": "pub fn value() -> u32 { 2 }\r\n// PRESERVE_NEIGHBOR_CANARY\r\n",
             }),
@@ -1283,7 +1283,7 @@ async fn stale_hash_requires_new_read_and_new_checked_edit() {
     use sha2::{Digest, Sha256};
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("note.txt"), "before").unwrap();
-    let digest = format!("{:x}", Sha256::digest(b"before"));
+    let digest = hex::encode(Sha256::digest(b"before"));
     let calls = vec![
         call(
             "stale",
@@ -1364,7 +1364,7 @@ async fn stale_guarded_read_returns_fresh_observation_guidance_to_the_provider()
         .is_none());
     let observed: Value =
         serde_json::from_str(&captured[2].tool_exchanges[1].results[0].content).unwrap();
-    assert_eq!(observed["sha256"], format!("{:x}", Sha256::digest(bytes)));
+    assert_eq!(observed["sha256"], hex::encode(Sha256::digest(bytes)));
     assert_eq!(observed["content"], "current target\n");
     assert_eq!(std::fs::read(root.path().join("note.txt")).unwrap(), bytes);
     let emitted = drain_events(&mut events);
@@ -1756,7 +1756,7 @@ async fn selection_recovery_provider_path_observes_new_revision_and_keeps_narrow
         providers.register(SelectionRecoveryProvider {
             requests: requests.clone(),
             root: root.path().into(),
-            initial_digest: format!("{:x}", Sha256::digest(initial.as_bytes())),
+            initial_digest: hex::encode(Sha256::digest(initial.as_bytes())),
             target_line,
             newline,
             moved,
@@ -1837,7 +1837,7 @@ async fn selection_recovery_provider_path_observes_new_revision_and_keeps_narrow
                                 serde_json::from_str(observed.result.as_ref().unwrap()).unwrap();
                             assert_eq!(
                                 original["sha256"],
-                                format!("{:x}", Sha256::digest(initial.as_bytes()))
+                                hex::encode(Sha256::digest(initial.as_bytes()))
                             );
                             assert_eq!(original["edit_selection"]["line_count"], 3);
                         }

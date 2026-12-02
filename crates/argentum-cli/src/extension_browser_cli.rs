@@ -97,13 +97,10 @@ async fn setup(request: &BrowserRequest<'_>) -> Result<(), Error> {
         "browser setup requires --node FILE with the reviewed Node executable",
     )?;
     let origins = loopback_origins(request.origins)?;
-    let identity = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(
-            request.workspace,
-            request.database.canonicalize()?
-        ))?)
-    );
+    let identity = hex::encode(Sha256::digest(serde_json::to_vec(&(
+        request.workspace,
+        request.database.canonicalize()?,
+    ))?));
     let cache = request.paths.data_dir.join("extensions").join(identity);
     std::fs::create_dir_all(&cache)?;
     argentum_execution::ensure_owner_only_directory(&cache)?;
@@ -173,7 +170,7 @@ async fn setup(request: &BrowserRequest<'_>) -> Result<(), Error> {
 
     let adapter_path = source.join("adapter.mjs");
     let adapter_bytes = read_bounded(&adapter_path, MAX_ADAPTER_BYTES, "adapter.mjs")?;
-    let adapter_digest = Sha256Digest(format!("{:x}", Sha256::digest(&adapter_bytes)));
+    let adapter_digest = Sha256Digest(hex::encode(Sha256::digest(&adapter_bytes)));
     let manifest_path = source.join("package.json");
     let manifest_bytes = read_bounded(&manifest_path, MAX_ADAPTER_BYTES, "adapter package.json")?;
     let manifest: Value = serde_json::from_slice(&manifest_bytes)?;
@@ -214,8 +211,8 @@ async fn setup(request: &BrowserRequest<'_>) -> Result<(), Error> {
     let adapter_argument = adapter_path.to_string_lossy().into_owned();
     let config_argument = config_path.to_string_lossy().into_owned();
     let args = vec![adapter_argument.clone(), config_argument.clone()];
-    let configuration_digest = Sha256Digest(format!("{:x}", Sha256::digest(&config_bytes)));
-    let manifest_digest = Sha256Digest(format!("{:x}", Sha256::digest(&manifest_bytes)));
+    let configuration_digest = Sha256Digest(hex::encode(Sha256::digest(&config_bytes)));
+    let manifest_digest = Sha256Digest(hex::encode(Sha256::digest(&manifest_bytes)));
 
     let staging = cache.join(format!(
         "pending-browser-{}-{}",
@@ -1914,7 +1911,7 @@ fn reviewed_stylesheet(preview_workspace: &Path, value: &str) -> Result<Value, E
     )?;
     Ok(json!({
         "path": normalized,
-        "sha256": format!("{:x}", Sha256::digest(&bytes)),
+        "sha256": hex::encode(Sha256::digest(&bytes)),
         "bytes": bytes.len(),
     }))
 }

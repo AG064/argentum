@@ -168,7 +168,7 @@ impl OpenAiCompatibleProvider {
             exact_input_tokens: Some(tokens),
             context_tokens: Some(context),
             output_limit: request.output_limit,
-            representation_fingerprint: Some(format!("{:x}", hash.finalize())),
+            representation_fingerprint: Some(hex::encode(hash.finalize())),
             runtime_fingerprint: None,
         })
     }

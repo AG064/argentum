@@ -276,7 +276,7 @@ impl McpSession {
                     connection: self.connection,
                     generation: self.generation,
                     uri,
-                    definition_sha256: format!("{:x}", Sha256::digest(bytes)),
+                    definition_sha256: hex::encode(Sha256::digest(bytes)),
                 });
             }
             match page.next_cursor {
@@ -293,13 +293,10 @@ impl McpSession {
         cursor: Option<&str>,
     ) -> Result<Value, ConnectionError> {
         let resources = self.discover_resources().await?;
-        let fingerprint = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&resources)
-                    .map_err(|_| ConnectionError::Rejected("invalid_resource_catalog"))?
-            )
-        );
+        let fingerprint = hex::encode(Sha256::digest(
+            serde_json::to_vec(&resources)
+                .map_err(|_| ConnectionError::Rejected("invalid_resource_catalog"))?,
+        ));
         let offset = match cursor {
             None => 0,
             Some(cursor) if cursor.len() <= 1024 => {
@@ -452,8 +449,8 @@ impl McpSession {
                             connection: self.connection,
                             generation: self.generation,
                             name,
-                            schema_sha256: format!("{:x}", Sha256::digest(bytes)),
-                            definition_sha256: format!("{:x}", Sha256::digest(definition)),
+                            schema_sha256: hex::encode(Sha256::digest(bytes)),
+                            definition_sha256: hex::encode(Sha256::digest(definition)),
                         },
                         description: description[..end].to_owned(),
                         input_schema: schema,
@@ -487,13 +484,10 @@ impl McpSession {
     pub async fn discover_page(&self, cursor: Option<&str>) -> Result<Value, ConnectionError> {
         let catalog = self.discover().await?;
         let identities = catalog.iter().map(|tool| &tool.handle).collect::<Vec<_>>();
-        let fingerprint = format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&identities)
-                    .map_err(|_| ConnectionError::Rejected("invalid_catalog"))?
-            )
-        );
+        let fingerprint = hex::encode(Sha256::digest(
+            serde_json::to_vec(&identities)
+                .map_err(|_| ConnectionError::Rejected("invalid_catalog"))?,
+        ));
         let offset = match cursor {
             None => 0,
             Some(cursor) if cursor.len() <= 1024 => {

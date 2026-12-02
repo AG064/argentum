@@ -914,7 +914,7 @@ mod tests {
                 file_name,
                 file_name,
                 content.len() as u64,
-                &format!("{sha:x}"),
+                &hex::encode(sha),
             )
             .expect("valid descriptor")
         }

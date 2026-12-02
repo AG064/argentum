@@ -145,7 +145,7 @@ fn summary_source_aliases(
 ) -> Result<Vec<String>, RuntimeError> {
     let binding = serde_json::to_vec(&(project, session, revision, coverage))
         .map_err(|_| RuntimeError::ContextCompaction("reference binding serialization failed"))?;
-    let digest = format!("{:x}", Sha256::digest(binding));
+    let digest = hex::encode(Sha256::digest(binding));
     // Correlation only, never authority. The model must echo the whole exact
     // ordered vector under this captured binding; canonical IDs remain stored.
     Ok((0..coverage.len())
@@ -1318,7 +1318,7 @@ impl RuntimeService {
                 project_id: self.project_id,
                 session_id: session,
                 budget_revision: budget.revision,
-                input_binding_sha256: format!("{:x}", Sha256::digest(input_binding)),
+                input_binding_sha256: hex::encode(Sha256::digest(input_binding)),
                 sources: coverage.clone(),
                 narrative,
                 evidence_anchors: anchors.clone(),

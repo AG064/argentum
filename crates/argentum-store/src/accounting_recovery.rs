@@ -21,10 +21,9 @@ fn reviewed_provider_only_interruption(owner: &RunRecoveryRecord) -> bool {
 }
 
 fn digest(value: &impl serde::Serialize) -> Result<Sha256Digest, StoreError> {
-    Ok(Sha256Digest(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(value)?)
-    )))
+    Ok(Sha256Digest(hex::encode(Sha256::digest(
+        serde_json::to_vec(value)?,
+    ))))
 }
 
 fn bounded<T: serde::de::DeserializeOwned>(

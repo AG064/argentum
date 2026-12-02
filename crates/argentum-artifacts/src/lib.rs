@@ -13,7 +13,7 @@ pub mod verify;
 use sha2::{Digest, Sha256};
 
 pub fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -26,3 +26,21 @@ pub enum ArtifactError {
     Cancelled,
 }
 pub type Result<T> = std::result::Result<T, ArtifactError>;
+
+#[cfg(test)]
+mod tests {
+    use super::sha256;
+
+    #[test]
+    fn sha256_pins_known_digests() {
+        // FIPS 180-4 test vectors: the empty message and "abc".
+        assert_eq!(
+            sha256(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}

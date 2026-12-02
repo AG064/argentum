@@ -1003,7 +1003,7 @@ fn hash_prefix(path: &Path, length: u64, hasher: &mut Sha256) -> std::io::Result
 fn file_sha256(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).ok()?;
+    crate::hash_reader(&mut file, &mut hasher).ok()?;
     Some(crate::hex(&hasher.finalize()))
 }
 
