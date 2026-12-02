@@ -92,8 +92,10 @@ The first stable release, for Windows x64 and Android arm64:
   OpenRouter account when you ask, with the key you saved for it.
 - **Spend limit:** a monthly token limit for each provider, which warns as it
   gets close and stops new requests when it is reached.
-- **Dependencies:** argon2 0.6, chacha20poly1305 0.11, getrandom 0.4 and base64
-  0.23. Data stored by 0.1.0 stays readable.
+- **Dependencies:** argon2 0.6, chacha20poly1305 0.11, getrandom 0.4, base64
+  0.23 and sha2 0.11, with every hash unchanged. Android Gradle plugin 9.5.2
+  and Gradle 9.9.2, with their checksums in the Android build's dependency
+  verification. Data stored by 0.1.0 stays readable.
 - **No telemetry check:** CI fails if an analytics, telemetry or
   crash-reporting dependency or host appears, and `SECURITY.md` states the
   rule.
@@ -146,9 +148,6 @@ The first stable release, for Windows x64 and Android arm64:
 
 - **Exact token counts:** counting with each provider's own tokenizer where one
   is available offline.
-- **Dependencies:** sha2 0.11, and Android Gradle plugin 9.5 with Gradle 9.9,
-  once their checksums are added to the Android build's dependency
-  verification.
 - **Model marketplace:** search GGUF models on Hugging Face from Settings, see
   each repository's quantizations with size, license and context length, and
   download one into the local model folder with resume, a disk space check
