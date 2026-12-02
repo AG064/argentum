@@ -362,6 +362,22 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Feed a reader's bytes into a hasher. sha2 0.11 no longer implements
+/// `io::Write` for its hashers, so this reads in chunks instead.
+pub(crate) fn hash_reader(
+    reader: &mut impl std::io::Read,
+    hasher: &mut Sha256,
+) -> std::io::Result<()> {
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(());
+        }
+        hasher.update(&buffer[..read]);
+    }
+}
+
 /// Whether this process may replace its own executable.
 pub fn install_blocker(executable: &Path) -> Option<&'static str> {
     if cfg!(debug_assertions) {

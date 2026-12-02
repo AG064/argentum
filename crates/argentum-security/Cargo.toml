@@ -11,6 +11,7 @@ license.workspace = true
 argentum-domain.workspace = true
 cap-std.workspace = true
 sha2.workspace = true
+hex.workspace = true
 thiserror.workspace = true
 time.workspace = true
 uuid.workspace = true

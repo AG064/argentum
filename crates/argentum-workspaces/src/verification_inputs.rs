@@ -88,7 +88,7 @@ pub fn verification_file_identity(
             "verification input changed during capture",
         ));
     }
-    Ok(Sha256Digest(format!("{:x}", digest.finalize())))
+    Ok(Sha256Digest(hex::encode(digest.finalize())))
 }
 
 pub fn validate_project_verification_inputs(
@@ -236,7 +236,7 @@ impl WorkspaceManager {
         }
         Ok(VerificationInputSnapshot {
             method: scope.method.clone(),
-            digest: Sha256Digest(format!("{:x}", digest.finalize())),
+            digest: Sha256Digest(hex::encode(digest.finalize())),
             file_count: source.file_count,
             total_bytes: source.total_bytes,
             dependencies: identities,
@@ -468,7 +468,7 @@ impl WorkspaceManager {
         Ok(VerificationTreeIdentity {
             path: root.into(),
             exists,
-            digest: Sha256Digest(format!("{:x}", digest.finalize())),
+            digest: Sha256Digest(hex::encode(digest.finalize())),
             file_count: paths.len() as u64,
             total_bytes: bytes,
         })

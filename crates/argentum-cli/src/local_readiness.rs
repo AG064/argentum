@@ -83,7 +83,7 @@ pub(crate) fn file_report(path: &Path, limit: u64) -> FileReport {
             match read_bounded(path, limit, "browser dependency file") {
                 Ok(bytes) => {
                     report.bytes = Some(bytes.len() as u64);
-                    report.sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+                    report.sha256 = Some(hex::encode(Sha256::digest(&bytes)));
                 }
                 Err(error) => report.error = Some(error.to_string()),
             }
@@ -227,7 +227,7 @@ pub(crate) fn stream_hash(path: &Path) -> Option<FileHash> {
     Some(FileHash {
         path: path.display().to_string(),
         bytes: total,
-        sha256: format!("{:x}", hasher.finalize()),
+        sha256: hex::encode(hasher.finalize()),
     })
 }
 

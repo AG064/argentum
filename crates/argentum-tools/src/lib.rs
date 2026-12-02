@@ -2706,7 +2706,7 @@ mod tests {
         assert_eq!(selection["line_count"], 2);
         assert_eq!(
             selection["expected_sha256"],
-            format!("{:x}", Sha256::digest(b"after\nneedle\n"))
+            hex::encode(Sha256::digest(b"after\nneedle\n"))
         );
         let mut read_value = selection;
         read_value["kind"] = serde_json::json!("read_text");

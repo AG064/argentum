@@ -348,7 +348,7 @@ where
             }
             hasher.update(&buffer[..read]);
         }
-        Ok(format!("{:x}", hasher.finalize()))
+        Ok(hex::encode(hasher.finalize()))
     })();
     let reset = file.seek(SeekFrom::Start(0));
     match (result, reset) {
@@ -657,7 +657,7 @@ mod tests {
         #[cfg(not(any(windows, unix)))]
         assert_eq!(lease.identity(), FileIdentity::Unsupported);
         assert_eq!(lease.size_bytes(), bytes.len() as u64);
-        assert_eq!(lease.sha256(), format!("{:x}", Sha256::digest(bytes)));
+        assert_eq!(lease.sha256(), hex::encode(Sha256::digest(bytes)));
         lease.verify_unchanged().expect("unchanged launcher");
         lease.verify_identity().expect("stable launcher identity");
     }

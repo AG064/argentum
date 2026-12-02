@@ -124,7 +124,7 @@ fn identity(credentials: &Credentials) -> String {
     hash.update(credentials.client_id.as_bytes());
     hash.update([0]);
     hash.update(credentials.subject.as_bytes());
-    format!("{:x}", hash.finalize())
+    hex::encode(hash.finalize())
 }
 fn pointer(id: &str) -> String {
     format!("chatgpt/{id}/current")
@@ -165,7 +165,7 @@ pub(crate) fn load(store: &dyn SecretStore, id: &str) -> Result<Option<Credentia
         }
         bytes.push_str(&chunk);
     }
-    if format!("{:x}", Sha256::digest(bytes.as_bytes())) != rev.sha {
+    if hex::encode(Sha256::digest(bytes.as_bytes())) != rev.sha {
         return Err(AuthError::Storage);
     }
     let credentials: Credentials = serde_json::from_str(&bytes).map_err(|_| AuthError::Storage)?;
@@ -213,7 +213,7 @@ pub(crate) fn save(
     let rev = Revision {
         id: uuid::Uuid::new_v4(),
         chunks: data.len().div_ceil(CHUNK),
-        sha: format!("{:x}", Sha256::digest(data.as_bytes())),
+        sha: hex::encode(Sha256::digest(data.as_bytes())),
     };
     for (i, chunk) in data.as_bytes().chunks(CHUNK).enumerate() {
         if store

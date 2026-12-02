@@ -313,7 +313,7 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
                 let source_id = flags.get("--source-id").ok_or("install requires --source-id")?;
                 let revision = flags.get("--revision").ok_or("install requires --revision")?;
                 if source_id.len() > 2048 || revision.len() > 256 || source_id.is_empty() || revision.is_empty() { return Err("invalid immutable source/revision declaration".into()); }
-                let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
+                let identity = hex::encode(Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
                 let cache = paths.data_dir.join("extensions").join(identity);
                 std::fs::create_dir_all(&cache)?;
                 private_directory(&cache)?;
@@ -401,7 +401,7 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
             "prepare-media" => {
                 let namespace = subject.as_deref().ok_or("prepare-media requires a namespace")?;
                 if namespace.len()>129 || namespace.split('.').count()!=2 || namespace.split('.').any(|part| !package::valid_id(part)) { return Err("invalid namespace".into()); }
-                let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
+                let identity = hex::encode(Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
                 let media = paths.data_dir.join("extensions").join(identity).join("media").join(namespace);
                 std::fs::create_dir_all(&media)?;
                 argentum_execution::ensure_owner_only_directory(&media)?;

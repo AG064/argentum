@@ -165,7 +165,7 @@ mod windows {
         std::fs::File::open(lease.path())?
             .take(max + 1)
             .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > max || format!("{:x}", Sha256::digest(&bytes)) != expected {
+        if bytes.len() as u64 > max || hex::encode(Sha256::digest(&bytes)) != expected {
             return Err(io::Error::other("PDF dependency changed while copying"));
         }
         lease.verify_identity()?;

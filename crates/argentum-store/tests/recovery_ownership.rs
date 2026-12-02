@@ -88,7 +88,7 @@ fn accounting_estimate() -> RequestAccounting {
 }
 
 fn digest_bytes(bytes: &[u8]) -> Sha256Digest {
-    Sha256Digest(format!("{:x}", Sha256::digest(bytes)))
+    Sha256Digest(hex::encode(Sha256::digest(bytes)))
 }
 
 fn append_run_event(

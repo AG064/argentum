@@ -116,7 +116,7 @@ fn projected_group(
     let bytes = serde_json::to_vec(&message).map_err(|_| RuntimeError::ContextRecording)?;
     let coverage = vec![argentum_domain::context_summary::SourceCoverage {
         identity: identity.clone(),
-        projection_sha256: format!("{:x}", Sha256::digest(bytes)),
+        projection_sha256: hex::encode(Sha256::digest(bytes)),
     }];
     let mut anchors = Vec::new();
     let mut eligible = true;
@@ -2082,7 +2082,7 @@ fn valid_read_result(body: &str) -> bool {
         && value.file_has_more == (value.returned_end_byte < value.file_size_bytes)
         && value.next_start_byte == value.file_has_more.then_some(value.returned_end_byte)
         && (!value.is_complete_file
-            || format!("{:x}", Sha256::digest(value.content.as_bytes())) == value.sha256.0)
+            || hex::encode(Sha256::digest(value.content.as_bytes())) == value.sha256.0)
 }
 
 fn read_only_tool(tool: &str) -> bool {

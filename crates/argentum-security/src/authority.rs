@@ -415,7 +415,7 @@ pub fn execution_policy_digest(policy: &HarnessExecutionPolicy) -> Sha256Digest 
         hash_text(&mut hasher, capability_id);
         hasher.update([u8::from(*enabled)]);
     }
-    Sha256Digest(format!("{:x}", hasher.finalize()))
+    Sha256Digest(hex::encode(hasher.finalize()))
 }
 
 pub fn execution_policy_is_elevation(

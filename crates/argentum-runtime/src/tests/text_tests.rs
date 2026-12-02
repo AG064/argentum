@@ -31,7 +31,7 @@ async fn short_json_escapes_use_existing_preview_budget_through_the_runtime_limi
         let source = unit.repeat(5000);
         let path = directory.path().join("preview.txt");
         std::fs::write(&path, source.as_bytes()).unwrap();
-        let expected_digest = Sha256Digest(format!("{:x}", Sha256::digest(source.as_bytes())));
+        let expected_digest = Sha256Digest(hex::encode(Sha256::digest(source.as_bytes())));
         let mut remaining = 8192 - 1024;
         let mut expected_end = 0;
         for character in source.chars() {

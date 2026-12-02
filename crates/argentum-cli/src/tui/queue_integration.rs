@@ -75,7 +75,7 @@ async fn production_tui_http_steering_skips_stale_edit_then_edits_and_verifies_n
         .view(|view| view.status.contains("pending at position"))
         .await;
 
-    let stale_sha = format!("{:x}", Sha256::digest(stale_bytes));
+    let stale_sha = hex::encode(Sha256::digest(stale_bytes));
     server
         .replies
         .send(Reply::Call(
@@ -97,7 +97,7 @@ async fn production_tui_http_steering_skips_stale_edit_then_edits_and_verifies_n
         .try_recv()
         .map_or(true, |view| view.pending_a == [B]));
 
-    let source_sha = format!("{:x}", Sha256::digest(old_source));
+    let source_sha = hex::encode(Sha256::digest(old_source));
     server
         .replies
         .send(Reply::Call(

@@ -86,10 +86,7 @@ fn serialized_image_observations(body: &[u8]) -> Result<Vec<(String, u64)>, Prov
         if bytes.len() > 128 * 1024 || output.len() >= 16 {
             return Err(invalid("Serialized image input capacity exceeded"));
         }
-        output.push((
-            format!("{:x}", sha2::Sha256::digest(&bytes)),
-            url.len() as u64,
-        ));
+        output.push((hex::encode(sha2::Sha256::digest(&bytes)), url.len() as u64));
     }
     Ok(output)
 }
@@ -1246,12 +1243,12 @@ mod tests {
         )
         .unwrap();
         use sha2::Digest;
-        let expected = format!("{:x}", sha2::Sha256::digest(png));
+        let expected = hex::encode(sha2::Sha256::digest(png));
         let image = ModelImage::from_png(png, &expected, "http://127.0.0.1:18080".into()).unwrap();
         let mut corrupt = png.to_vec();
         let last = corrupt.len() - 1;
         corrupt[last] ^= 1;
-        let corrupt_sha = format!("{:x}", sha2::Sha256::digest(&corrupt));
+        let corrupt_sha = hex::encode(sha2::Sha256::digest(&corrupt));
         assert!(
             ModelImage::from_png(&corrupt, &corrupt_sha, "http://127.0.0.1:18080".into()).is_err()
         );

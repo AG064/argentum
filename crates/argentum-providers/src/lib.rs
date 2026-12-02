@@ -628,7 +628,7 @@ impl ModelImage {
             .finish()
             .map_err(|_| ProviderError::InvalidRequest("PNG end or CRC is invalid"))?;
         use sha2::Digest;
-        let hash = format!("{:x}", sha2::Sha256::digest(bytes));
+        let hash = hex::encode(sha2::Sha256::digest(bytes));
         if hash != expected_sha256 {
             return Err(ProviderError::InvalidRequest(
                 "image artifact identity changed",
@@ -680,7 +680,7 @@ impl ModelImage {
                 base64::engine::general_purpose::STANDARD.encode(bytes)
             ),
             media_type,
-            sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
+            sha256: hex::encode(sha2::Sha256::digest(bytes)),
             origin: "owner-attachment".into(),
             extension_binding: None,
         })

@@ -295,7 +295,7 @@ impl ProcessSpec {
             hasher.update(value.as_bytes());
             hasher.update([0xff]);
         }
-        Sha256Digest(format!("{:x}", hasher.finalize()))
+        Sha256Digest(hex::encode(hasher.finalize()))
     }
 
     #[cfg(windows)]
@@ -741,7 +741,7 @@ impl ProcessRunner {
         }
         let started = std::time::Instant::now();
         if cancellation.is_cancelled() {
-            let empty_digest = Sha256Digest(format!("{:x}", Sha256::digest([])));
+            let empty_digest = Sha256Digest(hex::encode(Sha256::digest([])));
             return Ok(ProcessResult {
                 state: ProcessState::Cancelled,
                 exit_code: None,
@@ -2028,7 +2028,7 @@ where
     Ok(StreamCapture {
         truncated: total_bytes > captured.len().try_into().unwrap_or(u64::MAX),
         captured,
-        sha256: format!("{:x}", hasher.finalize()),
+        sha256: hex::encode(hasher.finalize()),
         total_bytes,
         hashed_bytes: total_bytes,
         hash_complete: true,
@@ -2106,7 +2106,7 @@ where
     Ok(StreamCapture {
         truncated: total_bytes > captured.len().try_into().unwrap_or(u64::MAX),
         captured,
-        sha256: format!("{:x}", hasher.finalize()),
+        sha256: hex::encode(hasher.finalize()),
         total_bytes,
         hashed_bytes,
         hash_complete: total_bytes == hashed_bytes,
@@ -2305,7 +2305,7 @@ mod tests {
         assert_eq!(capture.captured.len(), 64);
         assert_eq!(capture.hashed_bytes, 1024 * 1024);
         assert!(!capture.hash_complete);
-        assert_eq!(capture.sha256, format!("{:x}", expected.finalize()));
+        assert_eq!(capture.sha256, hex::encode(expected.finalize()));
     }
 
     #[tokio::test]
@@ -2326,7 +2326,7 @@ mod tests {
         expected.update(b"managed");
         assert_eq!(capture.hashed_bytes, 7);
         assert!(capture.hash_complete);
-        assert_eq!(capture.sha256, format!("{:x}", expected.finalize()));
+        assert_eq!(capture.sha256, hex::encode(expected.finalize()));
     }
 
     use super::*;
@@ -2457,13 +2457,13 @@ mod tests {
         assert_eq!(stdout.total_bytes, 8);
         assert_eq!(stdout.hashed_bytes, 8);
         assert!(stdout.hash_complete);
-        assert_eq!(stdout.sha256, format!("{:x}", Sha256::digest(b"ordinary")));
+        assert_eq!(stdout.sha256, hex::encode(Sha256::digest(b"ordinary")));
 
         assert_eq!(stderr.captured, b"managed");
         assert_eq!(stderr.total_bytes, 7);
         assert_eq!(stderr.hashed_bytes, 4);
         assert!(!stderr.hash_complete);
-        assert_eq!(stderr.sha256, format!("{:x}", Sha256::digest(b"mana")));
+        assert_eq!(stderr.sha256, hex::encode(Sha256::digest(b"mana")));
     }
 
     fn workspace() -> tempfile::TempDir {
@@ -2723,8 +2723,8 @@ mod tests {
             exit_code: None,
             stdout: "CONTROL_PROCESS_ENTERED\r\nsynthetic-private-stream".into(),
             stderr: "synthetic-private-error".into(),
-            stdout_sha256: Sha256Digest(format!("{:x}", Sha256::digest(b"synthetic stdout"))),
-            stderr_sha256: Sha256Digest(format!("{:x}", Sha256::digest(b"synthetic stderr"))),
+            stdout_sha256: Sha256Digest(hex::encode(Sha256::digest(b"synthetic stdout"))),
+            stderr_sha256: Sha256Digest(hex::encode(Sha256::digest(b"synthetic stderr"))),
             stdout_bytes: 8192,
             stderr_bytes: 4096,
             stdout_truncated: true,
@@ -2874,7 +2874,7 @@ mod tests {
             guard.wait_for_release().await;
             Ok(StreamCapture {
                 captured: Vec::new(),
-                sha256: format!("{:x}", Sha256::digest([])),
+                sha256: hex::encode(Sha256::digest([])),
                 total_bytes: 0,
                 truncated: false,
                 hashed_bytes: 0,
@@ -2942,7 +2942,7 @@ mod tests {
         assert_eq!(result.stdout_bytes, 4096);
         let mut expected = Sha256::new();
         expected.update(vec![b'x'; 4096]);
-        assert_eq!(result.stdout_sha256.0, format!("{:x}", expected.finalize()));
+        assert_eq!(result.stdout_sha256.0, hex::encode(expected.finalize()));
         assert!(result.stdout_truncated);
     }
 

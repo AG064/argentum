@@ -344,7 +344,7 @@ pub(super) fn rejection_signature(
     (
         call.name.clone(),
         code,
-        Some(format!("{:x}", digest.finalize())),
+        Some(hex::encode(digest.finalize())),
     )
 }
 

@@ -355,7 +355,7 @@ mod image_authority_tests {
                 .unwrap();
         }
         use sha2::Digest;
-        let sha = format!("{:x}", sha2::Sha256::digest(&png));
+        let sha = hex::encode(sha2::Sha256::digest(&png));
         let image =
             argentum_providers::ModelImage::from_png(&png, &sha, "http://127.0.0.1:18080".into())
                 .unwrap()
@@ -880,8 +880,8 @@ fn extension_credential_key(
     .map_err(|_| ToolError::InvalidInput("invalid_credential_binding".into()))?;
     use sha2::Digest;
     Ok(format!(
-        "argentum.extension.{:x}",
-        sha2::Sha256::digest(bytes)
+        "argentum.extension.{}",
+        hex::encode(sha2::Sha256::digest(bytes))
     ))
 }
 
@@ -1047,8 +1047,8 @@ impl ExtensionOwner {
                     .ok()
                     .filter(|inspection| inspection.digest == record.definition.package_sha256.0);
                     values.push(json!({"namespace":record.definition.namespace,
-                        "source_id_sha256":format!("{:x}",sha2::Sha256::digest(record.definition.source_id.as_bytes())),
-                        "source_revision_sha256":format!("{:x}",sha2::Sha256::digest(record.definition.source_revision.as_bytes())),
+                        "source_id_sha256":hex::encode(sha2::Sha256::digest(record.definition.source_id.as_bytes())),
+                        "source_revision_sha256":hex::encode(sha2::Sha256::digest(record.definition.source_revision.as_bytes())),
                         "package_sha256":record.definition.package_sha256,"active":record.active,"trust":record.definition.trust,
                         "skill_paths":inspected.as_ref().map(|inspection|&inspection.skill_paths),"package_current":inspected.is_some()}));
                 }
@@ -1766,7 +1766,7 @@ impl super::RuntimeService {
         .map_err(|_| ToolError::InvalidInput("invalid_extension_activation".into()))?;
         use sha2::Digest;
         Ok(argentum_security::LocalAuthorityAction::ActivateExtension {
-            binding: Sha256Digest(format!("{:x}", sha2::Sha256::digest(bytes))),
+            binding: Sha256Digest(hex::encode(sha2::Sha256::digest(bytes))),
         })
     }
     pub async fn activate_extension(

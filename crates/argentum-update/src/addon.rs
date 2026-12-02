@@ -413,7 +413,7 @@ fn file_matches(path: &Path, artifact: &Artifact) -> bool {
         return false;
     };
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).is_ok()
+    crate::hash_reader(&mut file, &mut hasher).is_ok()
         && crate::hex(&hasher.finalize()) == artifact.sha256
 }
 

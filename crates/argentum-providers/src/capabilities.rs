@@ -234,7 +234,7 @@ fn capability_fingerprint(
         hasher.update(field.as_bytes());
     }
     hasher.update(backend_generation.unwrap_or_default().to_le_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 #[cfg(test)]

@@ -81,7 +81,7 @@ async fn browser_cli_case(reviewed: bool) {
     let config_path = root.path().join("browser.json");
     let mut browser_config = json!({"allowedOrigins":[origin],"artifactDirectory":root.path().join("images"),"previewWorkspace":ws,"previewPort":port});
     if reviewed {
-        browser_config["reviewedStylesheet"] = json!({"path":"styles/tokens.css","sha256":format!("{:x}",Sha256::digest(stylesheet.as_bytes())),"bytes":stylesheet.len()});
+        browser_config["reviewedStylesheet"] = json!({"path":"styles/tokens.css","sha256":hex::encode(Sha256::digest(stylesheet.as_bytes())),"bytes":stylesheet.len()});
     }
     std::fs::write(&config_path, serde_json::to_vec(&browser_config).unwrap()).unwrap();
     let args = vec![

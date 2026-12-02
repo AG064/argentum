@@ -29,10 +29,7 @@ impl RuntimeService {
         }
         Ok(
             argentum_security::LocalAuthorityAction::ResolveGoalAccounting {
-                binding: argentum_domain::Sha256Digest(format!(
-                    "{:x}",
-                    sha2::Sha256::digest(bytes)
-                )),
+                binding: argentum_domain::Sha256Digest(hex::encode(sha2::Sha256::digest(bytes))),
             },
         )
     }

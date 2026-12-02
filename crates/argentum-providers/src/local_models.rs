@@ -437,7 +437,7 @@ async fn download_model_inner(
         .map_err(|_| ProviderError::LocalModelDownloadFailed)?;
     drop(file);
 
-    let digest = format!("{:x}", hasher.finalize());
+    let digest = hex::encode(hasher.finalize());
     if total_bytes != offer.size_bytes || digest != offer.sha256 {
         return Err(ProviderError::LocalModelIntegrityMismatch);
     }
@@ -564,7 +564,7 @@ async fn file_sha256(path: &Path) -> Result<String, ProviderError> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 // Each platform's block returns, so the Android one needs `return`.
@@ -1199,7 +1199,7 @@ mod tests {
             source_revision: "fixture",
             artifact_revision: "fixture",
             size_bytes: bytes.len() as u64,
-            sha256: Box::leak(format!("{:x}", Sha256::digest(bytes)).into_boxed_str()),
+            sha256: Box::leak(hex::encode(Sha256::digest(bytes)).into_boxed_str()),
             license: "fixture",
             size_limit_bytes: bytes.len() as u64,
             context_window_tokens: None,

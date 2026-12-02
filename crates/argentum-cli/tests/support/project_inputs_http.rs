@@ -67,7 +67,7 @@ fn next_native(server: &Server, fixture: &CliFixture, result: &str) -> Value {
 fn identity(path: &Path) -> Value {
     // Test fixture construction only. Product snapshots stream bounded handles.
     let bytes = std::fs::read(path).unwrap();
-    json!({"sha256":format!("{:x}", Sha256::digest(&bytes)),"bytes":bytes.len()})
+    json!({"sha256":hex::encode(Sha256::digest(&bytes)),"bytes":bytes.len()})
 }
 
 fn copy_project(source: &Path, destination: &Path, relative: &Path) {

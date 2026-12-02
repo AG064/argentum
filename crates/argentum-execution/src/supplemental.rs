@@ -637,7 +637,7 @@ impl std::fmt::Debug for RustCheckOutput {
     }
 }
 fn digest(bytes: &[u8]) -> Sha256Digest {
-    Sha256Digest(format!("{:x}", Sha256::digest(bytes)))
+    Sha256Digest(hex::encode(Sha256::digest(bytes)))
 }
 
 pub async fn run_rust_check(
@@ -1279,7 +1279,7 @@ mod windows {
             identities.push(FileIdentity {
                 path: destination.to_string_lossy().replace('\\', "/"),
                 bytes,
-                sha256: Sha256Digest(format!("{:x}", hash.finalize())),
+                sha256: Sha256Digest(hex::encode(hash.finalize())),
             });
         }
         let hash = digest(&serde_json::to_vec(&identities).map_err(|_| RustCheckError::Resource)?);

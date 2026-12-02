@@ -394,7 +394,7 @@ impl VerificationRegistry {
             hash_contract_field(&mut digest, &limits.process_memory_bytes().to_le_bytes());
             hash_contract_field(&mut digest, &limits.job_memory_bytes().to_le_bytes());
         }
-        Ok(Sha256Digest(format!("{:x}", digest.finalize())))
+        Ok(Sha256Digest(hex::encode(digest.finalize())))
     }
 
     pub fn validate_batch(
@@ -439,7 +439,7 @@ pub fn project_verification_binding(
             registry.definition_sha256(runner)?.0.as_bytes(),
         );
     }
-    Ok(Sha256Digest(format!("{:x}", digest.finalize())))
+    Ok(Sha256Digest(hex::encode(digest.finalize())))
 }
 
 impl Default for VerificationRegistry {
@@ -974,7 +974,7 @@ pub fn verification_input_snapshot_for_scope(
     digest.update(snapshot.digest.0.as_bytes());
     digest.update(program.to_string_lossy().as_bytes());
     digest.update(program_digest.0.as_bytes());
-    snapshot.digest = Sha256Digest(format!("{:x}", digest.finalize()));
+    snapshot.digest = Sha256Digest(hex::encode(digest.finalize()));
     snapshot.dependencies.push(VerificationTreeIdentity {
         path: "[verifier_program]".into(),
         exists: true,
@@ -1009,7 +1009,7 @@ pub fn verification_workspace_key(path: &std::path::Path) -> String {
 }
 
 fn empty_sha256() -> Sha256Digest {
-    Sha256Digest(format!("{:x}", Sha256::digest([])))
+    Sha256Digest(hex::encode(Sha256::digest([])))
 }
 
 // Most verification tests drive Windows commands; Android has no Rust tools.
@@ -1669,7 +1669,7 @@ mod tests {
             .unwrap()
             .fixed_files = vec![VerificationFixedFile {
             path: "controller.js".into(),
-            sha256: Sha256Digest(format!("{:x}", Sha256::digest(b"original"))),
+            sha256: Sha256Digest(hex::encode(Sha256::digest(b"original"))),
             bytes: 8,
         }];
         let scope = definition.input_scope.clone();
