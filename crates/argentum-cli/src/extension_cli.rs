@@ -339,7 +339,7 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
                     argentum_domain::imports::ImportedMcpTransport::Http { url } => resolve_https_addresses(url),
                     argentum_domain::imports::ImportedMcpTransport::Stdio { .. } => Vec::new(),
                 };
-                let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
+                let identity = hex::encode(Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
                 let cache = paths.data_dir.join("extensions").join(identity);
                 let drafts = cache.join("drafts");
                 std::fs::create_dir_all(&drafts)?;

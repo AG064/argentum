@@ -104,7 +104,7 @@ fn file_sha256(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// What the owner supplies beside the draft.
@@ -300,7 +300,7 @@ mod tests {
         };
         assert_eq!(
             program_sha256.0,
-            format!("{:x}", Sha256::digest(b"program bytes"))
+            hex::encode(Sha256::digest(b"program bytes"))
         );
         assert!(environment.is_empty(), "no environment value is copied");
         assert_eq!(args, &vec!["serve".to_owned()]);
