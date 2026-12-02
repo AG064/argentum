@@ -8,6 +8,7 @@ import android.app.Instrumentation;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 
@@ -171,15 +172,54 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
      * Still exactly one key press: a Back that the app ignores fails the test.
      */
     private void pressBack(Activity activity) throws Exception {
-        long deadline = SystemClock.uptimeMillis() + STEP_TIMEOUT_MS;
+        long start = SystemClock.uptimeMillis();
+        long deadline = start + STEP_TIMEOUT_MS;
+        long nextDismiss = start + 3_000;
         while (!activity.hasWindowFocus()) {
-            if (SystemClock.uptimeMillis() > deadline) {
-                throw new TestFailure("back", "the app window never got input focus");
+            long now = SystemClock.uptimeMillis();
+            if (now > deadline) {
+                screenshot("back-no-focus");
+                throw new TestFailure("back", "the app window never got input focus; "
+                        + focusedWindow());
+            }
+            if (now >= nextDismiss) {
+                // On a slow emulator a system dialog, such as "System UI isn't
+                // responding", can take focus from the app. Close it, as a
+                // person would, and keep waiting.
+                shell("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS");
+                nextDismiss = now + 5_000;
             }
             SystemClock.sleep(100);
         }
         waitForIdleSync();
         sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+    }
+
+    /** The window that has input focus, from the window manager, for a failure message. */
+    private String focusedWindow() {
+        for (String line : shell("dumpsys window").split("
+")) {
+            if (line.contains("mCurrentFocus=")) {
+                return line.trim();
+            }
+        }
+        return "focused window unknown";
+    }
+
+    private String shell(String commandLine) {
+        try (ParcelFileDescriptor.AutoCloseInputStream in =
+                new ParcelFileDescriptor.AutoCloseInputStream(
+                        getUiAutomation().executeShellCommand(commandLine))) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (IOException | RuntimeException error) {
+            return "";
+        }
     }
 
     /** A message reaches the local fake server and its reply is shown. */
