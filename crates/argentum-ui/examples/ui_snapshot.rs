@@ -366,10 +366,130 @@ fn usage(ui: &UiHandle) {
                 compaction_tokens: 0,
                 month_tokens: 2_100,
                 monthly_limit: None,
-                rate_limits: None,
+                rate_limits: Some(argentum_domain::ProviderRateLimits {
+                    requests: Some(argentum_domain::RateLimitWindow {
+                        limit: Some(500),
+                        remaining: Some(497),
+                        resets_at_unix_seconds: Some(unix_now() + 42),
+                    }),
+                    tokens: Some(argentum_domain::RateLimitWindow {
+                        limit: Some(1_000_000),
+                        remaining: Some(958_400),
+                        resets_at_unix_seconds: Some(unix_now() + 185),
+                    }),
+                    observed_at_unix_seconds: unix_now() - 20,
+                }),
             },
         ],
     });
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// Two local model requests in the Requests panel: one whose server reported
+/// every timing field, and one that reported only part of it.
+fn local_requests(ui: &UiHandle) {
+    use argentum_domain::{AppEvent, LocalResponseTiming};
+    let session_id = uuid::Uuid::new_v4();
+    ui.window()
+        .set_active_session_id(session_id.to_string().into());
+    let accounting = argentum_domain::context_budget::RequestAccounting {
+        method: "estimated".into(),
+        capacity_source: "owner".into(),
+        budget_revision: uuid::Uuid::nil(),
+        profile_id: "lm-studio".into(),
+        model: "qwen3-coder-next".into(),
+        provider_endpoint: "http://127.0.0.1:8080/v1/".into(),
+        provider_kind: argentum_domain::ProviderKind::OpenAiCompatible,
+        accounted_input: 9_000,
+        serialized_message_bytes: 20_000,
+        message_components: [
+            ("current_task".to_owned(), 1_000),
+            ("current_complete_exchanges".to_owned(), 15_000),
+            ("host_guidance_and_fresh_instructions".to_owned(), 4_000),
+        ]
+        .into_iter()
+        .collect(),
+        serialized_catalog_bytes: 9_000,
+        serialized_envelope_bytes: 100,
+        output_reserve: 8_000,
+        uncertainty_allowance: 2_000,
+        usable_context: 32_000,
+        separate_input_limit: None,
+        maximum_output: 8_000,
+        bundled_model_context_limit: None,
+        profile_catalog_context_limit: None,
+        profile_catalog_source: None,
+        fits: true,
+    };
+    let timings = [
+        LocalResponseTiming {
+            prompt_tokens: Some(8_112),
+            prefill_ms: Some(12_034.5),
+            prefill_tokens_per_second: Some(674.1),
+            first_token_ms: Some(12_310.0),
+            output_tokens: None,
+            generation_ms: None,
+            generation_tokens_per_second: None,
+            total_ms: Some(12_900.0),
+        },
+        LocalResponseTiming {
+            prompt_tokens: Some(812),
+            prefill_ms: Some(1_204.5),
+            prefill_tokens_per_second: Some(674.1),
+            first_token_ms: Some(1_301.0),
+            output_tokens: Some(128),
+            generation_ms: Some(3_100.0),
+            generation_tokens_per_second: Some(41.3),
+            total_ms: Some(4_420.0),
+        },
+    ];
+    for timing in timings {
+        let (run_id, request_id) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        ui.apply_event(&AppEvent::ContextRequestAccounted {
+            session_id,
+            run_id,
+            request_id,
+            purpose: "main_generation".into(),
+            accounting: accounting.clone(),
+        });
+        for outcome in ["started", "stopped"] {
+            ui.apply_event(&AppEvent::ModelRequestAttempt {
+                session_id,
+                run_id,
+                request_id,
+                purpose: "main_generation".into(),
+                attempt: 1,
+                max_attempts: 3,
+                outcome: outcome.into(),
+                error_class: None,
+                status: (outcome == "stopped").then_some(200),
+                planned_delay_ms: None,
+                stop_reason: (outcome == "stopped").then(|| "completed".into()),
+            });
+        }
+        ui.apply_event(&AppEvent::LocalResponseTiming {
+            session_id,
+            run_id,
+            request_id,
+            timing: Box::new(timing),
+        });
+    }
+}
+
+fn silver(ui: &UiHandle) {
+    workbench::apply_preferences(
+        ui.window(),
+        &UiPreferences {
+            preset: "silver".into(),
+            first_run_complete: true,
+            ..UiPreferences::default()
+        },
+    );
 }
 
 fn capabilities(ui: &UiHandle) {
@@ -603,6 +723,39 @@ fn scenes() -> Vec<Scene> {
             conversation(ui);
             open_panel(ui, SurfaceId::Usage);
             usage(ui);
+        }),
+        s("08-full-usage-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            silver(ui);
+        }),
+        s("08-full-usage-narrow", (900, 820), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+        }),
+        s("08-full-requests-local-timing", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            open_panel(ui, SurfaceId::Requests);
+            local_requests(ui);
+        }),
+        s("08-full-requests-local-timing-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            open_panel(ui, SurfaceId::Requests);
+            local_requests(ui);
+            silver(ui);
+        }),
+        s("08-full-requests-local-timing-narrow", (900, 820), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            open_panel(ui, SurfaceId::Requests);
+            local_requests(ui);
+            silver(ui);
         }),
         s("47-full-activity-off", (1440, 900), |ui| {
             modules(ui, "full");

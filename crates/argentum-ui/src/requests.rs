@@ -11,7 +11,7 @@ use argentum_domain::context_budget::RequestAccounting;
 
 /// Component keys that measure part of the system message; see the provider.
 const WITHIN_SYSTEM_PREFIX: &str = "within_system:";
-use argentum_domain::{RunId, ToolTrace};
+use argentum_domain::{LocalResponseTiming, RunId, ToolTrace};
 
 const MAX_REQUESTS: usize = 200;
 
@@ -34,6 +34,8 @@ pub(crate) struct RequestRecord {
     pub cached_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub tools: Vec<String>,
+    /// Timing a local model reported for this response, when it sent any.
+    pub local_timing: Option<LocalResponseTiming>,
 }
 
 /// One part of a request's context, as a share of what the model can hold.
@@ -103,6 +105,7 @@ impl RequestLog {
             cached_tokens: None,
             output_tokens: None,
             tools: Vec::new(),
+            local_timing: None,
         });
     }
 
@@ -152,6 +155,13 @@ impl RequestLog {
         }
     }
 
+    /// Timing for one local model response, kept with its request.
+    pub fn local_timing(&mut self, request_id: uuid::Uuid, timing: &LocalResponseTiming) {
+        if let Some(record) = self.records.iter_mut().find(|r| r.request_id == request_id) {
+            record.local_timing = Some(timing.clone());
+        }
+    }
+
     pub fn tool(&mut self, trace: &ToolTrace) {
         if let Some(record) = self
             .records
@@ -188,6 +198,63 @@ impl RequestLog {
     pub fn latest(&self) -> Option<&RequestRecord> {
         self.records.back()
     }
+}
+
+/// The timing of a local model response as labelled lines: prefill, first
+/// token, generation and total. Anything not reported reads as unavailable,
+/// never as an estimate.
+pub(crate) fn timing_lines(timing: &LocalResponseTiming) -> Vec<(&'static str, String)> {
+    fn tokens(value: Option<u64>) -> String {
+        value.map_or_else(
+            || "tokens unavailable".into(),
+            |value| format!("{value} tokens"),
+        )
+    }
+    fn seconds(ms: Option<f64>) -> String {
+        ms.map_or_else(
+            || "time unavailable".into(),
+            |ms| format!("{:.2} s", ms / 1000.0),
+        )
+    }
+    fn rate(value: Option<f64>) -> String {
+        value.map_or_else(
+            || "speed unavailable".into(),
+            |value| format!("{value:.1} tokens/s"),
+        )
+    }
+    fn alone(ms: Option<f64>) -> String {
+        ms.map_or_else(
+            || "unavailable".into(),
+            |ms| format!("{:.2} s", ms / 1000.0),
+        )
+    }
+    // A group the server reported nothing for reads as one word.
+    fn group(count: Option<u64>, ms: Option<f64>, per_second: Option<f64>) -> String {
+        if count.is_none() && ms.is_none() && per_second.is_none() {
+            return "unavailable".into();
+        }
+        format!("{}, {}, {}", tokens(count), seconds(ms), rate(per_second))
+    }
+    vec![
+        (
+            "Prefill",
+            group(
+                timing.prompt_tokens,
+                timing.prefill_ms,
+                timing.prefill_tokens_per_second,
+            ),
+        ),
+        ("First token", alone(timing.first_token_ms)),
+        (
+            "Generation",
+            group(
+                timing.output_tokens,
+                timing.generation_ms,
+                timing.generation_tokens_per_second,
+            ),
+        ),
+        ("Total", alone(timing.total_ms)),
+    ]
 }
 
 /// Share of the usable context at which compaction starts, in percent. It
@@ -397,5 +464,44 @@ mod tests {
             (record.input_tokens, record.output_tokens),
             (Some(7_000), Some(300))
         );
+    }
+
+    #[test]
+    fn local_timing_attaches_to_its_request_and_marks_gaps_unavailable() {
+        let mut log = RequestLog::default();
+        let (request, run) = (uuid::Uuid::new_v4(), RunId::new_v4());
+        log.accounted(request, run, "main_generation", &accounting());
+        let timing = LocalResponseTiming {
+            prompt_tokens: Some(812),
+            prefill_ms: Some(1_204.5),
+            prefill_tokens_per_second: Some(674.1),
+            first_token_ms: None,
+            output_tokens: Some(128),
+            generation_ms: None,
+            generation_tokens_per_second: Some(41.3),
+            total_ms: Some(4_400.0),
+        };
+        log.local_timing(uuid::Uuid::new_v4(), &timing);
+        assert!(log.latest().expect("record").local_timing.is_none());
+        log.local_timing(request, &timing);
+        let lines = timing_lines(log.latest().unwrap().local_timing.as_ref().unwrap());
+        assert_eq!(
+            lines,
+            vec![
+                ("Prefill", "812 tokens, 1.20 s, 674.1 tokens/s".to_owned()),
+                ("First token", "unavailable".to_owned()),
+                (
+                    "Generation",
+                    "128 tokens, time unavailable, 41.3 tokens/s".to_owned()
+                ),
+                ("Total", "4.40 s".to_owned()),
+            ]
+        );
+        let silent = LocalResponseTiming {
+            output_tokens: None,
+            generation_tokens_per_second: None,
+            ..timing
+        };
+        assert_eq!(timing_lines(&silent)[2].1, "unavailable");
     }
 }

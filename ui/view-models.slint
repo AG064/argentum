@@ -516,6 +516,9 @@ export struct RequestRowView {
     detail: string,
     tokens: string,
     tools: string,
+    // A local model's timing for this response, one line per measure.
+    // Empty for other providers.
+    timing: [RecordLineView],
 }
 
 export struct UsageDayView {
@@ -549,6 +552,8 @@ export struct ProviderUsageView {
     spend_state: string,
     // The limit as typed, or "" when none is set.
     limit: string,
+    // The provider's rate limits from its latest reply, or "" when it sent none.
+    rate_limits: string,
     share: float,
     selected: bool,
 }

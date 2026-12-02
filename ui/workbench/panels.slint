@@ -573,8 +573,8 @@ export component BrowserPanel inherits Rectangle {
     }
 }
 
-// Tokens reported per provider. Argentum does not estimate missing usage, and
-// provider account limits are not available, so neither is shown.
+// Tokens reported per provider, and the rate limits a provider sent with its
+// latest reply. Argentum does not estimate missing usage or limits.
 export component UsagePanel inherits Rectangle {
     init => { App.usage_refresh(); }
     VerticalLayout {
@@ -626,6 +626,12 @@ export component UsagePanel inherits Rectangle {
                         Label { text: row.output + " out"; tone: "muted"; size: "xs"; horizontal-stretch: 1; }
                     }
                     if row.compaction != "": Label { text: "Includes " + row.compaction; tone: "muted"; size: "xs"; }
+                    Label {
+                        text: row.rate_limits != "" ? row.rate_limits : "Rate limits: not reported.";
+                        tone: "muted";
+                        size: "xs";
+                        wrap: word-wrap;
+                    }
                     if row.has_balance: HorizontalLayout {
                         spacing: Theme.sp6;
                         Label {
@@ -672,7 +678,7 @@ export component UsagePanel inherits Rectangle {
                     Label { text: project.detail; size: "xs"; tone: "muted"; }
                 }
                 Text {
-                    text: "Reported by each provider for turns in this workspace. Account limits and costs are not reported to Argentum.";
+                    text: "Reported by each provider for turns in this workspace. Rate limits come from the provider's latest reply while Argentum is open. Costs are not reported to Argentum.";
                     color: Theme.text-3;
                     font-size: Theme.fs-xs;
                     wrap: word-wrap;
@@ -959,6 +965,24 @@ export component RequestsPanel inherits Rectangle {
                 Label { text: row.endpoint; mono: true; size: "xs"; wrap: word-wrap; }
                 Label { text: row.model + (row.tokens != "" ? "  ·  " + row.tokens : ""); size: "xs"; tone: "secondary"; wrap: word-wrap; }
                 if row.detail != "": Label { text: row.detail; size: "xs"; tone: "muted"; wrap: word-wrap; }
+                // A local model's own timing for this response.
+                if row.timing.length > 0: VerticalLayout {
+                    spacing: Theme.sp2;
+                    padding-top: Theme.sp2;
+                    padding-bottom: Theme.sp2;
+                    for line in row.timing: HorizontalLayout {
+                        spacing: Theme.sp8;
+                        Label { text: line.label; size: "xs"; tone: "muted"; width: 72px; vertical-alignment: top; }
+                        Label {
+                            text: line.detail;
+                            mono: true;
+                            size: "xs";
+                            tone: line.detail == "unavailable" ? "muted" : "secondary";
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
                 if row.tools != "": Label { text: row.tools; mono: true; size: "xs"; tone: "muted"; wrap: word-wrap; }
                 Divider { }
             }

@@ -541,6 +541,32 @@ pub(crate) fn balance_text(
     }
 }
 
+/// The Usage panel's rate-limit line for one provider, read at
+/// `now_unix_seconds`. Empty when the provider's latest reply carried no
+/// request or token window, so nothing is guessed.
+pub(crate) fn rate_limits_text(
+    limits: Option<&argentum_domain::ProviderRateLimits>,
+    now_unix_seconds: u64,
+) -> String {
+    let Some(limits) = limits.filter(|limits| limits.requests.is_some() || limits.tokens.is_some())
+    else {
+        return String::new();
+    };
+    // Each part of the summary goes on its own line: requests, tokens, then
+    // how old the reply is.
+    limits
+        .summary(now_unix_seconds)
+        .split(". ")
+        .map(|part| {
+            let mut chars = part.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect::<String>()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn apply_provider_usage(window: &MainWindow, rows: &[ProviderUsageRow]) {
     let profiles = window.get_provider_profiles();
     let label_for = |id: &str| {
@@ -550,6 +576,9 @@ pub fn apply_provider_usage(window: &MainWindow, rows: &[ProviderUsageRow]) {
     };
     let total = rows.iter().map(|row| row.total_tokens).sum::<u64>();
     let selected = window.get_provider_id();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
     let views = rows
         .iter()
         .map(|row| {
@@ -577,6 +606,7 @@ pub fn apply_provider_usage(window: &MainWindow, rows: &[ProviderUsageRow]) {
                 limit: row
                     .monthly_limit
                     .map_or_else(SharedString::default, |limit| limit.to_string().into()),
+                rate_limits: rate_limits_text(row.rate_limits.as_ref(), now).into(),
                 has_balance: profile
                     .as_ref()
                     .is_some_and(|profile| reports_balance(profile.endpoint.as_str())),
@@ -1868,6 +1898,35 @@ mod spend_tests {
 #[cfg(test)]
 mod balance_tests {
     use super::*;
+
+    #[test]
+    fn rate_limits_show_only_what_the_provider_sent() {
+        use argentum_domain::{ProviderRateLimits, RateLimitWindow};
+        assert_eq!(rate_limits_text(None, 1_000), "");
+        let empty = ProviderRateLimits {
+            requests: None,
+            tokens: None,
+            observed_at_unix_seconds: 990,
+        };
+        assert_eq!(rate_limits_text(Some(&empty), 1_000), "");
+        let limits = ProviderRateLimits {
+            requests: Some(RateLimitWindow {
+                limit: Some(500),
+                remaining: Some(499),
+                resets_at_unix_seconds: Some(1_120),
+            }),
+            tokens: Some(RateLimitWindow {
+                limit: None,
+                remaining: Some(29_000),
+                resets_at_unix_seconds: None,
+            }),
+            observed_at_unix_seconds: 970,
+        };
+        assert_eq!(
+            rate_limits_text(Some(&limits), 1_000),
+            "Requests: 499 of 500 left, resets in 2 min\nTokens: 29000 left\nFrom the last reply, 30 s ago"
+        );
+    }
 
     #[test]
     fn only_deepseek_and_openrouter_offer_a_balance_and_errors_stay_plain() {

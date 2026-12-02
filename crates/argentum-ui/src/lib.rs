@@ -416,9 +416,18 @@ impl UiHandle {
             // Model tiers are set in `argentum chat` for now; which model each
             // step used shows in run details.
             AppEvent::ModelStepChosen { .. } | AppEvent::ModelTiersLoaded { .. } => {}
-            // Local response timing is exposed through the event API for a
-            // later desktop view; the current client shows nothing for it.
-            AppEvent::LocalResponseTiming { .. } => {}
+            // A local model's own timing, shown with its request in Requests.
+            AppEvent::LocalResponseTiming {
+                session_id,
+                request_id,
+                timing,
+                ..
+            } => {
+                if self.active_session_id() == Some(*session_id) {
+                    self.projection().requests.local_timing(*request_id, timing);
+                    self.refresh_requests();
+                }
+            }
             // The current Slint client has no supplemental-check surface. The
             // typed receipt remains in the shared store/review; it is not a
             // task-terminal event or independent proof of task correctness.
@@ -3472,6 +3481,19 @@ impl UiHandle {
                 }
                 .into(),
                 tools: record.tools.join(", ").into(),
+                timing: ModelRc::new(VecModel::from(
+                    record
+                        .local_timing
+                        .as_ref()
+                        .map(requests::timing_lines)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(label, detail)| RecordLineView {
+                            label: label.into(),
+                            detail: detail.into(),
+                        })
+                        .collect::<Vec<_>>(),
+                )),
             })
             .collect::<Vec<_>>();
         app.set_request_rows(ModelRc::new(VecModel::from(rows)));
