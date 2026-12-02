@@ -107,6 +107,23 @@ written to the store, logged or sent. A new process shows nothing until a reply
 arrives. Argentum does not read subscription usage windows, and a provider that
 sends no rate-limit headers shows none.
 
+## Token counts
+
+Argentum sizes each request before it is sent. Where a provider's tokenizer is
+available offline, the request is counted with it:
+
+- OpenAI's own endpoint (`api.openai.com`) with a GPT-4o, GPT-4.1, GPT-5 or
+  o-series model: `o200k_base`. GPT-4 and GPT-3.5 Turbo: `cl100k_base`. The
+  tokenizers are embedded in the build (the `tiktoken-rs` crate). Nothing is
+  downloaded at runtime.
+- The count is of the whole serialized request, JSON syntax included, so it
+  does not understate the text the model sees. The owner's uncertainty
+  allowance still applies.
+
+Every other provider, and any other model name, keeps the byte-based estimate.
+The accounting says which method it used: a method that starts with `exact_`
+is counted, and `estimated_` is an estimate.
+
 ## Not supported
 
 These need a sign-in scheme other than an API key, so they are not available yet.

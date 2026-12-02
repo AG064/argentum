@@ -211,6 +211,34 @@ impl RequestAccounting {
         )
     }
 
+    /// Accounting from a tokenizer's count of the serialized request body.
+    /// `method` names the tokenizer and the body it counted, so the count is
+    /// labelled wherever the accounting is shown. The owner's uncertainty
+    /// allowance still applies on top of the count.
+    pub fn from_counted_wire_body(
+        budget: &ModelBudget,
+        body: &[u8],
+        counted_tokens: u64,
+        message_bytes: u64,
+        catalog_bytes: u64,
+        envelope_bytes: u64,
+        method: &str,
+    ) -> Result<Self, &'static str> {
+        let wire_bytes = message_bytes
+            .checked_add(catalog_bytes)
+            .and_then(|n| n.checked_add(envelope_bytes))
+            .ok_or("context accounting overflow")?;
+        if wire_bytes != body.len() as u64 {
+            return Err("wire byte components do not match the request body");
+        }
+        Self::build(
+            budget,
+            counted_tokens,
+            [message_bytes, catalog_bytes, envelope_bytes],
+            method,
+        )
+    }
+
     /// Accounting from token counts a provider path already estimated, such
     /// as the on-device engine. The serialized fields then hold those token
     /// estimates.
@@ -431,5 +459,31 @@ mod tests {
         budget.input_limit_tokens = None;
         budget.uncertainty_tokens = u64::MAX;
         assert!(budget.validate(&profile).is_err());
+    }
+
+    #[test]
+    fn a_counted_body_uses_the_count_and_keeps_its_method_label() {
+        let (_profile, budget) = fixture();
+        let body = br#"{"model":"x"}"#;
+        let accounting = RequestAccounting::from_counted_wire_body(
+            &budget,
+            body,
+            9,
+            4,
+            0,
+            9,
+            "exact_openai_o200k_base_wire_body_v1",
+        )
+        .expect("counted accounting");
+        assert_eq!(accounting.accounted_input, 9);
+        assert_eq!(accounting.method, "exact_openai_o200k_base_wire_body_v1");
+        // The owner's uncertainty allowance still applies on top of the count.
+        assert_eq!(
+            accounting.uncertainty_allowance,
+            budget.uncertainty_tokens
+        );
+        assert_eq!(accounting.wire_bytes(), Some(13));
+        // Components that do not match the body are refused.
+        assert!(RequestAccounting::from_counted_wire_body(&budget, body, 9, 4, 0, 10, "x").is_err());
     }
 }

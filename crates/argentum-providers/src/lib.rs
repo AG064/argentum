@@ -64,6 +64,7 @@ pub use android_local::AndroidLlamaCppProvider;
 #[cfg(test)]
 mod tls_contract_tests;
 mod tool_contract;
+mod token_count;
 mod usage_accounting;
 pub use local_models::{
     android_local_model_offers, download_local_model, local_model_adapters,
@@ -4194,9 +4195,27 @@ fn prepare_compatible_wire(
         .checked_sub(messages)
         .and_then(|n| n.checked_sub(catalog))
         .ok_or(ProviderError::InvalidRequest("wire accounting overflow"))?;
-    let mut accounting = argentum_domain::context_budget::RequestAccounting::from_wire_body(
-        budget, &encoded, messages, catalog, envelope,
-    )
+    // OpenAI's own models are counted with their tokenizer. Every other
+    // endpoint keeps the byte-based estimate, labelled as an estimate.
+    let counted = token_count::tokenizer_for(&budget.endpoint, &budget.model).and_then(|tokenizer| {
+        token_count::count_body_tokens(tokenizer, &encoded).map(|count| (tokenizer, count))
+    });
+    let mut accounting = match counted {
+        Some((tokenizer, count)) => {
+            argentum_domain::context_budget::RequestAccounting::from_counted_wire_body(
+                budget,
+                &encoded,
+                count,
+                messages,
+                catalog,
+                envelope,
+                tokenizer.method(),
+            )
+        }
+        None => argentum_domain::context_budget::RequestAccounting::from_wire_body(
+            budget, &encoded, messages, catalog, envelope,
+        ),
+    }
     .map_err(ProviderError::InvalidRequest)?;
     let system_end = usize::from(request.system.is_some());
     let history_end = system_end
