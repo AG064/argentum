@@ -648,10 +648,6 @@ async fn f20d_real_failed_verifier_overrides_success_prose_and_failed_edit_run_r
         "edit feedback: {written}"
     );
     server.replies.send(Reply::Fail).unwrap();
-    for _ in 0..2 {
-        request(&mut server).await;
-        server.replies.send(Reply::Fail).unwrap();
-    }
     h.view(|v| !v.current_a && v.status.contains("failed"))
         .await;
     let v = open(&mut h).await;

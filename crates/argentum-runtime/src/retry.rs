@@ -7,10 +7,17 @@ use argentum_providers::{ProviderError, ProviderRetryClass};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub(crate) const MAX_ATTEMPTS: u8 = 3;
-pub(crate) const MAX_TOTAL_WAIT: Duration = Duration::from_secs(15);
+/// Attempts for one provider request, the first included. The app and
+/// `argentum chat` show each wait as "Retrying in 12s, attempt 2 of 6".
+pub(crate) const MAX_ATTEMPTS: u8 = 6;
+/// The longest wait the provider's Retry-After can ask for. A longer one is
+/// not waited for: a rate-limit reset is offered to the owner instead.
+pub(crate) const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
+/// The waits of one request added together.
+pub(crate) const MAX_TOTAL_WAIT: Duration = Duration::from_secs(300);
 const INITIAL_DELAY: Duration = Duration::from_millis(500);
-const MAX_DELAY: Duration = Duration::from_secs(5);
+/// The longest backoff when the provider gave no Retry-After.
+const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WaitOutcome {
@@ -56,11 +63,16 @@ pub(crate) fn planned_delay(
     let exponent = u32::from(retry_number.saturating_sub(1)).min(4);
     let base_ms = INITIAL_DELAY.as_millis().saturating_mul(1_u128 << exponent);
     let jitter_ms = (run_id.as_u128() ^ u128::from(retry_number)) % 101;
-    let fallback_ms = base_ms.saturating_add(jitter_ms).min(MAX_DELAY.as_millis());
+    let fallback_ms = base_ms
+        .saturating_add(jitter_ms)
+        .min(MAX_BACKOFF.as_millis());
     let requested_ms = retry_after_ms.map(u128::from).unwrap_or(0);
+    if requested_ms > MAX_RETRY_AFTER.as_millis() {
+        return None;
+    }
     let delay_ms = fallback_ms.max(requested_ms);
     let delay = Duration::from_millis(u64::try_from(delay_ms).ok()?);
-    if delay > MAX_DELAY || waited.checked_add(delay)? > MAX_TOTAL_WAIT {
+    if delay > MAX_RETRY_AFTER || waited.checked_add(delay)? > MAX_TOTAL_WAIT {
         None
     } else {
         Some(delay)
@@ -107,10 +119,17 @@ mod tests {
     fn bounded_backoff_is_deterministic_and_finite() {
         let run = Uuid::from_u128(7);
         let first = planned_delay(run, 1, None, Duration::ZERO).unwrap();
-        assert!(first >= INITIAL_DELAY && first <= MAX_DELAY);
-        assert!(planned_delay(run, 1, Some(5_001), Duration::ZERO).is_none());
-        assert!(planned_delay(run, 1, Some(5_000), Duration::ZERO).is_some());
-        assert!(planned_delay(run, 2, None, Duration::from_secs(15)).is_none());
+        assert!(first >= INITIAL_DELAY && first <= MAX_BACKOFF);
+        assert!(planned_delay(run, 1, Some(120_001), Duration::ZERO).is_none());
+        assert_eq!(
+            planned_delay(run, 1, Some(120_000), Duration::ZERO),
+            Some(MAX_RETRY_AFTER)
+        );
+        assert_eq!(
+            planned_delay(run, 1, Some(12_000), Duration::ZERO),
+            Some(Duration::from_secs(12))
+        );
+        assert!(planned_delay(run, 2, None, MAX_TOTAL_WAIT).is_none());
         assert_eq!(Some(first), planned_delay(run, 1, None, Duration::ZERO));
     }
 

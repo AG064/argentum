@@ -1086,11 +1086,11 @@ impl AnthropicProvider {
                     let safe_detail = read_error_identifiers(response).await;
                     // 529 is Anthropic's overloaded status.
                     if matches!(status.as_u16(), 429 | 503 | 529) {
-                        return Err(ProviderError::TransientHttpStatus {
-                            status: status.as_u16(),
+                        return Err(crate::transient_status_error(
+                            status.as_u16(),
                             retry_after_ms,
                             safe_detail,
-                        });
+                        ));
                     }
                     return Err(ProviderError::ApiHttpStatus {
                         status: status.as_u16(),

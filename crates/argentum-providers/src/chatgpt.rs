@@ -334,11 +334,11 @@ impl ChatGptProvider {
             if matches!(status.as_u16(), 429 | 503)
                 && !detail.contains("subscription_sharing_usage_limit_exceeded")
             {
-                return Err(ProviderError::TransientHttpStatus {
-                    status: status.as_u16(),
+                return Err(crate::transient_status_error(
+                    status.as_u16(),
                     retry_after_ms,
-                    safe_detail: detail,
-                });
+                    detail,
+                ));
             }
             return Err(ProviderError::ApiHttpStatus {
                 status: status.as_u16(),

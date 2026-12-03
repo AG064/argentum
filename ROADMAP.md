@@ -151,6 +151,22 @@ separate 0.1.1 or 0.1.2 release.
   apply, so a step never sends the conversation to another provider. A tier's
   model is used only when its known context window holds the run's limits.
 
+- **Run budgets:** the owner sets a token budget and a time budget for each
+  project, with defaults of 10 million tokens and 2 hours. A run stops before
+  its next request when one is reached, and says which. Prompts, model output
+  and JSONL clients cannot change them. Cost budgets are not offered yet.
+- **Retries you can see:** `argentum chat` and the Requests view show "Retrying
+  in 12s, attempt 2 of 6". A provider's Retry-After is honored up to 2 minutes.
+  A 429 that reports a spend, plan or quota limit is never retried.
+- **At a usage limit:** a warning once a provider's rate-limit window is 10%
+  left, and a stop before the next request when it is used up until a known
+  reset, with the choices in `argentum chat`. The run does not wait on its own,
+  and waiting keeps to the goal budgets, the spend limit and approvals. The
+  desktop app shows the state; choosing from its interface is still to do.
+- **Fallback model:** when a model is overloaded or retired, the run moves once
+  to another model configured on the same provider, and run details say so.
+  Switching model never changes permissions. Falling back to another provider
+  is not offered.
 - **Provider limits:** the requests and tokens left in a provider's rate-limit
   window, and when it resets, from the headers of replies you already receive.
   Shown in `argentum chat` after each reply. Kept in memory only; nothing is
@@ -204,8 +220,6 @@ are used, including ideas from Claude Code and Codex.
   agent can read in pages, instead of being cut off.
 - **Long commands:** a command that runs past its time limit carries on in the
   background, and the agent checks on it later.
-- **Run budgets:** a run stops at a token, time or cost budget you set, in place
-  of the fixed limit of 120 model requests per run.
 - **Limits page:** Settings shows every limit and lets you change it, and
   `argentum` accepts the same settings from a file and on the command line.
 
@@ -219,16 +233,6 @@ are used, including ideas from Claude Code and Codex.
 - **One picker for model and thinking:** the model chooser sets the thinking
   level for every provider that has levels, not only DeepSeek, and asks whether
   a switch is for this session or the new default.
-- **Retries you can see:** the app shows "Retrying in 12s, attempt 2 of 6" and
-  waits as long as the provider asks, up to 2 minutes. Spend limits and plan
-  limits are never retried.
-- **At a usage limit:** a warning as a provider's limit gets close, and when it
-  is reached a choice to wait and carry on when it resets, switch model, or
-  stop. Waiting still keeps to goal budgets, the spend limit and approvals.
-- **Fallback model:** when a model is overloaded or retired, the run moves to
-  another model from the same provider and says so. Falling back to a different
-  provider happens only if you set it up, because it sends the conversation to
-  another company. Switching model never changes permissions.
 
 ### Seeing and controlling usage
 

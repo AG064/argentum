@@ -30,6 +30,7 @@ pub mod model_tiers;
 pub mod modules;
 pub mod process_job_contract;
 pub mod recovery;
+pub mod run_budget;
 pub mod supplemental;
 pub mod text_contract;
 pub mod tool_limits;
@@ -3024,6 +3025,11 @@ pub enum AppCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         monthly_tokens: Option<u64>,
     },
+    /// Sets the project's run budget: the tokens and seconds one run may use.
+    /// The owner's setting; prompts, model output and JSONL clients cannot set it.
+    SetRunBudget {
+        budget: run_budget::RunBudget,
+    },
     /// Model per task: reads the project's tiers.
     LoadModelTiers,
     /// Replaces the project's tiers and the tier each step uses. The owner's
@@ -3161,6 +3167,36 @@ pub enum AppEvent {
         status: Option<u16>,
         planned_delay_ms: Option<u64>,
         stop_reason: Option<String>,
+    },
+    /// A provider's rate limit is close to its end. Shown once per run.
+    ProviderLimitWarning {
+        session_id: SessionId,
+        run_id: RunId,
+        profile_id: String,
+        window: String,
+        remaining: u64,
+        limit: u64,
+        resets_at_unix_seconds: Option<u64>,
+    },
+    /// A provider's rate limit is used up, so the run stopped before its next
+    /// request. The owner can wait for the reset and continue, switch model,
+    /// or stop. Waiting still keeps to the goal budgets, the spend limit and
+    /// approvals.
+    ProviderLimitReached {
+        session_id: SessionId,
+        run_id: RunId,
+        profile_id: String,
+        window: String,
+        resets_at_unix_seconds: Option<u64>,
+    },
+    /// The run moved to another model configured on the same provider, because
+    /// its model was overloaded or retired. Permissions do not change.
+    ModelFallback {
+        session_id: SessionId,
+        run_id: RunId,
+        from_model: String,
+        to_model: String,
+        reason: String,
     },
     /// Timing for one completed local model response.
     LocalResponseTiming {
@@ -3504,6 +3540,9 @@ impl AppEvent {
             Self::GoalRequestAccounting { .. } => "goal_request_accounting",
             Self::ContextRequestAccounted { .. } => "context_request_accounted",
             Self::ModelRequestAttempt { .. } => "model_request_attempt",
+            Self::ProviderLimitWarning { .. } => "provider_limit_warning",
+            Self::ProviderLimitReached { .. } => "provider_limit_reached",
+            Self::ModelFallback { .. } => "model_fallback",
             Self::LocalResponseTiming { .. } => "local_response_timing",
             Self::ModelStepChosen { .. } => "model_step_chosen",
             Self::SteeringChanged(_) => "steering_changed",
