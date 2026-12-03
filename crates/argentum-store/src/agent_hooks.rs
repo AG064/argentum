@@ -108,7 +108,10 @@ mod tests {
         let saved = vec![hook("first"), hook("second")];
         store.save_agent_hooks(project, &saved).expect("save");
         assert_eq!(store.load_agent_hooks(project).expect("load"), saved);
-        assert!(store.load_agent_hooks(uuid::Uuid::new_v4()).expect("other").is_empty());
+        assert!(store
+            .load_agent_hooks(uuid::Uuid::new_v4())
+            .expect("other")
+            .is_empty());
         let mut bad = hook("third");
         bad.program = String::new();
         assert!(store.save_agent_hooks(project, &[bad]).is_err());

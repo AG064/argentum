@@ -69,9 +69,12 @@ pub(crate) fn refused_tool_content(refused: &HookRun) -> String {
     if refused.text.is_empty() {
         content
     } else {
-        format!("{content}
+        format!(
+            "{content}
 
-{}", refused.text)
+{}",
+            refused.text
+        )
     }
 }
 
@@ -125,9 +128,8 @@ impl RuntimeService {
         stop_on_failure: bool,
     ) -> Result<Vec<HookRun>, RuntimeError> {
         let policy = self.load_execution_policy()?;
-        let enabled = self.with_harness(|harness| {
-            harness.capability_is_enabled(&policy, HOOKS_CAPABILITY)
-        });
+        let enabled =
+            self.with_harness(|harness| harness.capability_is_enabled(&policy, HOOKS_CAPABILITY));
         if !enabled {
             return Ok(Vec::new());
         }
@@ -228,13 +230,21 @@ mod tests {
             hook_id: "lint".into(),
             succeeded: false,
             text: "The text below came from the owner's hook lint.
-failed".into(),
+failed"
+                .into(),
         };
         let content = refused_tool_content(&refused);
-        let value: serde_json::Value = serde_json::from_str(content.split("
+        let value: serde_json::Value = serde_json::from_str(
+            content
+                .split(
+                    "
 
-").next().unwrap())
-            .expect("the refusal starts with JSON");
+",
+                )
+                .next()
+                .unwrap(),
+        )
+        .expect("the refusal starts with JSON");
         assert_eq!(value["executed"], false);
         assert_eq!(value["outcome"], "blocked_by_hook");
         assert_eq!(value["hook"], "lint");

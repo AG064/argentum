@@ -97,10 +97,10 @@ mod authority;
 mod diagnostics;
 #[cfg(feature = "extensions")]
 mod extensions;
+mod hooks;
 mod imports;
 pub mod memory;
 mod model_tiers;
-mod hooks;
 mod modules;
 pub use authority::RuntimeHostAuthority;
 
@@ -4777,10 +4777,12 @@ impl RuntimeService {
             .run_owner_hooks(HookPoint::RunStart, None, run_id, run_id, true)
             .await;
         let refused = match started {
-            Ok(runs) => runs
-                .into_iter()
-                .find(|run| !run.succeeded)
-                .map(|run| RuntimeError::AgentHookRejected(format!("run-start hook {} did not finish, so the run did not start", run.hook_id))),
+            Ok(runs) => runs.into_iter().find(|run| !run.succeeded).map(|run| {
+                RuntimeError::AgentHookRejected(format!(
+                    "run-start hook {} did not finish, so the run did not start",
+                    run.hook_id
+                ))
+            }),
             Err(error_value) => Some(error_value),
         };
         if let Some(error_value) = refused {
@@ -9373,7 +9375,13 @@ impl RuntimeService {
         // approval pause: a retry would run the tool again. A hook that cannot
         // run is reported to the model instead.
         let after = match self
-            .run_owner_hooks(HookPoint::AfterTool, Some(&tool_name), hook_seed, hook_run, false)
+            .run_owner_hooks(
+                HookPoint::AfterTool,
+                Some(&tool_name),
+                hook_seed,
+                hook_run,
+                false,
+            )
             .await
         {
             Ok(runs) => runs,
@@ -9384,9 +9392,11 @@ impl RuntimeService {
             }],
         };
         for run in after.iter().filter(|run| !run.text.is_empty()) {
-            content.push_str("
+            content.push_str(
+                "
 
-");
+",
+            );
             content.push_str(&run.text);
         }
         Ok(ModelToolStep::Ready(ModelToolResult {
@@ -13177,8 +13187,8 @@ mod tests {
     mod delegation_tests;
     mod goal_composer_tests;
     mod goal_freshness_tests;
-    mod hook_tests;
     mod grant_lookup_tests;
+    mod hook_tests;
     mod local_contained_tests;
     mod minimax_continuation_tests;
     mod module_tests;

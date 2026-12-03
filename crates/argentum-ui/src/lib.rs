@@ -1890,6 +1890,8 @@ impl UiHandle {
                     if *passed { "success" } else { "error" },
                 );
             }
+            // Owner hooks are not shown in the interface yet.
+            AppEvent::AgentHooksSnapshot { .. } => {}
             AppEvent::ApprovalGrantsSnapshot { grants, coverage } => {
                 self.projection().grants = grants.clone();
                 self.window.set_approval_grants_loading(false);

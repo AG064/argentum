@@ -4343,10 +4343,7 @@ fn print_permissions(host: &CommandHost, json: bool) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-async fn print_hooks(
-    host: &CommandHost,
-    json: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn print_hooks(host: &CommandHost, json: bool) -> Result<(), Box<dyn std::error::Error>> {
     let client = host.client();
     let mut events = client.subscribe();
     client.dispatch(AppCommand::ListAgentHooks).await?;
@@ -6643,7 +6640,9 @@ fn parse_hook_action(words: &[&str]) -> Result<HookCliAction, String> {
                         timeout_ms = rest
                             .get(index + 1)
                             .and_then(|value| value.parse::<u64>().ok())
-                            .ok_or_else(|| "--timeout-ms takes a number of milliseconds".to_owned())?;
+                            .ok_or_else(|| {
+                                "--timeout-ms takes a number of milliseconds".to_owned()
+                            })?;
                     }
                     _ => return Err(HOOK_USAGE.into()),
                 }
@@ -6652,7 +6651,9 @@ fn parse_hook_action(words: &[&str]) -> Result<HookCliAction, String> {
             let (program, args) = program_words.split_first().ok_or(HOOK_USAGE)?;
             let point = point
                 .and_then(argentum_domain::hooks::HookPoint::parse)
-                .ok_or_else(|| "--point takes before-tool, after-tool, run-start or run-stop".to_owned())?;
+                .ok_or_else(|| {
+                    "--point takes before-tool, after-tool, run-start or run-stop".to_owned()
+                })?;
             Ok(HookCliAction::Add(argentum_domain::hooks::AgentHook {
                 id: (*id).to_owned(),
                 point,
@@ -11202,7 +11203,9 @@ mod tests {
             }
         ));
         assert!(parse_args(["harness", "hook", "add", "lint", "--point", "before-tool"]).is_err());
-        assert!(parse_args(["harness", "hook", "add", "lint", "--point", "later", "--", "x"]).is_err());
+        assert!(
+            parse_args(["harness", "hook", "add", "lint", "--point", "later", "--", "x"]).is_err()
+        );
         assert!(parse_args(["harness", "hook", "remove"]).is_err());
         assert!(matches!(
             parse_args([
