@@ -75,6 +75,20 @@ pub(crate) fn record_reply_headers(endpoint: &Url, headers: &HeaderMap) {
         .insert(endpoint_key(endpoint), limits);
 }
 
+/// Keeps `limits` as the latest for `endpoint`, as a reply's headers would.
+/// Nothing is sent. Returns `false` when the endpoint is not a valid URL.
+pub fn remember_rate_limits(endpoint: &str, limits: ProviderRateLimits) -> bool {
+    let Ok(endpoint) = Url::parse(endpoint) else {
+        return false;
+    };
+    let latest = LATEST.get_or_init(|| Mutex::new(BTreeMap::new()));
+    latest
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(endpoint_key(&endpoint), limits);
+    true
+}
+
 /// The latest rate limits this process saw from an endpoint, when it has seen
 /// any. The endpoint is matched as a parsed URL.
 pub fn latest_rate_limits(endpoint: &str) -> Option<ProviderRateLimits> {

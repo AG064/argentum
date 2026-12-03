@@ -53,9 +53,15 @@ impl Server {
                         .filter(|value| !value.is_null())
                         .map(Value::to_string)
                         .unwrap_or_default();
+                    // 503 is retried by the runtime; a test can ask for a
+                    // non-retried status such as 400 with "fixture_http_status".
+                    let (status, reason) = match reply["fixture_http_status"].as_u64() {
+                        Some(400) => (400, "Bad Request"),
+                        _ => (503, "Service Unavailable"),
+                    };
                     write!(
                         stream,
-                        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         body.len(),
                         body
                     )

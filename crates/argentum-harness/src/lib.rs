@@ -2068,11 +2068,11 @@ mod tests {
 
         assert_eq!(policy.profile_id, CUSTOM_EXECUTION_PROFILE_ID);
         // Release builds list the Page reader as coming soon, so it is not
-        // configurable there. The last three are the Web fetch, Web search
-        // and Images agent modules. A build with extensions, now the default
-        // CLI build, also makes `extension.external` configurable.
+        // configurable there. The last four are the Web fetch, Web search,
+        // Images and Hooks agent modules. A build with extensions, now the
+        // default CLI build, also makes `extension.external` configurable.
         let configurable =
-            if PREVIEW_MODULES { 27 } else { 26 } + usize::from(cfg!(feature = "extensions"));
+            if PREVIEW_MODULES { 28 } else { 27 } + usize::from(cfg!(feature = "extensions"));
         assert_eq!(policy.capability_enabled.len(), configurable);
         assert_eq!(
             policy

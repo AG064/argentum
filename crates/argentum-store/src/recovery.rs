@@ -191,6 +191,9 @@ impl Store {
             connection.busy_timeout(DATABASE_BUSY_TIMEOUT)?;
             let store = Self {
                 connection: Arc::new(Mutex::new(connection)),
+                readers: Some(Arc::new(crate::read_pool::ReadPool::new(
+                    physical.canonical_path.clone(),
+                ))),
                 context_neutral_changes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 path: Some(path),
                 host_fence: Arc::new(Mutex::new(None)),

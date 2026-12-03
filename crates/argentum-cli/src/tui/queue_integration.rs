@@ -318,13 +318,6 @@ async fn f20c_http_owner_api_facts_queue_and_fixed_verifier_positive_denial() {
     );
     // End the failed attempt at the provider boundary so its follow-up stays paused.
     server.replies.send(Reply::Fail).unwrap();
-    for _ in 0..2 {
-        tokio::time::timeout(WATCHDOG, server.requests.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        server.replies.send(Reply::Fail).unwrap();
-    }
     eprintln!("F20C denied verifier feedback captured; awaiting failed attempt");
     harness
         .view(|v| !v.current_a && v.paused_a && v.pending_a == [B])
@@ -1231,7 +1224,8 @@ impl Server {
                         write!(stream, "data: {frame}\n\ndata: [DONE]\n\n").unwrap();
                     }
                     Reply::Fail => {
-                        stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                        // A plain 400 is not retried, so the run fails at once; retries have their own tests.
+                        stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
                     }
                     Reply::Disconnect => {}
                     Reply::Stop => break,
@@ -1682,10 +1676,6 @@ async fn production_tui_http_followups_are_distinct_fifo_tasks_after_success_fai
             "success" => server.replies.send(Reply::Complete).unwrap(),
             "failure" => {
                 server.replies.send(Reply::Fail).unwrap();
-                for _ in 0..2 {
-                    server.request(A).await;
-                    server.replies.send(Reply::Fail).unwrap();
-                }
             }
             _ => {
                 harness.input.send(InputEvent::CtrlC).unwrap();
