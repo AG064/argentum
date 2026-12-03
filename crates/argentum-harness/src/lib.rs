@@ -2072,7 +2072,7 @@ mod tests {
         // Images and Hooks agent modules. A build with extensions, now the
         // default CLI build, also makes `extension.external` configurable.
         let configurable =
-            if PREVIEW_MODULES { 27 } else { 26 } + usize::from(cfg!(feature = "extensions"));
+            if PREVIEW_MODULES { 28 } else { 27 } + usize::from(cfg!(feature = "extensions"));
         assert_eq!(policy.capability_enabled.len(), configurable);
         assert_eq!(
             policy
