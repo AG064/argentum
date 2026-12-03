@@ -35,10 +35,7 @@ impl Store {
         cursor: Option<argentum_domain::MessageId>,
         newer: bool,
     ) -> Result<HistoryPage, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         if !connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND project_id=?2)",
             params![session.to_string(), project.to_string()],
