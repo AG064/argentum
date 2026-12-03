@@ -10,6 +10,7 @@ use argentum_changes::{
     capture, line_counts_with_availability, load_unified_diff, CapturedSnapshot, ChangeError,
     PreparedChange, MAX_SNAPSHOT_BYTES,
 };
+use argentum_domain::hooks::HookPoint;
 use argentum_domain::process_job_contract::{
     MAX_POLL_CURSOR, MAX_PROCESS_JOB_ID_BYTES, POLL_WAIT_MS,
 };
@@ -99,6 +100,7 @@ mod extensions;
 mod imports;
 pub mod memory;
 mod model_tiers;
+mod hooks;
 mod modules;
 pub use authority::RuntimeHostAuthority;
 
@@ -298,6 +300,8 @@ pub enum RuntimeError {
     ServiceHost(#[from] argentum_harness::ServiceHostError),
     #[error("module is not supported by this host")]
     UnknownModule,
+    #[error("owner_hook_rejected: {0}")]
+    AgentHookRejected(String),
     #[error("install this module before enabling it")]
     ModuleNotInstalled,
     #[error("module management is busy or unavailable")]
@@ -2426,6 +2430,8 @@ impl RuntimeService {
             AppCommand::SelectExecutionProfile { .. }
                 | AppCommand::SetHarnessCapabilityEnabled { .. }
                 | AppCommand::SetModuleSetting { .. }
+                | AppCommand::AddAgentHook { .. }
+                | AppCommand::RemoveAgentHook { .. }
                 | AppCommand::SetOnboardingPermission { .. }
                 | AppCommand::ApproveTool { .. }
         ) || ticket.is_some();
@@ -2965,6 +2971,33 @@ impl RuntimeService {
                     self.revoke_extensions().await?;
                 }
                 self.set_harness_capability_enabled(capability_id, enabled, authority)
+            }
+            AppCommand::AddAgentHook { hook } => {
+                let action = hooks::add_hook_action(&hook);
+                self.authorize_exact_local_action(Some(&action), authority)?;
+                let mut owner_hooks = self.store.load_agent_hooks(self.project_id)?;
+                owner_hooks.push(hook);
+                self.store.save_agent_hooks(self.project_id, &owner_hooks)?;
+                Ok(())
+            }
+            AppCommand::RemoveAgentHook { hook_id } => {
+                let action = hooks::remove_hook_action(&hook_id);
+                self.authorize_exact_local_action(Some(&action), authority)?;
+                let mut owner_hooks = self.store.load_agent_hooks(self.project_id)?;
+                let before = owner_hooks.len();
+                owner_hooks.retain(|hook| hook.id != hook_id);
+                if owner_hooks.len() == before {
+                    return Err(RuntimeError::AgentHookRejected(format!(
+                        "no hook is named {hook_id}"
+                    )));
+                }
+                self.store.save_agent_hooks(self.project_id, &owner_hooks)?;
+                Ok(())
+            }
+            AppCommand::ListAgentHooks => {
+                let hooks = self.store.load_agent_hooks(self.project_id)?;
+                self.publish_transient(AppEvent::AgentHooksSnapshot { hooks });
+                Ok(())
             }
             AppCommand::SetModuleSetting {
                 module_id,
@@ -4726,7 +4759,55 @@ impl RuntimeService {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Runs the owner's run-start hooks, then the run, then the run-stop hooks.
+    /// A run-start hook that fails stops the run before any model call. A
+    /// run-stop hook cannot change how the run ended.
     async fn run_task(
+        &self,
+        run_id: RunId,
+        session_id: SessionId,
+        task_id: argentum_domain::TaskId,
+        prompt: String,
+        skill: Option<SelectedSkill>,
+        answer_contract: Option<AcceptedAnswerContract>,
+        defer_success_terminal: bool,
+        durable_execution: Option<DurableSubmissionExecution>,
+    ) -> Result<(), RuntimeError> {
+        let started = self
+            .run_owner_hooks(HookPoint::RunStart, None, run_id, run_id, true)
+            .await;
+        let refused = match started {
+            Ok(runs) => runs
+                .into_iter()
+                .find(|run| !run.succeeded)
+                .map(|run| RuntimeError::AgentHookRejected(format!("run-start hook {} did not finish, so the run did not start", run.hook_id))),
+            Err(error_value) => Some(error_value),
+        };
+        if let Some(error_value) = refused {
+            self.publish_conversation_snapshot(session_id)?;
+            self.fail_run(run_id, &error_value)?;
+            return Err(error_value);
+        }
+        let result = self
+            .run_task_body(
+                run_id,
+                session_id,
+                task_id,
+                prompt,
+                skill,
+                answer_contract,
+                defer_success_terminal,
+                durable_execution,
+            )
+            .await;
+        let _ = self
+            .run_owner_hooks(HookPoint::RunStop, None, run_id, run_id, false)
+            .await;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_task_body(
         &self,
         run_id: RunId,
         session_id: SessionId,
@@ -9209,6 +9290,26 @@ impl RuntimeService {
                 return Ok(instruction_refresh(provider_call_id));
             }
         }
+        let tool_name = self.tool_descriptor(&request)?.id;
+        let hook_seed = request.call_id;
+        let hook_run = request.run_id;
+        let before = self
+            .run_owner_hooks(
+                HookPoint::BeforeTool,
+                Some(&tool_name),
+                hook_seed,
+                hook_run,
+                true,
+            )
+            .await?;
+        if let Some(refused) = before.iter().find(|run| !run.succeeded) {
+            let content = hooks::refused_tool_content(refused);
+            return Ok(ModelToolStep::Ready(ModelToolResult {
+                images: Default::default(),
+                call_id: provider_call_id,
+                content,
+            }));
+        }
         let mut failed_read = false;
         let mut content = match self
             .execute_tool_with_trace_guarded(
@@ -9267,6 +9368,26 @@ impl RuntimeService {
                     );
                 }
             }
+        }
+        // The tool has run, so an after-tool hook must not turn into an
+        // approval pause: a retry would run the tool again. A hook that cannot
+        // run is reported to the model instead.
+        let after = match self
+            .run_owner_hooks(HookPoint::AfterTool, Some(&tool_name), hook_seed, hook_run, false)
+            .await
+        {
+            Ok(runs) => runs,
+            Err(error_value) => vec![hooks::HookRun {
+                hook_id: String::new(),
+                succeeded: false,
+                text: format!("An after-tool hook could not run: {error_value}"),
+            }],
+        };
+        for run in after.iter().filter(|run| !run.text.is_empty()) {
+            content.push_str("
+
+");
+            content.push_str(&run.text);
         }
         Ok(ModelToolStep::Ready(ModelToolResult {
             images,
@@ -12851,6 +12972,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::AssistantDelta { .. }
         | AppEvent::AssistantReasoningDelta { .. }
         | AppEvent::ApprovalGrantsSnapshot { .. }
+        | AppEvent::AgentHooksSnapshot { .. }
         | AppEvent::ExecutionAuditSnapshot { .. }
         | AppEvent::VerificationEvidenceSnapshot { .. }
         | AppEvent::VerificationRunnersSnapshot { .. }
@@ -13017,6 +13139,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ApprovalGrantIssued(_)
         | AppEvent::ApprovalGrantRevoked { .. }
         | AppEvent::ApprovalGrantsSnapshot { .. }
+        | AppEvent::AgentHooksSnapshot { .. }
         | AppEvent::ExecutionAuditSnapshot { .. }
         | AppEvent::VerificationEvidenceSnapshot { .. }
         | AppEvent::VerificationRunnersSnapshot { .. }
@@ -13054,6 +13177,7 @@ mod tests {
     mod delegation_tests;
     mod goal_composer_tests;
     mod goal_freshness_tests;
+    mod hook_tests;
     mod grant_lookup_tests;
     mod local_contained_tests;
     mod minimax_continuation_tests;

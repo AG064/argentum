@@ -150,8 +150,26 @@ pub const MCP_AND_SKILLS: ModuleManifest = ModuleManifest {
     surfaces: &[],
 };
 
+/// Owner hooks before or after a tool call and at run start and stop. Hooks
+/// are kept in the owner's settings (`crate::hooks`), not here, and run as
+/// contained processes under the same approvals as shell commands. The module
+/// offers no tool and no setting: its list of hooks is changed only with local
+/// owner authority from `argentum harness hook`.
+pub const HOOKS: ModuleManifest = ModuleManifest {
+    id: crate::hooks::HOOKS_MODULE_ID,
+    capability_id: crate::hooks::HOOKS_CAPABILITY,
+    existing_capability: false,
+    label: "Hooks",
+    summary: "Your own commands run before or after a tool call, and at the start and end of a run. Each runs as a contained process under the same approvals as a shell command. A failing hook before a tool stops that call. Hook output reaches the model as untrusted data.",
+    permissions: &[Capability::ExecuteCommands, Capability::ExternalProcess],
+    tools: &[],
+    settings: &[],
+    surfaces: &[],
+};
+
 /// Every first-party agent module, in the order Settings lists them.
-pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[WEB_FETCH, WEB_SEARCH, IMAGES, MCP_AND_SKILLS];
+pub const FIRST_PARTY_MODULES: &[ModuleManifest] =
+    &[WEB_FETCH, WEB_SEARCH, IMAGES, MCP_AND_SKILLS, HOOKS];
 
 pub fn module(id: &str) -> Option<&'static ModuleManifest> {
     FIRST_PARTY_MODULES.iter().find(|module| module.id == id)

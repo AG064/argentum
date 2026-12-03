@@ -108,6 +108,11 @@ pub enum LocalAuthorityAction {
         key: String,
         value: String,
     },
+    /// Add, or remove, one owner hook. `digest` is the SHA-256 of the exact
+    /// change, so the authority covers that hook and nothing else.
+    ChangeAgentHook {
+        digest: Sha256Digest,
+    },
 }
 
 impl LocalAuthorityAction {
@@ -122,6 +127,7 @@ impl LocalAuthorityAction {
             Self::ResolveGoalAccounting { .. } => "resolve_goal_accounting",
             Self::ActivateExtension { .. } => "activate_extension",
             Self::ChangeModuleSetting { .. } => "change_module_setting",
+            Self::ChangeAgentHook { .. } => "change_agent_hook",
         }
     }
 
@@ -155,6 +161,7 @@ impl LocalAuthorityAction {
             Self::ActivatePlatformTier { probe, .. } => validate_digest(probe),
             Self::ResolveGoalAccounting { binding } => validate_digest(binding),
             Self::ActivateExtension { binding } => validate_digest(binding),
+            Self::ChangeAgentHook { digest } => validate_digest(digest),
             Self::ChangeModuleSetting {
                 module_id,
                 key,
