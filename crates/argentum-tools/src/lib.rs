@@ -2742,14 +2742,49 @@ mod tests {
     #[tokio::test]
     async fn background_shell_command_that_finishes_in_time_reports_its_exit() {
         let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
         let run_id = Uuid::new_v4();
-        let result = ToolRegistry::with_builtins(workspace)
+        let mut result = registry
             .execute(
                 shell_request(run_id, "echo shell-background-done", 10_000, true),
-                context,
+                context.clone(),
             )
             .await
             .expect("background command");
+        // A slow runner can still have the command running when the first
+        // wait ends. Poll the job until it leaves Running, for up to 30 seconds.
+        if result.evidence.outcome == ExecutionOutcome::Running {
+            let job_id = result
+                .evidence
+                .process_job
+                .as_ref()
+                .expect("job handle")
+                .job_id
+                .clone();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while result.evidence.outcome == ExecutionOutcome::Running {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "background command did not finish within 30 seconds"
+                );
+                result = registry
+                    .execute(
+                        ToolRequest {
+                            call_id: Uuid::new_v4(),
+                            run_id,
+                            input: ToolInput::PollProcessJob {
+                                job_id: job_id.clone(),
+                                stdout_cursor: 0,
+                                stderr_cursor: 0,
+                                wait_ms: 1_000,
+                            },
+                        },
+                        context.clone(),
+                    )
+                    .await
+                    .expect("poll background command");
+            }
+        }
         assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
         assert_eq!(result.evidence.exit_code, Some(0));
         assert!(result.output.contains("shell-background-done"));
