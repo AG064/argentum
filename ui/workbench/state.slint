@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AG064
 // Generated once from the previous MainWindow. Shared application state and
 // command callbacks. Rust reaches these through the aliases on MainWindow.
-import { UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView } from "../view-models.slint";
+import { UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView } from "../view-models.slint";
 
 export global App {
     in-out property <string> draft: "";
@@ -43,6 +43,37 @@ export global App {
     in-out property <int> session_tokens_used: 0;
     in-out property <bool> context_window_reported: false;
     in-out property <int> context_window_tokens: 0;
+    // The meter's text: context used and left, and how far it is to compaction.
+    in-out property <string> context_detail: "";
+    // "86.2k left" for the status bar, or "" before usage is reported.
+    in-out property <string> context_left_label: "";
+    // Tokens the working run has used so far, such as "12.4k tokens".
+    in-out property <string> run_tokens_label: "";
+    // This session's usage by model, with cache hits and an estimated cost
+    // from prices the owner typed. Nothing is fetched.
+    in-out property <[SessionModelUsageView]> session_usage_rows: [];
+    in-out property <string> session_usage_summary: "";
+    in-out property <string> session_cache_label: "";
+    // "$0.42 estimated", or "" when no model of this session has a price.
+    in-out property <string> session_cost_label: "";
+    // True when some model of this session has no price, so the cost is partial.
+    in-out property <bool> session_cost_partial: false;
+    in-out property <string> usage_currency: "$";
+    in-out property <string> usage_settings_error: "";
+    // Saves a model's prices per million tokens. Empty input and output remove it.
+    callback save_model_price(string, string, string, string);
+    callback set_usage_currency(string);
+    // The status bar: which items the owner chose, and their text.
+    in-out property <bool> status_model: true;
+    in-out property <bool> status_thinking: true;
+    in-out property <bool> status_context: true;
+    in-out property <bool> status_cost: false;
+    in-out property <bool> status_limits: false;
+    in-out property <bool> status_cache: false;
+    in-out property <string> status_limits_label: "";
+    in-out property <string> status_cost_label: "";
+    in-out property <string> status_cache_label: "";
+    callback set_status_item(string, bool);
     in-out property <string> error_message: "";
     in-out property <string> provider_label: "LM Studio";
     in-out property <string> provider_id: "lm-studio";

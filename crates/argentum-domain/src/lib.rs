@@ -34,6 +34,7 @@ pub mod run_budget;
 pub mod supplemental;
 pub mod text_contract;
 pub mod tool_limits;
+pub mod usage_settings;
 pub mod verification_inputs;
 pub mod working_context;
 
@@ -3034,6 +3035,13 @@ pub enum AppCommand {
     SetRunBudget {
         budget: run_budget::RunBudget,
     },
+    /// Reads the owner's usage settings: prices and the status bar.
+    LoadUsageSettings,
+    /// Saves the owner's usage settings. Prices are typed by the owner, never
+    /// fetched. The owner's setting; prompts and JSONL clients cannot set it.
+    SaveUsageSettings {
+        settings: usage_settings::UsageSettings,
+    },
     /// Model per task: reads the project's tiers.
     LoadModelTiers,
     /// Replaces the project's tiers and the tier each step uses. The owner's
@@ -3500,6 +3508,9 @@ pub enum AppEvent {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         error: String,
     },
+    UsageSettingsLoaded {
+        settings: usage_settings::UsageSettings,
+    },
     ModelTiersLoaded {
         settings: model_tiers::ModelTierSettings,
         /// Profiles a tier can use, as `(id, label)`.
@@ -3584,6 +3595,7 @@ impl AppEvent {
             Self::UiPreferencesLoaded { .. } => "ui_preferences_loaded",
             Self::ProviderUsageLoaded { .. } => "provider_usage_loaded",
             Self::ModelTiersLoaded { .. } => "model_tiers_loaded",
+            Self::UsageSettingsLoaded { .. } => "usage_settings_loaded",
             Self::ProviderBalanceLoaded { .. } => "provider_balance_loaded",
             Self::GitStatusLoaded(_) => "git_status_loaded",
             Self::GitDiffLoaded(_) => "git_diff_loaded",

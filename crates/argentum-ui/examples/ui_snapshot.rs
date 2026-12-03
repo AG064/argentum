@@ -384,6 +384,121 @@ fn usage(ui: &UiHandle) {
     });
 }
 
+/// A session with replies from two models, a price for one of them, and the
+/// latest request's accounting, so the meter knows where compaction starts.
+fn session_usage(ui: &UiHandle) {
+    use argentum_domain::usage_settings::{ModelPrice, StatusBarItem, UsageSettings};
+    use argentum_domain::{
+        AppEvent, ConversationMessage, ConversationMessageStatus, ConversationRole,
+        ConversationSnapshot, ModelUsage, UsageTotal,
+    };
+    let project_id = uuid::Uuid::new_v4();
+    let session_id = uuid::Uuid::new_v4();
+    ui.window()
+        .set_active_session_id(session_id.to_string().into());
+    let created_at = argentum_domain::now();
+    let message = |role, text: &str, model: &str, usage: Option<ModelUsage>| ConversationMessage {
+        id: uuid::Uuid::new_v4(),
+        project_id,
+        session_id,
+        run_id: uuid::Uuid::new_v4(),
+        role,
+        text: text.into(),
+        reasoning: String::new(),
+        usage,
+        profile_id: "deepseek".into(),
+        model: model.into(),
+        status: ConversationMessageStatus::Complete,
+        created_at,
+    };
+    let usage = |input: u64, cached: u64, output: u64, requests: u32| ModelUsage {
+        input_tokens: input / u64::from(requests),
+        output_tokens: output / u64::from(requests),
+        total_tokens: (input + output) / u64::from(requests),
+        reasoning_tokens: None,
+        cached_input_tokens: Some(cached / u64::from(requests)),
+        context_window_tokens: Some(1_000_000),
+        turn_total: Some(UsageTotal {
+            requests,
+            input_tokens: input,
+            cached_input_tokens: cached,
+            output_tokens: output,
+        }),
+    };
+    ui.apply_event(&AppEvent::ConversationSnapshotLoaded(ConversationSnapshot {
+        project_id,
+        session_id,
+        tool_traces: Vec::new(),
+        steering: Vec::new(),
+        messages: vec![
+            message(ConversationRole::User, "Imports of large session files take over a minute. Can you find out why and fix it?", "", None),
+            message(ConversationRole::Assistant, REPLY, "deepseek-v4-pro", Some(usage(612_000, 498_000, 9_800, 14))),
+            message(ConversationRole::User, "Now run the tests.", "", None),
+            message(ConversationRole::Assistant, "All 412 tests pass.", "deepseek-flash", Some(usage(96_000, 71_000, 1_200, 3))),
+        ],
+    }));
+    let mut settings = UsageSettings {
+        status_bar: StatusBarItem::ALL.to_vec(),
+        ..UsageSettings::default()
+    };
+    settings.set_price(
+        "deepseek-v4-pro",
+        Some(ModelPrice {
+            model: "deepseek-v4-pro".into(),
+            input: 435_000,
+            cached_input: Some(36_000),
+            output: 870_000,
+        }),
+    );
+    ui.apply_event(&AppEvent::UsageSettingsLoaded { settings });
+    let mut accounting = argentum_domain::context_budget::RequestAccounting {
+        method: "estimate".into(),
+        capacity_source: String::new(),
+        budget_revision: uuid::Uuid::new_v4(),
+        profile_id: "deepseek".into(),
+        model: "deepseek-flash".into(),
+        provider_endpoint: "https://api.deepseek.com/".into(),
+        provider_kind: argentum_domain::ProviderKind::OpenAiCompatible,
+        accounted_input: 33_400,
+        serialized_message_bytes: 0,
+        message_components: std::collections::BTreeMap::new(),
+        serialized_catalog_bytes: 0,
+        serialized_envelope_bytes: 0,
+        output_reserve: 32_768,
+        uncertainty_allowance: 4_096,
+        usable_context: 1_000_000,
+        separate_input_limit: None,
+        maximum_output: 32_768,
+        bundled_model_context_limit: None,
+        profile_catalog_context_limit: None,
+        profile_catalog_source: None,
+        fits: true,
+    };
+    accounting.fits = true;
+    ui.apply_event(&AppEvent::ContextRequestAccounted {
+        session_id,
+        run_id: uuid::Uuid::new_v4(),
+        request_id: uuid::Uuid::new_v4(),
+        purpose: "main_generation".into(),
+        accounting,
+    });
+    ui.window().set_provider_id("deepseek".into());
+    ui.window().set_provider_label("DeepSeek".into());
+    ui.window().set_provider_model("deepseek-flash".into());
+    ui.window().global::<App>().set_thinking_available(true);
+    ui.window()
+        .global::<App>()
+        .set_status_limits_label("Requests 497 of 500 left".into());
+}
+
+/// A run at work: the line under it shows its time and its tokens so far.
+fn running_with_tokens(ui: &UiHandle) {
+    ui.window().set_running(true);
+    ui.window().set_run_state("Running".into());
+    let app = ui.window().global::<App>();
+    app.set_live_status("Running a command".into());
+    app.set_run_tokens_label("12.4k tokens".into());
+}
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -723,6 +838,31 @@ fn scenes() -> Vec<Scene> {
             conversation(ui);
             open_panel(ui, SurfaceId::Usage);
             usage(ui);
+        }),
+        s("08-full-usage-session", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+        }),
+        s("08-full-usage-session-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            silver(ui);
+        }),
+        s("08-full-usage-session-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+        }),
+        s("08-full-running-tokens", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            running_with_tokens(ui);
         }),
         s("08-full-usage-light", (1440, 900), |ui| {
             modules(ui, "full");

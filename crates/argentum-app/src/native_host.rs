@@ -909,6 +909,9 @@ fn wire_host_to_ui(
         .block_on(host.client().dispatch(AppCommand::LoadUiPreferences))
         .map_err(|error| host_failure("load-ui-preferences", &error))?;
     runtime
+        .block_on(host.client().dispatch(AppCommand::LoadUsageSettings))
+        .map_err(|error| host_failure("load-usage-settings", &error))?;
+    runtime
         .block_on(host.client().dispatch(AppCommand::ListProviderPresets))
         .map_err(|error| host_failure("list-provider-presets", &error))?;
     Ok(())

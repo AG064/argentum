@@ -158,6 +158,23 @@ stays bounded by the run's stored context, so no budget raises it beyond that.
 Cost budgets are not offered yet, because Argentum has no price table it can
 rely on.
 
+## Session usage and estimated cost
+
+The desktop app's Usage panel shows the open session's tokens by model, how
+much input the provider read from its prompt cache, and a cost estimated from
+prices you type for each model, per million tokens of input, cached input and
+output. Prices are saved on this computer only. Argentum never fetches them and
+never sends them anywhere, and a model without a price is left out of the
+estimate, which then says so. Providers bill by their own rules, so the
+estimate can differ from your bill. A price changes no limit and grants
+nothing.
+
+The context meter shows how much of the model's context the session uses, how
+much is left, and how many tokens remain before the run compacts its context.
+The compaction point is the same rule the run uses to admit a request: the
+request, its uncertainty allowance and the output reserve must fit the usable
+context. It is known after the session's first request in this launch.
+
 ## Token counts
 
 Argentum sizes each request before it is sent. Where a provider's tokenizer is

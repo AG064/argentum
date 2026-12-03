@@ -208,7 +208,14 @@ separate 0.1.1 or 0.1.2 release.
   redraws instead of being copied for every chunk.
 - **Storage:** reads use their own database connections beside the one that
   writes, and exporting a session reads it away from the interface thread.
-
+- **Usage while you work:** the context meter shows how much context is left
+  and how many tokens remain before compaction, and the line under a working
+  run shows its time and tokens so far.
+- **Session cost:** the Usage panel shows the session's tokens by model, cache
+  hits, and a cost estimated from prices you type per model. Prices stay on
+  this computer and are never fetched. See docs/PROVIDERS.md.
+- **Status bar:** choose in Settings > Appearance what it shows: model,
+  thinking level, context left, cost, provider limits and cache hits.
 ## Still planned for 0.1.5
 
 Larger tool limits, faster long sessions, and clearer control over how models
@@ -241,13 +248,6 @@ are used, including ideas from Claude Code and Codex.
 
 ### Seeing and controlling usage
 
-- **Usage while you work:** the context meter shows how much is left and how far
-  it is until compaction, and the line under a working run shows its time and
-  tokens so far.
-- **Session cost:** a session's usage shows tokens by model, cache hits, and an
-  estimated cost from prices you can edit.
-- **Status bar:** you choose what it shows, such as model, thinking level,
-  context left, cost, limits and cache hits.
 - **Drafts kept:** an unsent or cleared draft can be brought back.
 
 ### Speed
