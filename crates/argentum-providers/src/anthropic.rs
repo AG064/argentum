@@ -28,8 +28,10 @@ const MAX_STREAM_ERROR_TYPE_BYTES: usize = 64;
 pub(crate) struct MessagesRequest {
     model: String,
     max_tokens: u32,
+    /// The system prompt as text blocks, so the last block can carry a cache
+    /// breakpoint.
     #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<String>,
+    system: Option<Vec<WireSystemBlock>>,
     messages: Vec<WireMessage>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool>,
@@ -49,19 +51,71 @@ struct WireMessage {
 enum WireBlock {
     Text {
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<CacheControl>,
     },
     Image {
         source: WireImageSource,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<CacheControl>,
     },
     ToolUse {
         id: String,
         name: String,
         input: serde_json::Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<CacheControl>,
     },
     ToolResult {
         tool_use_id: String,
         content: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<CacheControl>,
     },
+}
+
+/// A prompt-cache breakpoint. Anthropic caches everything up to and including
+/// the marked block. A request may carry at most four breakpoints.
+#[derive(Debug, Clone, Copy, Serialize)]
+struct CacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+const EPHEMERAL_CACHE: CacheControl = CacheControl { kind: "ephemeral" };
+
+#[derive(Debug, Serialize)]
+struct WireSystemBlock {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<CacheControl>,
+}
+
+impl WireBlock {
+    fn set_cache_control(&mut self) {
+        match self {
+            Self::Text { cache_control, .. }
+            | Self::Image { cache_control, .. }
+            | Self::ToolUse { cache_control, .. }
+            | Self::ToolResult { cache_control, .. } => *cache_control = Some(EPHEMERAL_CACHE),
+        }
+    }
+}
+
+/// Marks the last block of the message before the newest user turn. The
+/// earlier conversation then stays cached when the next turn is added.
+fn mark_history_breakpoint(messages: &mut [WireMessage]) {
+    let Some(newest_user) = messages.iter().rposition(|message| message.role == "user") else {
+        return;
+    };
+    let Some(prior) = newest_user.checked_sub(1) else {
+        return;
+    };
+    if let Some(block) = messages[prior].content.last_mut() {
+        block.set_cache_control();
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -77,6 +131,8 @@ struct WireTool {
     name: String,
     description: String,
     input_schema: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<CacheControl>,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,7 +160,10 @@ fn text_blocks(text: String) -> Vec<WireBlock> {
     if text.is_empty() {
         Vec::new()
     } else {
-        vec![WireBlock::Text { text }]
+        vec![WireBlock::Text {
+            text,
+            cache_control: None,
+        }]
     }
 }
 
@@ -122,6 +181,7 @@ fn push_exchange(
             id: call.id,
             name: call.name,
             input,
+            cache_control: None,
         });
     }
     push_blocks(messages, "assistant", assistant);
@@ -132,6 +192,7 @@ fn push_exchange(
         .map(|result| WireBlock::ToolResult {
             tool_use_id: result.call_id,
             content: result.content,
+            cache_control: None,
         })
         .collect();
     push_blocks(messages, "user", results);
@@ -194,6 +255,7 @@ pub(crate) fn build_messages_request(
                 media_type: image.media_type(),
                 data: image.base64_data().to_owned(),
             },
+            cache_control: None,
         })
         .collect::<Vec<_>>();
     prompt_blocks.extend(text_blocks(request.prompt));
@@ -206,20 +268,38 @@ pub(crate) fn build_messages_request(
             "the request contains no message content",
         ));
     }
+    mark_history_breakpoint(&mut messages);
+    // Breakpoints: the last tool, the last system block, and the message
+    // before the newest user turn. Together they stay within four.
+    let mut tools = request
+        .tools
+        .into_iter()
+        .map(|tool| WireTool {
+            name: tool.name,
+            description: tool.description,
+            input_schema: tool.parameters,
+            cache_control: None,
+        })
+        .collect::<Vec<_>>();
+    if let Some(last) = tools.last_mut() {
+        last.cache_control = Some(EPHEMERAL_CACHE);
+    }
+    let system = request
+        .system
+        .filter(|system| !system.is_empty())
+        .map(|text| {
+            vec![WireSystemBlock {
+                kind: "text",
+                text,
+                cache_control: Some(EPHEMERAL_CACHE),
+            }]
+        });
     Ok(MessagesRequest {
         model: request.model,
         max_tokens: request.output_limit,
-        system: request.system.filter(|system| !system.is_empty()),
+        system,
         messages,
-        tools: request
-            .tools
-            .into_iter()
-            .map(|tool| WireTool {
-                name: tool.name,
-                description: tool.description,
-                input_schema: tool.parameters,
-            })
-            .collect(),
+        tools,
         tool_choice: request
             .require_tool_call
             .then_some(WireToolChoice { kind: "any" }),

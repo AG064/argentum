@@ -4811,6 +4811,9 @@ struct ChatUsage {
     prompt_tokens_details: Option<PromptTokenDetails>,
     #[serde(default)]
     completion_tokens_details: Option<CompletionTokenDetails>,
+    /// DeepSeek reports cache hits here instead of in the details object.
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -4836,7 +4839,8 @@ impl TryFrom<ChatUsage> for ModelUsage {
         }
         let cached_input_tokens = usage
             .prompt_tokens_details
-            .and_then(|details| details.cached_tokens);
+            .and_then(|details| details.cached_tokens)
+            .or(usage.prompt_cache_hit_tokens);
         let reasoning_tokens = usage
             .completion_tokens_details
             .and_then(|details| details.reasoning_tokens);
@@ -6743,8 +6747,31 @@ mod tests {
             total_tokens: 8,
             prompt_tokens_details: None,
             completion_tokens_details: None,
+            prompt_cache_hit_tokens: None,
         };
         assert!(ModelUsage::try_from(usage).is_err());
+
+        // DeepSeek-style cache hits are read from the top-level field.
+        let deepseek = ChatUsage {
+            prompt_tokens: 10,
+            completion_tokens: 2,
+            total_tokens: 12,
+            prompt_tokens_details: None,
+            completion_tokens_details: None,
+            prompt_cache_hit_tokens: Some(6),
+        };
+        let usage = ModelUsage::try_from(deepseek).expect("deepseek usage");
+        assert_eq!(usage.cached_input_tokens, Some(6));
+        // A hit count larger than the prompt is inconsistent and fails closed.
+        let inconsistent = ChatUsage {
+            prompt_tokens: 3,
+            completion_tokens: 1,
+            total_tokens: 4,
+            prompt_tokens_details: None,
+            completion_tokens_details: None,
+            prompt_cache_hit_tokens: Some(9),
+        };
+        assert!(ModelUsage::try_from(inconsistent).is_err());
 
         let mut tags = ReasoningTagFilter::default();
         assert_eq!(tags.push("<thi"), "");
