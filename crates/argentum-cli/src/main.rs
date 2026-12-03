@@ -68,6 +68,43 @@ fn main() -> ExitCode {
     }
 }
 
+/// Takes `--tool-limit name=value` pairs out of the arguments. The flag applies
+/// to every command, so no command has to parse it. A value that does not
+/// parse or lies outside its range is an error, not a clamped value.
+fn split_tool_limit_flags(
+    args: Vec<String>,
+) -> Result<
+    (
+        Vec<String>,
+        argentum_domain::tool_limits::ToolLimitOverrides,
+    ),
+    String,
+> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut overrides = argentum_domain::tool_limits::ToolLimitOverrides::default();
+    let mut values = args.into_iter();
+    while let Some(arg) = values.next() {
+        let value = if arg == "--tool-limit" {
+            values
+                .next()
+                .ok_or_else(|| "--tool-limit needs name=value".to_owned())?
+        } else if let Some(value) = arg.strip_prefix("--tool-limit=") {
+            value.to_owned()
+        } else {
+            rest.push(arg);
+            continue;
+        };
+        let parsed = argentum_domain::tool_limits::ToolLimits::parse_override(&value)
+            .map_err(|error| format!("--tool-limit {value}: {error}"))?;
+        // Check the range now; the value is refused, not clamped.
+        argentum_domain::tool_limits::ToolLimits::for_context_window(None)
+            .with_overrides(parsed)
+            .map_err(|error| format!("--tool-limit {value}: {error}"))?;
+        overrides = overrides.merged_with(parsed);
+    }
+    Ok((rest, overrides))
+}
+
 #[tokio::main]
 async fn run_main() -> ExitCode {
     let raw_os_args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
@@ -75,6 +112,16 @@ async fn run_main() -> ExitCode {
         .iter()
         .map(|value| value.to_string_lossy().into_owned())
         .collect();
+    let raw_args = match split_tool_limit_flags(raw_args) {
+        Ok((rest, overrides)) => {
+            argentum_cli::set_command_line_tool_limits(overrides);
+            rest
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
+        }
+    };
     let json_requested = raw_args.iter().any(|value| value == "--json");
     let command_path = command_path_from_args(&raw_args);
 
@@ -12016,5 +12063,37 @@ mod local_preset_cli_tests {
             database,
         ])
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod tool_limit_flag_tests {
+    use super::split_tool_limit_flags;
+
+    fn words(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn tool_limit_flags_are_removed_wherever_they_appear() {
+        let (rest, overrides) = split_tool_limit_flags(words(&[
+            "--tool-limit",
+            "read-lines=1500",
+            "chat",
+            "--tool-limit=write_bytes=131072",
+            "--workspace",
+            "a",
+        ]))
+        .expect("valid flags");
+        assert_eq!(rest, words(&["chat", "--workspace", "a"]));
+        assert_eq!(overrides.read_lines, Some(1_500));
+        assert_eq!(overrides.write_bytes, Some(131_072));
+    }
+
+    #[test]
+    fn bad_tool_limit_flags_are_refused_not_clamped() {
+        assert!(split_tool_limit_flags(words(&["--tool-limit", "read-lines=9000"])).is_err());
+        assert!(split_tool_limit_flags(words(&["--tool-limit", "speed=9"])).is_err());
+        assert!(split_tool_limit_flags(words(&["--tool-limit"])).is_err());
     }
 }

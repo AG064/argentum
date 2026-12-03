@@ -993,3 +993,24 @@ async fn unavailable_restore_does_not_rewrite_a_historical_run_or_file() {
         );
     }
 }
+
+#[tokio::test]
+async fn tool_limit_overrides_are_checked_when_set_and_bad_ones_are_refused() {
+    let fixture = Fixture::new(false).await;
+    let in_range = argentum_domain::tool_limits::ToolLimitOverrides {
+        read_lines: Some(1_500),
+        ..Default::default()
+    };
+    fixture
+        .owner
+        .set_tool_limit_overrides(in_range)
+        .expect("a value inside its range is accepted");
+    let out_of_range = argentum_domain::tool_limits::ToolLimitOverrides {
+        read_lines: Some(9_000),
+        ..Default::default()
+    };
+    assert!(matches!(
+        fixture.owner.set_tool_limit_overrides(out_of_range),
+        Err(RuntimeError::ToolLimits(_))
+    ));
+}

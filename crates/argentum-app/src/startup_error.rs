@@ -44,6 +44,9 @@ pub fn startup_error_message(error_value: &(dyn std::error::Error + 'static)) ->
             HostError::Provider(_) | HostError::AndroidInference(_) => {
                 "Argentum could not configure the selected provider. Check its endpoint and model in Settings, then try again.".into()
             }
+            HostError::ToolLimits(_) => {
+                "Argentum could not read tool-limits.json in its data folder. Fix or remove that file, then try again.".into()
+            }
             HostError::Runtime(_)
             | HostError::ChatGptAuth(_)
             | HostError::ProviderCredentialUnsupported
