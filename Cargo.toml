@@ -82,7 +82,7 @@ encoding_rs = "0.8"
 hex = "0.4"
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "linux-native", "windows-native"] }
 jni = "0.22"
-llama-cpp-2 = { version = "=0.1.156", default-features = false }
+llama-cpp-2 = { version = "=0.1.161", default-features = false }
 pulldown-cmark = "0.13"
 png = "=0.18.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
