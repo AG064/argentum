@@ -488,6 +488,7 @@ few suggest. Shell completion is not included.
 | `harness execution` | harness | Select an execution policy profile |  |
 | `harness capability` | harness | Enable or disable a capability |  |
 | `harness module-setting` | harness | Set an agent module setting as KEY=VALUE |  |
+| `harness hook` | harness | List, add or remove owner hooks before and after tool calls and at run start and stop |  |
 | `harness backend` | harness | Enable or disable a local backend |  |
 | `harness module` | harness | Install, enable, disable or remove a module |  |
 | `harness trajectory` | harness | Inspect a session trajectory |  |

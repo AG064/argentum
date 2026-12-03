@@ -586,7 +586,24 @@ export component Scroller inherits Rectangle {
     in property <bool> follow-tail: false;
     out property <bool> at-tail: fl.content-y <= fl.height - fl.content-height + 24px;
     out property <bool> at-top: fl.content-y >= 0px;
-    public function to-tail() { root.placed = min(0px, fl.height - fl.content-height); fl.content-y = root.placed; root.tailing = true; }
+    // Keeps what is on screen where it is while content is added above it.
+    public function hold-from-end() {
+        root.from-end = fl.content-height + fl.content-y;
+        root.holding = true;
+        release.running = true;
+    }
+    // True once the reader has moved up to within a screen of the start, or
+    // when there is too little content to scroll at all.
+    out property <bool> near-top: root.content-height <= root.height
+        || (!root.tailing && fl.content-y > -root.height);
+    private property <bool> holding: false;
+    private property <length> from-end: 0px;
+    release := Timer {
+        interval: 200ms;
+        running: false;
+        triggered => { self.running = false; root.holding = false; }
+    }
+    public function to-tail() { root.holding = false; root.placed = min(0px, fl.height - fl.content-height); fl.content-y = root.placed; root.tailing = true; }
     public function to-top() { root.placed = 0px; fl.content-y = 0px; }
 
     private property <bool> tailing: true;
@@ -612,7 +629,9 @@ export component Scroller inherits Rectangle {
     // shrink under a scrolled view and leave it pointing at empty space, which
     // looked like the whole conversation had vanished.
     function settle() {
-        if follow-tail && tailing {
+        if root.holding {
+            root.placed = clamp(root.from-end - fl.content-height, min(0px, fl.height - fl.content-height), 0px);
+        } else if follow-tail && tailing {
             root.placed = min(0px, fl.height - fl.content-height);
         } else {
             root.placed = clamp(fl.content-y, min(0px, fl.height - fl.content-height), 0px);

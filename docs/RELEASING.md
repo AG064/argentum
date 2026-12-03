@@ -78,3 +78,18 @@ gh pr merge <number> --squash --author-email contact@ag064.eu
 
 After any merge, check the author and committer with
 `git log -1 --format='%an <%ae> / %cn <%ce>'`.
+
+## Speed check
+
+Before a release, run the long-session benchmark on the same computer for the
+previous release and for the new one, with nothing else building:
+
+```
+cargo run --release -p argentum-app --example long_session_bench
+```
+
+It writes a made-up session of 300 turns beside the build output, renders with
+the software renderer into memory (no window), and prints startup, history,
+request, drawing, streaming and memory figures. Compare the two runs and explain
+any figure that got clearly worse. Timings vary between computers, so they are
+not checked in CI.

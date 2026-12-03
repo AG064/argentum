@@ -2506,6 +2506,9 @@ fn runtime_stop_state(error: &RuntimeError) -> GoalInvocationState {
         | RuntimeError::ContextTokenCapacity
         | RuntimeError::ToolLoopLimit
         | RuntimeError::RepeatedToolCalls
+        | RuntimeError::RunBudgetTokens { .. }
+        | RuntimeError::RunBudgetTime { .. }
+        | RuntimeError::ProviderLimitReached { .. }
         | RuntimeError::Store(StoreError::GoalAccounting("goal_budget_exhausted"))
         | RuntimeError::Store(StoreError::GoalAccounting("goal_deadline_exceeded"))
         | RuntimeError::Store(StoreError::GoalAccounting("goal_iteration_limit"))
@@ -2570,6 +2573,9 @@ fn runtime_stop_reason(error: &RuntimeError) -> &'static str {
         }
         RuntimeError::InstructionRefresh => "instruction_refresh_required",
         RuntimeError::ToolLoopLimit => "tool_loop_limit",
+        RuntimeError::RunBudgetTokens { .. } => "run_budget_tokens_reached",
+        RuntimeError::RunBudgetTime { .. } => "run_budget_time_reached",
+        RuntimeError::ProviderLimitReached { .. } => "provider_limit_reached",
         RuntimeError::RepeatedToolCalls => "tool_loop_repeated",
         RuntimeError::Store(StoreError::GoalAccounting(code)) => code,
         RuntimeError::Provider(_) => "provider_failure",

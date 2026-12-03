@@ -570,6 +570,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "harness",
+        &["harness", "hook"],
+        "List, add or remove owner hooks before and after tool calls and at run start and stop",
+        Gate::None,
+        true,
+    ),
+    cmd(
+        "harness",
         &["harness", "backend"],
         "Enable or disable a local backend",
         Gate::None,

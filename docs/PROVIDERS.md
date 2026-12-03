@@ -107,6 +107,57 @@ written to the store, logged or sent. A new process shows nothing until a reply
 arrives. Argentum does not read subscription usage windows, and a provider that
 sends no rate-limit headers shows none.
 
+### Usage limits during a run
+
+A run uses the same values before each request:
+
+- When a window has 10% or less left, the run shows one warning, and goes on.
+- When a window has nothing left and its reset time is known and ahead, the run
+  stops before its next request. It does not wait by itself. `argentum chat`
+  says so and offers three ways on: send your message again after the reset,
+  switch model with `/tiers`, or stop. Waiting still keeps to the goal budgets,
+  the spend limit and approvals.
+- A 429 whose Retry-After asks for more than 2 minutes stops the run the same
+  way, with the reset time from that header.
+
+Argentum never waits for longer than 2 minutes on a provider's Retry-After.
+
+## Retries
+
+A request that fails with a transient answer (HTTP 429, 503, or 529 where the
+provider uses it for overload) is retried up to 6 attempts in all. Each wait is
+shown as "Retrying in 12s, attempt 2 of 6" in `argentum chat` and in the
+Requests view. A provider's Retry-After is honored up to 2 minutes; without one,
+the wait grows from about half a second to 5 seconds. The waits of one request
+add up to at most 5 minutes.
+
+A 429 that reports the account is out of spend, plan or quota (for example
+`insufficient_quota`, billing, credit, or a usage limit) is never retried. Nor
+is a spend limit you set in Argentum.
+
+## Fallback model
+
+When a model answers that it is overloaded, or that it does not exist or is
+retired, the run moves once to another model configured on the same provider
+profile: the selected model if the run was on a tier's model, otherwise the
+models of your tiers on that profile. The run shows the change in its run
+details and as a notice. Only models with a known context window that holds the
+run's limits are used, as tiers are.
+
+Argentum never falls back to another provider. Permissions, approvals and the
+project policy do not change when the model does.
+
+## Run budgets
+
+A run stops at the token budget or the time budget you set for the project:
+the default is 10 million tokens (input plus output, as the provider reports
+them) and 2 hours. Set them with the owner's settings, never from a prompt or
+from a JSONL client. A budget that is reached stops the run before its next
+request, and the run says which budget it was. The number of requests in a run
+stays bounded by the run's stored context, so no budget raises it beyond that.
+Cost budgets are not offered yet, because Argentum has no price table it can
+rely on.
+
 ## Token counts
 
 Argentum sizes each request before it is sent. Where a provider's tokenizer is
