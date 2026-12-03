@@ -1237,8 +1237,12 @@ mod tests {
     fn file_pages_cover_every_match_once_in_order() {
         let fixture = tempfile::tempdir().expect("paging fixture");
         for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] {
-            fs::write(fixture.path().join(name), "needle
-").expect("paged file");
+            fs::write(
+                fixture.path().join(name),
+                "needle
+",
+            )
+            .expect("paged file");
         }
         let search = manager(fixture.path());
         let page = |file_offset: u64| {
