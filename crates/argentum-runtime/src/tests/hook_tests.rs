@@ -63,11 +63,15 @@ async fn a_hook_can_only_be_added_or_removed_with_local_owner_authority() {
 async fn the_owner_adds_lists_and_removes_hooks_in_order() {
     let (_directory, owner) = owner_runtime();
     owner
-        .dispatch(AppCommand::AddAgentHook { hook: hook("first") })
+        .dispatch(AppCommand::AddAgentHook {
+            hook: hook("first"),
+        })
         .await
         .expect("owner adds a hook");
     owner
-        .dispatch(AppCommand::AddAgentHook { hook: hook("second") })
+        .dispatch(AppCommand::AddAgentHook {
+            hook: hook("second"),
+        })
         .await
         .expect("owner adds a second hook");
     assert_eq!(
@@ -81,7 +85,9 @@ async fn the_owner_adds_lists_and_removes_hooks_in_order() {
         ["first", "second"]
     );
     assert!(owner
-        .dispatch(AppCommand::AddAgentHook { hook: hook("first") })
+        .dispatch(AppCommand::AddAgentHook {
+            hook: hook("first")
+        })
         .await
         .is_err());
     owner

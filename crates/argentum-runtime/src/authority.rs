@@ -118,9 +118,7 @@ impl RuntimeService {
                     }),
                 )
             }
-            AppCommand::AddAgentHook { hook } => {
-                Ok(Some(crate::hooks::add_hook_action(hook)))
-            }
+            AppCommand::AddAgentHook { hook } => Ok(Some(crate::hooks::add_hook_action(hook))),
             AppCommand::RemoveAgentHook { hook_id } => {
                 Ok(Some(crate::hooks::remove_hook_action(hook_id)))
             }

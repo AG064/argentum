@@ -118,9 +118,11 @@ impl AgentHook {
             (Some(tool), true) => {
                 let tool_ok = !tool.is_empty()
                     && tool.len() <= MAX_TOOL_NAME_BYTES
-                    && tool
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'-'));
+                    && tool.bytes().all(|byte| {
+                        byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || matches!(byte, b'_' | b'.' | b'-')
+                    });
                 if !tool_ok {
                     return Err(format!("hook {} names a tool that cannot exist", self.id));
                 }
