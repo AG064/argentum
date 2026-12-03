@@ -2488,11 +2488,11 @@ impl OpenAiCompatibleProvider {
                     if matches!(status.as_u16(), 429 | 503)
                         || (status.as_u16() == 529 && self.supports_minimax_reasoning_protocol())
                     {
-                        return Err(ProviderError::TransientHttpStatus {
-                            status: status.as_u16(),
+                        return Err(transient_status_error(
+                            status.as_u16(),
                             retry_after_ms,
                             safe_detail,
-                        });
+                        ));
                     }
                     return Err(ProviderError::ApiHttpStatus {
                         status: status.as_u16(),
@@ -3627,6 +3627,47 @@ fn validate_resource_credential_origin(
         return Err(unsafe_endpoint());
     }
     Ok(())
+}
+
+/// Whether a provider's error text says the account is out of spend, plan or
+/// quota. Such a 429 is never retried: retrying would not free the account and
+/// would only send more requests.
+pub fn is_spend_or_plan_limit(safe_detail: &str) -> bool {
+    let lower = safe_detail.to_ascii_lowercase();
+    [
+        "quota",
+        "billing",
+        "insufficient",
+        "credit",
+        "spend",
+        "payment",
+        "subscription",
+        "plan",
+        "usage limit",
+        "balance",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+/// The error for a transient HTTP status: retryable, unless it is a 429 that
+/// reports a spend or plan limit, which is an ordinary API error.
+pub(crate) fn transient_status_error(
+    status: u16,
+    retry_after_ms: Option<u64>,
+    safe_detail: String,
+) -> ProviderError {
+    if status == 429 && is_spend_or_plan_limit(&safe_detail) {
+        return ProviderError::ApiHttpStatus {
+            status,
+            safe_detail,
+        };
+    }
+    ProviderError::TransientHttpStatus {
+        status,
+        retry_after_ms,
+        safe_detail,
+    }
 }
 
 fn parse_retry_after(value: Option<&HeaderValue>) -> Option<u64> {
@@ -7855,6 +7896,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_429_that_reports_a_spend_or_plan_limit_is_never_retried() {
+        let cases = [
+            (
+                r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+                false,
+            ),
+            (
+                r#"{"error":{"code":"rate_limit_exceeded","message":"Too many requests per minute"}}"#,
+                true,
+            ),
+        ];
+        for (body, retryable) in cases {
+            let server = spawn_observed_server(format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 2\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            ));
+            let provider = test_provider(&server.endpoint, None);
+            let (sender, _receiver) = mpsc::channel(2);
+            let error = provider
+                .stream(empty_model_request(), sender)
+                .await
+                .expect_err("rate or quota rejection");
+            let request = server.finish().expect("one physical request");
+            assert!(request.starts_with("POST "));
+            assert_eq!(error.retry_class().is_some(), retryable, "{body}");
+            if retryable {
+                assert_eq!(
+                    error.retry_class(),
+                    Some(ProviderRetryClass::TransientHttpStatus {
+                        status: 429,
+                        retry_after_ms: Some(2_000),
+                    })
+                );
+            } else {
+                assert!(matches!(
+                    error,
+                    ProviderError::ApiHttpStatus { status: 429, .. }
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn compatible_http_503_is_classified_without_body_exposure_or_hidden_retry() {
         let server = spawn_observed_server(
             "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/event-stream\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
@@ -7955,16 +8040,16 @@ mod tests {
             .stream(empty_model_request(), sender)
             .await
             .expect_err("rate-limited request");
-        let ProviderError::TransientHttpStatus {
+        // A weekly quota is a plan limit, so the 429 is not retried.
+        let ProviderError::ApiHttpStatus {
             status,
-            retry_after_ms,
             safe_detail,
         } = &error
         else {
             panic!("unexpected error: {error}");
         };
         assert_eq!(*status, 429);
-        assert_eq!(*retry_after_ms, None);
+        assert!(error.retry_class().is_none());
         assert_eq!(
             safe_detail,
             "; provider detail: code=2062, message=Weekly quota exhausted for [REDACTED] retry after reset, request_id=req-safe-42"
@@ -7973,13 +8058,7 @@ mod tests {
         assert!(!format!("{error:?}").contains(secret));
         assert!(!error.to_string().contains("private_context"));
         assert!(!error.to_string().contains("untrusted_extra"));
-        assert_eq!(
-            error.retry_class(),
-            Some(ProviderRetryClass::TransientHttpStatus {
-                status: 429,
-                retry_after_ms: None,
-            })
-        );
+        assert_eq!(error.retry_class(), None);
         assert!(server
             .finish()
             .expect("one physical request")

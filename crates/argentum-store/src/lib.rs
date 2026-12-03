@@ -56,6 +56,7 @@ mod module_settings;
 pub use local_runtime_settings::LocalRuntimeSettings;
 pub use module_settings::ModuleSettings;
 mod model_tiers;
+mod run_budget;
 mod spend_limits;
 pub use spend_limits::{month_start, SPEND_WARNING_PERCENT};
 mod review;
@@ -4177,6 +4178,7 @@ impl Store {
         schema.commit()?;
         message_search::migrate(&connection)?;
         spend_limits::migrate(&connection)?;
+        run_budget::migrate(&connection)?;
         imports::migrate(&connection)?;
         memory::migrate(&connection)?;
         model_tiers::migrate(&connection)?;
@@ -6391,7 +6393,7 @@ mod tests {
         // imported MCP server drafts, memory notes, agent module settings and
         // model tiers a table each, with an index for the notes. Local runtime
         // settings, the owner's preset and sampler choices, are one table.
-        assert_eq!((tables, indexes), (44, 31));
+        assert_eq!((tables, indexes), (45, 31));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection
