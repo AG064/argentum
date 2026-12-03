@@ -187,7 +187,11 @@ fn request_maps_system_history_tools_and_exchanges_to_messages() {
         serde_json::json!({
             "model": "claude-sonnet-5-5",
             "max_tokens": 4096,
-            "system": "Follow the workspace policy.",
+            "system": [{
+                "type": "text",
+                "text": "Follow the workspace policy.",
+                "cache_control": {"type": "ephemeral"}
+            }],
             "messages": [
                 {"role": "user", "content": [{"type": "text", "text": "Earlier question"}]},
                 {"role": "assistant", "content": [
@@ -202,7 +206,8 @@ fn request_maps_system_history_tools_and_exchanges_to_messages() {
                 {"role": "assistant", "content": [
                     {"type": "text", "text": "Reading it."},
                     {"type": "tool_use", "id": "toolu_new", "name": "read_text",
-                     "input": {"path": "src/lib.rs"}}
+                     "input": {"path": "src/lib.rs"},
+                     "cache_control": {"type": "ephemeral"}}
                 ]},
                 {"role": "user", "content": [
                     {"type": "tool_result", "tool_use_id": "toolu_new", "content": "file body"}
@@ -216,7 +221,8 @@ fn request_maps_system_history_tools_and_exchanges_to_messages() {
                     "properties": {"path": {"type": "string"}},
                     "required": ["path"],
                     "additionalProperties": false
-                }
+                },
+                "cache_control": {"type": "ephemeral"}
             }],
             "tool_choice": {"type": "any"},
             "stream": true
@@ -775,4 +781,132 @@ async fn loopback_models_list_uses_the_credential_headers() {
     assert!(request
         .to_ascii_lowercase()
         .contains("anthropic-version: 2023-06-01"));
+}
+
+fn prefix_bytes(body: &serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(&(&body["system"], &body["tools"])).expect("prefix JSON")
+}
+
+fn turn_request(history: Vec<ModelMessage>, prompt: &str) -> ModelRequest {
+    let mut request = empty_model_request();
+    request.model = "claude-sonnet-5-5".into();
+    request.system = Some("Follow the workspace policy.".into());
+    request.history = history;
+    request.prompt = prompt.into();
+    request.tools = vec![tool("read_text"), tool("write_text")];
+    request
+}
+
+fn answered_history() -> Vec<ModelMessage> {
+    vec![
+        ModelMessage {
+            role: ModelMessageRole::User,
+            content: "First".into(),
+            tool_exchange: None,
+        },
+        ModelMessage {
+            role: ModelMessageRole::Assistant,
+            content: "Answer".into(),
+            tool_exchange: None,
+        },
+    ]
+}
+
+#[test]
+fn stable_prefix_bytes_match_between_builds_and_turns() {
+    let first = AnthropicProvider::encoded_body_for_test(turn_request(Vec::new(), "First"));
+    let again = AnthropicProvider::encoded_body_for_test(turn_request(Vec::new(), "First"));
+    assert_eq!(prefix_bytes(&first), prefix_bytes(&again));
+    let later =
+        AnthropicProvider::encoded_body_for_test(turn_request(answered_history(), "Second"));
+    assert_eq!(prefix_bytes(&first), prefix_bytes(&later));
+    // The prefix is the system prompt and tool list only; the turns differ.
+    assert_ne!(first["messages"], later["messages"]);
+}
+
+#[test]
+fn cache_breakpoints_mark_tools_system_and_prior_message() {
+    let body = AnthropicProvider::encoded_body_for_test(turn_request(answered_history(), "Second"));
+    let ephemeral = serde_json::json!({"type": "ephemeral"});
+    assert!(body["tools"][0].get("cache_control").is_none());
+    assert_eq!(body["tools"][1]["cache_control"], ephemeral);
+    assert_eq!(body["system"][0]["cache_control"], ephemeral);
+    assert_eq!(
+        body["messages"][1]["content"][0]["cache_control"],
+        ephemeral
+    );
+    assert!(body["messages"][0]["content"][0]
+        .get("cache_control")
+        .is_none());
+    assert!(body["messages"][2]["content"][0]
+        .get("cache_control")
+        .is_none());
+    assert_eq!(body.to_string().matches("cache_control").count(), 3);
+}
+
+#[test]
+fn first_turn_without_history_only_marks_tools_and_system() {
+    let body = AnthropicProvider::encoded_body_for_test(turn_request(Vec::new(), "First"));
+    assert_eq!(body.to_string().matches("cache_control").count(), 2);
+    assert_eq!(body["system"][0]["type"], "text");
+    assert_eq!(body["system"][0]["text"], "Follow the workspace policy.");
+}
+
+#[test]
+fn system_prompt_absent_or_empty_sends_no_system_field() {
+    let mut request = turn_request(Vec::new(), "First");
+    request.system = Some(String::new());
+    let body = AnthropicProvider::encoded_body_for_test(request);
+    assert!(body.get("system").is_none());
+}
+
+#[tokio::test]
+async fn loopback_turns_send_byte_identical_prefixes_with_cache_markers() {
+    let first_reply = event_stream_response(&sse(&text_reply()));
+    let second_reply = event_stream_response(&sse(&text_reply()));
+    let (endpoint, requests, worker) = spawn_mock_server_sequence(vec![first_reply, second_reply]);
+    let (profile, budget) = profile(&format!("{endpoint}/"));
+    let provider = loopback_provider(&endpoint, "synthetic-test-key");
+    for (history, prompt) in [(Vec::new(), "First"), (answered_history(), "Second")] {
+        let mut request = turn_request(history, prompt);
+        request.model = profile.model.clone();
+        request.output_limit = budget.requested_output_tokens;
+        let prepared = provider
+            .prepare_request(&profile, &budget, request)
+            .expect("prepared");
+        let expected = provider
+            .validate_prepared_request(&prepared)
+            .await
+            .expect("validated");
+        let (sender, receiver) = mpsc::channel(64);
+        provider
+            .stream_prepared_validated_with_cancellation(
+                &prepared,
+                &expected,
+                sender,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("stream");
+        collect(receiver).await;
+    }
+    worker.join().expect("mock server");
+    let sent = requests.recv().expect("requests");
+    assert_eq!(sent.len(), 2);
+    let bodies = sent
+        .iter()
+        .map(|raw| {
+            let body = raw.split("\r\n\r\n").nth(1).expect("body");
+            serde_json::from_str::<serde_json::Value>(body).expect("JSON body")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(prefix_bytes(&bodies[0]), prefix_bytes(&bodies[1]));
+    for body in &bodies {
+        assert_eq!(body["tools"][1]["cache_control"]["type"], "ephemeral");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+    }
+    assert_eq!(
+        bodies[1]["messages"][1]["content"][0]["cache_control"]["type"],
+        "ephemeral"
+    );
 }

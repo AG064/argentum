@@ -11,6 +11,9 @@ struct UsageReport {
     total_tokens: u64,
     prompt_tokens_details: Option<PromptTokenDetails>,
     completion_tokens_details: Option<CompletionTokenDetails>,
+    /// DeepSeek reports cache hits here instead of in the details object.
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<u64>,
 }
 
 #[derive(Default)]
@@ -33,7 +36,8 @@ impl StreamUsage {
             total_tokens: report.total_tokens,
             cached_input_tokens: report
                 .prompt_tokens_details
-                .and_then(|details| details.cached_tokens),
+                .and_then(|details| details.cached_tokens)
+                .or(report.prompt_cache_hit_tokens),
             reasoning_tokens: report
                 .completion_tokens_details
                 .and_then(|details| details.reasoning_tokens),
