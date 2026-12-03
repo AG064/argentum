@@ -138,6 +138,11 @@ separate 0.1.1 or 0.1.2 release.
     turns an MCP server found in Claude Code, Codex or OpenCode into a
     definition you review and activate; secret values are typed only at a
     masked prompt.
+  - **Hooks:** your own commands before or after a tool, and at the start and
+    end of a run. They are kept only in your settings and run under the same
+    approvals and process limits as a shell command. A before-tool hook that
+    fails stops that tool call. Off by default; `argentum harness hook` lists,
+    adds and removes them. Hook output reaches the model as untrusted data.
 - **Model per task:** name tiers for a project, such as cheap or strong, with
   `/tiers` in `argentum chat`, and pick one for planning (a run's first
   request), editing (its later requests) and compaction summaries. Run details
@@ -208,9 +213,6 @@ are used, including ideas from Claude Code and Codex.
 Each off by default, behind its own switch, built on the agent module
 mechanism (`docs/AGENT_MODULES.md`):
 
-- **Hooks:** your own commands before or after a tool, at run start and at run
-  stop, kept only in the owner's settings and run under the same approvals and
-  process limits. A failing hook before a tool stops that tool call.
 - **Skills marketplace:** browse a public catalog the project publishes, see
   each skill's source, checksum and what it can do, and install it with its
   checksum verified. No account and no telemetry; nothing installs without your

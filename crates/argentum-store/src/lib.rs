@@ -52,6 +52,7 @@ mod memory;
 pub use grant_lookup::MAX_AUTHORIZATION_GRANTS;
 mod local_runtime_settings;
 mod message_search;
+mod agent_hooks;
 mod module_settings;
 pub use local_runtime_settings::LocalRuntimeSettings;
 pub use module_settings::ModuleSettings;
@@ -4197,6 +4198,7 @@ impl Store {
         extensions::migrate(&additive)?;
         devices::migrate(&additive)?;
         module_settings::migrate(&additive)?;
+        agent_hooks::migrate(&additive)?;
         local_runtime_settings::migrate(&additive)?;
         additive.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         ensure_column(&additive, "goal_invocations", "owner_generation", "INTEGER")?;
@@ -6388,10 +6390,10 @@ mod tests {
         };
         // The message search index is one FTS5 table with four shadow tables,
         // file changes have an index by session, spend limits a table, and
-        // imported MCP server drafts, memory notes, agent module settings and
-        // model tiers a table each, with an index for the notes. Local runtime
-        // settings, the owner's preset and sampler choices, are one table.
-        assert_eq!((tables, indexes), (44, 31));
+        // imported MCP server drafts, memory notes, agent module settings, owner
+        // hooks and model tiers a table each, with an index for the notes. Local
+        // runtime settings, the owner's preset and sampler choices, are one table.
+        assert_eq!((tables, indexes), (45, 31));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection
