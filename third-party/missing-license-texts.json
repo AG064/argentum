@@ -29,6 +29,22 @@
       "grant_source": "https://github.com/zurawiki/tiktoken-rs/blob/72a5a800651a1cea1ad609292446ba02c80e3bcd/LICENSE",
       "text": "licenses/tiktoken-rs-0.12.1-LICENSE.txt",
       "text_sha256": "f7c6ddf9d84fd7b8ad5917e4074d4c05e4c1dfb752a28a0058f06bd0f5e2edcc"
+    },
+    {
+      "name": "llama-cpp-2",
+      "version": "0.1.161",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "e7af607ebd5ec2932709ef918c17cca2f9b0fce4",
+      "grant_source": "https://github.com/utilityai/llama-cpp-rs/blob/e7af607ebd5ec2932709ef918c17cca2f9b0fce4/llama-cpp-2/Cargo.toml"
+    },
+    {
+      "name": "llama-cpp-sys-2",
+      "version": "0.1.161",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "e7af607ebd5ec2932709ef918c17cca2f9b0fce4",
+      "grant_source": "https://github.com/utilityai/llama-cpp-rs/blob/e7af607ebd5ec2932709ef918c17cca2f9b0fce4/llama-cpp-sys-2/Cargo.toml"
     }
   ]
 }
