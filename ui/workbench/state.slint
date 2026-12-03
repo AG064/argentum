@@ -122,6 +122,9 @@ export global App {
     in-out property <bool> goal_start_pending: false;
     in-out property <string> user_prompt: "";
     in-out property <[ConversationMessageView]> conversation_messages: [];
+    // The conversation is shown a page at a time, newest first.
+    in-out property <bool> has_earlier_messages: false;
+    callback load_earlier_messages();
     // Files panel: the folder shown, its entries, and an open file.
     in-out property <string> files_path: "";
     in-out property <[WorkspaceEntryView]> files_entries: [];
