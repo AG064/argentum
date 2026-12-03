@@ -93,6 +93,28 @@ The Inkling download writes `Inkling-2-Mini-AD-Q4_K.gguf.adapters` with its LoRA
 and mmproj. Delete the `lora` line to run Inkling without the Uncensored LoRA.
 Argentum keeps a list that already exists, and removing the add-on deletes it.
 
+## Presets and speed settings
+
+Argentum picks a preset for this computer from the GPU memory the model browser
+reads: CPU only, GPU with 8 GB, GPU with 12 to 16 GB, GPU with 24 GB or more, or
+Apple silicon. A preset sets the context size, the KV cache type and flash
+attention. Each launch also passes:
+
+- `--flash-attn`, so the KV cache can be quantized,
+- `--cache-type-k` and `--cache-type-v`: `q8_0` for GPU presets, `f16` for CPU only,
+- `--cache-reuse 256`, so the prompt prefix is reused between turns.
+
+Sampler defaults come from the model family. Qwen3-Coder uses temperature 0.7,
+top_p 0.8, top_k 20 and repetition penalty 1.05. Other models use llama.cpp's own
+defaults. Each value can be overridden.
+
+Run `argentum provider local-preset llama-cpp --list` to see the presets and the
+values in use. Choose one with `--preset ID`, and set a single value with
+`--setting KEY=VALUE`. The keys are `kv-cache`, `flash-attention`, `temperature`,
+`top-p`, `top-k` and `repeat-penalty`. Picking a preset also sets the context size.
+An empty value clears a choice. The choices are kept on this computer only and
+nothing is sent off the machine.
+
 ## When a launch fails
 
 Argentum shows the reason. A file problem names the file and what is wrong with

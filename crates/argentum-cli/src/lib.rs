@@ -1189,6 +1189,7 @@ impl CommandHost {
             .await?;
         let model = model.into();
         let context_tokens = self.runtime.configured_local_context_tokens(&model)?;
+        let settings = self.runtime.configured_local_model_settings()?;
         let runtime = self
             .local_runtime
             .as_ref()
@@ -1197,7 +1198,7 @@ impl CommandHost {
             })?;
         self.runtime.record_model_phase(ModelPhase::Preparing);
         let result = runtime
-            .prepare_with_context(
+            .prepare_tuned(
                 &ProviderProfile {
                     id: DEFAULT_PROVIDER_ID.into(),
                     label: "llama.cpp".into(),
@@ -1207,6 +1208,7 @@ impl CommandHost {
                     selected: true,
                 },
                 context_tokens,
+                &settings,
             )
             .await;
         self.runtime.record_model_phase(if result.is_ok() {
@@ -1410,6 +1412,20 @@ impl CommandHost {
 
     pub fn configured_local_context_tokens(&self, model: &str) -> Result<u32, HostError> {
         Ok(self.runtime.configured_local_context_tokens(model)?)
+    }
+
+    pub fn configured_local_model_settings(
+        &self,
+    ) -> Result<argentum_providers::LocalModelSettings, HostError> {
+        Ok(self.runtime.configured_local_model_settings()?)
+    }
+
+    pub fn set_local_model_setting(
+        &self,
+        key: &str,
+        value: &str,
+    ) -> Result<argentum_providers::LocalModelSettings, HostError> {
+        Ok(self.runtime.set_local_model_setting(key, value)?)
     }
 
     pub fn selected_model_budget(
@@ -2021,8 +2037,9 @@ impl LocalCommandHandle {
                 reason: "local runtime is not configured",
             })?;
         let size = self.runtime.configured_local_context_tokens(&model)?;
+        let settings = self.runtime.configured_local_model_settings()?;
         Ok(module
-            .prepare_with_context(
+            .prepare_tuned(
                 &ProviderProfile {
                     id: DEFAULT_PROVIDER_ID.into(),
                     label: "llama.cpp".into(),
@@ -2032,6 +2049,7 @@ impl LocalCommandHandle {
                     selected: true,
                 },
                 size,
+                &settings,
             )
             .await?)
     }

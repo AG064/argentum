@@ -30,8 +30,8 @@ use crate::runtime_bundles::{
     extract_runtime_session_leased, open_runtime_archive_lease, open_runtime_launcher_lease,
 };
 use crate::{
-    local_model_adapters, local_runtime_offers, LocalModelComponentKind, ModelProvider,
-    OpenAiCompatibleProvider, ProviderError,
+    local_model_adapters, local_runtime_offers, LocalModelComponentKind, LocalModelSettings,
+    LocalRuntimeTuning, ModelProvider, OpenAiCompatibleProvider, ProviderError,
 };
 
 const LOCAL_RUNTIME_MODULE_ID: &str = "first-party.local-runtime";
@@ -71,12 +71,15 @@ impl LocalRuntimeLimits {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LocalRuntimeConfig {
     pub bundle_path: PathBuf,
     pub models_dir: PathBuf,
     pub limits: LocalRuntimeLimits,
     pub context_tokens: u32,
+    /// Preset, KV cache, flash attention and sampler values for the next launch.
+    /// Kept equal to `context_tokens` by [`Self::with_context_tokens`].
+    pub tuning: LocalRuntimeTuning,
 }
 
 impl LocalRuntimeConfig {
@@ -89,6 +92,11 @@ impl LocalRuntimeConfig {
             models_dir: models_dir.into(),
             limits: LocalRuntimeLimits::default(),
             context_tokens: LOCAL_RUNTIME_CONTEXT,
+            tuning: LocalRuntimeTuning::resolve(
+                "",
+                &LocalModelSettings::default(),
+                LOCAL_RUNTIME_CONTEXT,
+            ),
         };
         if !config.bundle_path.is_absolute()
             || !config.models_dir.is_absolute()
@@ -112,7 +120,16 @@ impl LocalRuntimeConfig {
             ));
         }
         self.context_tokens = context_tokens;
+        self.tuning.context_tokens = context_tokens;
         Ok(self)
+    }
+
+    /// Set the tuning for the next launch. Its context size is the one
+    /// already set on this config.
+    pub fn with_tuning(mut self, mut tuning: LocalRuntimeTuning) -> Self {
+        tuning.context_tokens = self.context_tokens;
+        self.tuning = tuning;
+        self
     }
 }
 
@@ -1110,7 +1127,30 @@ impl LocalRuntimeModule {
         profile: &ProviderProfile,
         context_tokens: u32,
     ) -> Result<PreparedLocalRuntime, ProviderError> {
-        let config = self.config.clone().with_context_tokens(context_tokens)?;
+        self.prepare_tuned(profile, context_tokens, &LocalModelSettings::default())
+            .await
+    }
+
+    /// Prepare a launch with the owner's persisted settings. The preset,
+    /// KV cache, flash attention and sampler values are part of the launch
+    /// plan, so the approval covers them.
+    pub async fn prepare_tuned(
+        &self,
+        profile: &ProviderProfile,
+        context_tokens: u32,
+        settings: &LocalModelSettings,
+    ) -> Result<PreparedLocalRuntime, ProviderError> {
+        settings
+            .validate()
+            .map_err(|_| ProviderError::LocalRuntimeLaunchFailed {
+                stage: "local-model-settings",
+            })?;
+        let tuning = LocalRuntimeTuning::resolve(&profile.model, settings, context_tokens);
+        let config = self
+            .config
+            .clone()
+            .with_context_tokens(context_tokens)?
+            .with_tuning(tuning);
         let generation = {
             let state = self.state.lock().await;
             state
@@ -2105,7 +2145,7 @@ impl LocalRuntimeLauncher for LlamaCppSidecarLauncher {
             &key_path,
             port,
             &api_prefix,
-            config.context_tokens,
+            &config.tuning,
             &auxiliary_model_files,
         );
         let total_model_size_bytes = auxiliary_model_files
@@ -2568,12 +2608,17 @@ fn llama_server_arguments(
     port: u16,
     api_prefix: &str,
 ) -> Vec<String> {
+    let tuning = LocalRuntimeTuning::resolve(
+        "fixture.gguf",
+        &LocalModelSettings::default(),
+        LOCAL_RUNTIME_CONTEXT,
+    );
     llama_server_arguments_with_context_and_auxiliary(
         model_path,
         key_path,
         port,
         api_prefix,
-        LOCAL_RUNTIME_CONTEXT,
+        &tuning,
         &[],
     )
 }
@@ -2583,7 +2628,7 @@ fn llama_server_arguments_with_context_and_auxiliary(
     key_path: &Path,
     port: u16,
     api_prefix: &str,
-    context_tokens: u32,
+    tuning: &LocalRuntimeTuning,
     auxiliary_model_files: &[LocalRuntimeAuxiliaryFile],
 ) -> Vec<String> {
     let mut arguments = vec![
@@ -2608,9 +2653,30 @@ fn llama_server_arguments_with_context_and_auxiliary(
         "--api-key-file".into(),
         key_path.to_string_lossy().into_owned(),
         "--ctx-size".into(),
-        context_tokens.to_string(),
+        tuning.context_tokens.to_string(),
         "--fit".into(),
         "on".into(),
+        // Flash attention, a quantized KV cache (q8_0 needs flash attention)
+        // and the prompt-prefix reuse across turns. All three are supported by
+        // the pinned llama-server build (b12650), checked with its --help.
+        "--flash-attn".into(),
+        tuning.flash_attention.as_arg().into(),
+        "--cache-type-k".into(),
+        tuning.kv_cache.as_arg().into(),
+        "--cache-type-v".into(),
+        tuning.kv_cache.as_arg().into(),
+        "--cache-reuse".into(),
+        "256".into(),
+        // Sampler defaults from the model card. Requests that do not set a
+        // value use these.
+        "--temp".into(),
+        tuning.sampler.temperature.to_string(),
+        "--top-p".into(),
+        tuning.sampler.top_p.to_string(),
+        "--top-k".into(),
+        tuning.sampler.top_k.to_string(),
+        "--repeat-penalty".into(),
+        tuning.sampler.repeat_penalty.to_string(),
         // When `--fit` leaves some weights in system memory, such as the
         // experts of a large mixture-of-experts model, llama.cpp would copy
         // them to the GPU for every prompt batch and reserve a compute buffer
@@ -3044,7 +3110,11 @@ mod tests {
             Path::new(r"C:\runtime\api-key.txt"),
             43123,
             "/fixture",
-            LOCAL_RUNTIME_CONTEXT,
+            &LocalRuntimeTuning::resolve(
+                "fixture.gguf",
+                &LocalModelSettings::default(),
+                LOCAL_RUNTIME_CONTEXT,
+            ),
             &auxiliary_model_files,
         );
         for expected in [
@@ -3115,6 +3185,105 @@ two
     }
 
     #[test]
+    fn each_preset_passes_its_context_cache_flash_attention_and_reuse_flags() {
+        let model = Path::new(r"C:\models\fixture.gguf");
+        let key = Path::new(r"C:\runtime\key.txt");
+        for spec in crate::LOCAL_PRESETS {
+            let settings = LocalModelSettings {
+                hardware_preset: spec.preset,
+                ..LocalModelSettings::default()
+            };
+            let tuning =
+                LocalRuntimeTuning::resolve("fixture.gguf", &settings, spec.context_tokens);
+            let arguments = llama_server_arguments_with_context_and_auxiliary(
+                model,
+                key,
+                43123,
+                "/fixture",
+                &tuning,
+                &[],
+            );
+            let value_after = |flag: &str| {
+                let index = arguments
+                    .iter()
+                    .position(|value| value == flag)
+                    .unwrap_or_else(|| panic!("{} is missing {flag}", spec.id));
+                arguments[index + 1].clone()
+            };
+            assert_eq!(
+                value_after("--ctx-size"),
+                spec.context_tokens.to_string(),
+                "{}",
+                spec.id
+            );
+            assert_eq!(
+                value_after("--cache-type-k"),
+                spec.kv_cache.as_arg(),
+                "{}",
+                spec.id
+            );
+            assert_eq!(
+                value_after("--cache-type-v"),
+                spec.kv_cache.as_arg(),
+                "{}",
+                spec.id
+            );
+            assert_eq!(
+                value_after("--flash-attn"),
+                spec.flash_attention.as_arg(),
+                "{}",
+                spec.id
+            );
+            assert_eq!(value_after("--cache-reuse"), "256", "{}", spec.id);
+            // A file name without a Qwen3-Coder marker gets the neutral sampler.
+            assert_eq!(value_after("--temp"), "0.8", "{}", spec.id);
+            assert_eq!(value_after("--top-p"), "0.95", "{}", spec.id);
+            assert_eq!(value_after("--top-k"), "40", "{}", spec.id);
+            assert_eq!(value_after("--repeat-penalty"), "1", "{}", spec.id);
+        }
+    }
+
+    #[test]
+    fn qwen3_coder_and_owner_sampler_overrides_reach_the_arguments() {
+        let model = Path::new(r"C:\models\Qwen3-Coder-30B.gguf");
+        let key = Path::new(r"C:\runtime\key.txt");
+        let mut settings = LocalModelSettings::default();
+        let tuning = LocalRuntimeTuning::resolve("Qwen3-Coder-30B.gguf", &settings, 8_192);
+        let arguments = llama_server_arguments_with_context_and_auxiliary(
+            model,
+            key,
+            43123,
+            "/fixture",
+            &tuning,
+            &[],
+        );
+        for expected in ["0.7", "0.8", "20", "1.05"] {
+            assert!(
+                arguments.iter().any(|value| value == expected),
+                "missing {expected}"
+            );
+        }
+        settings.apply("temperature", "0.4").unwrap();
+        settings.apply("top-k", "50").unwrap();
+        let tuning = LocalRuntimeTuning::resolve("Qwen3-Coder-30B.gguf", &settings, 8_192);
+        let arguments = llama_server_arguments_with_context_and_auxiliary(
+            model,
+            key,
+            43123,
+            "/fixture",
+            &tuning,
+            &[],
+        );
+        let value_after = |flag: &str| {
+            let index = arguments.iter().position(|value| value == flag).unwrap();
+            arguments[index + 1].clone()
+        };
+        assert_eq!(value_after("--temp"), "0.4");
+        assert_eq!(value_after("--top-k"), "50");
+        assert_eq!(value_after("--top-p"), "0.8");
+    }
+
+    #[test]
     fn context_variants_change_only_the_fixed_context_argument_and_plan_digest() {
         let model = Path::new(r"C:\models\fixture.gguf");
         let key = Path::new(r"C:\runtime\key.txt");
@@ -3126,7 +3295,7 @@ two
                 key,
                 43123,
                 "/fixture",
-                size,
+                &LocalRuntimeTuning::resolve("fixture.gguf", &LocalModelSettings::default(), size),
                 &[],
             );
             assert_eq!(actual[context_index], size.to_string());

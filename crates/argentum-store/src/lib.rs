@@ -50,8 +50,10 @@ mod history;
 mod imports;
 mod memory;
 pub use grant_lookup::MAX_AUTHORIZATION_GRANTS;
+mod local_runtime_settings;
 mod message_search;
 mod module_settings;
+pub use local_runtime_settings::LocalRuntimeSettings;
 pub use module_settings::ModuleSettings;
 mod model_tiers;
 mod spend_limits;
@@ -4195,6 +4197,7 @@ impl Store {
         extensions::migrate(&additive)?;
         devices::migrate(&additive)?;
         module_settings::migrate(&additive)?;
+        local_runtime_settings::migrate(&additive)?;
         additive.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         ensure_column(&additive, "goal_invocations", "owner_generation", "INTEGER")?;
         // F09 development builds may already have created schema 18 before

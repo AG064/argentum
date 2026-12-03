@@ -460,6 +460,7 @@ few suggest. Shell completion is not included.
 | `provider model` | provider | Select a model for a provider profile |  |
 | `provider budget` | provider | Declare model budget limits |  |
 | `provider context` | provider | Configure local llama.cpp context |  |
+| `provider local-preset` | provider | List local hardware presets, or pick one and set local model values (KV cache, flash attention, sampler) |  |
 | `provider credential set` | provider | Save a secure provider credential |  |
 | `provider credential clear` | provider | Clear a secure provider credential |  |
 | `session select` | session | Select the active session |  |
