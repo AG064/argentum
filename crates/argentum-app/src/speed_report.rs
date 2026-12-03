@@ -30,7 +30,8 @@ pub(crate) struct Context {
     pub(crate) local: LocalCommandHandle,
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) models_dir: Arc<PathBuf>,
-    pub(crate) hardware: HardwareInfo,
+    /// Filled in the background at startup, and here if a report comes first.
+    pub(crate) hardware: Arc<std::sync::OnceLock<HardwareInfo>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,7 +167,7 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
                 let cancelled = cancel.is_cancelled();
                 let (text, report) = match result {
                     Ok(measurement) => {
-                        let report = report_for(&measurement, &context.models_dir, &context.hardware);
+                        let report = report_for(&measurement, &context.models_dir, context.hardware.get_or_init(argentum_platform::detect_hardware));
                         (report_text(&measurement, &report), report.ok())
                     }
                     Err(_) => (

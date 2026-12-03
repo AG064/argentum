@@ -667,6 +667,17 @@ export component Conversation inherits Rectangle {
                 width: root.width;
                 height: root.height;
                 follow-tail: true;
+                private property <bool> wants-earlier: self.near-top && App.has_earlier_messages;
+                private property <int> shown-rows: App.conversation_messages.length;
+                function load-earlier() {
+                    if self.wants-earlier {
+                        self.hold-from-end();
+                        App.load_earlier_messages();
+                    }
+                }
+                changed wants-earlier => { self.load-earlier(); }
+                // Still near the start after a page arrived: add another.
+                changed shown-rows => { self.load-earlier(); }
                 // Measured from where the last block ends. Slint 1.18 measures the
                 // column's preferred height differently from how it lays the blocks out,
                 // so wrapped replies ran past that height and their end was cut off.

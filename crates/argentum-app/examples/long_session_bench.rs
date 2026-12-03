@@ -29,7 +29,7 @@ use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
 use slint::platform::{Platform, WindowAdapter, WindowEvent};
-use slint::{LogicalPosition, Model, PhysicalSize};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize};
 
 /// Heap bytes in use, counted by the allocator, so the figure does not depend
 /// on how the system reports process memory.
@@ -252,6 +252,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("long session benchmark: {turns} turns, {WIDTH}x{HEIGHT}, software renderer");
 
+    report(
+        "startup: open store (schema check)",
+        timed(5, || Store::open(&database).expect("store")),
+        "ms",
+    );
+    report(
+        "startup: read hardware (marketplace)",
+        timed(3, argentum_platform::detect_hardware),
+        "ms",
+    );
+
     // Startup, in the order the app does it.
     let heap_before = heap_mib();
     let started = Instant::now();
@@ -368,6 +379,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     report("layout: frame after a width change", median(resizes), "ms");
 
+    // Idle: nothing should be left running once the session is on screen.
+    for _ in 0..40 {
+        advance(100);
+        screen.draw();
+    }
+    report(
+        "idle: animations still running (1 = yes)",
+        f64::from(u8::from(window.window().has_active_animations())),
+        "",
+    );
+
+    // Scrolling up through the whole session adds earlier pages. The view must
+    // move by what was scrolled and no more when a page arrives.
+    let before_scroll = ui.window().get_conversation_messages().row_count();
+    let mut worst_jump = 0i64;
+    let mut pages = 0u32;
+    let mut slowest = Duration::ZERO;
+    for _ in 0..3000 {
+        let frame = screen.pixels.clone();
+        let rows = ui.window().get_conversation_messages().row_count();
+        let started = Instant::now();
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: at,
+            delta_x: 0.0,
+            delta_y: 100.0,
+        });
+        for _ in 0..3 {
+            advance(100);
+            screen.draw();
+        }
+        let took = started.elapsed();
+        if ui.window().get_conversation_messages().row_count() != rows {
+            pages += 1;
+            slowest = slowest.max(took);
+            worst_jump = worst_jump.max((shift(&frame, &screen.pixels) - 100).abs());
+        }
+        let all_shown = !ui
+            .window()
+            .global::<argentum_ui::App>()
+            .get_has_earlier_messages();
+        if all_shown && ui.window().get_conversation_messages().row_count() == rows {
+            break;
+        }
+    }
+    report("paging: rows shown at first", before_scroll as f64, "rows");
+    report(
+        "paging: rows after scrolling up",
+        ui.window().get_conversation_messages().row_count() as f64,
+        "rows",
+    );
+    report("paging: pages added", f64::from(pages), "");
+    report(
+        "paging: slowest scroll step adding a page",
+        slowest.as_secs_f64() * 1000.0,
+        "ms",
+    );
+    report("paging: largest unexpected jump", worst_jump as f64, "px");
+    // Back to the end, with the first page only, for the streaming figures.
+    ui.apply_event(&AppEvent::ConversationSnapshotLoaded(conversation.clone()));
+
     // Streaming a long reply: chunks arrive, and the screen redraws every 50 ms.
     let run_id = conversation.messages.last().ok_or("no messages")?.run_id;
     let chunk = "The reply keeps coming in short pieces. ";
@@ -421,6 +492,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(ui);
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
+}
+
+/// How far down the middle of the picture moved between two frames, in pixels.
+fn shift(before: &[PremultipliedRgbaColor], after: &[PremultipliedRgbaColor]) -> i64 {
+    let width = WIDTH as usize;
+    let columns = width / 3..width * 2 / 3;
+    let band = 200..HEIGHT as i64 - 350;
+    let difference = |offset: i64| -> u64 {
+        band.clone()
+            .map(|row| {
+                let from = row as usize * width;
+                let to = (row + offset) as usize * width;
+                columns
+                    .clone()
+                    .map(|x| u64::from(before[from + x].green.abs_diff(after[to + x].green)))
+                    .sum::<u64>()
+            })
+            .sum()
+    };
+    (-180..=300)
+        .min_by_key(|offset| difference(*offset))
+        .unwrap_or(0)
 }
 
 fn ms(since: Instant) -> f64 {
