@@ -445,6 +445,11 @@ pub enum ToolInput {
     CancelProcessJob {
         job_id: String,
     },
+    ReadOutput {
+        handle: String,
+        offset: u64,
+        length: u32,
+    },
     Extension {
         operation: extensions::ExtensionOperation,
     },
@@ -1173,8 +1178,7 @@ pub struct SessionListQuery {
     pub cursor: Option<String>,
 }
 
-pub const SESSION_FORK_WARNING: &str =
-    "This forks conversation context only. Workspace files are shared and are not restored or copied.";
+pub const SESSION_FORK_WARNING: &str = "This forks conversation context only. Workspace files are shared and are not restored or copied.";
 
 pub const MAX_SESSION_FORK_SOURCES: usize = 128;
 pub const MAX_SESSION_FORK_MESSAGES: usize = 200;

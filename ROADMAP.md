@@ -54,7 +54,12 @@ separate 0.1.1 or 0.1.2 release.
 - **Tool limits sized to the model:** the write limit (up to 1 MB) and the
   workspace search file limit grow with the active model's context window, and
   workspace search returns pages with a `next_file_offset` so a large search can
-  be read in order. Reads still use the fixed limits until long output is kept.
+  be read in order. Reads still use the fixed limits.
+- **Long output kept:** command, Git and folder-listing output past 32 KB is
+  kept instead of cut. Folder listings are kept in the session's data area;
+  command and Git output is kept in memory for the run only. Output that looks
+  like a credential is never kept. The agent reads kept output in pages with
+  `read_output`.
 - **Plan:** the stages of the current task as the agent plans them, in the
   app's Plan module and in `argentum chat`.
 - **Files panel:** browse the workspace's files, open one as text, and see the
@@ -214,10 +219,10 @@ are used, including ideas from Claude Code and Codex.
 - **Larger limits:** limits that grow with the model's context window, such as
   reading about 2,000 lines at a time, writing files up to 1 MB, and searching
   the whole workspace page by page instead of stopping at a fixed number of
-  files. Writes and search paging are done; reading about 2,000 lines waits for
-  long output to be kept in a file.
-- **Long output kept:** output past about 30 to 50 KB is saved to a file the
-  agent can read in pages, instead of being cut off.
+  files. Writes and search paging are done. Long output is kept (see above);
+  reading about 2,000 lines at a time is not wired yet.
+- **Long output kept:** done for command, Git and folder-listing output; file
+  reads are not yet moved to the kept-output path.
 - **Long commands:** a command that runs past its time limit carries on in the
   background, and the agent checks on it later.
 - **Limits page:** Settings shows every limit and lets you change it, and
