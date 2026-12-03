@@ -518,7 +518,8 @@ pub struct RuntimeService {
     run_lifecycles: Arc<Mutex<BTreeMap<RunId, TaskLifecycle>>>,
     model_context_windows: Arc<Mutex<BTreeMap<ModelContextKey, u64>>>,
     /// Tool limits of recent runs, sized from the run's model context window.
-    run_tool_limits: Arc<Mutex<std::collections::VecDeque<(RunId, argentum_domain::tool_limits::ToolLimits)>>>,
+    run_tool_limits:
+        Arc<Mutex<std::collections::VecDeque<(RunId, argentum_domain::tool_limits::ToolLimits)>>>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
@@ -11354,10 +11355,7 @@ fn validate_runtime_model_tool_call(
             .name
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'));
-    if !valid_id
-        || !valid_name
-        || call.arguments.len() > model_tool_argument_limit(write_bytes)
-    {
+    if !valid_id || !valid_name || call.arguments.len() > model_tool_argument_limit(write_bytes) {
         return Err(ProviderError::InvalidResponse("invalid model tool call".into()).into());
     }
     Ok(())
@@ -22224,8 +22222,7 @@ mod tool_limit_wiring_tests {
             6 * 1024 * 1024 + 64 * 1024
         );
         assert!(
-            model_tool_argument_limit(argentum_domain::tool_limits::WRITE_BYTES_MIN)
-                > 128 * 1024
+            model_tool_argument_limit(argentum_domain::tool_limits::WRITE_BYTES_MIN) > 128 * 1024
         );
     }
 
@@ -22256,5 +22253,4 @@ mod tool_limit_wiring_tests {
             Err(PreflightCode::LimitExceeded)
         );
     }
-
 }

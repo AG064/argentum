@@ -7064,7 +7064,9 @@ mod tests {
                 kind: Some("function".into()),
                 function: Some(ChatFunctionCallDelta {
                     name: Some("write_text".into()),
-                    arguments: Some("sensitive".repeat(MAX_TOOL_ARGUMENT_BYTES / "sensitive".len() + 1)),
+                    arguments: Some(
+                        "sensitive".repeat(MAX_TOOL_ARGUMENT_BYTES / "sensitive".len() + 1),
+                    ),
                 }),
             }])
             .expect_err("oversized arguments");

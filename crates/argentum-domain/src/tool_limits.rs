@@ -93,10 +93,7 @@ impl ToolLimits {
     /// Applies user overrides on top of the context-window limits. Each
     /// override must lie inside its fixed range; an out-of-range value is an
     /// error, never silently clamped.
-    pub fn with_overrides(
-        self,
-        overrides: ToolLimitOverrides,
-    ) -> Result<Self, ToolLimitError> {
+    pub fn with_overrides(self, overrides: ToolLimitOverrides) -> Result<Self, ToolLimitError> {
         if let Some(lines) = overrides.read_lines {
             if !(READ_LINES_MIN..=READ_LINES_MAX).contains(&lines) {
                 return Err(ToolLimitError::ReadLines(u64::from(lines)));
