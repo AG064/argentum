@@ -8,7 +8,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "argentum"
+name = "argentum-harness"
 path = "src/main.rs"
 
 [features]

@@ -13,10 +13,13 @@ $targetBoundary = $targetRoot.TrimEnd([System.IO.Path]::DirectorySeparatorChar) 
 if (-not $releaseTargetRoot.StartsWith($targetBoundary, [System.StringComparison]::OrdinalIgnoreCase)) {
     throw "Release target directory escaped the workspace target directory"
 }
-$binaryPath = Join-Path $releaseTargetRoot "release\argentum.exe"
+$binaryPath = Join-Path $releaseTargetRoot "release\argentum-harness.exe"
 $artifactDirectory = Join-Path $workspaceRoot "artifacts\windows-x64"
-$artifactPath = Join-Path $artifactDirectory "Argentum.exe"
-$hashPath = Join-Path $artifactDirectory "Argentum.exe.sha256"
+$artifactPath = Join-Path $artifactDirectory "argentum-harness.exe"
+$hashPath = Join-Path $artifactDirectory "argentum-harness.exe.sha256"
+# Installs from before the rename update from the old file name, so the same
+# bytes are also published as Argentum.exe until those installs are gone.
+$legacyArtifactPath = Join-Path $artifactDirectory "Argentum.exe"
 $brandIconPath = Join-Path $workspaceRoot "assets\brand\argentum.ico"
 $brandManifestPath = Join-Path $workspaceRoot "assets\brand\manifest.json"
 $artifactIconPath = Join-Path $artifactDirectory "Argentum.ico"
@@ -47,6 +50,7 @@ if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
 
 New-Item -ItemType Directory -Path $artifactDirectory -Force | Out-Null
 Copy-Item -LiteralPath $binaryPath -Destination $artifactPath -Force
+Copy-Item -LiteralPath $binaryPath -Destination $legacyArtifactPath -Force
 Copy-Item -LiteralPath $brandIconPath -Destination $artifactIconPath -Force
 Copy-Item -LiteralPath $brandManifestPath -Destination $artifactBrandManifestPath -Force
 
@@ -73,8 +77,8 @@ finally {
 }
 
 $hash = (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
-Set-Content -LiteralPath $hashPath -Value "$hash  Argentum.exe" -Encoding ascii
-$artifactHashes = @($artifactPath, $artifactIconPath, $artifactBrandManifestPath) |
+Set-Content -LiteralPath $hashPath -Value "$hash  argentum-harness.exe" -Encoding ascii
+$artifactHashes = @($artifactPath, $legacyArtifactPath, $artifactIconPath, $artifactBrandManifestPath) |
     ForEach-Object {
         $itemHash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
         "$itemHash  $([System.IO.Path]::GetFileName($_))"

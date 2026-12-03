@@ -105,7 +105,7 @@ def main():
         stage = pathlib.Path(temporary) / name
         stage.mkdir()
         records = copy_notices(stage)
-        for item in ("Argentum.exe", "Argentum.ico", "Argentum.brand.json"):
+        for item in ("argentum-harness.exe", "Argentum.ico", "Argentum.brand.json"):
             shutil.copy(built / item, stage)
         for item in ("LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md"):
             shutil.copy(ROOT / item, stage)
@@ -120,7 +120,9 @@ def main():
             for path in sorted(stage.rglob("*")):
                 if path.is_file():
                     archive.write(path, path.relative_to(stage.parent))
-    shutil.copy(built / "Argentum.exe", arguments.output)
+    # The same bytes under the old name, for installs that update from Argentum.exe.
+    shutil.copy(built / "argentum-harness.exe", arguments.output / "argentum-harness.exe")
+    shutil.copy(built / "argentum-harness.exe", arguments.output / "Argentum.exe")
     for folder, target in ((arguments.cli, f"argentum-genesis-{version}-windows-x64.zip"),
                            (arguments.cli_desktop, f"argentum-genesis-desktop-control-{version}-windows-x64.zip")):
         shutil.copy(next(folder.glob("*.zip")), arguments.output / target)
