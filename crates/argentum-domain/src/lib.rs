@@ -349,6 +349,11 @@ pub enum ToolInput {
         before_context: u8,
         #[serde(default)]
         after_context: u8,
+        /// Index of the first file of this page, in the search's fixed file
+        /// order. Zero starts at the beginning; a later page starts at the
+        /// `next_file_offset` the previous page reported.
+        #[serde(default)]
+        file_offset: u64,
     },
     SearchFilenames {
         path: String,

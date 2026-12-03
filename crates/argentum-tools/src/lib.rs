@@ -9,6 +9,7 @@ use std::time::Duration;
 
 #[cfg(all(windows, feature = "desktop-control"))]
 use argentum_domain::desktop::{MAX_DESKTOP_KEYS, MAX_DESKTOP_TEXT_UTF16};
+use argentum_domain::tool_limits::ToolLimits;
 use argentum_domain::{
     goal_supervision::{
         GoalCriterion, VerificationInputScope, VerificationInputSnapshot, VerificationTreeIdentity,
@@ -160,6 +161,9 @@ pub struct ToolContext {
     /// Owner settings of agent modules, by module id and then key. Read-only
     /// data for module tools; settings never grant authority.
     pub module_settings: Arc<ModuleSettings>,
+    /// Sizes for this call's reads, writes and searches. Derived from the
+    /// active model's context window by the runtime; the floor by default.
+    pub tool_limits: ToolLimits,
 }
 
 /// Owner settings of agent modules, by module id and then key.
@@ -184,7 +188,13 @@ impl ToolContext {
             process_job_owner: None,
             remaining_execution_time: None,
             module_settings: Arc::default(),
+            tool_limits: ToolLimits::for_context_window(None),
         }
+    }
+
+    pub fn with_tool_limits(mut self, tool_limits: ToolLimits) -> Self {
+        self.tool_limits = tool_limits;
+        self
     }
 
     pub fn with_module_settings(mut self, settings: Arc<ModuleSettings>) -> Self {
@@ -1285,6 +1295,7 @@ async fn execute_builtin(
             mode,
             before_context,
             after_context,
+            file_offset,
         } => {
             if query.is_empty()
                 || query.len() > 4096
@@ -1308,6 +1319,8 @@ async fn execute_builtin(
                         mode,
                         before_context,
                         after_context,
+                        file_offset,
+                        file_limit: context.tool_limits.search_files,
                     },
                     context.policy.sandbox_scope,
                     move || search_cancellation.is_cancelled(),
@@ -2165,6 +2178,7 @@ impl<T> Serialize for SearchOutputEnvelope<'_, T> {
         map.serialize_entry("matches", self.matches)?;
         map.serialize_entry("matches_observed", &self.report.matches_observed)?;
         map.serialize_entry("matches_returned", &self.matches.len())?;
+        map.serialize_entry("next_file_offset", &self.report.next_file_offset)?;
         map.serialize_entry("output_truncated", &self.output_truncated)?;
         map.serialize_entry(
             "oversized_files_skipped",
@@ -2493,6 +2507,7 @@ mod tests {
         stop_reason: argentum_workspaces::WorkspaceSearchStopReason,
     ) -> argentum_workspaces::WorkspaceSearchReport<T> {
         argentum_workspaces::WorkspaceSearchReport {
+            next_file_offset: None,
             matches_observed: matches.len() as u64,
             matches,
             complete,
@@ -2680,6 +2695,7 @@ mod tests {
                     call_id: Uuid::new_v4(),
                     run_id: Uuid::new_v4(),
                     input: ToolInput::SearchText {
+                        file_offset: 0,
                         path: ".".into(),
                         query: "needle".into(),
                         max_results: 4,
@@ -2812,6 +2828,7 @@ mod tests {
                     call_id: Uuid::new_v4(),
                     run_id: Uuid::new_v4(),
                     input: ToolInput::SearchText {
+                        file_offset: 0,
                         path: ".".into(),
                         query: "^PRESSURE".into(),
                         max_results: 1_000,
@@ -3160,6 +3177,7 @@ mod tests {
                     call_id: Uuid::new_v4(),
                     run_id: Uuid::new_v4(),
                     input: ToolInput::SearchText {
+                        file_offset: 0,
                         path: ".".into(),
                         query: r"^DEFECT_[0-9]+$".into(),
                         max_results: 8,
@@ -3192,6 +3210,7 @@ mod tests {
                         call_id: Uuid::new_v4(),
                         run_id: Uuid::new_v4(),
                         input: ToolInput::SearchText {
+                            file_offset: 0,
                             path: ".".into(),
                             query: query.into(),
                             max_results: 8,

@@ -81,6 +81,9 @@ pub struct WorkspaceSearchReport<T> {
     pub entries_visited: u64,
     pub directories_opened: u64,
     pub files_considered: u64,
+    /// File index where the next page starts, when a file limit stopped
+    /// this page. `None` when the search finished or stopped for another reason.
+    pub next_file_offset: Option<u64>,
     pub files_read: u64,
     pub bytes_read: u64,
     pub matches_observed: u64,
@@ -109,6 +112,7 @@ impl<T> WorkspaceSearchReport<T> {
             entries_visited: 0,
             directories_opened: 0,
             files_considered: 0,
+            next_file_offset: None,
             files_read: 0,
             bytes_read: 0,
             matches_observed: 0,
@@ -153,6 +157,7 @@ impl<T> WorkspaceSearchReport<T> {
             entries_visited,
             directories_opened,
             files_considered,
+            next_file_offset,
             files_read,
             bytes_read,
             matches_observed,
@@ -178,6 +183,7 @@ impl<T> WorkspaceSearchReport<T> {
             entries_visited,
             directories_opened,
             files_considered,
+            next_file_offset,
             files_read,
             bytes_read,
             matches_observed,
@@ -260,6 +266,8 @@ struct TextSearch {
     matcher: TextMatcher,
     before_context: u8,
     after_context: u8,
+    file_offset: u64,
+    file_limit: u64,
 }
 
 #[derive(Debug)]
@@ -289,6 +297,8 @@ struct SearchWalker<'a, C> {
     report: WorkspaceSearchReport<SearchMatch>,
     rules: Vec<IgnoreRule>,
     stop: bool,
+    /// Regular files seen so far in walk order, including files before the page.
+    files_seen: u64,
 }
 
 #[derive(Debug)]
@@ -343,6 +353,8 @@ fn text_search_kind(
         matcher,
         before_context: options.before_context,
         after_context: options.after_context,
+        file_offset: options.file_offset,
+        file_limit: options.file_limit.min(MAX_SEARCH_FILES),
     }))
 }
 
@@ -490,6 +502,7 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
             report: WorkspaceSearchReport::new(),
             rules: Vec::new(),
             stop: false,
+            files_seen: 0,
         })
     }
 
@@ -838,12 +851,25 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
         if self.stop || self.cancelled() {
             return;
         }
-        self.report.files_considered = self.report.files_considered.saturating_add(1);
-        if self.report.files_considered > MAX_SEARCH_FILES {
+        // Files are visited in a fixed order, so a page is the window
+        // [file_offset, file_offset + file_limit) of that order. Files before
+        // the window are passed over unread.
+        let (offset, limit) = match &self.kind {
+            SearchKind::Text(text) => (text.file_offset, text.file_limit),
+            SearchKind::Filename(_) => (0, MAX_SEARCH_FILES),
+        };
+        let ordinal = self.files_seen;
+        self.files_seen = self.files_seen.saturating_add(1);
+        if ordinal < offset {
+            return;
+        }
+        if ordinal - offset >= limit {
             self.report.incomplete(WorkspaceSearchStopReason::FileLimit);
+            self.report.next_file_offset = Some(ordinal);
             self.stop = true;
             return;
         }
+        self.report.files_considered = self.report.files_considered.saturating_add(1);
         match &self.kind {
             SearchKind::Filename(pattern) => {
                 let name = relative
@@ -1134,6 +1160,7 @@ fn unsupported_link(metadata: &fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::collections::BTreeSet;
 
     use argentum_security::{ApprovalPolicy, CapabilityBroker};
 
@@ -1204,6 +1231,53 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["nested/allowed.txt", "visible.txt"]
         );
+    }
+
+    #[test]
+    fn file_pages_cover_every_match_once_in_order() {
+        let fixture = tempfile::tempdir().expect("paging fixture");
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] {
+            fs::write(fixture.path().join(name), "needle
+").expect("paged file");
+        }
+        let search = manager(fixture.path());
+        let page = |file_offset: u64| {
+            search
+                .search_text_bounded_report_with_options_and_cancellation(
+                    ".",
+                    "needle",
+                    100,
+                    WorkspaceTextSearchOptions {
+                        file_offset,
+                        file_limit: 2,
+                        ..WorkspaceTextSearchOptions::default()
+                    },
+                    || false,
+                )
+                .expect("paged search")
+        };
+
+        let first = page(0);
+        assert_eq!(first.stop_reason, WorkspaceSearchStopReason::FileLimit);
+        assert_eq!(first.next_file_offset, Some(2));
+
+        let second = page(2);
+        assert_eq!(second.stop_reason, WorkspaceSearchStopReason::FileLimit);
+        assert_eq!(second.next_file_offset, Some(4));
+
+        let last = page(4);
+        assert_eq!(last.stop_reason, WorkspaceSearchStopReason::Complete);
+        assert_eq!(last.next_file_offset, None);
+
+        let paths = [first, second, last]
+            .iter()
+            .flat_map(|report| report.matches.iter().map(|item| item.path.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 5);
+        let mut sorted = paths.clone();
+        sorted.sort();
+        assert_eq!(sorted, paths, "pages keep the fixed file order");
+        assert_eq!(paths.iter().collect::<BTreeSet<_>>().len(), 5);
     }
 
     #[test]
@@ -1326,6 +1400,7 @@ mod tests {
             mode: TextSearchMode::Regex,
             before_context,
             after_context,
+            ..WorkspaceTextSearchOptions::default()
         }
     }
 
