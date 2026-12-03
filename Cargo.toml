@@ -72,7 +72,7 @@ async-trait = "0.1"
 bytes = "1"
 android-activity = { version = "0.6", default-features = false, features = ["native-activity"] }
 cap-std = "4.0.3"
-crossterm = "0.28"
+crossterm = "0.29"
 directories = "6"
 futures-util = "0.3"
 argon2 = "0.6"
