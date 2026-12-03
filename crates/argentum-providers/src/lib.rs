@@ -1825,7 +1825,12 @@ const MAX_TOOL_EXCHANGES: usize = argentum_domain::working_context::MAX_RUN_GROU
 const MAX_TOOL_CALLS_PER_RESPONSE: usize = 8;
 const MAX_TOOL_CALL_ID_BYTES: usize = 256;
 const MAX_TOOL_NAME_BYTES: usize = 64;
-const MAX_TOOL_ARGUMENT_BYTES: usize = 128 * 1024;
+/// Hard memory bound on one streamed tool call's arguments. It is the largest
+/// size any run can allow: six times the largest write, because JSON escapes
+/// each content byte as at most six characters, plus 64 KiB for the other
+/// fields. Each run's own limit is enforced later by the runtime.
+const MAX_TOOL_ARGUMENT_BYTES: usize =
+    6 * argentum_domain::tool_limits::WRITE_BYTES_MAX + 64 * 1024;
 const MAX_TOOL_RESULT_BYTES: usize = 64 * 1024;
 const MAX_VISIBLE_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_REASONING_RESPONSE_BYTES: usize = 512 * 1024;
@@ -7059,11 +7064,59 @@ mod tests {
                 kind: Some("function".into()),
                 function: Some(ChatFunctionCallDelta {
                     name: Some("write_text".into()),
-                    arguments: Some("sensitive".repeat(MAX_TOOL_ARGUMENT_BYTES)),
+                    arguments: Some("sensitive".repeat(MAX_TOOL_ARGUMENT_BYTES / "sensitive".len() + 1)),
                 }),
             }])
             .expect_err("oversized arguments");
         assert!(!error.to_string().contains("sensitive"));
+    }
+
+    #[test]
+    fn streamed_tool_arguments_above_the_old_cap_accumulate_in_pieces() {
+        // 200 KiB of arguments, sent as 50 KiB fragments: above the 128 KiB
+        // cap that used to apply, and within the provider's hard bound.
+        let piece = "x".repeat(50 * 1024);
+        let mut calls = ToolCallAccumulator::default();
+        calls
+            .push(vec![ChatToolCallDelta {
+                index: 0,
+                id: Some("call_big".into()),
+                kind: Some("function".into()),
+                function: Some(ChatFunctionCallDelta {
+                    name: Some("write_text".into()),
+                    arguments: Some(r#"{"path":"big.txt","content":""#.into()),
+                }),
+            }])
+            .expect("first fragment");
+        for _ in 0..4 {
+            calls
+                .push(vec![ChatToolCallDelta {
+                    index: 0,
+                    id: None,
+                    kind: None,
+                    function: Some(ChatFunctionCallDelta {
+                        name: None,
+                        arguments: Some(piece.clone()),
+                    }),
+                }])
+                .expect("content fragment above the old cap");
+        }
+        calls
+            .push(vec![ChatToolCallDelta {
+                index: 0,
+                id: None,
+                kind: None,
+                function: Some(ChatFunctionCallDelta {
+                    name: None,
+                    arguments: Some(r#""}"#.into()),
+                }),
+            }])
+            .expect("closing fragment");
+
+        let finished = calls.finish().expect("completed tool call");
+        assert_eq!(finished.len(), 1);
+        assert!(finished[0].arguments.len() > 128 * 1024);
+        assert!(finished[0].arguments.starts_with(r#"{"path":"big.txt""#));
     }
 
     #[test]
