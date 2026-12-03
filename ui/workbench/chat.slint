@@ -848,6 +848,26 @@ export component Composer inherits Rectangle {
                 }
             }
         }
+        // A provider's usage limit stopped the run. Waiting sends a normal turn
+        // after the reset, so goal budgets, the spend limit and approvals still
+        // apply. Switching model opens the model menu and changes no permission.
+        if App.limit_stop_open: limit-stop := VerticalLayout {
+            property <bool> switched: App.provider_id != App.limit_stop_profile || App.provider_model != App.limit_stop_model;
+            spacing: Theme.sp6;
+            accessible-role: groupbox;
+            accessible-label: "Usage limit reached";
+            Label { text: App.limit_stop_title; size: "sm"; wrap: word-wrap; }
+            Label { text: App.limit_stop_detail; tone: "secondary"; size: "xs"; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: Theme.sp4;
+                alignment: start;
+                if limit-stop.switched: Btn { small: true; label: "Continue with this model"; clicked => { App.limit_continue(); } }
+                if !limit-stop.switched && !App.limit_waiting && App.limit_reset_known: Btn { small: true; label: "Wait and continue"; clicked => { App.limit_wait(); } }
+                if !limit-stop.switched: Btn { small: true; kind: "ghost"; label: "Switch model"; clicked => { root.open-providers(); } }
+                Btn { small: true; kind: "ghost"; label: App.limit_waiting ? "Stop waiting" : "Stop"; clicked => { App.limit_dismiss(); } }
+            }
+        }
+        if App.run_notice != "" && !App.limit_stop_open: Label { text: App.run_notice; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
         Rectangle {
             height: root.shown-height;
             clip: true;

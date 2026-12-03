@@ -117,6 +117,13 @@ A run uses the same values before each request:
   says so and offers three ways on: send your message again after the reset,
   switch model with `/tiers`, or stop. Waiting still keeps to the goal budgets,
   the spend limit and approvals.
+  The desktop app shows the same choices above the composer: Wait and continue,
+  Switch model, or Stop. Wait and continue counts down to the reset and then
+  sends "Continue." as a new turn, the same way the composer sends one, so goal
+  budgets, the spend limit and approvals apply to it. It waits only after you
+  choose it, and anything you send first replaces it. Switch model opens the
+  model menu; a switch changes no permission. Stop closes the choices and sends
+  nothing.
 - A 429 whose Retry-After asks for more than 2 minutes stops the run the same
   way, with the reset time from that header.
 

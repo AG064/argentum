@@ -491,6 +491,25 @@ fn session_usage(ui: &UiHandle) {
         .set_status_limits_label("Requests 497 of 500 left".into());
 }
 
+/// A run stopped at the provider's request limit, with a known reset.
+fn limit_stop(ui: &UiHandle, waiting: bool) {
+    let session_id = uuid::Uuid::new_v4();
+    ui.window()
+        .set_active_session_id(session_id.to_string().into());
+    ui.window().set_provider_id("deepseek".into());
+    ui.window().set_provider_label("DeepSeek".into());
+    ui.window().set_provider_model("deepseek-v4-pro".into());
+    ui.apply_event(&argentum_domain::AppEvent::ProviderLimitReached {
+        session_id,
+        run_id: uuid::Uuid::new_v4(),
+        profile_id: "deepseek".into(),
+        window: "requests".into(),
+        resets_at_unix_seconds: Some(unix_now() + 260),
+    });
+    if waiting {
+        ui.window().global::<App>().invoke_limit_wait();
+    }
+}
 /// A run at work: the line under it shows its time and its tokens so far.
 fn running_with_tokens(ui: &UiHandle) {
     ui.window().set_running(true);
@@ -863,6 +882,23 @@ fn scenes() -> Vec<Scene> {
             modules(ui, "full");
             session_usage(ui);
             running_with_tokens(ui);
+        }),
+        s("08-limit-stop", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            limit_stop(ui, false);
+        }),
+        s("08-limit-stop-waiting-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            limit_stop(ui, true);
+            silver(ui);
+        }),
+        s("08-limit-stop-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "full");
+            conversation(ui);
+            limit_stop(ui, false);
         }),
         s("08-full-usage-light", (1440, 900), |ui| {
             modules(ui, "full");
