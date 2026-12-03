@@ -289,6 +289,36 @@ impl RuntimeService {
         )
     }
 
+    /// The owner's local runtime choices for this project, checked. A value
+    /// the owner has not set uses the computer's preset or the model family.
+    pub fn configured_local_model_settings(
+        &self,
+    ) -> Result<argentum_providers::LocalModelSettings, RuntimeError> {
+        let pairs = self.store.load_local_runtime_settings(self.project_id)?;
+        argentum_providers::LocalModelSettings::from_pairs(
+            argentum_providers::hardware_default_preset(),
+            &pairs,
+        )
+        .map_err(RuntimeError::ContextBudget)
+    }
+
+    /// Owner configuration only; stores one local runtime choice. It never
+    /// launches a runtime. An empty value clears the choice.
+    pub fn set_local_model_setting(
+        &self,
+        key: &str,
+        value: &str,
+    ) -> Result<argentum_providers::LocalModelSettings, RuntimeError> {
+        let mut candidate = self.configured_local_model_settings()?;
+        candidate
+            .apply(key, value)
+            .map_err(RuntimeError::ContextBudget)?;
+        candidate.validate().map_err(RuntimeError::ContextBudget)?;
+        self.store
+            .save_local_runtime_setting(self.project_id, key, value.trim())?;
+        self.configured_local_model_settings()
+    }
+
     pub fn local_text_input_capacity(&self) -> Result<usize, RuntimeError> {
         let profile = self
             .provider_profiles()?

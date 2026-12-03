@@ -41,6 +41,13 @@ pub use local_backend::{
     AndroidForegroundStop, AndroidLlamaCppBackend, LlamaCppSidecarBackend, LocalBackendLease,
     LocalBackendStatus, LocalInferenceBackend,
 };
+mod local_presets;
+pub use local_presets::{
+    default_preset_for_memory, hardware_default_preset, sampler_defaults_for_model,
+    sampler_family_for_model, FlashAttention, KvCacheType, LocalModelSettings, LocalPreset,
+    LocalRuntimeTuning, PresetSpec, SamplerFamily, SamplerValues, LOCAL_MODEL_SETTING_KEYS,
+    LOCAL_PRESETS,
+};
 mod local_fit;
 pub use local_fit::{
     estimated_kv_cache_bytes, launcher_context_tokens, launcher_fit_target_mib, local_model_fit,

@@ -1133,6 +1133,74 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             })
             .await?;
         }
+        Arguments::ProviderPreset {
+            options,
+            profile_id,
+            list,
+            changes,
+        } => {
+            let mut config = if options.isolated {
+                HostConfig::in_memory(options.workspace)
+            } else {
+                HostConfig::discover_local_only(options.workspace)?
+            };
+            if let Some(database) = options.database {
+                config.database = Some(database);
+            }
+            with_one_shot_host(config, move |host| {
+                Box::pin(async move {
+                    let profile = host
+                        .provider_profiles()?
+                        .into_iter()
+                        .find(|p| p.id == profile_id)
+                        .ok_or("local profile is unavailable")?;
+                    let mut budget = None;
+                    if !list {
+                        for (key, value) in &changes {
+                            host.set_local_model_setting(key, value)?;
+                            if key == "preset" {
+                                if let Some(preset) =
+                                    argentum_providers::LocalPreset::from_id(value)
+                                {
+                                    budget = Some(host.configure_local_context(
+                                        &profile_id,
+                                        preset.spec().context_tokens,
+                                    )?);
+                                }
+                            }
+                        }
+                    }
+                    let settings = host.configured_local_model_settings()?;
+                    let context = host.configured_local_context_tokens(&profile.model)?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "profile_id": profile_id,
+                            "model": profile.model,
+                            "changed": !list && (budget.is_some() || !changes.is_empty()),
+                            "budget": budget,
+                            "presets": argentum_providers::LOCAL_PRESETS
+                                .iter()
+                                .map(|spec| serde_json::json!({
+                                    "id": spec.id,
+                                    "label": spec.label,
+                                    "context_tokens": spec.context_tokens,
+                                    "kv_cache": spec.kv_cache.as_arg(),
+                                    "flash_attention": spec.flash_attention.as_arg(),
+                                }))
+                                .collect::<Vec<_>>(),
+                            "hardware_preset": settings.hardware_preset.id(),
+                            "effective": local_model_effective_json(&settings, &profile.model, context),
+                            "keys": argentum_providers::LOCAL_MODEL_SETTING_KEYS,
+                            "runtime_started": false,
+                            "note": "Applies on the next explicitly approved local launch. Picking a preset also sets the context size. Values stay on this computer.",
+                        }))?
+                    );
+                    Ok(())
+                })
+            })
+            .await?;
+        }
         Arguments::ProviderContext {
             options,
             profile_id,
@@ -6196,6 +6264,12 @@ enum Arguments {
         profile_id: String,
         context_tokens: Option<u32>,
     },
+    ProviderPreset {
+        options: CommonOptions,
+        profile_id: String,
+        list: bool,
+        changes: Vec<(String, String)>,
+    },
     Compact {
         options: CommonOptions,
         deactivate: bool,
@@ -6876,6 +6950,8 @@ where
     let mut provider_model = None;
     let mut provider_budget_limits = None;
     let mut local_context_tokens = None;
+    let mut provider_preset_list = false;
+    let mut provider_preset_changes: Vec<(String, String)> = Vec::new();
     let mut deactivate_summary = false;
     let mut select_saved_provider = false;
     let mut goal_action = None;
@@ -7023,6 +7099,30 @@ where
                 }
                 index += 1;
                 session_title = Some(required_value(&values, index, "--title")?.to_owned());
+            }
+            "--list"
+                if command == "provider" && provider_action.as_deref() == Some("local-preset") =>
+            {
+                provider_preset_list = true;
+            }
+            "--preset"
+                if command == "provider" && provider_action.as_deref() == Some("local-preset") =>
+            {
+                index += 1;
+                provider_preset_changes.push((
+                    "preset".to_owned(),
+                    required_value(&values, index, "--preset")?.to_owned(),
+                ));
+            }
+            "--setting"
+                if command == "provider" && provider_action.as_deref() == Some("local-preset") =>
+            {
+                index += 1;
+                let raw = required_value(&values, index, "--setting")?;
+                let (key, value) = raw
+                    .split_once('=')
+                    .ok_or("provider preset --setting takes KEY=VALUE")?;
+                provider_preset_changes.push((key.to_owned(), value.to_owned()));
             }
             "--size" if command == "provider" && provider_action.as_deref() == Some("context") => {
                 if local_context_tokens.is_some() {
@@ -7509,6 +7609,7 @@ where
                                 | "model"
                                 | "budget"
                                 | "context"
+                                | "local-preset"
                                 | "login"
                                 | "login-new"
                                 | "logout"
@@ -7891,6 +7992,20 @@ where
                 if action=="account" && chatgpt_account.is_none(){return Err("provider account chatgpt requires a saved account ID from provider accounts chatgpt".into());}
                 Ok(Arguments::ChatGptAuth{options,action:action.into(),account:chatgpt_account})
             },
+            Some("local-preset") => {
+                if provider_id.as_deref() != Some("llama-cpp") {
+                    return Err("provider preset requires llama-cpp".into());
+                }
+                if provider_preset_list && !provider_preset_changes.is_empty() {
+                    return Err("provider preset --list cannot be combined with --preset or --setting".into());
+                }
+                Ok(Arguments::ProviderPreset {
+                    options,
+                    profile_id: provider_id.unwrap(),
+                    list: provider_preset_list,
+                    changes: provider_preset_changes,
+                })
+            }
             Some("context") => {
                 if provider_id.as_deref()!=Some("llama-cpp") || values.iter().any(|v|matches!(v.as_str(),"--model"|"--endpoint"|"--label"|"--kind"|"--select")) {
                     return Err("provider context requires llama-cpp and changes only its context setting".into());
@@ -9063,6 +9178,25 @@ fn desktop_mutation_arguments(
             .clone()
             .ok_or_else(|| "this desktop action requires --confirm <HWND>".to_owned())?,
     ))
+}
+
+fn local_model_effective_json(
+    settings: &argentum_providers::LocalModelSettings,
+    model: &str,
+    context_tokens: u32,
+) -> serde_json::Value {
+    let tuning = argentum_providers::LocalRuntimeTuning::resolve(model, settings, context_tokens);
+    serde_json::json!({
+        "preset": tuning.preset.id(),
+        "context_tokens": tuning.context_tokens,
+        "kv_cache": tuning.kv_cache.as_arg(),
+        "flash_attention": tuning.flash_attention.as_arg(),
+        "sampler_family": format!("{:?}", tuning.sampler_family),
+        "temperature": tuning.sampler.temperature,
+        "top_p": tuning.sampler.top_p,
+        "top_k": tuning.sampler.top_k,
+        "repeat_penalty": tuning.sampler.repeat_penalty,
+    })
 }
 
 fn required_value<'a>(values: &'a [String], index: usize, option: &str) -> Result<&'a str, String> {
@@ -11785,5 +11919,102 @@ fn test_abs(windows: &'static str, unix: &'static str) -> &'static str {
         windows
     } else {
         unix
+    }
+}
+
+#[cfg(test)]
+mod local_preset_cli_tests {
+    use super::*;
+
+    #[test]
+    fn provider_preset_parses_list_preset_and_settings() {
+        let workspace = test_abs(r"A:\fixture", "/fixture");
+        let database = test_abs(r"A:\fixture\state.db", "/fixture/state.db");
+        match parse_args([
+            "provider",
+            "local-preset",
+            "llama-cpp",
+            "--list",
+            "--isolated",
+            "--workspace",
+            workspace,
+            "--database",
+            database,
+        ])
+        .unwrap()
+        {
+            Arguments::ProviderPreset { list, changes, .. } => {
+                assert!(list);
+                assert!(changes.is_empty());
+            }
+            other => panic!("unexpected arguments: {other:?}"),
+        }
+        match parse_args([
+            "provider",
+            "local-preset",
+            "llama-cpp",
+            "--preset",
+            "gpu-8gb",
+            "--setting",
+            "temperature=0.4",
+            "--isolated",
+            "--workspace",
+            workspace,
+            "--database",
+            database,
+        ])
+        .unwrap()
+        {
+            Arguments::ProviderPreset { list, changes, .. } => {
+                assert!(!list);
+                assert_eq!(
+                    changes,
+                    vec![
+                        ("preset".to_owned(), "gpu-8gb".to_owned()),
+                        ("temperature".to_owned(), "0.4".to_owned()),
+                    ]
+                );
+            }
+            other => panic!("unexpected arguments: {other:?}"),
+        }
+        assert!(parse_args([
+            "provider",
+            "local-preset",
+            "minimax",
+            "--list",
+            "--isolated",
+            "--workspace",
+            workspace,
+            "--database",
+            database,
+        ])
+        .is_err());
+        assert!(parse_args([
+            "provider",
+            "local-preset",
+            "llama-cpp",
+            "--setting",
+            "no-equals-sign",
+            "--isolated",
+            "--workspace",
+            workspace,
+            "--database",
+            database,
+        ])
+        .is_err());
+        assert!(parse_args([
+            "provider",
+            "local-preset",
+            "llama-cpp",
+            "--list",
+            "--preset",
+            "gpu-8gb",
+            "--isolated",
+            "--workspace",
+            workspace,
+            "--database",
+            database,
+        ])
+        .is_err());
     }
 }
