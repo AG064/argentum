@@ -54,6 +54,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "move_file",
     "poll_process_job",
     "read_binary_metadata",
+    "read_output",
     "read_text",
     "search_filenames",
     "search_text",
