@@ -4930,7 +4930,7 @@ fn f11_offline_child_cli_retries_transient_rejection_before_typed_verification()
     assert_eq!(stopped.len(), 4, "F11 completed physical requests");
     let retry = scheduled[0];
     assert_eq!(retry["attempt"], 1);
-    assert_eq!(retry["max_attempts"], 3);
+    assert_eq!(retry["max_attempts"], 6, "F11 retry policy allows six attempts");
     assert_eq!(retry["error_class"], "transient_http_status");
     assert_eq!(retry["status"], 503);
     assert!(retry["planned_delay_ms"]
