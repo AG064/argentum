@@ -206,38 +206,19 @@ are used, including ideas from Claude Code and Codex.
   background, and the agent checks on it later.
 - **Run budgets:** a run stops at a token, time or cost budget you set, in place
   of the fixed limit of 120 model requests per run.
-- **Helpers:** the agent can hand part of a task to a helper with its own
-  context window and budget, and gets back only the result.
 - **Limits page:** Settings shows every limit and lets you change it, and
   `argentum` accepts the same settings from a file and on the command line.
 
-### Agent modules
-
-Each off by default, behind its own switch, built on the agent module
-mechanism (`docs/AGENT_MODULES.md`):
-
-- **Skills marketplace:** browse a public catalog the project publishes, see
-  each skill's source, checksum and what it can do, and install it with its
-  checksum verified. No account and no telemetry; nothing installs without your
-  approval, and installing grants nothing.
-- **Worktree per session:** a Git worktree for each session, so parallel
-  sessions in one repository do not collide.
-- **Language server diagnostics:** errors, types and symbols for the agent.
-
 ### Model use
 
-- **Prompt caching:** requests mark the parts that stay the same, so providers
-  that cache can reuse them, which makes long sessions cheaper and faster.
+- **A model for side work:** a cheaper model of your choice writes titles and
+  compaction summaries.
 - **Parallel reads:** the agent reads and searches several files at once.
 - **Smaller requests:** request bodies are compressed for providers that accept
   it.
 - **One picker for model and thinking:** the model chooser sets the thinking
   level for every provider that has levels, not only DeepSeek, and asks whether
   a switch is for this session or the new default.
-- **A model for side work:** a cheaper model of your choice writes titles,
-  recaps and compaction summaries.
-- **Plan and work models:** one model plans the task and another carries it
-  out.
 - **Retries you can see:** the app shows "Retrying in 12s, attempt 2 of 6" and
   waits as long as the provider asks, up to 2 minutes. Spend limits and plan
   limits are never retried.
@@ -258,14 +239,6 @@ mechanism (`docs/AGENT_MODULES.md`):
   estimated cost from prices you can edit.
 - **Status bar:** you choose what it shows, such as model, thinking level,
   context left, cost, limits and cache hits.
-- **Context control:** compact with a note on what to keep, summarize from or up
-  to a chosen message, and set where compaction starts for each model.
-- **Recaps:** a short summary of a session without compacting it, and one when
-  you come back to a session after time away. You can turn them off.
-- **Rewind:** from any message, go back with its files and conversation, the
-  conversation only, or the files only, then edit that prompt and send it again.
-  Changes made by shell commands cannot be restored, and the menu says so.
-- **Side questions:** ask something quick that does not stay in the session.
 - **Drafts kept:** an unsent or cleared draft can be brought back.
 
 ### Speed
@@ -294,6 +267,28 @@ mechanism (`docs/AGENT_MODULES.md`):
 - **Checks on the phone:** a way for the agent to run and verify its work on
   Android, as it can on Windows.
 - **Undo for tools:** step back an action the agent took, beyond restoring files.
+
+Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
+
+- **Helpers:** the agent can hand part of a task to a helper with its own
+  context window and budget, and gets back only the result.
+- **Rewind:** from any message, go back with its files and conversation, the
+  conversation only, or the files only, then edit that prompt and send it again.
+  Changes made by shell commands cannot be restored, and the menu says so.
+- **Worktree per session:** a Git worktree for each session, so parallel
+  sessions in one repository do not collide.
+- **Language server diagnostics:** errors, types and symbols for the agent.
+- **Skills in the marketplace:** a public catalog the project publishes, with
+  each skill's source, checksum and what it can do. No account and no
+  telemetry; nothing installs without your approval, and installing grants
+  nothing.
+- **Plan and work models:** one model plans the task and another carries it
+  out, beyond the model tiers in 0.1.5.
+- **Context control:** compact with a note on what to keep, summarize from or up
+  to a chosen message, and set where compaction starts for each model.
+- **Recaps:** a short summary of a session without compacting it, and one when
+  you come back to a session after time away. You can turn them off.
+- **Side questions:** ask something quick that does not stay in the session.
 
 ## Planned for future builds
 
