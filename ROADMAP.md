@@ -179,16 +179,19 @@ separate 0.1.1 or 0.1.2 release.
   measure the running local model and share the result only by opening a
   prefilled GitHub issue yourself, after seeing every field. Argentum sends
   nothing.
+- **Benchmarks before each release:** a long-session test that times request
+  building, drawing, memory and startup, run without a window. See
+  `docs/RELEASING.md`.
+- **Faster long sessions:** the conversation shows its newest messages first and
+  adds earlier ones as you scroll up, and streamed text is gathered between
+  redraws instead of being copied for every chunk.
+- **Storage:** reads use their own database connections beside the one that
+  writes, and exporting a session reads it away from the interface thread.
 
 ## Still planned for 0.1.5
 
 Larger tool limits, faster long sessions, and clearer control over how models
 are used, including ideas from Claude Code and Codex.
-
-### Speed measured first
-
-- **Benchmarks before each release:** long-session tests that time requests,
-  drawing, memory and startup, so every change below is checked against numbers.
 
 ### Tools and limits
 
@@ -267,12 +270,13 @@ mechanism (`docs/AGENT_MODULES.md`):
 
 ### Speed
 
-- **Long sessions:** the conversation draws only the messages on screen,
-  streamed text is added in place instead of copying the whole reply, and
-  session history loads in pages.
-- **Storage:** database work runs off the interface thread, with one connection
-  for writing and a pool for reading.
-- **Startup and idle:** less work when the app starts and while it sits idle.
+- **Only what is on screen:** the conversation draws the messages in view,
+  not every message loaded so far.
+- **Long replies:** a reply being streamed redraws only its newest part.
+- **History pages from disk:** a session is read a page at a time, including
+  messages older than the newest 200.
+- **Startup and idle:** less work when the app starts. Opening the database
+  and starting the host still run before the first session is shown.
 
 ## Planned for 0.2.0
 

@@ -81,19 +81,10 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
     app.set_market_state("idle".into());
     app.set_market_detail(IDLE_TEXT.into());
     app.set_market_token_set(token(context.secrets.as_ref()).is_some());
-    // Read once, locally. Nothing about this computer is sent anywhere. Asking
-    // the graphics adapters takes a while, so the window does not wait for it.
-    let weak = ui.weak_window();
-    let hardware = Arc::new(std::sync::OnceLock::new());
-    let detected = hardware.clone();
-    std::thread::spawn(move || {
-        let hardware = detected.get_or_init(argentum_platform::detect_hardware);
-        let _ = MEMORY.set(memory_facts(hardware));
-        let text = hardware_text(hardware);
-        let _ = weak.upgrade_in_event_loop(move |window| {
-            window.global::<App>().set_market_hardware(text.into());
-        });
-    });
+    // Read once, locally. Nothing about this computer is sent anywhere.
+    let hardware = argentum_platform::detect_hardware();
+    app.set_market_hardware(hardware_text(&hardware).into());
+    let _ = MEMORY.set(memory_facts(&hardware));
     if let Ok(mut table) = SPEEDS.lock() {
         *table = Some(speeds::built_in_table());
     }
