@@ -102,6 +102,7 @@ mod imports;
 pub mod memory;
 mod model_tiers;
 mod modules;
+mod run_limits;
 pub use authority::RuntimeHostAuthority;
 
 const TRAJECTORY_ENTRY_LIMIT: usize = 200;
@@ -154,9 +155,13 @@ pub enum RuntimeError {
         "spend_limit_reached: this provider reported {used} tokens this month, and its monthly limit is {limit}. Raise or clear the limit in the Usage panel to send new requests"
     )]
     SpendLimitReached { used: u64, limit: u64 },
-    #[error(
-        "context_capacity_exceeded: required context exceeds the byte/message bound; reduce the task or tool result size; completed effects remain recorded"
-    )]
+    #[error("run_budget_tokens_reached: this run used {used} tokens, and its token budget is {limit}. The run stopped before its next request; raise the run budget to continue")]
+    RunBudgetTokens { used: u64, limit: u64 },
+    #[error("run_budget_time_reached: this run lasted {elapsed_seconds} seconds, and its time budget is {limit} seconds. The run stopped before its next request; raise the run budget to continue")]
+    RunBudgetTime { elapsed_seconds: u64, limit: u64 },
+    #[error("provider_limit_reached: the {window} limit of provider {profile_id} is used up until its reset. The run stopped before its next request. Wait for the reset and continue, switch model, or stop")]
+    ProviderLimitReached { profile_id: String, window: String },
+    #[error("context_capacity_exceeded: required context exceeds the byte/message bound; reduce the task or tool result size; completed effects remain recorded")]
     ContextCapacity,
     #[error(
         "context_recording_failed: working context is incomplete; existing effect receipts remain authoritative; do not repeat actions to rebuild history"
@@ -3166,6 +3171,10 @@ impl RuntimeService {
             }
             AppCommand::LoadModelTiers => self.publish_model_tiers(None),
             AppCommand::SaveModelTiers { settings } => self.save_model_tiers(settings),
+            AppCommand::SetRunBudget { budget } => {
+                self.store.set_run_budget(self.project_id, &budget)?;
+                Ok(())
+            }
             AppCommand::SetProviderSpendLimit {
                 profile_id,
                 monthly_tokens,
@@ -5175,13 +5184,40 @@ impl RuntimeService {
         let mut rejected_streak = 0usize;
         let mut last_rejection = None;
         let mut repeated_rounds = RepeatedRounds::default();
+        // Set by the first usage warning of the run, so it shows once.
+        let mut limit_warned = false;
+        // Set once the run moves to a fallback model; it moves at most once.
+        let mut fallback: Option<run_limits::FallbackChoice> = None;
+        let run_started = std::time::Instant::now();
         let result = async {
             // This host's trusted task directory is the canonical workspace root.
             // State belongs to this admitted run, not UI selection or process cwd.
             let mut instruction_run = instructions::InstructionRun::new(Path::new(""))?;
-            for round_index in 0..MAX_MODEL_ROUNDS {
+            // The owner's budget is read once, when the run starts.
+            let run_budget = self.run_budget_for_project()?;
+            'rounds: for round_index in 0..MAX_MODEL_ROUNDS {
                 if context.cancellation.is_cancelled() {
                     return Ok(RunCompletion::Cancelled);
+                }
+                let tokens_used = stream
+                    .turn_total
+                    .input_tokens
+                    .saturating_add(stream.turn_total.output_tokens);
+                let elapsed_seconds = run_started.elapsed().as_secs();
+                match argentum_domain::run_budget::exhausted(&run_budget, tokens_used, elapsed_seconds) {
+                    Some(argentum_domain::run_budget::BudgetKind::Tokens) => {
+                        return Err(RuntimeError::RunBudgetTokens {
+                            used: tokens_used,
+                            limit: run_budget.max_tokens,
+                        });
+                    }
+                    Some(argentum_domain::run_budget::BudgetKind::Time) => {
+                        return Err(RuntimeError::RunBudgetTime {
+                            elapsed_seconds,
+                            limit: run_budget.max_seconds,
+                        });
+                    }
+                    None => {}
                 }
                 let mut handoff_report = self.native_soft_handoff(context.run_id, round_index)?;
                 if exchanges.is_empty() {
@@ -5344,7 +5380,12 @@ impl RuntimeService {
                 // only within the run's own provider profile.
                 let selected_profile = profile.clone();
                 let selected_budget = budget.clone();
-                let (profile, budget, step_choice) = self.step_route(step, &profile, &budget)?;
+                let (profile, budget, step_choice) = match fallback.as_ref() {
+                    Some(choice) => {
+                        self.fallback_route(step, &selected_profile, &selected_budget, choice)?
+                    }
+                    None => self.step_route(step, &profile, &budget)?,
+                };
                 if stream.step_choice.as_ref() != Some(&step_choice) {
                     self.record_step_model(
                         context.session_id,
@@ -5363,7 +5404,7 @@ impl RuntimeService {
                         && self.native_requires_tool_work(context.run_id)?,
                     continuation_scope: Some(context.continuation_scope),
                     output_limit: budget.requested_output_tokens,
-                    model: step_choice.model,
+                    model: step_choice.model.clone(),
                     system: Some(system),
                     history: history.messages,
                     prompt: current_prompt.clone(),
@@ -5398,6 +5439,14 @@ impl RuntimeService {
                 }
                 // Validate assembly inside the normal run-error settlement path.
                 argentum_providers::ModelToolContract::validate_catalog(&request.tools)?;
+                // A provider whose rate-limit window is used up gets no new
+                // request until its reset; a nearly used one warns once.
+                self.ensure_provider_window_open(
+                    context.session_id,
+                    context.run_id,
+                    &profile,
+                    &mut limit_warned,
+                )?;
                 // A provider at its monthly limit gets no new request.
                 self.ensure_within_spend_limit(&profile.id)?;
                 let mut prepared = self.prepare_context_request(
@@ -5833,6 +5882,50 @@ impl RuntimeService {
                                 });
                                 return Err(error);
                             };
+                            // An overloaded or retired model moves the run to
+                            // another configured model on the same profile, once,
+                            // before any output of this request was shown.
+                            if !stream.attempt_had_response_events {
+                                if let Some(reason) = run_limits::fallback_reason(provider_error) {
+                                    if let Some(next) = self.fallback_candidate(
+                                        &selected_profile,
+                                        &selected_budget,
+                                        &step_choice.model,
+                                        fallback.is_some(),
+                                    )? {
+                                        self.publish_transient(AppEvent::ModelRequestAttempt {
+                                            session_id: context.session_id,
+                                            run_id: context.run_id,
+                                            request_id,
+                                            purpose: "main_generation".into(),
+                                            attempt,
+                                            max_attempts: retry::MAX_ATTEMPTS,
+                                            outcome: "stopped".into(),
+                                            error_class: retry::error_class(provider_error)
+                                                .map(str::to_owned),
+                                            status: retry::status(provider_error),
+                                            planned_delay_ms: None,
+                                            stop_reason: Some("model_fallback".into()),
+                                        });
+                                        self.emit_for_run(
+                                            AppEvent::ModelFallback {
+                                                session_id: context.session_id,
+                                                run_id: context.run_id,
+                                                from_model: step_choice.model.clone(),
+                                                to_model: next.clone(),
+                                                reason: reason.into(),
+                                            },
+                                            context.run_id,
+                                        )?;
+                                        fallback = Some(run_limits::FallbackChoice {
+                                            model: next,
+                                            from: step_choice.model.clone(),
+                                            reason,
+                                        });
+                                        continue 'rounds;
+                                    }
+                                }
+                            }
                             if !eligible {
                                 self.publish_transient(AppEvent::ModelRequestAttempt {
                                     session_id: context.session_id,
@@ -5872,6 +5965,37 @@ impl RuntimeService {
                                 retry_after_ms,
                                 waited,
                             ) else {
+                                // A rate limit that resets later than the run will
+                                // wait is offered to the owner, not waited for.
+                                if let Some(wait_ms) = run_limits::long_rate_limit_wait(provider_error) {
+                                    self.publish_transient(AppEvent::ModelRequestAttempt {
+                                        session_id: context.session_id,
+                                        run_id: context.run_id,
+                                        request_id,
+                                        purpose: "main_generation".into(),
+                                        attempt,
+                                        max_attempts: retry::MAX_ATTEMPTS,
+                                        outcome: "stopped".into(),
+                                        error_class: retry::error_class(provider_error)
+                                            .map(str::to_owned),
+                                        status: retry::status(provider_error),
+                                        planned_delay_ms: None,
+                                        stop_reason: Some("provider_limit_reached".into()),
+                                    });
+                                    self.publish_transient(AppEvent::ProviderLimitReached {
+                                        session_id: context.session_id,
+                                        run_id: context.run_id,
+                                        profile_id: profile.id.clone(),
+                                        window: "requests".into(),
+                                        resets_at_unix_seconds: Some(
+                                            run_limits::unix_now().saturating_add(wait_ms / 1000),
+                                        ),
+                                    });
+                                    return Err(RuntimeError::ProviderLimitReached {
+                                        profile_id: profile.id.clone(),
+                                        window: "requests".into(),
+                                    });
+                                }
                                 self.publish_transient(AppEvent::ModelRequestAttempt {
                                     session_id: context.session_id,
                                     run_id: context.run_id,
@@ -12916,6 +13040,9 @@ fn provider_catalog_failure_detail(label: &str, error_value: &ProviderError) -> 
 
 fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryEntry> {
     let (kind, state, title, detail) = match record.event {
+        AppEvent::ProviderLimitWarning { .. }
+        | AppEvent::ProviderLimitReached { .. }
+        | AppEvent::ModelFallback { .. } => return None,
         AppEvent::TaskAccepted(_) => (
             TrajectoryKind::Task,
             TrajectoryState::Active,
@@ -13303,7 +13430,10 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ModelStepChosen { run_id, .. }
         | AppEvent::SummaryTransportObserved { run_id, .. }
         | AppEvent::ExtensionOperationRecorded { run_id, .. }
-        | AppEvent::GoalRequestAccounting { run_id, .. } => Some(*run_id),
+        | AppEvent::GoalRequestAccounting { run_id, .. }
+        | AppEvent::ProviderLimitWarning { run_id, .. }
+        | AppEvent::ProviderLimitReached { run_id, .. }
+        | AppEvent::ModelFallback { run_id, .. } => Some(*run_id),
         AppEvent::SteeringChanged(status) => Some(status.run_id),
         AppEvent::PlanUpdated { run_id, .. }
         | AppEvent::QuestionAsked { run_id, .. }
@@ -18163,6 +18293,415 @@ mod tests {
             .unwrap()
             .profile_catalog_context_limit
             .is_none());
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ScriptedMode {
+        /// The selected model is retired; any other model answers.
+        RetiredModel,
+        /// The first request is refused as overloaded, the second answers.
+        OverloadedOnce,
+        /// Every request asks to wait longer than the run will wait.
+        LongRateLimit,
+        /// Every request answers with a tool call and a usage report.
+        UsageLoop,
+        /// Every request answers.
+        Answers,
+    }
+
+    #[derive(Debug)]
+    struct ScriptedProvider {
+        id: &'static str,
+        mode: ScriptedMode,
+        requests: Arc<Mutex<Vec<ModelRequest>>>,
+    }
+
+    #[async_trait]
+    impl ModelProvider for ScriptedProvider {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn status(&self) -> argentum_domain::ProviderStatus {
+            test_provider_status(self.id())
+        }
+
+        async fn stream(
+            &self,
+            request: ModelRequest,
+            sender: mpsc::Sender<ProviderEvent>,
+        ) -> Result<(), ProviderError> {
+            let model = request.model.clone();
+            let call_number = request.tool_exchanges.len();
+            let seen = {
+                let mut requests = self.requests.lock().expect("requests");
+                requests.push(request);
+                requests.len()
+            };
+            match self.mode {
+                ScriptedMode::RetiredModel if model == "retired-model" => {
+                    return Err(ProviderError::ApiHttpStatus {
+                        status: 404,
+                        safe_detail: "; provider detail: code=model_not_found, message=the model does not exist".into(),
+                    });
+                }
+                ScriptedMode::OverloadedOnce if seen == 1 => {
+                    return Err(ProviderError::TransientHttpStatus {
+                        status: 503,
+                        retry_after_ms: None,
+                        safe_detail: String::new(),
+                    });
+                }
+                ScriptedMode::LongRateLimit => {
+                    return Err(ProviderError::TransientHttpStatus {
+                        status: 429,
+                        retry_after_ms: Some(120_001),
+                        safe_detail: String::new(),
+                    });
+                }
+                ScriptedMode::UsageLoop => {
+                    sender
+                        .send(ProviderEvent::ToolCall(ModelToolCall {
+                            id: format!("usage-call-{call_number}"),
+                            name: "read_text".into(),
+                            arguments: r#"{"path":"loop.txt"}"#.into(),
+                        }))
+                        .await
+                        .map_err(|_| ProviderError::ConsumerClosed)?;
+                    sender
+                        .send(ProviderEvent::Usage(argentum_providers::ModelUsage {
+                            input_tokens: 500,
+                            output_tokens: 100,
+                            total_tokens: 600,
+                            reasoning_tokens: None,
+                            cached_input_tokens: None,
+                            context_window_tokens: None,
+                        }))
+                        .await
+                        .map_err(|_| ProviderError::ConsumerClosed)?;
+                }
+                _ => {
+                    sender
+                        .send(ProviderEvent::Delta("Done.".into()))
+                        .await
+                        .map_err(|_| ProviderError::ConsumerClosed)?;
+                }
+            }
+            sender
+                .send(ProviderEvent::Completed)
+                .await
+                .map_err(|_| ProviderError::ConsumerClosed)
+        }
+    }
+
+    fn scripted_runtime(
+        providers: Vec<ScriptedProvider>,
+        workspace: &tempfile::TempDir,
+    ) -> RuntimeService {
+        std::fs::write(workspace.path().join("loop.txt"), "again").expect("fixture");
+        let mut registry = ProviderRegistry::default();
+        for provider in providers {
+            registry.register(provider);
+        }
+        let broker =
+            CapabilityBroker::new(workspace.path(), ApprovalPolicy::default()).expect("broker");
+        let workspace_manager = WorkspaceManager::new(broker);
+        let tools = ToolRegistry::with_builtins(workspace_manager.clone());
+        RuntimeService::new(
+            Store::open_in_memory().expect("store"),
+            registry,
+            tools,
+            workspace_manager,
+        )
+        .expect("runtime")
+    }
+
+    fn model_attempts(events: &[AppEvent], stop_reason: &str) -> usize {
+        events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    AppEvent::ModelRequestAttempt { stop_reason: Some(reason), .. }
+                        if reason == stop_reason
+                )
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_retired_model_falls_back_once_to_a_configured_model_on_the_same_provider() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "deepseek",
+                mode: ScriptedMode::RetiredModel,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        runtime
+            .dispatch(AppCommand::SaveProviderProfile {
+                profile: ProviderProfile {
+                    id: "deepseek".into(),
+                    label: "DeepSeek".into(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: "https://api.deepseek.com/".into(),
+                    model: "retired-model".into(),
+                    selected: true,
+                },
+            })
+            .await
+            .expect("profile");
+        runtime
+            .declare_model_budget("deepseek", [100_000, 90_000, 8192, 4096, 1024])
+            .expect("budget");
+        runtime
+            .dispatch(AppCommand::SaveModelTiers {
+                settings: argentum_domain::model_tiers::ModelTierSettings {
+                    tiers: vec![argentum_domain::model_tiers::ModelTier {
+                        name: "backup".into(),
+                        profile_id: "deepseek".into(),
+                        model: "deepseek-flash".into(),
+                    }],
+                    steps: BTreeMap::new(),
+                },
+            })
+            .await
+            .expect("tiers");
+        let mut events = runtime.subscribe();
+
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("the run completes on the fallback model");
+
+        let models: Vec<String> = requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .map(|request| request.model.clone())
+            .collect();
+        assert_eq!(models, ["retired-model", "deepseek-flash"]);
+        let emitted = drain_events(&mut events);
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::ModelFallback { from_model, to_model, reason, .. }
+                if from_model == "retired-model"
+                    && to_model == "deepseek-flash"
+                    && reason == "model_retired"
+        )));
+    }
+
+    #[tokio::test]
+    async fn an_overloaded_model_is_retried_with_a_visible_wait_and_then_answers() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "overloaded-once",
+                mode: ScriptedMode::OverloadedOnce,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        configure_selected_provider(&runtime, "overloaded-once").await;
+        let mut events = runtime.subscribe();
+
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("the retry answers");
+
+        assert_eq!(requests.lock().expect("requests").len(), 2);
+        let emitted = drain_events(&mut events);
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::ModelRequestAttempt {
+                attempt: 1,
+                max_attempts: 6,
+                outcome,
+                planned_delay_ms: Some(_),
+                ..
+            } if outcome == "retry_scheduled"
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_run_stops_at_the_owners_token_budget() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "budgeted",
+                mode: ScriptedMode::UsageLoop,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        configure_selected_provider(&runtime, "budgeted").await;
+        runtime
+            .dispatch(AppCommand::SetRunBudget {
+                budget: argentum_domain::run_budget::RunBudget {
+                    max_tokens: 1_000,
+                    max_seconds: 3_600,
+                },
+            })
+            .await
+            .expect("owner budget");
+
+        let result = runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Loop".into(),
+            })
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(RuntimeError::RunBudgetTokens {
+                used: 1_200,
+                limit: 1_000
+            })
+        ));
+        // Two rounds of 600 tokens reach the budget before a third request.
+        assert_eq!(requests.lock().expect("requests").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_used_up_provider_window_stops_the_run_before_its_next_request() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "window-used",
+                mode: ScriptedMode::Answers,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        configure_selected_provider(&runtime, "window-used").await;
+        let reset = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs()
+            + 600;
+        assert!(argentum_providers::rate_limits::remember_rate_limits(
+            "https://window-used.example.test/v1/",
+            argentum_domain::ProviderRateLimits {
+                requests: Some(argentum_domain::RateLimitWindow {
+                    limit: Some(100),
+                    remaining: Some(0),
+                    resets_at_unix_seconds: Some(reset),
+                }),
+                tokens: None,
+                observed_at_unix_seconds: reset - 600,
+            },
+        ));
+        let mut events = runtime.subscribe();
+
+        let result = runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(RuntimeError::ProviderLimitReached { ref window, .. }) if window == "requests"
+        ));
+        assert!(requests.lock().expect("requests").is_empty());
+        let emitted = drain_events(&mut events);
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::ProviderLimitReached {
+                resets_at_unix_seconds: Some(_),
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_nearly_used_provider_window_warns_once_and_the_run_continues() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "window-low",
+                mode: ScriptedMode::Answers,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        configure_selected_provider(&runtime, "window-low").await;
+        let reset = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs()
+            + 600;
+        assert!(argentum_providers::rate_limits::remember_rate_limits(
+            "https://window-low.example.test/v1/",
+            argentum_domain::ProviderRateLimits {
+                requests: None,
+                tokens: Some(argentum_domain::RateLimitWindow {
+                    limit: Some(100_000),
+                    remaining: Some(5_000),
+                    resets_at_unix_seconds: Some(reset),
+                }),
+                observed_at_unix_seconds: reset - 600,
+            },
+        ));
+        let mut events = runtime.subscribe();
+
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("a warning does not stop the run");
+
+        assert_eq!(requests.lock().expect("requests").len(), 1);
+        let emitted = drain_events(&mut events);
+        let warnings = emitted
+            .iter()
+            .filter(|event| matches!(event, AppEvent::ProviderLimitWarning { .. }))
+            .count();
+        assert_eq!(warnings, 1);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_that_resets_later_than_the_run_waits_is_offered_not_waited_for() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "long-limit",
+                mode: ScriptedMode::LongRateLimit,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        configure_selected_provider(&runtime, "long-limit").await;
+        let mut events = runtime.subscribe();
+
+        let result = runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(RuntimeError::ProviderLimitReached { .. })
+        ));
+        assert_eq!(requests.lock().expect("requests").len(), 1);
+        let emitted = drain_events(&mut events);
+        assert_eq!(model_attempts(&emitted, "provider_limit_reached"), 1);
+        assert_eq!(model_attempts(&emitted, "wait_bound"), 0);
     }
 
     #[tokio::test]

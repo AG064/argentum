@@ -487,6 +487,10 @@ impl UiHandle {
             // Model tiers are set in `argentum chat` for now; which model each
             // step used shows in run details.
             AppEvent::ModelStepChosen { .. } | AppEvent::ModelTiersLoaded { .. } => {}
+            // Limit and fallback notices are shown by `argentum chat` and run details.
+            AppEvent::ProviderLimitWarning { .. }
+            | AppEvent::ProviderLimitReached { .. }
+            | AppEvent::ModelFallback { .. } => {}
             // A local model's own timing, shown with its request in Requests.
             AppEvent::LocalResponseTiming {
                 session_id,

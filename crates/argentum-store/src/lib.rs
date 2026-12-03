@@ -58,6 +58,7 @@ pub use local_runtime_settings::LocalRuntimeSettings;
 pub use module_settings::ModuleSettings;
 mod model_tiers;
 mod read_pool;
+mod run_budget;
 mod spend_limits;
 pub use spend_limits::{month_start, SPEND_WARNING_PERCENT};
 mod review;
@@ -4139,6 +4140,7 @@ impl Store {
         schema.commit()?;
         message_search::migrate(&connection)?;
         spend_limits::migrate(&connection)?;
+        run_budget::migrate(&connection)?;
         imports::migrate(&connection)?;
         memory::migrate(&connection)?;
         model_tiers::migrate(&connection)?;
@@ -6352,9 +6354,10 @@ mod tests {
         // The message search index is one FTS5 table with four shadow tables,
         // file changes have an index by session, spend limits a table, and
         // imported MCP server drafts, memory notes, agent module settings, owner
-        // hooks and model tiers a table each, with an index for the notes. Local
-        // runtime settings, the owner's preset and sampler choices, are one table.
-        assert_eq!((tables, indexes), (45, 31));
+        // hooks, model tiers and run budgets a table each, with an index for the
+        // notes. Local runtime settings, the owner's preset and sampler choices,
+        // are one table.
+        assert_eq!((tables, indexes), (46, 31));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

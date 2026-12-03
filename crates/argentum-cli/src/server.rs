@@ -873,6 +873,8 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::PreviewWorkspaceFile { .. }
         // Spend limits are the owner's setting, in the app or the local CLI.
         | AppCommand::SetProviderSpendLimit { .. }
+        // The run budget is the owner's setting too: no prompt or client raises it.
+        | AppCommand::SetRunBudget { .. }
         // Model tiers are the owner's setting, like the selected model.
         | AppCommand::LoadModelTiers
         | AppCommand::SaveModelTiers { .. }

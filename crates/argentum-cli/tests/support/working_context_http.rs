@@ -460,17 +460,11 @@ fn f06a_failed_and_cancelled_runs_keep_only_known_completed_observations() {
                 .send(json!({"fixture_disconnect":true}))
                 .unwrap();
         } else {
+            // A 400 is not retried, so one request ends the run.
             server
                 .replies
-                .send(json!({"fixture_http_failure":true}))
+                .send(json!({"fixture_http_failure":true,"fixture_http_status":400}))
                 .unwrap();
-            for _ in 0..2 {
-                server.request();
-                server
-                    .replies
-                    .send(json!({"fixture_http_failure":true}))
-                    .unwrap();
-            }
             cli.collect_until(&mut replies, |items| {
                 items
                     .iter()
