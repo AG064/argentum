@@ -196,8 +196,13 @@ fn refresh(window: &MainWindow, context: &DevicesContext) {
         Ok(None) => app.set_device_fingerprint("Created when you first pair".into()),
         Err(error) => app.set_device_fingerprint(format!("Unavailable: {error}").into()),
     }
-    let devices = open_store(context)
-        .and_then(|store| store.paired_devices().map_err(|error| error.to_string()))
+    // Read only, so showing the page never runs the schema check on the
+    // interface thread.
+    let devices = context
+        .database
+        .as_ref()
+        .and_then(|path| Store::open_existing_read_only(path).ok())
+        .and_then(|store| store.paired_devices().ok())
         .unwrap_or_default()
         .into_iter()
         .map(|device| DeviceView {

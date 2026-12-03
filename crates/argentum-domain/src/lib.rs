@@ -23,6 +23,7 @@ pub mod goal_accounting;
 pub mod reply_steps;
 pub use reply_steps::{REASONING_STEP_BREAK, REASONING_STEP_MARK};
 pub mod goal_supervision;
+pub mod hooks;
 pub mod imports;
 pub mod memory;
 pub mod model_tiers;
@@ -2862,6 +2863,17 @@ pub enum AppCommand {
         key: String,
         value: String,
     },
+    /// Add an owner hook. Needs local owner authority, as for any change to
+    /// module settings. Hooks never come from the repository or a remote client.
+    AddAgentHook {
+        hook: hooks::AgentHook,
+    },
+    /// Remove an owner hook by id. Needs local owner authority.
+    RemoveAgentHook {
+        hook_id: String,
+    },
+    /// Read the owner hooks of this project. Publishes `AgentHooksSnapshot`.
+    ListAgentHooks,
     ListApprovalGrants,
     RevokeApprovalGrant {
         grant_id: GrantId,
@@ -3312,6 +3324,9 @@ pub enum AppEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         coverage: Option<ApprovalGrantHistoryCoverage>,
     },
+    AgentHooksSnapshot {
+        hooks: Vec<hooks::AgentHook>,
+    },
     ExecutionAuditRecorded(ExecutionAuditRecord),
     ExecutionAuditSnapshot {
         records: Vec<ExecutionAuditRecord>,
@@ -3543,6 +3558,7 @@ impl AppEvent {
             Self::ApprovalGrantIssued(_) => "approval_grant_issued",
             Self::ApprovalGrantRevoked { .. } => "approval_grant_revoked",
             Self::ApprovalGrantsSnapshot { .. } => "approval_grants_snapshot",
+            Self::AgentHooksSnapshot { .. } => "agent_hooks_snapshot",
             Self::ExecutionAuditRecorded(_) => "execution_audit_recorded",
             Self::ExecutionAuditSnapshot { .. } => "execution_audit_snapshot",
             Self::ChangeSetReady(_) => "change_set_ready",
