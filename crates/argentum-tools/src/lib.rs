@@ -35,6 +35,7 @@ use argentum_workspaces::{
     MAX_SEARCH_CONTEXT_LINES,
 };
 use async_trait::async_trait;
+use long_output::{LongOutputError, OutputRetention, SpillOutcome};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use thiserror::Error;
@@ -44,6 +45,7 @@ use tokio_util::sync::CancellationToken;
 // selections retain the existing larger bound; no full provider state is lost.
 const DEFAULT_MODEL_READ_RESULT_BYTES: usize = 8 * 1024;
 
+pub mod long_output;
 #[cfg(test)]
 mod verification_diagnostics_tests;
 
@@ -164,6 +166,8 @@ pub struct ToolContext {
     /// Sizes for this call's reads, writes and searches. Derived from the
     /// active model's context window by the runtime; the floor by default.
     pub tool_limits: ToolLimits,
+    /// Long output kept by earlier calls, read back in pages by `read_output`.
+    pub long_output: Arc<long_output::LongOutputStore>,
 }
 
 /// Owner settings of agent modules, by module id and then key.
@@ -189,7 +193,13 @@ impl ToolContext {
             remaining_execution_time: None,
             module_settings: Arc::default(),
             tool_limits: ToolLimits::for_context_window(None),
+            long_output: Arc::new(long_output::LongOutputStore::new(None)),
         }
+    }
+
+    pub fn with_long_output(mut self, long_output: Arc<long_output::LongOutputStore>) -> Self {
+        self.long_output = long_output;
+        self
     }
 
     pub fn with_tool_limits(mut self, tool_limits: ToolLimits) -> Self {
@@ -400,6 +410,7 @@ impl ToolRegistry {
             | ToolInput::StartVerification { .. }
             | ToolInput::CheckRust { .. }
             | ToolInput::PollProcessJob { .. }
+            | ToolInput::ReadOutput { .. }
             | ToolInput::CancelProcessJob { .. }
             | ToolInput::Extension { .. }
             | ToolInput::InspectUi
@@ -704,6 +715,7 @@ enum BuiltinTool {
     CheckRust,
     PollProcessJob,
     CancelProcessJob,
+    ReadOutput,
     #[cfg(feature = "extensions")]
     Extension,
     #[cfg(feature = "desktop-control")]
@@ -744,6 +756,7 @@ impl BuiltinTool {
         Self::CheckRust,
         Self::PollProcessJob,
         Self::CancelProcessJob,
+        Self::ReadOutput,
         #[cfg(feature = "extensions")]
         Self::Extension,
         #[cfg(feature = "desktop-control")]
@@ -763,7 +776,14 @@ impl BuiltinTool {
     fn descriptor(self) -> ToolDescriptor {
         let (id, capability_id, title, summary, capabilities, risk) = match self {
             #[cfg(feature = "extensions")]
-            Self::Extension => ("extension", "extension.external", "Reviewed extensions", "Discover selected pinned skills/MCP tools, then use current handles. Installation and descriptions do not grant authority.", vec![Capability::UseExtensions], ToolRisk::Mutation),
+            Self::Extension => (
+                "extension",
+                "extension.external",
+                "Reviewed extensions",
+                "Discover selected pinned skills/MCP tools, then use current handles. Installation and descriptions do not grant authority.",
+                vec![Capability::UseExtensions],
+                ToolRisk::Mutation,
+            ),
             #[cfg(feature = "desktop-control")]
             Self::DesktopListWindows => (
                 "desktop_list_windows",
@@ -971,7 +991,11 @@ impl BuiltinTool {
                 "verification.runner",
                 "Start verification job",
                 "Start one registered Rust check as a job of this run. Poll it until it finishes before you report.",
-                vec![Capability::Verify, Capability::ExecuteCommands, Capability::ExternalProcess],
+                vec![
+                    Capability::Verify,
+                    Capability::ExecuteCommands,
+                    Capability::ExternalProcess,
+                ],
                 ToolRisk::Verification,
             ),
             Self::PollProcessJob => (
@@ -987,8 +1011,20 @@ impl BuiltinTool {
                 "verification.supplemental-rust",
                 "Supplemental Rust check",
                 "Run your own integration test against the workspace's Rust library in an isolated copy. It does not run the project's tests and does not prove the task is done.",
-                vec![Capability::Verify,Capability::ExecuteCommands,Capability::ExternalProcess],
+                vec![
+                    Capability::Verify,
+                    Capability::ExecuteCommands,
+                    Capability::ExternalProcess,
+                ],
                 ToolRisk::Verification,
+            ),
+            Self::ReadOutput => (
+                "read_output",
+                "tool.read-output",
+                "Read long output",
+                "Read a page of long output kept earlier. Needs its handle.",
+                vec![Capability::ReadFiles],
+                ToolRisk::ReadOnly,
             ),
             Self::CancelProcessJob => (
                 "cancel_process_job",
@@ -1124,6 +1160,7 @@ fn tool_id_for_input(input: &ToolInput) -> &str {
         ToolInput::CheckRust { .. } => "check_rust",
         ToolInput::PollProcessJob { .. } => "poll_process_job",
         ToolInput::CancelProcessJob { .. } => "cancel_process_job",
+        ToolInput::ReadOutput { .. } => "read_output",
         ToolInput::Extension { .. } => "extension",
         ToolInput::DesktopListWindows { .. } => "desktop_list_windows",
         ToolInput::DesktopInspect { .. } => "desktop_inspect",
@@ -1146,6 +1183,12 @@ async fn execute_builtin(
             .execute(operation.clone(), &request, &context)
             .await;
     }
+    let run_id = request.run_id;
+    let owner_session = context
+        .process_job_owner
+        .as_ref()
+        .map(|(_, session, _)| *session);
+    let outputs = Arc::clone(&context.long_output);
     let edit_newline_mode = match &request.input {
         ToolInput::EditText {
             newline_mode,
@@ -1187,13 +1230,23 @@ async fn execute_builtin(
                 body["note"] = serde_json::Value::String(format!(
                     "Showing the first {} of {}{} entries by name. List a subfolder or use search_filenames to find specific entries instead of listing this folder again.",
                     listing.entries.len(),
-                    if listing.total_is_lower_bound { "at least " } else { "" },
+                    if listing.total_is_lower_bound {
+                        "at least "
+                    } else {
+                        ""
+                    },
                     listing.total_entries,
                 ));
             }
             let output = serde_json::to_string(&body)
                 .map_err(|error_value| ToolError::Execution(error_value.to_string()))?;
-            Ok(success("Listed directory", output))
+            Ok(keep_long_output(
+                &outputs,
+                owner_session,
+                run_id,
+                OutputRetention::Persistent,
+                success("Listed directory", output),
+            ))
         }
         ToolInput::FileMetadata { path } => {
             let metadata = context
@@ -1254,7 +1307,7 @@ async fn execute_builtin(
                     return Err(ToolError::InvalidInput(
                         "read_text line addressing requires start_line and line_count together"
                             .into(),
-                    ))
+                    ));
                 }
             }
             .map_err(|error_value| match error_value {
@@ -1498,7 +1551,13 @@ async fn execute_builtin(
                 .with_timeout(Duration::from_millis(timeout_ms))?
                 .with_environment(environment)?;
             let result = ProcessRunner.run(spec, context.cancellation).await?;
-            Ok(process_tool_result("Executed argument vector", result))
+            Ok(keep_long_output(
+                &outputs,
+                owner_session,
+                run_id,
+                OutputRetention::TurnOnly,
+                process_tool_result("Executed argument vector", result),
+            ))
         }
         ToolInput::ExecuteShell {
             command,
@@ -1511,13 +1570,25 @@ async fn execute_builtin(
                 .with_timeout(Duration::from_millis(timeout_ms))?
                 .with_environment(environment)?;
             let result = ProcessRunner.run(spec, context.cancellation).await?;
-            Ok(process_tool_result("Executed explicit shell", result))
+            Ok(keep_long_output(
+                &outputs,
+                owner_session,
+                run_id,
+                OutputRetention::TurnOnly,
+                process_tool_result("Executed explicit shell", result),
+            ))
         }
         ToolInput::Git { operation } => {
             let result = GitExecutor::default()
                 .execute(&operation, context.workspace.root(), context.cancellation)
                 .await?;
-            Ok(process_tool_result("Executed Git operation", result))
+            Ok(keep_long_output(
+                &outputs,
+                owner_session,
+                run_id,
+                OutputRetention::TurnOnly,
+                process_tool_result("Executed Git operation", result),
+            ))
         }
         ToolInput::Verify { runners } => {
             let registry = if runners.iter().any(|runner| runner.project_id().is_some()) {
@@ -1764,6 +1835,34 @@ async fn execute_builtin(
         ToolInput::Extension { .. } => Err(ToolError::NotRegistered(
             "extension executor is unavailable".into(),
         )),
+        ToolInput::ReadOutput {
+            handle,
+            offset,
+            length,
+        } => {
+            let page = outputs
+                .read(
+                    &handle,
+                    run_id,
+                    owner_session,
+                    offset,
+                    usize::try_from(length).unwrap_or(usize::MAX),
+                )
+                .map_err(|error_value| match error_value {
+                    LongOutputError::InvalidHandle | LongOutputError::InvalidOffset => {
+                        ToolError::InvalidInput(error_value.to_string())
+                    }
+                    error_value => ToolError::Execution(error_value.to_string()),
+                })?;
+            let output = serde_json::json!({
+                "text": page.text,
+                "offset": page.offset,
+                "next_offset": page.next_offset,
+                "total_bytes": page.total_bytes,
+            })
+            .to_string();
+            Ok(success("Read long output page", output))
+        }
         ToolInput::CancelProcessJob { job_id } => {
             let jobs = context
                 .process_jobs
@@ -2394,6 +2493,52 @@ fn bounded_search_output_with_limit<T, C: FnMut() -> bool>(
         ToolError::Execution("selected search output exceeded the output budget".into())
     })?;
     Ok((output, work))
+}
+
+/// Keeps long output and replaces it with a head, a tail and a note that
+/// says how to read the rest. Short output is returned unchanged.
+fn keep_long_output(
+    outputs: &long_output::LongOutputStore,
+    session: Option<argentum_domain::SessionId>,
+    run_id: argentum_domain::RunId,
+    retention: OutputRetention,
+    mut result: ToolResult,
+) -> ToolResult {
+    match outputs.spill(&result.output, retention, run_id, session) {
+        SpillOutcome::Inline => {}
+        SpillOutcome::Kept {
+            handle,
+            head,
+            tail,
+            total_bytes,
+            retention,
+        } => {
+            let scope = match retention {
+                OutputRetention::Persistent => "",
+                OutputRetention::TurnOnly => " This output is readable only during this turn.",
+            };
+            result.output = long_output::model_view(
+                &head,
+                &tail,
+                total_bytes,
+                &format!("read_output with handle {handle} shows the rest.{scope}"),
+            );
+        }
+        SpillOutcome::Withheld {
+            head,
+            tail,
+            total_bytes,
+            reason,
+        } => {
+            result.output = long_output::model_view(
+                &head,
+                &tail,
+                total_bytes,
+                &format!("the rest was not kept ({reason})"),
+            );
+        }
+    }
+    result
 }
 
 fn process_tool_result(summary: &str, result: argentum_execution::ProcessResult) -> ToolResult {
@@ -3614,5 +3759,67 @@ mod tests {
         assert!(registry
             .validate_goal_criteria_for_workspace(&workspace, &criteria)
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod long_output_wiring_tests {
+    use super::*;
+
+    fn result_with(output: String) -> ToolResult {
+        ToolResult {
+            summary: "Executed explicit shell".into(),
+            output,
+            evidence: ToolExecutionEvidence::default(),
+        }
+    }
+
+    #[test]
+    fn turn_only_output_reaches_the_model_as_head_tail_and_turn_note() {
+        let outputs = long_output::LongOutputStore::new(None);
+        let run = uuid::Uuid::new_v4();
+        let text = format!(
+            "head-marker {}tail-marker",
+            "x".repeat(long_output::SPILL_THRESHOLD_BYTES)
+        );
+
+        let shown = keep_long_output(
+            &outputs,
+            None,
+            run,
+            OutputRetention::TurnOnly,
+            result_with(text.clone()),
+        );
+        assert!(shown.output.starts_with("head-marker"));
+        assert!(shown.output.contains("tail-marker"));
+        assert!(shown.output.len() < text.len());
+        assert!(shown.output.contains("readable only during this turn"));
+
+        let marker = "read_output with handle ";
+        let start = shown.output.find(marker).expect("handle note") + marker.len();
+        let handle = &shown.output[start..start + 36];
+        let page = outputs
+            .read(handle, run, None, 0, 10)
+            .expect("the same run can read the rest");
+        assert_eq!(page.text, "head-marke");
+
+        outputs.forget_run(run);
+        assert!(outputs.read(handle, run, None, 0, 10).is_err());
+    }
+
+    #[test]
+    fn persistent_output_without_a_session_area_says_it_was_not_kept() {
+        let outputs = long_output::LongOutputStore::new(None);
+        let text = "x".repeat(long_output::SPILL_THRESHOLD_BYTES + 1);
+        let shown = keep_long_output(
+            &outputs,
+            None,
+            uuid::Uuid::new_v4(),
+            OutputRetention::Persistent,
+            result_with(text),
+        );
+        assert!(shown
+            .output
+            .contains("the rest was not kept (no_data_area)"));
     }
 }
