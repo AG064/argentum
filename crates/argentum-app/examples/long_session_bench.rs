@@ -257,11 +257,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         timed(5, || Store::open(&database).expect("store")),
         "ms",
     );
-    report(
-        "startup: read hardware (marketplace)",
-        timed(3, argentum_platform::detect_hardware),
-        "ms",
-    );
 
     // Startup, in the order the app does it.
     let heap_before = heap_mib();
@@ -272,11 +267,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let step = Instant::now();
     screen.draw();
     report("startup: first frame, empty", ms(step), "ms");
-    report(
-        "startup: open store (schema check)",
-        timed(5, || Store::open(&database).expect("store")),
-        "ms",
-    );
     let step = Instant::now();
     let mut host = runtime.block_on(CommandHost::start_composed(config.clone()))?;
     report("startup: start command host", ms(step), "ms");
