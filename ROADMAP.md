@@ -55,6 +55,9 @@ separate 0.1.1 or 0.1.2 release.
   workspace search file limit grow with the active model's context window, and
   workspace search returns pages with a `next_file_offset` so a large search can
   be read in order. Reads still use the fixed limits.
+- **Long commands:** a shell command can keep running past its time limit in
+  the background, under the same approval, and the agent checks on it or stops
+  it later.
 - **Long output kept:** command, Git and folder-listing output past 32 KB is
   kept instead of cut. Folder listings are kept in the session's data area;
   command and Git output is kept in memory for the run only. Output that looks
@@ -199,8 +202,11 @@ are used, including ideas from Claude Code and Codex.
   reading about 2,000 lines at a time is not wired yet.
 - **Long output kept:** done for command, Git and folder-listing output; file
   reads are not yet moved to the kept-output path.
-- **Long commands:** a command that runs past its time limit carries on in the
-  background, and the agent checks on it later.
+- **Long commands:** done for shell commands that ask for it. A command that
+  runs past its time limit keeps running in the background, under the same
+  approval, for up to 30 minutes, and the agent checks on it or stops it with
+  the poll and cancel job tools. Commands without that flag are still stopped at
+  their limit, as before. Argument-vector commands are not covered yet.
 - **Run budgets:** a run stops at a token, time or cost budget you set, in place
   of the fixed limit of 120 model requests per run.
 - **Helpers:** the agent can hand part of a task to a helper with its own

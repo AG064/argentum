@@ -894,6 +894,129 @@ impl ProcessRunner {
     }
 }
 
+/// An ordinary child process started by [`ProcessRunner::spawn_detached`]. It
+/// keeps running until the caller waits for it to exit or ends it.
+pub struct DetachedProcess {
+    child: tokio::process::Child,
+    containment: ProcessContainment,
+    stdout_task: tokio::task::JoinHandle<Result<StreamCapture, ProcessError>>,
+    stderr_task: tokio::task::JoinHandle<Result<StreamCapture, ProcessError>>,
+}
+
+impl ProcessRunner {
+    /// Starts the same ordinary process as [`Self::run_with_output`], with no
+    /// time limit. The caller decides when it stops.
+    pub async fn spawn_detached(
+        &self,
+        spec: ProcessSpec,
+        output: Option<mpsc::UnboundedSender<ProcessOutputChunk>>,
+    ) -> Result<DetachedProcess, ProcessError> {
+        #[cfg(windows)]
+        if spec.probe_boundary.is_some() {
+            return Err(ProcessError::ManagedShellNotAllowed);
+        }
+        let mut command = configured_command(&spec, true);
+        let mut child = command.spawn().map_err(ProcessError::Spawn)?;
+        let process_id = match child.id() {
+            Some(process_id) => process_id,
+            None => {
+                let source = std::io::Error::other("suspended child process has no process ID");
+                kill_and_reap_child(&mut child).await?;
+                return Err(ProcessError::Containment(source));
+            }
+        };
+        let mut containment = match attach_ordinary_process(process_id) {
+            Ok(containment) => containment,
+            Err(source) => {
+                kill_and_reap_child(&mut child).await?;
+                return Err(ProcessError::Containment(source));
+            }
+        };
+        let stdout = match child.stdout.take() {
+            Some(stdout) => stdout,
+            None => {
+                let containment_result = terminate_and_close_containment(&mut containment);
+                let reap_result = kill_and_reap_child(&mut child).await;
+                if let Err(error_value) = containment_result {
+                    return Err(ProcessError::Containment(error_value));
+                }
+                reap_result?;
+                return Err(ProcessError::Output(std::io::Error::other(
+                    "stdout pipe is unavailable",
+                )));
+            }
+        };
+        let stderr = match child.stderr.take() {
+            Some(stderr) => stderr,
+            None => {
+                let containment_result = terminate_and_close_containment(&mut containment);
+                let reap_result = kill_and_reap_child(&mut child).await;
+                if let Err(error_value) = containment_result {
+                    return Err(ProcessError::Containment(error_value));
+                }
+                reap_result?;
+                return Err(ProcessError::Output(std::io::Error::other(
+                    "stderr pipe is unavailable",
+                )));
+            }
+        };
+        let stdout_task = spawn_ordinary_capture_task(
+            stdout,
+            ProcessStream::Stdout,
+            spec.output_limit,
+            output.clone(),
+        );
+        let stderr_task =
+            spawn_ordinary_capture_task(stderr, ProcessStream::Stderr, spec.output_limit, output);
+        if let Err(source) = resume_process_threads(process_id) {
+            let containment_result = terminate_and_close_containment(&mut containment);
+            let reap_result = kill_and_reap_child(&mut child).await;
+            abort_capture_tasks(stdout_task, stderr_task).await;
+            if let Err(error_value) = containment_result {
+                return Err(ProcessError::Containment(error_value));
+            }
+            reap_result?;
+            return Err(ProcessError::Containment(source));
+        }
+        Ok(DetachedProcess {
+            child,
+            containment,
+            stdout_task,
+            stderr_task,
+        })
+    }
+}
+
+impl DetachedProcess {
+    /// Waits until the process exits on its own and returns its exit code.
+    pub async fn wait_exit(&mut self) -> Result<Option<i32>, ProcessError> {
+        let status = self.child.wait().await.map_err(ProcessError::Wait)?;
+        Ok(status.code())
+    }
+
+    /// Ends the process and settles its output. A process still running is
+    /// killed first, as a timed-out or cancelled command is.
+    pub async fn finish(mut self, kill: bool) -> Result<(), ProcessError> {
+        if kill {
+            let containment_result = terminate_and_close_containment(&mut self.containment);
+            let reap_result = kill_and_reap_child(&mut self.child).await;
+            if let Err(error_value) = containment_result {
+                abort_capture_tasks(self.stdout_task, self.stderr_task).await;
+                return Err(ProcessError::Containment(error_value));
+            }
+            if let Err(error_value) = reap_result {
+                abort_capture_tasks(self.stdout_task, self.stderr_task).await;
+                return Err(error_value);
+            }
+        } else if let Err(error_value) = close_containment_for_completion(&mut self.containment) {
+            abort_capture_tasks(self.stdout_task, self.stderr_task).await;
+            return Err(ProcessError::Containment(error_value));
+        }
+        settle_capture_tasks(self.stdout_task, self.stderr_task).await?;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagedProcessState {
     Exited,

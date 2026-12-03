@@ -1564,11 +1564,49 @@ async fn execute_builtin(
             cwd,
             timeout_ms,
             environment,
+            background,
         } => {
             let cwd = resolve_cwd(&context.workspace, context.policy.sandbox_scope, cwd)?;
+            let timeout = Duration::from_millis(timeout_ms);
             let spec = ProcessSpec::shell(command, cwd)?
-                .with_timeout(Duration::from_millis(timeout_ms))?
+                .with_timeout(timeout)?
                 .with_environment(environment)?;
+            if background {
+                // The approved command keeps running past its time limit as an
+                // owned job. Its poll and cancel tools are the existing ones.
+                let jobs = context.process_jobs.ok_or_else(|| {
+                    ToolError::InvalidInput("process jobs are unavailable".into())
+                })?;
+                let (project_id, session_id, workspace_key) =
+                    context.process_job_owner.ok_or_else(|| {
+                        ToolError::InvalidInput("process job owner is unavailable".into())
+                    })?;
+                let owner = ProcessJobOwner {
+                    host_generation: jobs.host_generation(),
+                    project_id,
+                    workspace_key,
+                    session_id,
+                    run_id: request.run_id,
+                };
+                let job_id = jobs.start_shell(owner.clone(), spec, context.cancellation)?;
+                let snapshot = jobs.wait_for_terminal(&owner, &job_id, timeout).await?;
+                let outcome = shell_job_outcome(&snapshot);
+                let summary = if snapshot.state.is_terminal() {
+                    "Executed explicit shell"
+                } else {
+                    "Shell command is still running in the background"
+                };
+                return Ok(ToolResult {
+                    summary: summary.into(),
+                    output: process_job_output(&snapshot)?,
+                    evidence: ToolExecutionEvidence {
+                        outcome,
+                        exit_code: snapshot.exit_code,
+                        process_job: Some(snapshot),
+                        ..ToolExecutionEvidence::default()
+                    },
+                });
+            }
             let result = ProcessRunner.run(spec, context.cancellation).await?;
             Ok(keep_long_output(
                 &outputs,
@@ -1807,6 +1845,7 @@ async fn execute_builtin(
                 )
                 .await?;
             let outcome = match snapshot.state {
+                _ if snapshot.runner.is_none() => shell_job_outcome(&snapshot),
                 argentum_execution::ProcessJobState::Exited
                     if snapshot.verification.as_ref().is_some_and(|evidence| {
                         evidence.state == argentum_domain::VerificationState::Passed
@@ -2038,6 +2077,21 @@ fn desktop_tool_error(error: argentum_extensions::desktop::DesktopError) -> Tool
         DesktopError::Cancelled => ToolError::Cancelled,
         DesktopError::InvalidInput(reason) => ToolError::InvalidInput(reason.into()),
         other => ToolError::Execution(other.to_string()),
+    }
+}
+
+/// Outcome of a shell command that ran as a job. It has no verification
+/// receipt, so it succeeded when it exited with code 0.
+fn shell_job_outcome(snapshot: &argentum_execution::ProcessJobSnapshot) -> ExecutionOutcome {
+    match snapshot.state {
+        argentum_execution::ProcessJobState::Exited if snapshot.exit_code == Some(0) => {
+            ExecutionOutcome::Succeeded
+        }
+        argentum_execution::ProcessJobState::Exited => ExecutionOutcome::Failed,
+        argentum_execution::ProcessJobState::Cancelled => ExecutionOutcome::Cancelled,
+        argentum_execution::ProcessJobState::TimedOut => ExecutionOutcome::TimedOut,
+        state if state.is_terminal() => ExecutionOutcome::Failed,
+        _ => ExecutionOutcome::Running,
     }
 }
 
@@ -2644,6 +2698,140 @@ mod tests {
             },
             CancellationToken::new(),
         )
+    }
+
+    fn shell_background_fixture() -> (
+        tempfile::TempDir,
+        WorkspaceManager,
+        Arc<ProcessJobManager>,
+        ToolContext,
+    ) {
+        let root = tempfile::tempdir().expect("workspace");
+        let workspace = WorkspaceManager::new(
+            CapabilityBroker::new(root.path(), ApprovalPolicy::default()).expect("broker"),
+        );
+        let jobs = Arc::new(ProcessJobManager::new());
+        let context = context(workspace.clone()).with_process_jobs(
+            Arc::clone(&jobs),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "workspace".into(),
+        );
+        (root, workspace, jobs, context)
+    }
+
+    fn shell_request(
+        run_id: Uuid,
+        command: &str,
+        timeout_ms: u64,
+        background: bool,
+    ) -> ToolRequest {
+        ToolRequest {
+            call_id: Uuid::new_v4(),
+            run_id,
+            input: ToolInput::ExecuteShell {
+                command: command.into(),
+                cwd: None,
+                timeout_ms,
+                environment: BTreeMap::new(),
+                background,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn background_shell_command_that_finishes_in_time_reports_its_exit() {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let run_id = Uuid::new_v4();
+        let result = ToolRegistry::with_builtins(workspace)
+            .execute(
+                shell_request(run_id, "echo shell-background-done", 10_000, true),
+                context,
+            )
+            .await
+            .expect("background command");
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(result.evidence.exit_code, Some(0));
+        assert!(result.output.contains("shell-background-done"));
+    }
+
+    #[tokio::test]
+    async fn background_shell_command_past_its_limit_keeps_running_until_stopped() {
+        let (_root, workspace, jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let command = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+        let started = registry
+            .execute(shell_request(run_id, command, 500, true), context.clone())
+            .await
+            .expect("background command starts");
+        assert_eq!(started.evidence.outcome, ExecutionOutcome::Running);
+        let job_id = started
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+
+        let polled = registry
+            .execute(
+                ToolRequest {
+                    call_id: Uuid::new_v4(),
+                    run_id,
+                    input: ToolInput::PollProcessJob {
+                        job_id: job_id.clone(),
+                        stdout_cursor: 0,
+                        stderr_cursor: 0,
+                        wait_ms: 0,
+                    },
+                },
+                context.clone(),
+            )
+            .await
+            .expect("poll background command");
+        assert_eq!(polled.evidence.outcome, ExecutionOutcome::Running);
+
+        let stopped = registry
+            .execute(
+                ToolRequest {
+                    call_id: Uuid::new_v4(),
+                    run_id,
+                    input: ToolInput::CancelProcessJob { job_id },
+                },
+                context,
+            )
+            .await
+            .expect("stop background command");
+        assert_eq!(stopped.evidence.outcome, ExecutionOutcome::Cancelled);
+        jobs.settle_run(run_id)
+            .await
+            .expect("stopped command settles");
+    }
+
+    #[tokio::test]
+    async fn foreground_shell_command_is_still_stopped_at_its_limit() {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let command = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+        let result = ToolRegistry::with_builtins(workspace)
+            .execute(shell_request(Uuid::new_v4(), command, 500, false), context)
+            .await
+            .expect("foreground command");
+        assert_eq!(
+            result.evidence.outcome,
+            ExecutionOutcome::TimedOut,
+            "{}",
+            result.output
+        );
+        assert!(result.evidence.process_job.is_none());
     }
 
     fn search_report<T>(
