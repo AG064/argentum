@@ -834,6 +834,7 @@ mod tests {
                 mode: argentum_domain::TextSearchMode::Literal,
                 before_context: 0,
                 after_context: 0,
+                file_offset: 0,
             },
             SandboxScope::WorkspaceWrite,
         )

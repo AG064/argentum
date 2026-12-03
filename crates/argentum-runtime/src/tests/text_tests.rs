@@ -734,6 +734,7 @@ fn slash_anchored_file_pattern_applies_only_at_the_ignore_file_directory() {
                 mode: argentum_domain::TextSearchMode::Literal,
                 before_context: 0,
                 after_context: 0,
+                ..WorkspaceTextSearchOptions::default()
             },
             SandboxScope::WorkspaceWrite,
             || false,
@@ -997,6 +998,7 @@ fn hard_exclusions_ignore_negation_and_fixed_git_target_pruning() {
                 mode: argentum_domain::TextSearchMode::Literal,
                 before_context: 0,
                 after_context: 0,
+                ..WorkspaceTextSearchOptions::default()
             },
             SandboxScope::WorkspaceWrite,
             || false,

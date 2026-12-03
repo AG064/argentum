@@ -473,7 +473,7 @@ const MAX_MODEL_TOOL_CALL_ID_BYTES: usize = 256;
 const MAX_MODEL_TOOL_NAME_BYTES: usize = 64;
 const MAX_MODEL_TOOL_ARGUMENT_BYTES: usize = 128 * 1024;
 const MAX_MODEL_TOOL_PATH_BYTES: usize = 4 * 1024;
-const MAX_MODEL_WRITE_BYTES: usize = 64 * 1024;
+const MAX_TRACKED_RUN_TOOL_LIMITS: usize = 64;
 const MAX_MODEL_TOOL_RESULT_BYTES: usize = argentum_domain::text_contract::MAX_TEXT_RESULT_BYTES;
 const MAX_MODEL_CONTEXT_CACHE_ENTRIES: usize = 16_384;
 const MAX_SKILL_SYSTEM_BYTES: usize = 128 * 1024;
@@ -513,6 +513,8 @@ pub struct RuntimeService {
     context_activity: Arc<tokio::sync::RwLock<()>>,
     run_lifecycles: Arc<Mutex<BTreeMap<RunId, TaskLifecycle>>>,
     model_context_windows: Arc<Mutex<BTreeMap<ModelContextKey, u64>>>,
+    /// Tool limits of recent runs, sized from the run's model context window.
+    run_tool_limits: Arc<Mutex<BTreeMap<RunId, argentum_domain::tool_limits::ToolLimits>>>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
@@ -920,6 +922,7 @@ impl RuntimeService {
             context_activity: Arc::new(tokio::sync::RwLock::new(())),
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
+            run_tool_limits: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
@@ -984,6 +987,7 @@ impl RuntimeService {
             context_activity: Arc::new(tokio::sync::RwLock::new(())),
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
+            run_tool_limits: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
@@ -4135,6 +4139,35 @@ impl RuntimeService {
         Ok(())
     }
 
+    /// Records the limits for a run. The map is bounded; when it is full the
+    /// oldest run is dropped, and a dropped run falls back to the floor limits.
+    fn remember_run_tool_limits(
+        &self,
+        run_id: RunId,
+        limits: argentum_domain::tool_limits::ToolLimits,
+    ) -> Result<(), RuntimeError> {
+        let mut limits_by_run = self
+            .run_tool_limits
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)?;
+        limits_by_run.insert(run_id, limits);
+        while limits_by_run.len() > MAX_TRACKED_RUN_TOOL_LIMITS {
+            if limits_by_run.pop_first().is_none() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Limits for a run's tool calls. Unknown runs get the floor limits.
+    fn run_tool_limits(&self, run_id: RunId) -> argentum_domain::tool_limits::ToolLimits {
+        self.run_tool_limits
+            .lock()
+            .ok()
+            .and_then(|limits| limits.get(&run_id).copied())
+            .unwrap_or_else(|| argentum_domain::tool_limits::ToolLimits::for_context_window(None))
+    }
+
     fn model_context_window(
         &self,
         profile_id: &str,
@@ -4816,6 +4849,10 @@ impl RuntimeService {
             run_id,
             self.model_tool_definitions_for_policy(&catalog_policy, Some(&profile)),
         )?;
+        let tool_limits = argentum_domain::tool_limits::ToolLimits::for_context_window(
+            self.model_context_window(&profile_id, &model)?,
+        );
+        self.remember_run_tool_limits(run_id, tool_limits)?;
         let model_run = ModelRunContext {
             continuation_scope: argentum_providers::ContinuationScope { session_id, run_id },
             profile: profile.clone(),
@@ -6786,7 +6823,8 @@ impl RuntimeService {
         };
         self.normalize_workspace_input(&mut input);
         let attempted_path = model_input_path(&input).map(str::to_owned);
-        let input = match validate_model_tool_input(input, policy.sandbox_scope) {
+        let write_bytes = self.run_tool_limits(invocation.run_id).write_bytes;
+        let input = match validate_model_tool_input(input, policy.sandbox_scope, write_bytes) {
             Ok(input) => input,
             Err(code) => {
                 return self.reject_model_input(
@@ -9431,7 +9469,8 @@ impl RuntimeService {
                 session_id,
                 self.workspace_key.clone(),
             )
-            .with_module_settings(Arc::new(self.store.load_module_settings(self.project_id)?));
+            .with_module_settings(Arc::new(self.store.load_module_settings(self.project_id)?))
+            .with_tool_limits(self.run_tool_limits(request.run_id));
             #[cfg(feature = "extensions")]
             {
                 context.extension_executor = Some(self.extension_owner());
@@ -10832,7 +10871,8 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                 "max_results": { "type": "integer", "minimum": 1, "maximum": 1000 },
                 "mode": { "type": "string", "enum": ["literal", "regex"], "default": "literal" },
                 "before_context": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 },
-                "after_context": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 }
+                "after_context": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 },
+                "file_offset": { "type": "integer", "minimum": 0, "default": 0 }
             }, "required": ["path", "query", "max_results"], "additionalProperties": false
         }),
         "search_filenames" => serde_json::json!({
@@ -10848,12 +10888,12 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                 "items": { "type": "object", "properties": {
                     "path": path,
                     "expected_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-                    "content": { "type": ["string", "null"], "maxLength": MAX_MODEL_WRITE_BYTES }
+                    "content": { "type": ["string", "null"], "maxLength": argentum_domain::tool_limits::WRITE_BYTES_MAX }
                 }, "required": ["path"], "additionalProperties": false }
             } }, "required": ["files"], "additionalProperties": false
         }),
         "write_text" => serde_json::json!({
-            "type": "object", "properties": { "path": path, "content": { "type": "string", "maxLength": MAX_MODEL_WRITE_BYTES } },
+            "type": "object", "properties": { "path": path, "content": { "type": "string", "maxLength": argentum_domain::tool_limits::WRITE_BYTES_MAX } },
             "required": ["path", "content"], "additionalProperties": false
         }),
         "move_file" | "copy_file" => serde_json::json!({
@@ -11349,6 +11389,7 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
                 "mode",
                 "before_context",
                 "after_context",
+                "file_offset",
             ],
         ),
         "search_filenames" => ("search_filenames", &["path", "pattern", "max_results"]),
@@ -11503,6 +11544,7 @@ fn validate_model_tool_object(
             ("mode", "string"),
             ("before_context", "integer"),
             ("after_context", "integer"),
+            ("file_offset", "integer"),
         ],
         "search_filenames" => &[
             ("path", "string"),
@@ -12055,6 +12097,7 @@ fn visit_model_paths(input: &mut ToolInput, mut map: impl FnMut(&mut String)) {
 fn validate_model_tool_input(
     input: ToolInput,
     scope: argentum_domain::SandboxScope,
+    write_bytes: usize,
 ) -> Result<ToolInput, PreflightCode> {
     let paths = match &input {
         ToolInput::ListDirectory { path, .. }
@@ -12120,9 +12163,9 @@ fn validate_model_tool_input(
             return Err(PreflightCode::NotFile);
         }
     }
-    if matches!(&input, ToolInput::WriteText { content, .. } if content.len() > MAX_MODEL_WRITE_BYTES)
+    if matches!(&input, ToolInput::WriteText { content, .. } if content.len() > write_bytes)
         || matches!(&input, ToolInput::EditText { old_text, new_text, .. } if old_text.as_ref().is_some_and(|text| text.len() > argentum_domain::text_contract::MAX_TARGETED_EDIT_BYTES) || new_text.as_ref().is_some_and(|text| text.len() > argentum_domain::text_contract::MAX_TARGETED_EDIT_BYTES))
-        || matches!(&input, ToolInput::ApplyPatch { files } if files.iter().any(|file| file.content.as_ref().is_some_and(|content| content.len() > MAX_MODEL_WRITE_BYTES)))
+        || matches!(&input, ToolInput::ApplyPatch { files } if files.iter().any(|file| file.content.as_ref().is_some_and(|content| content.len() > write_bytes)))
     {
         return Err(PreflightCode::LimitExceeded);
     }
@@ -22102,4 +22145,38 @@ mod tool_failure_tests {
             .contains("third identical attempt"));
         assert!(with_repeat_warning("plain").starts_with("plain\n"));
     }
+}
+
+#[cfg(test)]
+mod tool_limit_wiring_tests {
+    use super::*;
+
+    fn write_of(bytes: usize) -> ToolInput {
+        ToolInput::WriteText {
+            path: "notes.txt".into(),
+            content: "x".repeat(bytes),
+        }
+    }
+
+    #[test]
+    fn write_size_follows_the_run_limit_not_a_fixed_cap() {
+        let floor = argentum_domain::tool_limits::ToolLimits::for_context_window(None).write_bytes;
+        let large = argentum_domain::tool_limits::ToolLimits::for_context_window(Some(
+            argentum_domain::tool_limits::TOOL_LIMITS_FULL_CONTEXT_TOKENS,
+        ))
+        .write_bytes;
+        let scope = argentum_domain::SandboxScope::WorkspaceWrite;
+
+        assert_eq!(
+            validate_model_tool_input(write_of(floor + 1), scope, floor),
+            Err(PreflightCode::LimitExceeded)
+        );
+        assert!(validate_model_tool_input(write_of(floor), scope, floor).is_ok());
+        assert!(validate_model_tool_input(write_of(floor + 1), scope, large).is_ok());
+        assert_eq!(
+            validate_model_tool_input(write_of(large + 1), scope, large),
+            Err(PreflightCode::LimitExceeded)
+        );
+    }
+
 }
