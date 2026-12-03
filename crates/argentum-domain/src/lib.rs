@@ -31,6 +31,7 @@ pub mod process_job_contract;
 pub mod recovery;
 pub mod supplemental;
 pub mod text_contract;
+pub mod tool_limits;
 pub mod verification_inputs;
 pub mod working_context;
 
