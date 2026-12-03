@@ -18,6 +18,7 @@ use argentum_tools::{AgentTool, ToolContext, ToolError, ToolRegistry, ToolResult
 use async_trait::async_trait;
 use serde_json::Value;
 
+pub mod hooks;
 mod web;
 
 /// A tool offered by an agent module.

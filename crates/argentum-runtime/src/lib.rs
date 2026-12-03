@@ -10,6 +10,7 @@ use argentum_changes::{
     capture, line_counts_with_availability, load_unified_diff, CapturedSnapshot, ChangeError,
     PreparedChange, MAX_SNAPSHOT_BYTES,
 };
+use argentum_domain::hooks::HookPoint;
 use argentum_domain::process_job_contract::{
     MAX_POLL_CURSOR, MAX_PROCESS_JOB_ID_BYTES, POLL_WAIT_MS,
 };
@@ -96,6 +97,7 @@ mod authority;
 mod diagnostics;
 #[cfg(feature = "extensions")]
 mod extensions;
+mod hooks;
 mod imports;
 pub mod memory;
 mod model_tiers;
@@ -305,6 +307,8 @@ pub enum RuntimeError {
     ServiceHost(#[from] argentum_harness::ServiceHostError),
     #[error("module is not supported by this host")]
     UnknownModule,
+    #[error("owner_hook_rejected: {0}")]
+    AgentHookRejected(String),
     #[error("install this module before enabling it")]
     ModuleNotInstalled,
     #[error("module management is busy or unavailable")]
@@ -478,9 +482,13 @@ const MAX_VISIBLE_ASSISTANT_BYTES: usize = 512 * 1024;
 const MAX_VISIBLE_REASONING_BYTES: usize = 512 * 1024;
 const MAX_MODEL_TOOL_CALL_ID_BYTES: usize = 256;
 const MAX_MODEL_TOOL_NAME_BYTES: usize = 64;
-const MAX_MODEL_TOOL_ARGUMENT_BYTES: usize = 128 * 1024;
+/// JSON escapes a byte of content as at most six characters (`\u00XX`), so a
+/// write of N bytes takes at most 6 * N bytes of arguments.
+const MODEL_TOOL_ARGUMENT_ESCAPE_FACTOR: usize = 6;
+/// Room for the path, the other fields and the JSON syntax in one call.
+const MODEL_TOOL_ARGUMENT_OVERHEAD_BYTES: usize = 64 * 1024;
 const MAX_MODEL_TOOL_PATH_BYTES: usize = 4 * 1024;
-const MAX_MODEL_WRITE_BYTES: usize = 64 * 1024;
+const MAX_TRACKED_RUN_TOOL_LIMITS: usize = 64;
 const MAX_MODEL_TOOL_RESULT_BYTES: usize = argentum_domain::text_contract::MAX_TEXT_RESULT_BYTES;
 const MAX_MODEL_CONTEXT_CACHE_ENTRIES: usize = 16_384;
 const MAX_SKILL_SYSTEM_BYTES: usize = 128 * 1024;
@@ -520,6 +528,9 @@ pub struct RuntimeService {
     context_activity: Arc<tokio::sync::RwLock<()>>,
     run_lifecycles: Arc<Mutex<BTreeMap<RunId, TaskLifecycle>>>,
     model_context_windows: Arc<Mutex<BTreeMap<ModelContextKey, u64>>>,
+    /// Tool limits of recent runs, sized from the run's model context window.
+    run_tool_limits:
+        Arc<Mutex<std::collections::VecDeque<(RunId, argentum_domain::tool_limits::ToolLimits)>>>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
@@ -927,6 +938,7 @@ impl RuntimeService {
             context_activity: Arc::new(tokio::sync::RwLock::new(())),
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
+            run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
@@ -991,6 +1003,7 @@ impl RuntimeService {
             context_activity: Arc::new(tokio::sync::RwLock::new(())),
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
+            run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
@@ -2433,6 +2446,8 @@ impl RuntimeService {
             AppCommand::SelectExecutionProfile { .. }
                 | AppCommand::SetHarnessCapabilityEnabled { .. }
                 | AppCommand::SetModuleSetting { .. }
+                | AppCommand::AddAgentHook { .. }
+                | AppCommand::RemoveAgentHook { .. }
                 | AppCommand::SetOnboardingPermission { .. }
                 | AppCommand::ApproveTool { .. }
         ) || ticket.is_some();
@@ -2972,6 +2987,33 @@ impl RuntimeService {
                     self.revoke_extensions().await?;
                 }
                 self.set_harness_capability_enabled(capability_id, enabled, authority)
+            }
+            AppCommand::AddAgentHook { hook } => {
+                let action = hooks::add_hook_action(&hook);
+                self.authorize_exact_local_action(Some(&action), authority)?;
+                let mut owner_hooks = self.store.load_agent_hooks(self.project_id)?;
+                owner_hooks.push(hook);
+                self.store.save_agent_hooks(self.project_id, &owner_hooks)?;
+                Ok(())
+            }
+            AppCommand::RemoveAgentHook { hook_id } => {
+                let action = hooks::remove_hook_action(&hook_id);
+                self.authorize_exact_local_action(Some(&action), authority)?;
+                let mut owner_hooks = self.store.load_agent_hooks(self.project_id)?;
+                let before = owner_hooks.len();
+                owner_hooks.retain(|hook| hook.id != hook_id);
+                if owner_hooks.len() == before {
+                    return Err(RuntimeError::AgentHookRejected(format!(
+                        "no hook is named {hook_id}"
+                    )));
+                }
+                self.store.save_agent_hooks(self.project_id, &owner_hooks)?;
+                Ok(())
+            }
+            AppCommand::ListAgentHooks => {
+                let hooks = self.store.load_agent_hooks(self.project_id)?;
+                self.publish_transient(AppEvent::AgentHooksSnapshot { hooks });
+                Ok(())
             }
             AppCommand::SetModuleSetting {
                 module_id,
@@ -4146,6 +4188,48 @@ impl RuntimeService {
         Ok(())
     }
 
+    /// Records the limits for a run, in insertion order. Runs remove their
+    /// entry when they end (see `clear_run_state`). As a backstop the list is
+    /// capped; the oldest entry is dropped first, and a dropped run falls back
+    /// to the floor limits.
+    fn remember_run_tool_limits(
+        &self,
+        run_id: RunId,
+        limits: argentum_domain::tool_limits::ToolLimits,
+    ) -> Result<(), RuntimeError> {
+        let mut entries = self
+            .run_tool_limits
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)?;
+        entries.retain(|(entry_run, _)| *entry_run != run_id);
+        entries.push_back((run_id, limits));
+        while entries.len() > MAX_TRACKED_RUN_TOOL_LIMITS {
+            entries.pop_front();
+        }
+        Ok(())
+    }
+
+    /// Drops a run's limits once the run has ended.
+    fn forget_run_tool_limits(&self, run_id: RunId) {
+        if let Ok(mut entries) = self.run_tool_limits.lock() {
+            entries.retain(|(entry_run, _)| *entry_run != run_id);
+        }
+    }
+
+    /// Limits for a run's tool calls. Unknown runs get the floor limits.
+    fn run_tool_limits(&self, run_id: RunId) -> argentum_domain::tool_limits::ToolLimits {
+        self.run_tool_limits
+            .lock()
+            .ok()
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|(entry_run, _)| *entry_run == run_id)
+                    .map(|(_, limits)| *limits)
+            })
+            .unwrap_or_else(|| argentum_domain::tool_limits::ToolLimits::for_context_window(None))
+    }
+
     fn model_context_window(
         &self,
         profile_id: &str,
@@ -4737,7 +4821,57 @@ impl RuntimeService {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Runs the owner's run-start hooks, then the run, then the run-stop hooks.
+    /// A run-start hook that fails stops the run before any model call. A
+    /// run-stop hook cannot change how the run ended.
     async fn run_task(
+        &self,
+        run_id: RunId,
+        session_id: SessionId,
+        task_id: argentum_domain::TaskId,
+        prompt: String,
+        skill: Option<SelectedSkill>,
+        answer_contract: Option<AcceptedAnswerContract>,
+        defer_success_terminal: bool,
+        durable_execution: Option<DurableSubmissionExecution>,
+    ) -> Result<(), RuntimeError> {
+        let started = self
+            .run_owner_hooks(HookPoint::RunStart, None, run_id, run_id, true)
+            .await;
+        let refused = match started {
+            Ok(runs) => runs.into_iter().find(|run| !run.succeeded).map(|run| {
+                RuntimeError::AgentHookRejected(format!(
+                    "run-start hook {} did not finish, so the run did not start",
+                    run.hook_id
+                ))
+            }),
+            Err(error_value) => Some(error_value),
+        };
+        if let Some(error_value) = refused {
+            self.publish_conversation_snapshot(session_id)?;
+            self.fail_run(run_id, &error_value)?;
+            return Err(error_value);
+        }
+        let result = self
+            .run_task_body(
+                run_id,
+                session_id,
+                task_id,
+                prompt,
+                skill,
+                answer_contract,
+                defer_success_terminal,
+                durable_execution,
+            )
+            .await;
+        let _ = self
+            .run_owner_hooks(HookPoint::RunStop, None, run_id, run_id, false)
+            .await;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_task_body(
         &self,
         run_id: RunId,
         session_id: SessionId,
@@ -4827,6 +4961,10 @@ impl RuntimeService {
             run_id,
             self.model_tool_definitions_for_policy(&catalog_policy, Some(&profile)),
         )?;
+        let tool_limits = argentum_domain::tool_limits::ToolLimits::for_context_window(
+            self.model_context_window(&profile_id, &model)?,
+        );
+        self.remember_run_tool_limits(run_id, tool_limits)?;
         let model_run = ModelRunContext {
             continuation_scope: argentum_providers::ContinuationScope { session_id, run_id },
             profile: profile.clone(),
@@ -5962,8 +6100,9 @@ impl RuntimeService {
                 }
 
                 let mut call_ids = std::collections::BTreeSet::new();
+                let write_bytes = self.run_tool_limits(context.run_id).write_bytes;
                 for call in &tool_calls {
-                    validate_runtime_model_tool_call(call)?;
+                    validate_runtime_model_tool_call(call, write_bytes)?;
                     if !call_ids.insert(call.id.as_str()) {
                         return Err(ProviderError::InvalidResponse(
                             "provider returned duplicate tool-call identifiers".into(),
@@ -6912,7 +7051,8 @@ impl RuntimeService {
         };
         self.normalize_workspace_input(&mut input);
         let attempted_path = model_input_path(&input).map(str::to_owned);
-        let input = match validate_model_tool_input(input, policy.sandbox_scope) {
+        let write_bytes = self.run_tool_limits(invocation.run_id).write_bytes;
+        let input = match validate_model_tool_input(input, policy.sandbox_scope, write_bytes) {
             Ok(input) => input,
             Err(code) => {
                 return self.reject_model_input(
@@ -7559,6 +7699,7 @@ impl RuntimeService {
         if let Ok(mut tokens) = self.cancellation_tokens.lock() {
             tokens.remove(&run_id);
         }
+        self.forget_run_tool_limits(run_id);
         if let Ok(mut sessions) = self.run_sessions.lock() {
             sessions.remove(&run_id);
         }
@@ -9335,6 +9476,26 @@ impl RuntimeService {
                 return Ok(instruction_refresh(provider_call_id));
             }
         }
+        let tool_name = self.tool_descriptor(&request)?.id;
+        let hook_seed = request.call_id;
+        let hook_run = request.run_id;
+        let before = self
+            .run_owner_hooks(
+                HookPoint::BeforeTool,
+                Some(&tool_name),
+                hook_seed,
+                hook_run,
+                true,
+            )
+            .await?;
+        if let Some(refused) = before.iter().find(|run| !run.succeeded) {
+            let content = hooks::refused_tool_content(refused);
+            return Ok(ModelToolStep::Ready(ModelToolResult {
+                images: Default::default(),
+                call_id: provider_call_id,
+                content,
+            }));
+        }
         let mut failed_read = false;
         let mut content = match self
             .execute_tool_with_trace_guarded(
@@ -9393,6 +9554,34 @@ impl RuntimeService {
                     );
                 }
             }
+        }
+        // The tool has run, so an after-tool hook must not turn into an
+        // approval pause: a retry would run the tool again. A hook that cannot
+        // run is reported to the model instead.
+        let after = match self
+            .run_owner_hooks(
+                HookPoint::AfterTool,
+                Some(&tool_name),
+                hook_seed,
+                hook_run,
+                false,
+            )
+            .await
+        {
+            Ok(runs) => runs,
+            Err(error_value) => vec![hooks::HookRun {
+                hook_id: String::new(),
+                succeeded: false,
+                text: format!("An after-tool hook could not run: {error_value}"),
+            }],
+        };
+        for run in after.iter().filter(|run| !run.text.is_empty()) {
+            content.push_str(
+                "
+
+",
+            );
+            content.push_str(&run.text);
         }
         Ok(ModelToolStep::Ready(ModelToolResult {
             images,
@@ -9557,7 +9746,8 @@ impl RuntimeService {
                 session_id,
                 self.workspace_key.clone(),
             )
-            .with_module_settings(Arc::new(self.store.load_module_settings(self.project_id)?));
+            .with_module_settings(Arc::new(self.store.load_module_settings(self.project_id)?))
+            .with_tool_limits(self.run_tool_limits(request.run_id));
             #[cfg(feature = "extensions")]
             {
                 context.extension_executor = Some(self.extension_owner());
@@ -10958,7 +11148,8 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                 "max_results": { "type": "integer", "minimum": 1, "maximum": 1000 },
                 "mode": { "type": "string", "enum": ["literal", "regex"], "default": "literal" },
                 "before_context": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 },
-                "after_context": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 }
+                "after_context": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 },
+                "file_offset": { "type": "integer", "minimum": 0, "default": 0 }
             }, "required": ["path", "query", "max_results"], "additionalProperties": false
         }),
         "search_filenames" => serde_json::json!({
@@ -10974,12 +11165,12 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                 "items": { "type": "object", "properties": {
                     "path": path,
                     "expected_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-                    "content": { "type": ["string", "null"], "maxLength": MAX_MODEL_WRITE_BYTES }
+                    "content": { "type": ["string", "null"], "maxLength": argentum_domain::tool_limits::WRITE_BYTES_MAX }
                 }, "required": ["path"], "additionalProperties": false }
             } }, "required": ["files"], "additionalProperties": false
         }),
         "write_text" => serde_json::json!({
-            "type": "object", "properties": { "path": path, "content": { "type": "string", "maxLength": MAX_MODEL_WRITE_BYTES } },
+            "type": "object", "properties": { "path": path, "content": { "type": "string", "maxLength": argentum_domain::tool_limits::WRITE_BYTES_MAX } },
             "required": ["path", "content"], "additionalProperties": false
         }),
         "move_file" | "copy_file" => serde_json::json!({
@@ -11398,7 +11589,20 @@ fn inspector_surface_is_active(
     !profile.inspector_collapsed && profile.active_inspector == Some(surface)
 }
 
-fn validate_runtime_model_tool_call(call: &ModelToolCall) -> Result<(), RuntimeError> {
+/// Largest argument string one model tool call may carry for a run whose
+/// write limit is `write_bytes`: six times the write limit for escaped
+/// content, plus fixed room for the other fields. With the 1 MB ceiling this
+/// is about 6.4 MB per call.
+fn model_tool_argument_limit(write_bytes: usize) -> usize {
+    write_bytes
+        .saturating_mul(MODEL_TOOL_ARGUMENT_ESCAPE_FACTOR)
+        .saturating_add(MODEL_TOOL_ARGUMENT_OVERHEAD_BYTES)
+}
+
+fn validate_runtime_model_tool_call(
+    call: &ModelToolCall,
+    write_bytes: usize,
+) -> Result<(), RuntimeError> {
     let valid_id = !call.id.is_empty()
         && call.id.len() <= MAX_MODEL_TOOL_CALL_ID_BYTES
         && !call.id.chars().any(char::is_control);
@@ -11408,7 +11612,7 @@ fn validate_runtime_model_tool_call(call: &ModelToolCall) -> Result<(), RuntimeE
             .name
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'));
-    if !valid_id || !valid_name || call.arguments.len() > MAX_MODEL_TOOL_ARGUMENT_BYTES {
+    if !valid_id || !valid_name || call.arguments.len() > model_tool_argument_limit(write_bytes) {
         return Err(ProviderError::InvalidResponse("invalid model tool call".into()).into());
     }
     Ok(())
@@ -11475,6 +11679,7 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
                 "mode",
                 "before_context",
                 "after_context",
+                "file_offset",
             ],
         ),
         "search_filenames" => ("search_filenames", &["path", "pattern", "max_results"]),
@@ -11629,6 +11834,7 @@ fn validate_model_tool_object(
             ("mode", "string"),
             ("before_context", "integer"),
             ("after_context", "integer"),
+            ("file_offset", "integer"),
         ],
         "search_filenames" => &[
             ("path", "string"),
@@ -12181,6 +12387,7 @@ fn visit_model_paths(input: &mut ToolInput, mut map: impl FnMut(&mut String)) {
 fn validate_model_tool_input(
     input: ToolInput,
     scope: argentum_domain::SandboxScope,
+    write_bytes: usize,
 ) -> Result<ToolInput, PreflightCode> {
     let paths = match &input {
         ToolInput::ListDirectory { path, .. }
@@ -12246,9 +12453,9 @@ fn validate_model_tool_input(
             return Err(PreflightCode::NotFile);
         }
     }
-    if matches!(&input, ToolInput::WriteText { content, .. } if content.len() > MAX_MODEL_WRITE_BYTES)
+    if matches!(&input, ToolInput::WriteText { content, .. } if content.len() > write_bytes)
         || matches!(&input, ToolInput::EditText { old_text, new_text, .. } if old_text.as_ref().is_some_and(|text| text.len() > argentum_domain::text_contract::MAX_TARGETED_EDIT_BYTES) || new_text.as_ref().is_some_and(|text| text.len() > argentum_domain::text_contract::MAX_TARGETED_EDIT_BYTES))
-        || matches!(&input, ToolInput::ApplyPatch { files } if files.iter().any(|file| file.content.as_ref().is_some_and(|content| content.len() > MAX_MODEL_WRITE_BYTES)))
+        || matches!(&input, ToolInput::ApplyPatch { files } if files.iter().any(|file| file.content.as_ref().is_some_and(|content| content.len() > write_bytes)))
     {
         return Err(PreflightCode::LimitExceeded);
     }
@@ -12980,6 +13187,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::AssistantDelta { .. }
         | AppEvent::AssistantReasoningDelta { .. }
         | AppEvent::ApprovalGrantsSnapshot { .. }
+        | AppEvent::AgentHooksSnapshot { .. }
         | AppEvent::ExecutionAuditSnapshot { .. }
         | AppEvent::VerificationEvidenceSnapshot { .. }
         | AppEvent::VerificationRunnersSnapshot { .. }
@@ -13149,6 +13357,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ApprovalGrantIssued(_)
         | AppEvent::ApprovalGrantRevoked { .. }
         | AppEvent::ApprovalGrantsSnapshot { .. }
+        | AppEvent::AgentHooksSnapshot { .. }
         | AppEvent::ExecutionAuditSnapshot { .. }
         | AppEvent::VerificationEvidenceSnapshot { .. }
         | AppEvent::VerificationRunnersSnapshot { .. }
@@ -13187,6 +13396,7 @@ mod tests {
     mod goal_composer_tests;
     mod goal_freshness_tests;
     mod grant_lookup_tests;
+    mod hook_tests;
     mod local_contained_tests;
     mod minimax_continuation_tests;
     mod module_tests;
@@ -22642,5 +22852,80 @@ mod tool_failure_tests {
             .unwrap()
             .contains("third identical attempt"));
         assert!(with_repeat_warning("plain").starts_with("plain\n"));
+    }
+}
+
+#[cfg(test)]
+mod tool_limit_wiring_tests {
+    use super::*;
+
+    #[test]
+    fn large_write_passes_argument_check_parse_and_validation_at_the_run_limit() {
+        let floor = argentum_domain::tool_limits::ToolLimits::for_context_window(None).write_bytes;
+        let large = argentum_domain::tool_limits::ToolLimits::for_context_window(Some(
+            argentum_domain::tool_limits::TOOL_LIMITS_FULL_CONTEXT_TOKENS,
+        ))
+        .write_bytes;
+        // 200 KiB of quotes and newlines: about 400 KiB of JSON, above the old
+        // 128 KiB argument cap and below the escape-aware limit.
+        let content = "\"\n".repeat(100 * 1024);
+        assert!(content.len() > 128 * 1024);
+        let call = ModelToolCall {
+            id: "call-large-write".into(),
+            name: "write_text".into(),
+            arguments: serde_json::json!({ "path": "notes.txt", "content": content }).to_string(),
+        };
+        let scope = argentum_domain::SandboxScope::WorkspaceWrite;
+
+        validate_runtime_model_tool_call(&call, large)
+            .expect("argument check follows the run's write limit");
+        let input = parse_model_tool_input(&call).expect("write parses");
+        validate_model_tool_input(input.clone(), scope, large)
+            .expect("write within the run's limit is accepted");
+
+        // The same call is refused by a run with the floor write limit.
+        assert_eq!(
+            validate_model_tool_input(input, scope, floor),
+            Err(PreflightCode::LimitExceeded)
+        );
+    }
+
+    #[test]
+    fn argument_limit_grows_with_the_write_limit_and_has_a_documented_bound() {
+        assert_eq!(
+            model_tool_argument_limit(argentum_domain::tool_limits::WRITE_BYTES_MAX),
+            6 * 1024 * 1024 + 64 * 1024
+        );
+        assert!(
+            model_tool_argument_limit(argentum_domain::tool_limits::WRITE_BYTES_MIN) > 128 * 1024
+        );
+    }
+
+    fn write_of(bytes: usize) -> ToolInput {
+        ToolInput::WriteText {
+            path: "notes.txt".into(),
+            content: "x".repeat(bytes),
+        }
+    }
+
+    #[test]
+    fn write_size_follows_the_run_limit_not_a_fixed_cap() {
+        let floor = argentum_domain::tool_limits::ToolLimits::for_context_window(None).write_bytes;
+        let large = argentum_domain::tool_limits::ToolLimits::for_context_window(Some(
+            argentum_domain::tool_limits::TOOL_LIMITS_FULL_CONTEXT_TOKENS,
+        ))
+        .write_bytes;
+        let scope = argentum_domain::SandboxScope::WorkspaceWrite;
+
+        assert_eq!(
+            validate_model_tool_input(write_of(floor + 1), scope, floor),
+            Err(PreflightCode::LimitExceeded)
+        );
+        assert!(validate_model_tool_input(write_of(floor), scope, floor).is_ok());
+        assert!(validate_model_tool_input(write_of(floor + 1), scope, large).is_ok());
+        assert_eq!(
+            validate_model_tool_input(write_of(large + 1), scope, large),
+            Err(PreflightCode::LimitExceeded)
+        );
     }
 }

@@ -51,6 +51,10 @@ separate 0.1.1 or 0.1.2 release.
   capitalized or corrected by the keyboard.
 - **Dependencies:** jiff replaces the unmaintained chrono crate for local reply
   times.
+- **Tool limits sized to the model:** the write limit (up to 1 MB) and the
+  workspace search file limit grow with the active model's context window, and
+  workspace search returns pages with a `next_file_offset` so a large search can
+  be read in order. Reads still use the fixed limits until long output is kept.
 - **Plan:** the stages of the current task as the agent plans them, in the
   app's Plan module and in `argentum chat`.
 - **Files panel:** browse the workspace's files, open one as text, and see the
@@ -134,6 +138,11 @@ separate 0.1.1 or 0.1.2 release.
     turns an MCP server found in Claude Code, Codex or OpenCode into a
     definition you review and activate; secret values are typed only at a
     masked prompt.
+  - **Hooks:** your own commands before or after a tool, and at the start and
+    end of a run. They are kept only in your settings and run under the same
+    approvals and process limits as a shell command. A before-tool hook that
+    fails stops that tool call. Off by default; `argentum harness hook` lists,
+    adds and removes them. Hook output reaches the model as untrusted data.
 - **Model per task:** name tiers for a project, such as cheap or strong, with
   `/tiers` in `argentum chat`, and pick one for planning (a run's first
   request), editing (its later requests) and compaction summaries. Run details
@@ -186,23 +195,27 @@ separate 0.1.1 or 0.1.2 release.
   measure the running local model and share the result only by opening a
   prefilled GitHub issue yourself, after seeing every field. Argentum sends
   nothing.
+- **Benchmarks before each release:** a long-session test that times request
+  building, drawing, memory and startup, run without a window. See
+  `docs/RELEASING.md`.
+- **Faster long sessions:** the conversation shows its newest messages first and
+  adds earlier ones as you scroll up, and streamed text is gathered between
+  redraws instead of being copied for every chunk.
+- **Storage:** reads use their own database connections beside the one that
+  writes, and exporting a session reads it away from the interface thread.
 
 ## Still planned for 0.1.5
 
 Larger tool limits, faster long sessions, and clearer control over how models
 are used, including ideas from Claude Code and Codex.
 
-### Speed measured first
-
-- **Benchmarks before each release:** long-session tests that time requests,
-  drawing, memory and startup, so every change below is checked against numbers.
-
 ### Tools and limits
 
 - **Larger limits:** limits that grow with the model's context window, such as
   reading about 2,000 lines at a time, writing files up to 1 MB, and searching
   the whole workspace page by page instead of stopping at a fixed number of
-  files.
+  files. Writes and search paging are done; reading about 2,000 lines waits for
+  long output to be kept in a file.
 - **Long output kept:** output past about 30 to 50 KB is saved to a file the
   agent can read in pages, instead of being cut off.
 - **Long commands:** a command that runs past its time limit carries on in the
@@ -217,9 +230,6 @@ are used, including ideas from Claude Code and Codex.
 Each off by default, behind its own switch, built on the agent module
 mechanism (`docs/AGENT_MODULES.md`):
 
-- **Hooks:** your own commands before or after a tool, at run start and at run
-  stop, kept only in the owner's settings and run under the same approvals and
-  process limits. A failing hook before a tool stops that tool call.
 - **Skills marketplace:** browse a public catalog the project publishes, see
   each skill's source, checksum and what it can do, and install it with its
   checksum verified. No account and no telemetry; nothing installs without your
@@ -264,12 +274,13 @@ mechanism (`docs/AGENT_MODULES.md`):
 
 ### Speed
 
-- **Long sessions:** the conversation draws only the messages on screen,
-  streamed text is added in place instead of copying the whole reply, and
-  session history loads in pages.
-- **Storage:** database work runs off the interface thread, with one connection
-  for writing and a pool for reading.
-- **Startup and idle:** less work when the app starts and while it sits idle.
+- **Only what is on screen:** the conversation draws the messages in view,
+  not every message loaded so far.
+- **Long replies:** a reply being streamed redraws only its newest part.
+- **History pages from disk:** a session is read a page at a time, including
+  messages older than the newest 200.
+- **Startup and idle:** less work when the app starts. Opening the database
+  and starting the host still run before the first session is shown.
 
 ## Planned for 0.2.0
 

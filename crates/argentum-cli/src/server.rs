@@ -850,6 +850,9 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::SelectExecutionProfile { .. }
         | AppCommand::SetHarnessCapabilityEnabled { .. }
         | AppCommand::SetModuleSetting { .. }
+        | AppCommand::AddAgentHook { .. }
+        | AppCommand::RemoveAgentHook { .. }
+        | AppCommand::ListAgentHooks
         | AppCommand::SetHarnessModule { .. }
         | AppCommand::SetLocalBackendEnabled { .. }
         | AppCommand::BeginOnboarding

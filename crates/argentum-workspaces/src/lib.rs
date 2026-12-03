@@ -176,11 +176,27 @@ pub struct WorkspaceTextContextLine {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkspaceTextSearchOptions {
     pub mode: argentum_domain::TextSearchMode,
     pub before_context: u8,
     pub after_context: u8,
+    /// Index of the first file of this page in the search's file order.
+    pub file_offset: u64,
+    /// Most files one page may consider.
+    pub file_limit: u64,
+}
+
+impl Default for WorkspaceTextSearchOptions {
+    fn default() -> Self {
+        Self {
+            mode: argentum_domain::TextSearchMode::Literal,
+            before_context: 0,
+            after_context: 0,
+            file_offset: 0,
+            file_limit: search::MAX_SEARCH_FILES,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

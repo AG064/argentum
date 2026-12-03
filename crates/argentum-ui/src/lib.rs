@@ -29,6 +29,7 @@ slint::include_modules!();
 
 mod activity;
 mod markdown;
+mod paged;
 mod requests;
 pub mod workbench;
 
@@ -168,6 +169,12 @@ struct ProjectionState {
     touch_layout_seen: bool,
     /// A redraw of the streaming reply is already scheduled.
     live_redraw_pending: bool,
+    /// Streamed reply and thinking text not yet shown. Chunks are appended
+    /// here, and the window's copy is rebuilt once per redraw, not per chunk.
+    pending_reply: String,
+    pending_reasoning: String,
+    /// The session the shown conversation belongs to.
+    conversation_session: Option<SessionId>,
     /// What each session is doing, for the session list.
     session_activity: HashMap<SessionId, SessionActivity>,
     /// The last search result from the store, shown while a search is typed.
@@ -204,17 +211,73 @@ const LIVE_REDRAW_INTERVAL: std::time::Duration = std::time::Duration::from_mill
 
 impl UiHandle {
     pub fn new() -> Result<Self, slint::PlatformError> {
-        Ok(Self {
-            window: Rc::new(MainWindow::new()?),
-            projection: Arc::default(),
-        })
+        Ok(Self::from_window(MainWindow::new()?))
     }
 
     pub fn from_window(window: MainWindow) -> Self {
+        let weak = window.as_weak();
+        window.global::<App>().on_load_earlier_messages(move || {
+            if let Some(window) = weak.upgrade() {
+                show_earlier_messages(&window.global::<App>());
+            }
+        });
         Self {
             window: Rc::new(window),
             projection: Arc::default(),
         }
+    }
+
+    /// Shows a conversation from its newest page. A refresh of the same
+    /// session keeps the pages the reader had already loaded.
+    fn show_conversation(&self, session: SessionId, rows: Vec<ConversationMessageView>) {
+        let kept = if self.projection().conversation_session.replace(session) == Some(session) {
+            let current = self.window.get_conversation_messages();
+            current
+                .as_any()
+                .downcast_ref::<paged::PagedMessages>()
+                .map_or(0, |shown| {
+                    shown.row_count() + rows.len().saturating_sub(shown.total())
+                })
+        } else {
+            0
+        };
+        let model = paged::PagedMessages::new(rows, kept);
+        self.window
+            .global::<App>()
+            .set_has_earlier_messages(model.has_earlier());
+        self.window.set_conversation_messages(ModelRc::new(model));
+    }
+
+    /// Brings the window's streamed text up to the chunks received so far.
+    fn flush_stream(&self) {
+        let (reply, reasoning) = {
+            let mut projection = self.projection();
+            (
+                std::mem::take(&mut projection.pending_reply),
+                std::mem::take(&mut projection.pending_reasoning),
+            )
+        };
+        if !reply.is_empty() {
+            let shown = self.window.get_transcript();
+            let mut text = String::with_capacity(shown.len() + reply.len());
+            text.push_str(&shown);
+            text.push_str(&reply);
+            self.window.set_transcript(text.into());
+        }
+        if !reasoning.is_empty() {
+            let mut text = self.window.get_current_reasoning().to_string();
+            text.push_str(&reasoning);
+            self.window
+                .set_current_reasoning(without_reasoning_markers(&text).into());
+        }
+    }
+
+    /// Shows the first chunk at once and gathers the rest until the redraw.
+    fn show_chunk(&self) {
+        if !self.projection().live_redraw_pending {
+            self.flush_stream();
+        }
+        self.schedule_live_redraw();
     }
 
     pub fn window(&self) -> &MainWindow {
@@ -332,6 +395,14 @@ impl UiHandle {
     }
 
     pub fn apply_event(&self, event: &AppEvent) {
+        // Everything else reads or replaces the streamed text, so it must be
+        // complete first.
+        if !matches!(
+            event,
+            AppEvent::AssistantDelta { .. } | AppEvent::AssistantReasoningDelta { .. }
+        ) {
+            self.flush_stream();
+        }
         self.track_session_activity(event);
         match event {
             AppEvent::ContextCompactionProgress {
@@ -546,12 +617,10 @@ impl UiHandle {
                 }
                 {
                     let steps = self.projection().run_steps.clone();
-                    self.window
-                        .set_conversation_messages(conversation_message_model_with_steps(
-                            &snapshot.messages,
-                            &steps,
-                            &snapshot.steering,
-                        ));
+                    self.show_conversation(
+                        snapshot.session_id,
+                        conversation_message_rows(&snapshot.messages, &steps, &snapshot.steering),
+                    );
                     let app = self.window.global::<App>();
                     if let Some(live) = app
                         .get_live_steers()
@@ -938,27 +1007,22 @@ impl UiHandle {
                     return;
                 }
                 self.window.set_active_run_id(run_id.to_string().into());
-                let mut transcript = self.window.get_transcript().to_string();
-                transcript.push_str(text);
-                self.window.set_transcript(transcript.into());
+                self.projection().pending_reply.push_str(text);
                 self.set_live_status("Writing");
                 self.window.set_error_message(SharedString::default());
-                self.schedule_live_redraw();
+                self.show_chunk();
             }
             AppEvent::AssistantReasoningDelta { run_id, text } => {
                 if !self.run_targets_active_session(*run_id) {
                     return;
                 }
                 self.window.set_active_run_id(run_id.to_string().into());
-                let mut reasoning = self.window.get_current_reasoning().to_string();
-                reasoning.push_str(text);
-                let reasoning = without_reasoning_markers(&reasoning);
-                self.window.set_current_reasoning(reasoning.into());
+                self.projection().pending_reasoning.push_str(text);
                 if !text.contains(argentum_domain::reply_steps::REASONING_STEP_ANCHOR) {
                     self.set_live_status("Thinking");
                 }
                 self.window.set_current_reasoning_available(true);
-                self.schedule_live_redraw();
+                self.show_chunk();
                 self.window.set_error_message(SharedString::default());
             }
             AppEvent::ModelUsageUpdated {
@@ -1894,6 +1958,8 @@ impl UiHandle {
                     if *passed { "success" } else { "error" },
                 );
             }
+            // Owner hooks are not shown in the interface yet.
+            AppEvent::AgentHooksSnapshot { .. } => {}
             AppEvent::ApprovalGrantsSnapshot { grants, coverage } => {
                 self.projection().grants = grants.clone();
                 self.window.set_approval_grants_loading(false);
@@ -3010,6 +3076,8 @@ impl UiHandle {
         self.window.set_user_prompt(SharedString::default());
         self.window
             .set_conversation_messages(empty_conversation_model());
+        self.window.global::<App>().set_has_earlier_messages(false);
+        self.projection().conversation_session = None;
         self.window.global::<App>().set_session_tokens_used(0);
         self.window
             .global::<App>()
@@ -3660,6 +3728,7 @@ impl UiHandle {
     /// received so far, rebuilding only the blocks that changed.
     fn redraw_live(&self) {
         self.projection().live_redraw_pending = false;
+        self.flush_stream();
         let blocks = markdown::parse(&self.window.get_transcript());
         let current = self.window.get_live_blocks();
         if let Some(rows) = current.as_any().downcast_ref::<VecModel<RichBlockView>>() {
@@ -4143,6 +4212,14 @@ const STEER_ADDED: &str = "Steering. Added to the run.";
 const STEER_STORED: &str = "Steered this run.";
 const STEER_NOT_ADDED: &str = "Not added. The run ended first, so send it as a new message.";
 
+fn show_earlier_messages(app: &App<'_>) {
+    let model = app.get_conversation_messages();
+    if let Some(paged) = model.as_any().downcast_ref::<paged::PagedMessages>() {
+        paged.show_earlier();
+        app.set_has_earlier_messages(paged.has_earlier());
+    }
+}
+
 fn clear_live_steers(app: &App<'_>) {
     if let Some(live) = app
         .get_live_steers()
@@ -4263,6 +4340,16 @@ fn conversation_message_model_with_steps(
     steps: &std::collections::BTreeMap<RunId, activity::RunActivity>,
     steering: &[argentum_domain::SteeringNote],
 ) -> ModelRc<ConversationMessageView> {
+    ModelRc::new(VecModel::from(conversation_message_rows(
+        messages, steps, steering,
+    )))
+}
+
+fn conversation_message_rows(
+    messages: &[argentum_domain::ConversationMessage],
+    steps: &std::collections::BTreeMap<RunId, activity::RunActivity>,
+    steering: &[argentum_domain::SteeringNote],
+) -> Vec<ConversationMessageView> {
     // Each run's notes go just before its reply, or after its prompt while
     // the reply is still being written.
     let mut pending =
@@ -4301,7 +4388,7 @@ fn conversation_message_model_with_steps(
     if let Some(notes) = open_run.and_then(|run| pending.remove(&run)) {
         rows.extend(notes.into_iter().map(steering_message_view));
     }
-    ModelRc::new(VecModel::from(rows))
+    rows
 }
 
 fn conversation_message_view(
