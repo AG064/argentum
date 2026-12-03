@@ -122,11 +122,17 @@ pub enum RuntimeError {
     },
     #[error("goal_usage_overrun: full reported consumption recorded; further goal work stopped")]
     GoalUsageOverrun,
-    #[error("goal_accounting_unresolved: accounting persistence failed; retained reservations and observed evidence must not be replayed or refunded")]
+    #[error(
+        "goal_accounting_unresolved: accounting persistence failed; retained reservations and observed evidence must not be replayed or refunded"
+    )]
     GoalAccountingUnresolved,
-    #[error("native_no_progress: repeated unfinished reports contained no tool work; the objective remains incomplete")]
+    #[error(
+        "native_no_progress: repeated unfinished reports contained no tool work; the objective remains incomplete"
+    )]
     NativeNoProgress,
-    #[error("context_busy: compaction overlaps provider or tool activity; the next operation did not start and earlier effects remain recorded")]
+    #[error(
+        "context_busy: compaction overlaps provider or tool activity; the next operation did not start and earlier effects remain recorded"
+    )]
     ContextBusy,
     #[error(
         "context_compaction_failed: {0}; prior checkpoint and original evidence were preserved"
@@ -134,19 +140,33 @@ pub enum RuntimeError {
     ContextCompaction(&'static str),
     #[error("{0}; no oversized main request was sent")]
     AutomaticCompactionFailed(String),
-    #[error("context_budget_invalid: {0}; set model limits in Settings > Providers or with 'argentum provider budget'")]
+    #[error(
+        "context_budget_invalid: {0}; set model limits in Settings > Providers or with 'argentum provider budget'"
+    )]
     ContextBudget(&'static str),
-    #[error("context_token_capacity_exceeded: estimated input, uncertainty and requested output do not fit the declared model limits; the session or its files need more room than the model allows. Compact the session, start a new one, or raise the limits with 'argentum provider budget' or Settings > Providers")]
+    #[error(
+        "context_token_capacity_exceeded: estimated input, uncertainty and requested output do not fit the declared model limits; the session or its files need more room than the model allows. Compact the session, start a new one, or raise the limits with 'argentum provider budget' or Settings > Providers"
+    )]
     ContextTokenCapacity,
-    #[error("spend_limit_reached: this provider reported {used} tokens this month, and its monthly limit is {limit}. Raise or clear the limit in the Usage panel to send new requests")]
+    #[error(
+        "spend_limit_reached: this provider reported {used} tokens this month, and its monthly limit is {limit}. Raise or clear the limit in the Usage panel to send new requests"
+    )]
     SpendLimitReached { used: u64, limit: u64 },
-    #[error("context_capacity_exceeded: required context exceeds the byte/message bound; reduce the task or tool result size; completed effects remain recorded")]
+    #[error(
+        "context_capacity_exceeded: required context exceeds the byte/message bound; reduce the task or tool result size; completed effects remain recorded"
+    )]
     ContextCapacity,
-    #[error("context_recording_failed: working context is incomplete; existing effect receipts remain authoritative; do not repeat actions to rebuild history")]
+    #[error(
+        "context_recording_failed: working context is incomplete; existing effect receipts remain authoritative; do not repeat actions to rebuild history"
+    )]
     ContextRecording,
-    #[error("selected skill context exceeds the {limit_bytes} byte request limit; choose a smaller skill")]
+    #[error(
+        "selected skill context exceeds the {limit_bytes} byte request limit; choose a smaller skill"
+    )]
     SkillContextTooLarge { limit_bytes: usize },
-    #[error("model request context projection exceeds the {limit_bytes} byte limit; shorten the task or history")]
+    #[error(
+        "model request context projection exceeds the {limit_bytes} byte limit; shorten the task or history"
+    )]
     ModelContextTooLarge { limit_bytes: usize },
     #[error("instruction_context_refresh_required")]
     InstructionRefresh,
@@ -246,25 +266,41 @@ pub enum RuntimeError {
     ToolLoopLimit,
     #[error("the model asked for the same tool calls four rounds in a row, so the run stopped")]
     RepeatedToolCalls,
-    #[error("delegated_readonly_allowance_exhausted: no further child or parent inference was dispatched")]
+    #[error(
+        "delegated_readonly_allowance_exhausted: no further child or parent inference was dispatched"
+    )]
     DelegationAllowanceExhausted,
-    #[error("delegated_readonly_usage_unresolved: dispatched child usage is unavailable or conflicting; no further inference was dispatched")]
+    #[error(
+        "delegated_readonly_usage_unresolved: dispatched child usage is unavailable or conflicting; no further inference was dispatched"
+    )]
     DelegationUsageUnresolved,
-    #[error("delegated_readonly_timed_out: cancellation was initiated and the owned child request was drained")]
+    #[error(
+        "delegated_readonly_timed_out: cancellation was initiated and the owned child request was drained"
+    )]
     DelegationTimedOut,
     #[error("delegated_readonly_result_too_large: the parent-facing result exceeded 16 KiB")]
     DelegationResultTooLarge,
-    #[error("delegated_readonly_source_unavailable: a contributing source is no longer eligible for disclosure")]
+    #[error(
+        "delegated_readonly_source_unavailable: a contributing source is no longer eligible for disclosure"
+    )]
     DelegationSourceUnavailable,
-    #[error("delegated_readonly_ownership_unsettled: the parent cannot settle while its child is active")]
+    #[error(
+        "delegated_readonly_ownership_unsettled: the parent cannot settle while its child is active"
+    )]
     DelegationOwnershipUnsettled,
-    #[error("repeated_tool_rejection: three consecutive calls failed for the same operation and target ({0}); the run stopped without retrying that failure further")]
+    #[error(
+        "repeated_tool_rejection: three consecutive calls failed for the same operation and target ({0}); the run stopped without retrying that failure further"
+    )]
     RepeatedToolRejection(String),
     #[error("the pending tool continuation closed before completion")]
     ToolContinuationClosed,
-    #[error("supplemental_checks_failed: a known failed or unavailable check on the current source remains unresolved; completion is not verified")]
+    #[error(
+        "supplemental_checks_failed: a known failed or unavailable check on the current source remains unresolved; completion is not verified"
+    )]
     SupplementalChecksFailed,
-    #[error("approval_required: the requested action was not executed because approval is unavailable in this mode. Use an interactive owner-controlled session (argentum chat) to review the action.")]
+    #[error(
+        "approval_required: the requested action was not executed because approval is unavailable in this mode. Use an interactive owner-controlled session (argentum chat) to review the action."
+    )]
     ApprovalRequired(ApprovalFailureContext),
     #[error("approval_denied: the owner rejected the requested action; it was not executed")]
     ApprovalDenied(ApprovalFailureContext),
@@ -288,7 +324,9 @@ pub enum RuntimeError {
     ToolBindingUnavailable,
     #[error("runtime is shutting down")]
     ShuttingDown,
-    #[error("local authority is required for this command; run it yourself in an interactive terminal, without --json or --non-interactive")]
+    #[error(
+        "local authority is required for this command; run it yourself in an interactive terminal, without --json or --non-interactive"
+    )]
     LocalAuthorityRequired,
     #[error("local authority is unavailable or stale")]
     LocalAuthorityUnavailable,
@@ -520,6 +558,8 @@ pub struct RuntimeService {
     /// Tool limits of recent runs, sized from the run's model context window.
     run_tool_limits:
         Arc<Mutex<std::collections::VecDeque<(RunId, argentum_domain::tool_limits::ToolLimits)>>>,
+    /// Long tool output kept in full and read back in pages.
+    long_output: Arc<argentum_tools::long_output::LongOutputStore>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
@@ -899,6 +939,7 @@ impl RuntimeService {
                 &harness.reconcile_execution_policy(&HarnessExecutionPolicy::default()),
             )?;
         }
+        let long_output_root = long_output_root_for(&store);
         let (events, _) = broadcast::channel(256);
         // Module tools are always registered. Each one is offered to the model
         // and admitted only while its module's capability is on in the policy.
@@ -928,6 +969,9 @@ impl RuntimeService {
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
             run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
+                long_output_root,
+            )),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
@@ -969,6 +1013,7 @@ impl RuntimeService {
             .ok_or(RuntimeError::MissingActiveSession)?;
         let layout_key = format!("project:{}", resolution.snapshot.project.id);
         let (events, _) = broadcast::channel(256);
+        let long_output_root = long_output_root_for(&store);
         Ok(Self {
             diagnostics: diagnostics::DiagnosticCapture::default(),
             harness_publication: Arc::new(Mutex::new(())),
@@ -993,6 +1038,9 @@ impl RuntimeService {
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
             run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
+                long_output_root,
+            )),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
@@ -4453,7 +4501,9 @@ impl RuntimeService {
             return Err(RuntimeError::NoProvider);
         };
         if !self.selected_model_reads_images(&profile)? {
-            return refuse("The selected model does not read images, or its provider does not say. Choose a model that does, or add it to the Images module's list of models that read images.");
+            return refuse(
+                "The selected model does not read images, or its provider does not say. Choose a model that does, or add it to the Images module's list of models that read images.",
+            );
         }
         let mut admitted = Vec::with_capacity(images.len());
         for image in &images {
@@ -4470,7 +4520,7 @@ impl RuntimeService {
                 Err(_) => {
                     return refuse(
                         "Attach PNG or JPEG pictures of at most 5 MiB and 8192 pixels a side.",
-                    )
+                    );
                 }
             }
         }
@@ -6837,7 +6887,7 @@ impl RuntimeService {
                     failure.code,
                     None,
                     failure.issue,
-                )
+                );
             }
         };
         self.normalize_workspace_input(&mut input);
@@ -6852,7 +6902,7 @@ impl RuntimeService {
                     code,
                     attempted_path.as_deref(),
                     None,
-                )
+                );
             }
         };
         let request = ToolRequest {
@@ -7491,6 +7541,7 @@ impl RuntimeService {
             tokens.remove(&run_id);
         }
         self.forget_run_tool_limits(run_id);
+        self.long_output.forget_run(run_id);
         if let Ok(mut sessions) = self.run_sessions.lock() {
             sessions.remove(&run_id);
         }
@@ -9278,7 +9329,7 @@ impl RuntimeService {
             .await
         {
             Err(RuntimeError::InstructionRefresh) => {
-                return Ok(instruction_refresh(provider_call_id))
+                return Ok(instruction_refresh(provider_call_id));
             }
             Err(error_value) => return Err(error_value),
             Ok(Ok(result)) => {
@@ -9490,7 +9541,8 @@ impl RuntimeService {
                 self.workspace_key.clone(),
             )
             .with_module_settings(Arc::new(self.store.load_module_settings(self.project_id)?))
-            .with_tool_limits(self.run_tool_limits(request.run_id));
+            .with_tool_limits(self.run_tool_limits(request.run_id))
+            .with_long_output(Arc::clone(&self.long_output));
             #[cfg(feature = "extensions")]
             {
                 context.extension_executor = Some(self.extension_owner());
@@ -10233,7 +10285,7 @@ impl RuntimeService {
                 return Err(StoreError::InvalidRecord(
                     "command is not covered by durable JSONL identity".into(),
                 )
-                .into())
+                .into());
             }
         };
         Ok(scope)
@@ -10895,6 +10947,14 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                 "file_offset": { "type": "integer", "minimum": 0, "default": 0 }
             }, "required": ["path", "query", "max_results"], "additionalProperties": false
         }),
+        "read_output" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "handle": { "type": "string", "minLength": 36, "maxLength": 36 },
+                "offset": { "type": "integer", "minimum": 0 },
+                "length": { "type": "integer", "minimum": 1, "maximum": 16384 }
+            }, "required": ["handle", "offset", "length"], "additionalProperties": false
+        }),
         "search_filenames" => serde_json::json!({
             "type": "object", "description": "Example: {\"path\":\".\",\"pattern\":\"*.rs\",\"max_results\":20}", "properties": {
                 "path": { "type": "string", "maxLength": MAX_MODEL_TOOL_PATH_BYTES },
@@ -11018,6 +11078,7 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
 fn tool_action(input: &ToolInput) -> &'static str {
     match input {
         ToolInput::ListDirectory { .. } => "List directory",
+        ToolInput::ReadOutput { .. } => "Read long output",
         ToolInput::FileMetadata { .. } => "Read file metadata",
         ToolInput::ReadText { .. } => "Read text file",
         ToolInput::ReadBinaryMetadata { .. } => "Read binary metadata",
@@ -11244,6 +11305,7 @@ fn tool_target(input: &ToolInput) -> String {
             "isolated rust checks: {}",
             hex::encode(Sha256::digest(test_source.as_str().as_bytes()))
         ),
+        ToolInput::ReadOutput { handle, .. } => format!("long output {handle}"),
         ToolInput::PollProcessJob { job_id, .. } | ToolInput::CancelProcessJob { job_id } => {
             format!(
                 "owned process job {}",
@@ -11342,6 +11404,15 @@ fn model_tool_argument_limit(write_bytes: usize) -> usize {
         .saturating_add(MODEL_TOOL_ARGUMENT_OVERHEAD_BYTES)
 }
 
+/// Persistent long output lives in a folder beside the database, in the
+/// session data area. Without a database path it is not kept at all.
+fn long_output_root_for(store: &Store) -> Option<std::path::PathBuf> {
+    store
+        .path()
+        .and_then(std::path::Path::parent)
+        .map(argentum_tools::long_output::output_root_under)
+}
+
 fn validate_runtime_model_tool_call(
     call: &ModelToolCall,
     write_bytes: usize,
@@ -11426,6 +11497,7 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
             ],
         ),
         "search_filenames" => ("search_filenames", &["path", "pattern", "max_results"]),
+        "read_output" => ("read_output", &["handle", "offset", "length"]),
         "create_directory" => ("create_directory", &["path"]),
         "apply_patch" => ("apply_patch", &["files"]),
         "write_text" => ("write_text", &["path", "content"]),
@@ -11510,6 +11582,7 @@ fn validate_model_tool_object(
         "edit_text" => &["path", "expected_sha256"],
         "search_text" => &["path", "query", "max_results"],
         "search_filenames" => &["path", "pattern", "max_results"],
+        "read_output" => &["handle", "offset", "length"],
         "apply_patch" => &["files"],
         "write_text" => &["path", "content"],
         "move_file" | "copy_file" => &["from", "to"],
@@ -11578,6 +11651,11 @@ fn validate_model_tool_object(
             ("before_context", "integer"),
             ("after_context", "integer"),
             ("file_offset", "integer"),
+        ],
+        "read_output" => &[
+            ("handle", "string"),
+            ("offset", "integer"),
+            ("length", "integer"),
         ],
         "search_filenames" => &[
             ("path", "string"),
@@ -11687,11 +11765,14 @@ fn validate_model_tool_object(
                         category: "bounded_property",
                         field: Some("job_id"),
                         expected: Some("nonempty_string_up_to_64_bytes"),
-                        actual: Some(if job_id.is_empty() { "empty" } else { "too_long" }),
+                        actual: Some(if job_id.is_empty() {
+                            "empty"
+                        } else {
+                            "too_long"
+                        }),
                         decoded_bytes: None,
                         limit_bytes: Some(MAX_PROCESS_JOB_ID_BYTES),
-                        correction:
-                            "Use the job_id returned by start_verification or poll_selection unchanged.",
+                        correction: "Use the job_id returned by start_verification or poll_selection unchanged.",
                     }),
                 ));
             }
@@ -11852,12 +11933,18 @@ fn validate_model_tool_object(
                             <= usize::from(argentum_domain::text_contract::MAX_TEXT_LINE_COUNT)
                 })
             {
-                return Err(model_input_failure(PreflightCode::InvalidSelector, Some(FeedbackIssue {
-                    category: "line_edit_bounds", field: None,
-                    expected: Some("positive_start_and_1_to_200_lines"), actual: Some("out_of_range"),
-                    decoded_bytes: None, limit_bytes: None,
-                    correction: "Use an existing one-based start_line, a line_count from 1 to 200, and 1 to 200 replacement line bodies.",
-                })));
+                return Err(model_input_failure(
+                    PreflightCode::InvalidSelector,
+                    Some(FeedbackIssue {
+                        category: "line_edit_bounds",
+                        field: None,
+                        expected: Some("positive_start_and_1_to_200_lines"),
+                        actual: Some("out_of_range"),
+                        decoded_bytes: None,
+                        limit_bytes: None,
+                        correction: "Use an existing one-based start_line, a line_count from 1 to 200, and 1 to 200 replacement line bodies.",
+                    }),
+                ));
             }
             let bodies = bodies.expect("validated replacement line array");
             // The source style is not known until the digest-bound snapshot is
@@ -11866,23 +11953,35 @@ fn validate_model_tool_object(
             let mut logical_bytes = bodies.len() - 1;
             for body in bodies {
                 let Some(body) = body.as_str() else {
-                    return Err(model_input_failure(PreflightCode::WrongType, Some(FeedbackIssue {
-                        category: "line_body_type", field: Some("replacement_lines"),
-                        expected: Some("array_of_strings"), actual: Some("non_string_item"),
-                        decoded_bytes: None, limit_bytes: None,
-                        correction: "Send each replacement line as a JSON string without physical line separators.",
-                    })));
+                    return Err(model_input_failure(
+                        PreflightCode::WrongType,
+                        Some(FeedbackIssue {
+                            category: "line_body_type",
+                            field: Some("replacement_lines"),
+                            expected: Some("array_of_strings"),
+                            actual: Some("non_string_item"),
+                            decoded_bytes: None,
+                            limit_bytes: None,
+                            correction: "Send each replacement line as a JSON string without physical line separators.",
+                        }),
+                    ));
                 };
                 if body
                     .bytes()
                     .any(|byte| matches!(byte, b'\r' | b'\n' | b'\0'))
                 {
-                    return Err(model_input_failure(PreflightCode::InvalidArguments, Some(FeedbackIssue {
-                        category: "line_body_separator", field: Some("replacement_lines"),
-                        expected: Some("logical_line_bodies"), actual: Some("physical_separator_or_nul"),
-                        decoded_bytes: None, limit_bytes: None,
-                        correction: "Split physical lines into separate replacement_lines elements; literal backslash escapes are allowed.",
-                    })));
+                    return Err(model_input_failure(
+                        PreflightCode::InvalidArguments,
+                        Some(FeedbackIssue {
+                            category: "line_body_separator",
+                            field: Some("replacement_lines"),
+                            expected: Some("logical_line_bodies"),
+                            actual: Some("physical_separator_or_nul"),
+                            decoded_bytes: None,
+                            limit_bytes: None,
+                            correction: "Split physical lines into separate replacement_lines elements; literal backslash escapes are allowed.",
+                        }),
+                    ));
                 }
                 logical_bytes = logical_bytes.saturating_add(body.len());
             }
@@ -11962,11 +12061,18 @@ fn validate_model_tool_object(
             .and_then(serde_json::Value::as_str)
             .is_some_and(|mode| !matches!(mode, "literal" | "regex"))
         {
-            return Err(model_input_failure(PreflightCode::InvalidArguments, Some(FeedbackIssue {
-                category: "enum_value", field: Some("mode"), expected: Some("literal_or_regex"), actual: Some("unsupported"),
-                decoded_bytes: None, limit_bytes: None,
-                correction: "Use mode=literal for content text or mode=regex for a bounded Rust-regex query; use search_filenames for names.",
-            })));
+            return Err(model_input_failure(
+                PreflightCode::InvalidArguments,
+                Some(FeedbackIssue {
+                    category: "enum_value",
+                    field: Some("mode"),
+                    expected: Some("literal_or_regex"),
+                    actual: Some("unsupported"),
+                    decoded_bytes: None,
+                    limit_bytes: None,
+                    correction: "Use mode=literal for content text or mode=regex for a bounded Rust-regex query; use search_filenames for names.",
+                }),
+            ));
         }
         let query = object
             .get("query")
@@ -12008,11 +12114,26 @@ fn validate_model_tool_object(
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
         if pattern.is_empty() || pattern.len() > 512 {
-            return Err(model_input_failure(if pattern.is_empty() { PreflightCode::InvalidQuery } else { PreflightCode::LimitExceeded }, Some(FeedbackIssue {
-                category: "filename_pattern", field: Some("pattern"), expected: Some("nonempty_up_to_512_utf8_bytes"),
-                actual: Some(if pattern.is_empty() { "empty" } else { "oversized" }), decoded_bytes: Some(pattern.len()), limit_bytes: Some(512),
-                correction: "Send a nonempty simple wildcard pattern within 512 UTF-8 bytes. Use search_text for content and do not add regex fields.",
-            })));
+            return Err(model_input_failure(
+                if pattern.is_empty() {
+                    PreflightCode::InvalidQuery
+                } else {
+                    PreflightCode::LimitExceeded
+                },
+                Some(FeedbackIssue {
+                    category: "filename_pattern",
+                    field: Some("pattern"),
+                    expected: Some("nonempty_up_to_512_utf8_bytes"),
+                    actual: Some(if pattern.is_empty() {
+                        "empty"
+                    } else {
+                        "oversized"
+                    }),
+                    decoded_bytes: Some(pattern.len()),
+                    limit_bytes: Some(512),
+                    correction: "Send a nonempty simple wildcard pattern within 512 UTF-8 bytes. Use search_text for content and do not add regex fields.",
+                }),
+            ));
         }
     }
     if matches!(tool, "search_text" | "search_filenames") {
@@ -12026,12 +12147,22 @@ fn validate_model_tool_object(
                 .and_then(serde_json::Value::as_u64)
                 .is_some_and(|value| value < min || value > max)
             {
-                return Err(model_input_failure(PreflightCode::InvalidArguments, Some(FeedbackIssue {
-                    category: "bounded_property", field: Some(field),
-                    expected: Some(if field == "max_results" { "integer_1_to_1000" } else { "integer_0_to_8" }),
-                    actual: Some("out_of_range"), decoded_bytes: None, limit_bytes: None,
-                    correction: "Use max_results from 1 through 1000 and optional search_text context counts from 0 through 8. Do not change types or add fields.",
-                })));
+                return Err(model_input_failure(
+                    PreflightCode::InvalidArguments,
+                    Some(FeedbackIssue {
+                        category: "bounded_property",
+                        field: Some(field),
+                        expected: Some(if field == "max_results" {
+                            "integer_1_to_1000"
+                        } else {
+                            "integer_0_to_8"
+                        }),
+                        actual: Some("out_of_range"),
+                        decoded_bytes: None,
+                        limit_bytes: None,
+                        correction: "Use max_results from 1 through 1000 and optional search_text context counts from 0 through 8. Do not change types or add fields.",
+                    }),
+                ));
             }
         }
     }
@@ -12133,6 +12264,7 @@ fn validate_model_tool_input(
     write_bytes: usize,
 ) -> Result<ToolInput, PreflightCode> {
     let paths = match &input {
+        ToolInput::ReadOutput { .. } => Vec::new(),
         ToolInput::ListDirectory { path, .. }
         | ToolInput::FileMetadata { path }
         | ToolInput::ReadText { path, .. }
@@ -12445,46 +12577,48 @@ fn provider_probe_failure_detail(label: &str, error_value: &ProviderError) -> St
         ProviderError::ContextBudgetInvalid(_)
         | ProviderError::ContextAccountingUnsupported(_)
         | ProviderError::CodingCapabilityUnavailable { .. } => error_value.to_string(),
-        ProviderError::LocalBackendBusy => format!("{label} backend is changing. Retry when the change completes."),
+        ProviderError::LocalBackendBusy => {
+            format!("{label} backend is changing. Retry when the change completes.")
+        }
         ProviderError::ProviderNotConfigured { .. } => {
             format!("{label} is not configured. Check the provider ID and settings.")
         }
-        ProviderError::CredentialsRequired { .. } => format!(
-            "{label} requires credentials before it can be used or tested."
-        ),
+        ProviderError::CredentialsRequired { .. } => {
+            format!("{label} requires credentials before it can be used or tested.")
+        }
         ProviderError::UnsupportedProviderKind { .. } => {
             format!("{label} uses a provider kind that is not available in this build.")
         }
         ProviderError::InvalidProfile { .. } => {
             format!("{label} has an invalid saved profile. Check its provider settings.")
         }
-        ProviderError::ProbeUnsupported { .. } => format!(
-            "{label} does not provide a safe non-billable connectivity probe."
-        ),
+        ProviderError::ProbeUnsupported { .. } => {
+            format!("{label} does not provide a safe non-billable connectivity probe.")
+        }
         ProviderError::ProbeHttpStatus { status: 401 | 403 } => {
             format!("{label} rejected the probe. Check its credentials and endpoint.")
         }
-        ProviderError::ProbeHttpStatus { status: 404 } => format!(
-            "{label} has no models endpoint at the configured URL. Check the endpoint."
-        ),
-        ProviderError::ProbeHttpStatus { status } => format!(
-            "{label} returned HTTP {status} from its models endpoint. Check the service."
-        ),
+        ProviderError::ProbeHttpStatus { status: 404 } => {
+            format!("{label} has no models endpoint at the configured URL. Check the endpoint.")
+        }
+        ProviderError::ProbeHttpStatus { status } => {
+            format!("{label} returned HTTP {status} from its models endpoint. Check the service.")
+        }
         ProviderError::ProbeTimeout { timeout_ms } => format!(
             "{label} did not respond within {timeout_ms} ms. Start the service or check the endpoint."
         ),
-        ProviderError::ProbeResponseTooLarge { .. } => format!(
-            "{label} returned an oversized models response. Check the configured endpoint."
-        ),
-        ProviderError::UnsafeProbeEndpoint { .. } => format!(
-            "{label} has an endpoint that cannot be probed safely. Check the provider URL."
-        ),
+        ProviderError::ProbeResponseTooLarge { .. } => {
+            format!("{label} returned an oversized models response. Check the configured endpoint.")
+        }
+        ProviderError::UnsafeProbeEndpoint { .. } => {
+            format!("{label} has an endpoint that cannot be probed safely. Check the provider URL.")
+        }
         ProviderError::UnsafeHostedEndpoint { .. } => format!(
             "{label} must use its approved HTTPS API endpoint before credentials can be sent."
         ),
-        ProviderError::InvalidResponse(_) => format!(
-            "{label} returned an invalid models response. Check OpenAI API compatibility."
-        ),
+        ProviderError::InvalidResponse(_) => {
+            format!("{label} returned an invalid models response. Check OpenAI API compatibility.")
+        }
         ProviderError::InvalidRequest(_) => {
             "Argentum could not assemble a valid local model request.".into()
         }
@@ -12493,9 +12627,9 @@ fn provider_probe_failure_detail(label: &str, error_value: &ProviderError) -> St
         }
         ProviderError::Http(_)
         | ProviderError::LocalModelDownloadDeadline { .. }
-        | ProviderError::LocalRuntimeDownloadDeadline { .. } => format!(
-            "{label} could not be reached. Start the service or check the endpoint."
-        ),
+        | ProviderError::LocalRuntimeDownloadDeadline { .. } => {
+            format!("{label} could not be reached. Start the service or check the endpoint.")
+        }
         ProviderError::LocalRuntimeUnavailable { .. } => {
             format!("{label} local runtime is unavailable in this build or configuration.")
         }
@@ -14690,7 +14824,7 @@ mod tests {
         // Includes the plan, question and memory tools.
         assert_eq!(
             definitions.len(),
-            11 - hidden_by_workspace(runtime.workspace.root(), &["git_read"])
+            12 - hidden_by_workspace(runtime.workspace.root(), &["git_read"])
         );
         assert!(definitions.iter().any(|tool| tool.name == "ui_inspect"));
         assert!(!definitions.iter().any(|tool| tool.name == "ui_update"));
@@ -16362,8 +16496,8 @@ mod tests {
         );
         assert_eq!(
             runtime.tool_count(),
-            // 25 built-in tools and the two Web module tools.
-            27 + usize::from(cfg!(feature = "extensions"))
+            // 26 built-in tools and the two Web module tools.
+            28 + usize::from(cfg!(feature = "extensions"))
         );
         assert!(runtime
             .tools

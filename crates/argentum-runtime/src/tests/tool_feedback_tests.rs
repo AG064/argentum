@@ -2138,7 +2138,13 @@ fn the_builtin_tool_catalog_stays_small() {
         cargo: false,
     });
     eprintln!("builtin catalog in a plain folder: {plain_count} tools, {plain_bytes} bytes");
-    assert!(plain_bytes * 2 <= CATALOG_BYTES_BEFORE, "{plain_bytes}");
+    // The read_output tool is always offered, so it adds to the plain-folder
+    // catalog: 97 bytes over the half-size guard, rounded up to 128.
+    const READ_OUTPUT_ALLOWANCE_BYTES: usize = 128;
+    assert!(
+        plain_bytes <= CATALOG_BYTES_BEFORE / 2 + READ_OUTPUT_ALLOWANCE_BYTES,
+        "{plain_bytes}"
+    );
 }
 
 #[test]
