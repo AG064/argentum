@@ -817,7 +817,11 @@ impl RuntimeService {
             }
             let mut call_ids = BTreeSet::new();
             for call in &tool_calls {
-                if validate_runtime_model_tool_call(call).is_err()
+                // Delegated children use the floor write limit: their tool calls are
+                // checked against the smallest size a run can have.
+                let child_write_bytes =
+                    argentum_domain::tool_limits::ToolLimits::for_context_window(None).write_bytes;
+                if validate_runtime_model_tool_call(call, child_write_bytes).is_err()
                     || !call_ids.insert(call.id.as_str())
                 {
                     return Ok(child_failed_with_counts(

@@ -471,7 +471,11 @@ const MAX_VISIBLE_ASSISTANT_BYTES: usize = 512 * 1024;
 const MAX_VISIBLE_REASONING_BYTES: usize = 512 * 1024;
 const MAX_MODEL_TOOL_CALL_ID_BYTES: usize = 256;
 const MAX_MODEL_TOOL_NAME_BYTES: usize = 64;
-const MAX_MODEL_TOOL_ARGUMENT_BYTES: usize = 128 * 1024;
+/// JSON escapes a byte of content as at most six characters (`\u00XX`), so a
+/// write of N bytes takes at most 6 * N bytes of arguments.
+const MODEL_TOOL_ARGUMENT_ESCAPE_FACTOR: usize = 6;
+/// Room for the path, the other fields and the JSON syntax in one call.
+const MODEL_TOOL_ARGUMENT_OVERHEAD_BYTES: usize = 64 * 1024;
 const MAX_MODEL_TOOL_PATH_BYTES: usize = 4 * 1024;
 const MAX_TRACKED_RUN_TOOL_LIMITS: usize = 64;
 const MAX_MODEL_TOOL_RESULT_BYTES: usize = argentum_domain::text_contract::MAX_TEXT_RESULT_BYTES;
@@ -514,7 +518,7 @@ pub struct RuntimeService {
     run_lifecycles: Arc<Mutex<BTreeMap<RunId, TaskLifecycle>>>,
     model_context_windows: Arc<Mutex<BTreeMap<ModelContextKey, u64>>>,
     /// Tool limits of recent runs, sized from the run's model context window.
-    run_tool_limits: Arc<Mutex<BTreeMap<RunId, argentum_domain::tool_limits::ToolLimits>>>,
+    run_tool_limits: Arc<Mutex<std::collections::VecDeque<(RunId, argentum_domain::tool_limits::ToolLimits)>>>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
@@ -922,7 +926,7 @@ impl RuntimeService {
             context_activity: Arc::new(tokio::sync::RwLock::new(())),
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
-            run_tool_limits: Arc::new(Mutex::new(BTreeMap::new())),
+            run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
@@ -987,7 +991,7 @@ impl RuntimeService {
             context_activity: Arc::new(tokio::sync::RwLock::new(())),
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
-            run_tool_limits: Arc::new(Mutex::new(BTreeMap::new())),
+            run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
@@ -4139,24 +4143,32 @@ impl RuntimeService {
         Ok(())
     }
 
-    /// Records the limits for a run. The map is bounded; when it is full the
-    /// oldest run is dropped, and a dropped run falls back to the floor limits.
+    /// Records the limits for a run, in insertion order. Runs remove their
+    /// entry when they end (see `clear_run_state`). As a backstop the list is
+    /// capped; the oldest entry is dropped first, and a dropped run falls back
+    /// to the floor limits.
     fn remember_run_tool_limits(
         &self,
         run_id: RunId,
         limits: argentum_domain::tool_limits::ToolLimits,
     ) -> Result<(), RuntimeError> {
-        let mut limits_by_run = self
+        let mut entries = self
             .run_tool_limits
             .lock()
             .map_err(|_| RuntimeError::StateLockPoisoned)?;
-        limits_by_run.insert(run_id, limits);
-        while limits_by_run.len() > MAX_TRACKED_RUN_TOOL_LIMITS {
-            if limits_by_run.pop_first().is_none() {
-                break;
-            }
+        entries.retain(|(entry_run, _)| *entry_run != run_id);
+        entries.push_back((run_id, limits));
+        while entries.len() > MAX_TRACKED_RUN_TOOL_LIMITS {
+            entries.pop_front();
         }
         Ok(())
+    }
+
+    /// Drops a run's limits once the run has ended.
+    fn forget_run_tool_limits(&self, run_id: RunId) {
+        if let Ok(mut entries) = self.run_tool_limits.lock() {
+            entries.retain(|(entry_run, _)| *entry_run != run_id);
+        }
     }
 
     /// Limits for a run's tool calls. Unknown runs get the floor limits.
@@ -4164,7 +4176,12 @@ impl RuntimeService {
         self.run_tool_limits
             .lock()
             .ok()
-            .and_then(|limits| limits.get(&run_id).copied())
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|(entry_run, _)| *entry_run == run_id)
+                    .map(|(_, limits)| *limits)
+            })
             .unwrap_or_else(|| argentum_domain::tool_limits::ToolLimits::for_context_window(None))
     }
 
@@ -5873,8 +5890,9 @@ impl RuntimeService {
                 }
 
                 let mut call_ids = std::collections::BTreeSet::new();
+                let write_bytes = self.run_tool_limits(context.run_id).write_bytes;
                 for call in &tool_calls {
-                    validate_runtime_model_tool_call(call)?;
+                    validate_runtime_model_tool_call(call, write_bytes)?;
                     if !call_ids.insert(call.id.as_str()) {
                         return Err(ProviderError::InvalidResponse(
                             "provider returned duplicate tool-call identifiers".into(),
@@ -7471,6 +7489,7 @@ impl RuntimeService {
         if let Ok(mut tokens) = self.cancellation_tokens.lock() {
             tokens.remove(&run_id);
         }
+        self.forget_run_tool_limits(run_id);
         if let Ok(mut sessions) = self.run_sessions.lock() {
             sessions.remove(&run_id);
         }
@@ -11312,7 +11331,20 @@ fn inspector_surface_is_active(
     !profile.inspector_collapsed && profile.active_inspector == Some(surface)
 }
 
-fn validate_runtime_model_tool_call(call: &ModelToolCall) -> Result<(), RuntimeError> {
+/// Largest argument string one model tool call may carry for a run whose
+/// write limit is `write_bytes`: six times the write limit for escaped
+/// content, plus fixed room for the other fields. With the 1 MB ceiling this
+/// is about 6.4 MB per call.
+fn model_tool_argument_limit(write_bytes: usize) -> usize {
+    write_bytes
+        .saturating_mul(MODEL_TOOL_ARGUMENT_ESCAPE_FACTOR)
+        .saturating_add(MODEL_TOOL_ARGUMENT_OVERHEAD_BYTES)
+}
+
+fn validate_runtime_model_tool_call(
+    call: &ModelToolCall,
+    write_bytes: usize,
+) -> Result<(), RuntimeError> {
     let valid_id = !call.id.is_empty()
         && call.id.len() <= MAX_MODEL_TOOL_CALL_ID_BYTES
         && !call.id.chars().any(char::is_control);
@@ -11322,7 +11354,10 @@ fn validate_runtime_model_tool_call(call: &ModelToolCall) -> Result<(), RuntimeE
             .name
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'));
-    if !valid_id || !valid_name || call.arguments.len() > MAX_MODEL_TOOL_ARGUMENT_BYTES {
+    if !valid_id
+        || !valid_name
+        || call.arguments.len() > model_tool_argument_limit(write_bytes)
+    {
         return Err(ProviderError::InvalidResponse("invalid model tool call".into()).into());
     }
     Ok(())
@@ -22150,6 +22185,49 @@ mod tool_failure_tests {
 #[cfg(test)]
 mod tool_limit_wiring_tests {
     use super::*;
+
+    #[test]
+    fn large_write_passes_argument_check_parse_and_validation_at_the_run_limit() {
+        let floor = argentum_domain::tool_limits::ToolLimits::for_context_window(None).write_bytes;
+        let large = argentum_domain::tool_limits::ToolLimits::for_context_window(Some(
+            argentum_domain::tool_limits::TOOL_LIMITS_FULL_CONTEXT_TOKENS,
+        ))
+        .write_bytes;
+        // 200 KiB of quotes and newlines: about 400 KiB of JSON, above the old
+        // 128 KiB argument cap and below the escape-aware limit.
+        let content = "\"\n".repeat(100 * 1024);
+        assert!(content.len() > 128 * 1024);
+        let call = ModelToolCall {
+            id: "call-large-write".into(),
+            name: "write_text".into(),
+            arguments: serde_json::json!({ "path": "notes.txt", "content": content }).to_string(),
+        };
+        let scope = argentum_domain::SandboxScope::WorkspaceWrite;
+
+        validate_runtime_model_tool_call(&call, large)
+            .expect("argument check follows the run's write limit");
+        let input = parse_model_tool_input(&call).expect("write parses");
+        validate_model_tool_input(input.clone(), scope, large)
+            .expect("write within the run's limit is accepted");
+
+        // The same call is refused by a run with the floor write limit.
+        assert_eq!(
+            validate_model_tool_input(input, scope, floor),
+            Err(PreflightCode::LimitExceeded)
+        );
+    }
+
+    #[test]
+    fn argument_limit_grows_with_the_write_limit_and_has_a_documented_bound() {
+        assert_eq!(
+            model_tool_argument_limit(argentum_domain::tool_limits::WRITE_BYTES_MAX),
+            6 * 1024 * 1024 + 64 * 1024
+        );
+        assert!(
+            model_tool_argument_limit(argentum_domain::tool_limits::WRITE_BYTES_MIN)
+                > 128 * 1024
+        );
+    }
 
     fn write_of(bytes: usize) -> ToolInput {
         ToolInput::WriteText {
