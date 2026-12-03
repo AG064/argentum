@@ -25,7 +25,10 @@ The first stable release, for Windows x64 and Android arm64:
 - starting normally after a crash or a forced close, with no recovery command;
 - opening another workspace in the same window, without restarting the app.
 
-## In 0.1.1 (on the development branch, not released)
+## In 0.1.5 so far (on the development branch, not released)
+
+The work first planned as 0.1.1 and 0.1.2 ships together in 0.1.5. There is no
+separate 0.1.1 or 0.1.2 release.
 
 - **Lighter requests:** shorter tool descriptions, and Git and Rust check tools
   offered only in a Git repository or a Cargo project. The built-in tool list
@@ -146,8 +149,12 @@ The first stable release, for Windows x64 and Android arm64:
 - **Exact token counts:** OpenAI's own models are counted with their tokenizer,
   embedded in the build, for the serialized request. Other providers keep the
   byte-based estimate, labelled as one. See `docs/PROVIDERS.md`.
-
-## Planned for 0.1.1
+- **Prompt caching:** requests to Anthropic mark the stable start of the
+  conversation for the provider's prompt cache, so repeated turns cost less
+  and start faster. Cache hits that DeepSeek reports are counted in usage.
+- **Local model presets:** ready settings for local models by hardware tier,
+  with faster llama-server launch options and sampler defaults from each
+  model's own documentation. Settings that do not work together are refused.
 
 - **Model marketplace:** search GGUF models on Hugging Face from Settings, see
   each repository's quantizations with size, license and context length, and
@@ -164,7 +171,7 @@ The first stable release, for Windows x64 and Android arm64:
   prefilled GitHub issue yourself, after seeing every field. Argentum sends
   nothing.
 
-## Planned for 0.1.5
+## Still planned for 0.1.5
 
 Larger tool limits, faster long sessions, and clearer control over how models
 are used, including ideas from Claude Code and Codex.

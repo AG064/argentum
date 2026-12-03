@@ -83,7 +83,7 @@ model server on your computer over your local network.
 
 ## Linux and macOS
 
-Linux and macOS builds are new in 0.1.1 and are not released yet. They are built
+Linux and macOS builds are new in 0.1.5 and are not released yet. They are built
 and tested in CI on every pull request, and the `Release` workflow builds their
 files. Nobody has used them on a real desktop yet, so treat them as previews.
 
