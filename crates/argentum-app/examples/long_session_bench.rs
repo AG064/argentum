@@ -289,8 +289,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     report("startup: total to the session on screen", ms(started), "ms");
     let conversation = conversation.ok_or("no conversation snapshot")?;
     let rows = ui.window().get_conversation_messages().row_count();
-    report("history: rows in the conversation model", rows as f64, "rows");
-    report("memory: heap with the session shown", heap_mib() - heap_before, "MiB");
+    report(
+        "history: rows in the conversation model",
+        rows as f64,
+        "rows",
+    );
+    report(
+        "memory: heap with the session shown",
+        heap_mib() - heap_before,
+        "MiB",
+    );
 
     // History loading.
     let store = Store::open(&database)?;
@@ -386,15 +394,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let total: Duration = apply.iter().sum();
-    report("stream: add 1600 chunks, total", total.as_secs_f64() * 1000.0, "ms");
+    report(
+        "stream: add 1600 chunks, total",
+        total.as_secs_f64() * 1000.0,
+        "ms",
+    );
     report(
         "stream: heap allocated per chunk",
         allocated as f64 / 1600.0 / 1024.0,
         "KiB",
     );
     let late = redraw.split_off(redraw.len() - 20);
-    report("stream: redraw near the end of the reply", median(late), "ms");
-    report("memory: heap after streaming", heap_mib() - heap_before, "MiB");
+    report(
+        "stream: redraw near the end of the reply",
+        median(late),
+        "ms",
+    );
+    report(
+        "memory: heap after streaming",
+        heap_mib() - heap_before,
+        "MiB",
+    );
 
     host.request_shutdown()?;
     runtime.block_on(host.shutdown())?;

@@ -57,6 +57,7 @@ mod module_settings;
 pub use local_runtime_settings::LocalRuntimeSettings;
 pub use module_settings::ModuleSettings;
 mod model_tiers;
+mod read_pool;
 mod spend_limits;
 pub use spend_limits::{month_start, SPEND_WARNING_PERCENT};
 mod review;
@@ -264,6 +265,8 @@ pub struct StoredChangeOperation {
 #[derive(Clone)]
 pub struct Store {
     connection: Arc<Mutex<Connection>>,
+    /// Read connections of a database on disk; `connection` is the writer.
+    readers: Option<Arc<read_pool::ReadPool>>,
     context_neutral_changes: Arc<std::sync::atomic::AtomicU64>,
     path: Option<PathBuf>,
     host_fence: Arc<Mutex<Option<Arc<recovery::ManagedHostFence>>>>,
@@ -290,6 +293,7 @@ impl Store {
         connection.busy_timeout(DATABASE_BUSY_TIMEOUT)?;
         let store = Self {
             connection: Arc::new(Mutex::new(connection)),
+            readers: Some(Arc::new(read_pool::ReadPool::new(path.clone()))),
             context_neutral_changes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             path: Some(path),
             host_fence: Arc::new(Mutex::new(None)),
@@ -307,6 +311,7 @@ impl Store {
         connection.busy_timeout(DATABASE_BUSY_TIMEOUT)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            readers: None,
             context_neutral_changes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             path: Some(path),
             host_fence: Arc::new(Mutex::new(None)),
@@ -324,6 +329,7 @@ impl Store {
         connection.busy_timeout(DATABASE_BUSY_TIMEOUT)?;
         let store = Self {
             connection: Arc::new(Mutex::new(connection)),
+            readers: None,
             context_neutral_changes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             path: None,
             host_fence: Arc::new(Mutex::new(None)),
@@ -479,10 +485,7 @@ impl Store {
     }
 
     pub fn events(&self) -> Result<Vec<AppEvent>, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let mut statement = connection.prepare("SELECT payload FROM event_log ORDER BY id ASC")?;
         let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
         let mut events = Vec::new();
@@ -497,10 +500,7 @@ impl Store {
         workspace_root: impl AsRef<Path>,
     ) -> Result<Vec<AppEvent>, StoreError> {
         let (_, workspace_key) = canonical_workspace(workspace_root.as_ref())?;
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let mut statement = connection.prepare(
             "SELECT payload FROM event_log
              WHERE workspace_key = ?1
@@ -519,10 +519,7 @@ impl Store {
     /// covers tool calls, approvals, errors and accounting. Provider keys are never
     /// stored in these tables.
     pub fn export_session(&self, session_id: SessionId) -> Result<serde_json::Value, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let session = connection
             .query_row(
                 "SELECT id, project_id, title, created_at, last_activity_at FROM sessions WHERE id = ?1",
@@ -615,10 +612,7 @@ impl Store {
                 "session event window limit is invalid".into(),
             ));
         }
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let belongs_to_project = connection.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM sessions WHERE id = ?1 AND project_id = ?2
@@ -1187,10 +1181,7 @@ impl Store {
         &self,
         project_id: ProjectId,
     ) -> Result<WorkspaceSnapshot, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let payload = connection
             .query_row(
                 "SELECT payload FROM projects WHERE id = ?1",
@@ -1213,10 +1204,7 @@ impl Store {
         &self,
         project_id: ProjectId,
     ) -> Result<Option<OnboardingSnapshot>, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let payload = connection
             .query_row(
                 "SELECT payload FROM project_setup WHERE project_id = ?1",
@@ -1430,10 +1418,7 @@ impl Store {
     ) -> Result<SessionListSnapshot, StoreError> {
         validate_session_list_input(query, limit)?;
         let limit = usize::from(limit);
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         ensure_project_exists(&connection, project_id)?;
         let active_session_id = load_active_session_id(&connection, project_id)?;
         let cursor = cursor
@@ -1554,10 +1539,7 @@ impl Store {
         project_id: ProjectId,
         session_id: SessionId,
     ) -> Result<SessionListRow, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let active_session_id = load_active_session_id(&connection, project_id)?;
         load_session_row_on(&connection, project_id, session_id, active_session_id)
     }
@@ -1903,10 +1885,7 @@ impl Store {
         project_id: ProjectId,
         session_id: SessionId,
     ) -> Result<ConversationSnapshot, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let belongs_to_project = connection.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM sessions WHERE id = ?1 AND project_id = ?2
@@ -2229,10 +2208,7 @@ impl Store {
         &self,
         project_id: ProjectId,
     ) -> Result<Vec<ProviderProfile>, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         load_provider_profiles(&connection, project_id)
     }
 
@@ -2457,10 +2433,7 @@ impl Store {
     /// A stored document that no longer validates falls back to the defaults, so
     /// a bad record cannot leave the interface unusable.
     pub fn load_ui_preferences(&self) -> Result<UiPreferences, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let mut statement =
             connection.prepare("SELECT payload FROM ui_preferences WHERE id = 1")?;
         let mut rows = statement.query([])?;
@@ -2652,10 +2625,7 @@ impl Store {
         &self,
         current: ProjectId,
     ) -> Result<Vec<argentum_domain::ProjectOverview>, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let mut statement = connection.prepare(
             "SELECT p.id, p.payload,
                     (SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id),
@@ -2707,10 +2677,7 @@ impl Store {
     }
 
     pub fn load_layout(&self, key: &str) -> Result<Option<LayoutProfile>, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let mut statement =
             connection.prepare("SELECT payload FROM layout_profiles WHERE profile_key = ?1")?;
         let mut rows = statement.query(params![key])?;
@@ -2772,10 +2739,7 @@ impl Store {
         &self,
         project_id: ProjectId,
     ) -> Result<Option<BTreeMap<String, argentum_domain::ModulePreference>>, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let payload: Option<String> = connection
             .query_row(
                 "SELECT payload FROM module_preferences WHERE project_id = ?1",
@@ -2800,10 +2764,7 @@ impl Store {
         &self,
         project_id: ProjectId,
     ) -> Result<Option<HarnessExecutionPolicy>, StoreError> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| StoreError::LockPoisoned)?;
+        let connection = self.reader()?;
         let payload = connection
             .query_row(
                 "SELECT payload FROM execution_policies WHERE project_id = ?1",
