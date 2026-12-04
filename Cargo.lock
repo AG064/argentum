@@ -655,6 +655,7 @@ dependencies = [
  "argentum-workspaces",
  "async-trait",
  "base64 0.23.1",
+ "futures-util",
  "hex",
  "png",
  "rusqlite",
