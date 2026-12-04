@@ -215,9 +215,13 @@ fn connect_updates(ui: &UiHandle, app_paths: &AppPaths, runtime: &tokio::runtime
                 let result = argentum_update::check_latest().await;
                 let _ = weak.upgrade_in_event_loop(move |window| match result {
                     Ok(found) => {
+                        let has_package = found.checksum_url.is_some()
+                            && env::current_exe()
+                                .ok()
+                                .is_some_and(|running| found.executable_for(&running).is_some());
                         if argentum_update::is_newer(&found.version, argentum_update::CURRENT_VERSION) {
                             window.set_update_state(
-                                if found.executable_url.is_some() && found.checksum_url.is_some() {
+                                if has_package {
                                     "available"
                                 } else {
                                     "error"
@@ -227,7 +231,7 @@ fn connect_updates(ui: &UiHandle, app_paths: &AppPaths, runtime: &tokio::runtime
                             window.set_update_version(found.version.clone().into());
                             window.set_update_page(found.page.clone().into());
                             window.set_update_message(
-                                if found.executable_url.is_some() && found.checksum_url.is_some() {
+                                if has_package {
                                     SharedString::default()
                                 } else {
                                     format!(
@@ -271,6 +275,9 @@ fn connect_updates(ui: &UiHandle, app_paths: &AppPaths, runtime: &tokio::runtime
             let Some(found) = release.lock().ok().and_then(|slot| slot.clone()) else {
                 return;
             };
+            let Ok(running) = env::current_exe() else {
+                return;
+            };
             let weak = weak.clone();
             let verified = verified.clone();
             let directory = directory.clone();
@@ -282,8 +289,11 @@ fn connect_updates(ui: &UiHandle, app_paths: &AppPaths, runtime: &tokio::runtime
             handle.spawn(async move {
                 let progress_ui = weak.clone();
                 let mut last_percent = 0u64;
-                let result =
-                    argentum_update::download_verified(&found, &directory, |received, total| {
+                let result = argentum_update::download_verified(
+                    &found,
+                    &running,
+                    &directory,
+                    |received, total| {
                         let Some(total) = total.filter(|total| *total > 0) else {
                             return;
                         };
@@ -296,8 +306,9 @@ fn connect_updates(ui: &UiHandle, app_paths: &AppPaths, runtime: &tokio::runtime
                                     .set_update_message(format!("Downloading, {percent}%.").into());
                             });
                         }
-                    })
-                    .await;
+                    },
+                )
+                .await;
                 let _ = weak.upgrade_in_event_loop(move |window| match result {
                     Ok(path) => {
                         if let Ok(mut slot) = verified.lock() {

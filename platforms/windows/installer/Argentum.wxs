@@ -60,7 +60,7 @@
       <Shortcut Id="DesktopShortcut"
                 Name="Argentum"
                 Description="Argentum desktop app"
-                Target="[INSTALLFOLDER]Argentum.exe"
+                Target="[INSTALLFOLDER]argentum-harness.exe"
                 WorkingDirectory="INSTALLFOLDER" />
       <Shortcut Id="CliShortcut"
                 Name="Argentum Genesis CLI"

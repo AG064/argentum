@@ -29,7 +29,12 @@ pub mod speeds;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES_URL: &str = "https://api.github.com/repos/AG064/argentum/releases/latest";
-const EXECUTABLE_ASSET: &str = "Argentum.exe";
+/// The desktop app's file name from this version on. Discord matches games by
+/// this name, so it must not be `Argentum.exe`.
+const EXECUTABLE_ASSET: &str = "argentum-harness.exe";
+/// The name the desktop app shipped under before the rename. Installs still
+/// running under it update from this asset, so the release keeps publishing it.
+const LEGACY_EXECUTABLE_ASSET: &str = "Argentum.exe";
 const CHECKSUM_ASSET: &str = "SHA256SUMS.txt";
 const MAX_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
@@ -58,7 +63,37 @@ pub struct Release {
     pub notes: String,
     pub page: String,
     pub executable_url: Option<String>,
+    pub legacy_executable_url: Option<String>,
     pub checksum_url: Option<String>,
+}
+
+impl Release {
+    /// The asset this running copy updates from, and its URL. `None` when the
+    /// release does not publish that name.
+    pub fn executable_for(&self, running: &Path) -> Option<(&'static str, &str)> {
+        let (asset, url) = match executable_asset_for(running) {
+            EXECUTABLE_ASSET => (EXECUTABLE_ASSET, self.executable_url.as_deref()),
+            _ => (
+                LEGACY_EXECUTABLE_ASSET,
+                self.legacy_executable_url.as_deref(),
+            ),
+        };
+        url.map(|url| (asset, url))
+    }
+}
+
+/// Which release asset a copy running as `running` installs. Only a copy named
+/// `argentum-harness.exe` takes the new asset. Anything else keeps its own name
+/// and takes the legacy asset, which holds the same program.
+pub fn executable_asset_for(running: &Path) -> &'static str {
+    let named_new = running
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(EXECUTABLE_ASSET));
+    if named_new {
+        EXECUTABLE_ASSET
+    } else {
+        LEGACY_EXECUTABLE_ASSET
+    }
 }
 
 #[derive(Deserialize)]
@@ -132,6 +167,7 @@ pub fn parse_release(payload: &[u8]) -> Result<Release, UpdateError> {
             .collect(),
         page: wire.html_url.clone(),
         executable_url: asset(EXECUTABLE_ASSET),
+        legacy_executable_url: asset(LEGACY_EXECUTABLE_ASSET),
         checksum_url: asset(CHECKSUM_ASSET),
     })
 }
@@ -201,11 +237,12 @@ pub fn checksum_for(sums: &str, file: &str) -> Option<String> {
 /// On a mismatch or any failure the partial file is removed.
 pub async fn download_verified(
     release: &Release,
+    running: &Path,
     directory: &Path,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, UpdateError> {
-    let (Some(executable_url), Some(checksum_url)) = (
-        release.executable_url.as_deref(),
+    let (Some((asset, executable_url)), Some(checksum_url)) = (
+        release.executable_for(running),
         release.checksum_url.as_deref(),
     ) else {
         return fail("This release has no Windows update package.");
@@ -213,6 +250,7 @@ pub async fn download_verified(
     download_with(
         &client()?,
         &release.version,
+        asset,
         executable_url,
         checksum_url,
         directory,
@@ -224,13 +262,14 @@ pub async fn download_verified(
 async fn download_with(
     client: &reqwest::Client,
     version: &str,
+    asset: &str,
     executable_url: &str,
     checksum_url: &str,
     directory: &Path,
     progress: &mut impl FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, UpdateError> {
     let sums = fetch_bounded(client, checksum_url, MAX_CHECKSUM_BYTES).await?;
-    let expected = checksum_for(&String::from_utf8_lossy(&sums), EXECUTABLE_ASSET)
+    let expected = checksum_for(&String::from_utf8_lossy(&sums), asset)
         .ok_or_else(|| UpdateError("This release does not list a checksum for the app.".into()))?;
 
     fs::create_dir_all(directory)
@@ -446,13 +485,14 @@ mod tests {
         assert!(!is_newer("1.2.3.4", "0.1.0"));
     }
 
-    fn release_json(executable_url: &str) -> Vec<u8> {
+    fn release_json(executable_url: &str, legacy_url: &str) -> Vec<u8> {
         serde_json::json!({
             "tag_name": "v0.2.0",
             "body": "Notes",
             "html_url": "https://github.com/AG064/argentum/releases/tag/v0.2.0",
             "assets": [
-                { "name": "Argentum.exe", "browser_download_url": executable_url },
+                { "name": "argentum-harness.exe", "browser_download_url": executable_url },
+                { "name": "Argentum.exe", "browser_download_url": legacy_url },
                 { "name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/AG064/argentum/releases/download/v0.2.0/SHA256SUMS.txt" },
                 { "name": "other.zip", "browser_download_url": "https://github.com/x" }
             ]
@@ -464,12 +504,44 @@ mod tests {
     #[test]
     fn release_parsing_finds_the_package() {
         let release = parse_release(&release_json(
+            "https://github.com/AG064/argentum/releases/download/v0.2.0/argentum-harness.exe",
             "https://github.com/AG064/argentum/releases/download/v0.2.0/Argentum.exe",
         ))
         .expect("release");
         assert_eq!(release.version, "0.2.0");
         assert!(release.executable_url.is_some());
+        assert!(release.legacy_executable_url.is_some());
         assert!(release.checksum_url.is_some());
+    }
+
+    #[test]
+    fn each_running_name_takes_its_own_asset() {
+        assert_eq!(
+            executable_asset_for(Path::new(r"argentum-harness.exe")),
+            EXECUTABLE_ASSET
+        );
+        assert_eq!(
+            executable_asset_for(Path::new(r"ARGENTUM-HARNESS.EXE")),
+            EXECUTABLE_ASSET
+        );
+        assert_eq!(
+            executable_asset_for(Path::new(r"Argentum.exe")),
+            LEGACY_EXECUTABLE_ASSET
+        );
+        let release = Release {
+            version: "0.2.0".into(),
+            notes: String::new(),
+            page: String::new(),
+            executable_url: Some("https://github.com/AG064/argentum/a".into()),
+            legacy_executable_url: None,
+            checksum_url: None,
+        };
+        assert_eq!(
+            release.executable_for(Path::new(r"argentum-harness.exe")),
+            Some((EXECUTABLE_ASSET, "https://github.com/AG064/argentum/a"))
+        );
+        // A release that only publishes the new name cannot update a legacy install.
+        assert_eq!(release.executable_for(Path::new(r"Argentum.exe")), None);
     }
 
     #[test]
@@ -480,8 +552,9 @@ mod tests {
             "https://github.com.evil.example/Argentum.exe",
             "not a url",
         ] {
-            let release = parse_release(&release_json(url)).expect("release");
+            let release = parse_release(&release_json(url, url)).expect("release");
             assert_eq!(release.executable_url, None, "{url}");
+            assert_eq!(release.legacy_executable_url, None, "{url}");
         }
     }
 
@@ -514,11 +587,18 @@ mod tests {
             notes: String::new(),
             page: String::new(),
             executable_url: None,
+            legacy_executable_url: None,
             checksum_url: None,
         };
         let directory =
             std::env::temp_dir().join(format!("argentum-update-{}", std::process::id()));
-        let result = download_verified(&release, &directory, |_, _| {}).await;
+        let result = download_verified(
+            &release,
+            Path::new(r"argentum-harness.exe"),
+            &directory,
+            |_, _| {},
+        )
+        .await;
         assert!(result.is_err());
         assert!(!directory.exists());
     }
@@ -558,7 +638,8 @@ mod tests {
         download_with(
             &reqwest::Client::new(),
             "9.9.9",
-            &format!("{base}/Argentum.exe"),
+            EXECUTABLE_ASSET,
+            &format!("{base}/argentum-harness.exe"),
             &format!("{base}/SHA256SUMS.txt"),
             directory,
             &mut |_, _| {},
@@ -569,9 +650,9 @@ mod tests {
     #[tokio::test]
     async fn a_matching_download_is_kept() {
         let payload = b"new program".to_vec();
-        let sums = format!("{}  Argentum.exe\n", hex(&Sha256::digest(&payload)));
+        let sums = format!("{}  argentum-harness.exe\n", hex(&Sha256::digest(&payload)));
         let base = serve(vec![
-            ("/Argentum.exe", payload.clone()),
+            ("/argentum-harness.exe", payload.clone()),
             ("/SHA256SUMS.txt", sums.into_bytes()),
         ]);
         let directory = scratch("match");
@@ -583,11 +664,11 @@ mod tests {
     #[tokio::test]
     async fn a_tampered_download_is_discarded() {
         let sums = format!(
-            "{}  Argentum.exe\n",
+            "{}  argentum-harness.exe\n",
             hex(&Sha256::digest(b"the real program"))
         );
         let base = serve(vec![
-            ("/Argentum.exe", b"something else".to_vec()),
+            ("/argentum-harness.exe", b"something else".to_vec()),
             ("/SHA256SUMS.txt", sums.into_bytes()),
         ]);
         let directory = scratch("tampered");
@@ -600,12 +681,36 @@ mod tests {
     #[tokio::test]
     async fn a_release_with_no_listed_checksum_downloads_nothing() {
         let base = serve(vec![
-            ("/Argentum.exe", b"program".to_vec()),
+            ("/argentum-harness.exe", b"program".to_vec()),
             ("/SHA256SUMS.txt", b"nothing useful here".to_vec()),
         ]);
         let directory = scratch("unlisted");
         assert!(download(&base, &directory).await.is_err());
         assert_eq!(fs::read_dir(&directory).expect("list").count(), 0);
+        fs::remove_dir_all(&directory).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_legacy_install_downloads_the_legacy_asset() {
+        let payload = b"same program".to_vec();
+        let sums = format!("{}  Argentum.exe\n", hex(&Sha256::digest(&payload)));
+        let base = serve(vec![
+            ("/Argentum.exe", payload.clone()),
+            ("/SHA256SUMS.txt", sums.into_bytes()),
+        ]);
+        let directory = scratch("legacy");
+        let path = download_with(
+            &reqwest::Client::new(),
+            "9.9.9",
+            LEGACY_EXECUTABLE_ASSET,
+            &format!("{base}/Argentum.exe"),
+            &format!("{base}/SHA256SUMS.txt"),
+            &directory,
+            &mut |_, _| {},
+        )
+        .await
+        .expect("download");
+        assert_eq!(fs::read(&path).expect("read"), payload);
         fs::remove_dir_all(&directory).expect("cleanup");
     }
 
