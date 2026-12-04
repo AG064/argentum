@@ -37,7 +37,7 @@ fn embed_windows_resources() {
         .set_icon(icon_path)
         .set("ProductName", "Argentum")
         .set("FileDescription", "Argentum native task workbench")
-        .set("OriginalFilename", "argentum.exe")
+        .set("OriginalFilename", "argentum-harness.exe")
         .set("ProductVersion", &version)
         .set("FileVersion", &version);
     resource
