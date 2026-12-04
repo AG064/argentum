@@ -176,6 +176,10 @@ separate 0.1.1 or 0.1.2 release.
   hardware presets. A session's model is kept in memory until the session is
   archived, the default model or provider changes, or the app closes. It never
   changes permissions, and run details name the model each step used.
+- **Drafts kept:** each session keeps its unsent text when you switch away and
+  back, and text you clear without sending stays in a list of up to 20 that
+  the Drafts chip brings back. Drafts are saved for the project on this
+  computer, and any draft holding a key-shaped string is never saved.
 - **Fallback model:** when a model is overloaded or retired, the run moves once
   to another model configured on the same provider, and run details say so.
   Switching model never changes permissions. Falling back to another provider
@@ -224,6 +228,7 @@ separate 0.1.1 or 0.1.2 release.
   this computer and are never fetched. See docs/PROVIDERS.md.
 - **Status bar:** choose in Settings > Appearance what it shows: model,
   thinking level, context left, cost, provider limits and cache hits.
+
 ## Still planned for 0.1.5
 
 Larger tool limits, faster long sessions, and clearer control over how models
@@ -250,11 +255,6 @@ are used, including ideas from Claude Code and Codex.
 - **Parallel reads:** the agent reads and searches several files at once.
 - **Smaller requests:** request bodies are compressed for providers that accept
   it.
-
-
-### Seeing and controlling usage
-
-- **Drafts kept:** an unsent or cleared draft can be brought back.
 
 ### Speed
 

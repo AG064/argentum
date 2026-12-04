@@ -883,6 +883,9 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::SetSessionModel { .. }
         | AppCommand::LoadLocalPresets
         | AppCommand::SetLocalPreset { .. }
+        // Drafts are the owner's own unsent text, kept for the app only.
+        | AppCommand::LoadDrafts
+        | AppCommand::SaveDrafts { .. }
         // Model tiers are the owner's setting, like the selected model.
         | AppCommand::LoadModelTiers
         | AppCommand::SaveModelTiers { .. }

@@ -28,6 +28,7 @@ use tracing::warn;
 slint::include_modules!();
 
 mod activity;
+mod drafts;
 mod markdown;
 mod paged;
 mod requests;
@@ -1044,6 +1045,7 @@ impl UiHandle {
                     .global::<App>()
                     .set_run_notice(SharedString::default());
                 self.window.set_user_prompt(task.prompt.clone().into());
+                drafts::sent(&self.window);
                 self.window.set_draft(SharedString::default());
                 self.window.set_transcript(SharedString::default());
                 self.window.set_live_blocks(ModelRc::default());
@@ -2305,6 +2307,7 @@ impl UiHandle {
                 }
                 self.refresh_model_name();
             }
+            AppEvent::DraftsLoaded { drafts } => drafts::loaded(&self.window, drafts),
             AppEvent::LocalPresetsLoaded {
                 presets,
                 chosen,
@@ -3291,7 +3294,8 @@ impl UiHandle {
         self.window
             .global::<App>()
             .set_session_tokens_label(SharedString::default());
-        self.window.set_draft(SharedString::default());
+        // The previous session keeps its unsent text; this one gets its own.
+        drafts::session_changing(&self.window);
         self.window.set_transcript(SharedString::default());
         self.window.set_live_blocks(ModelRc::default());
         self.window.set_current_reasoning(SharedString::default());
@@ -6632,6 +6636,24 @@ where
             model: (!model.is_empty()).then(|| model.to_owned()),
         });
     });
+    let draft_window = window.as_weak();
+    window.global::<App>().on_draft_edited(move |text| {
+        if let Some(window) = draft_window.upgrade() {
+            drafts::edited(&window, &text);
+        }
+    });
+    let restore_window = window.as_weak();
+    window.global::<App>().on_restore_draft(move |index| {
+        if let (Some(window), Ok(index)) = (restore_window.upgrade(), usize::try_from(index)) {
+            drafts::restore(&window, index);
+        }
+    });
+    let forget_window = window.as_weak();
+    window.global::<App>().on_forget_drafts(move || {
+        if let Some(window) = forget_window.upgrade() {
+            drafts::forget_recent(&window);
+        }
+    });
     let local_preset_dispatch = dispatch.clone();
     window.global::<App>().on_set_local_preset(move |preset| {
         let preset = preset.trim();
@@ -9441,6 +9463,103 @@ mod tests {
         );
         ui.window().set_active_session_id(SharedString::default());
     }
+    fn cleared_and_unsent_drafts_come_back(ui: &UiHandle) {
+        use argentum_domain::drafts::ComposerDrafts;
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let saved = || {
+            commands
+                .borrow()
+                .iter()
+                .rev()
+                .find_map(|command| match command {
+                    AppCommand::SaveDrafts { drafts } => Some(drafts.clone()),
+                    _ => None,
+                })
+                .expect("drafts were saved")
+        };
+        let app = ui.window().global::<App>();
+        let window = ui.window();
+        drafts::reset_for_test();
+        let first = SessionId::new_v4();
+        let second = SessionId::new_v4();
+        window.set_draft(SharedString::default());
+        window.set_active_session_id(first.to_string().into());
+
+        // Saved drafts come back: this session's unsent text and the list.
+        let mut kept = ComposerDrafts::default();
+        kept.remember_cleared("An older cleared question");
+        kept.keep_for_session(first, "Half of a question about the build");
+        ui.apply_event(&AppEvent::DraftsLoaded { drafts: kept });
+        assert_eq!(window.get_draft(), "Half of a question about the build");
+        assert_eq!(app.get_recent_drafts().row_count(), 1);
+
+        // Clearing the composer keeps what was there, newest first.
+        window.set_draft(SharedString::default());
+        app.invoke_draft_edited("".into());
+        let rows = app.get_recent_drafts();
+        assert_eq!(rows.row_count(), 2);
+        assert_eq!(
+            rows.row_data(0).unwrap().label,
+            "Half of a question about the build"
+        );
+        assert_eq!(saved().recent[0], "Half of a question about the build");
+        // A few characters are not worth keeping.
+        window.set_draft("ok".into());
+        app.invoke_draft_edited("ok".into());
+        window.set_draft(SharedString::default());
+        app.invoke_draft_edited("".into());
+        assert_eq!(app.get_recent_drafts().row_count(), 2);
+
+        // Each session keeps its own unsent text across a switch.
+        window.set_draft("Still typing in the first session".into());
+        app.invoke_draft_edited("Still typing in the first session".into());
+        window.set_active_session_id(second.to_string().into());
+        ui.reset_session_view();
+        assert_eq!(window.get_draft(), "");
+        assert_eq!(
+            saved().sessions.get(&first).map(String::as_str),
+            Some("Still typing in the first session")
+        );
+        window.set_active_session_id(first.to_string().into());
+        ui.reset_session_view();
+        assert_eq!(window.get_draft(), "Still typing in the first session");
+
+        // Bringing one back keeps the composer's text in the list.
+        app.set_drafts_open(true);
+        app.invoke_restore_draft(1);
+        assert_eq!(window.get_draft(), "An older cleared question");
+        assert!(!app.get_drafts_open());
+        let labels = (0..app.get_recent_drafts().row_count())
+            .filter_map(|index| app.get_recent_drafts().row_data(index))
+            .map(|row| row.label.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                "Still typing in the first session",
+                "Half of a question about the build"
+            ]
+        );
+
+        // Sent text is not a draft: it leaves the session's unsent text.
+        drafts::sent(window);
+        window.set_draft(SharedString::default());
+        window.set_active_session_id(second.to_string().into());
+        ui.reset_session_view();
+        assert!(!saved().sessions.contains_key(&first));
+
+        // Forgetting empties the list and hides it.
+        app.invoke_forget_drafts();
+        assert_eq!(app.get_recent_drafts().row_count(), 0);
+        assert!(saved().recent.is_empty());
+        window.set_active_session_id(SharedString::default());
+        drafts::reset_for_test();
+    }
+
     fn a_session_model_and_local_presets_show_in_the_picker(ui: &UiHandle) {
         use argentum_domain::ThinkingMode::{High, Low, Max, Medium};
         let commands = Rc::new(RefCell::new(Vec::new()));
@@ -10203,6 +10322,7 @@ Second grows
         interface_changes_can_be_undone_one_at_a_time(&ui);
         model_picker_and_thinking_chip_follow_the_selected_model(&ui);
         a_session_model_and_local_presets_show_in_the_picker(&ui);
+        cleared_and_unsent_drafts_come_back(&ui);
         workbench_callbacks_send_the_expected_commands(&ui);
         failed_commands_report_their_error_in_the_right_place(&ui);
         steering_and_the_queue_follow_the_run(&ui);
