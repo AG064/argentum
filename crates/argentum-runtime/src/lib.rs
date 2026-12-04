@@ -3175,6 +3175,11 @@ impl RuntimeService {
                 self.store.set_run_budget(self.project_id, &budget)?;
                 Ok(())
             }
+            AppCommand::LoadUsageSettings => self.publish_usage_settings(),
+            AppCommand::SaveUsageSettings { settings } => {
+                self.store.save_usage_settings(&settings)?;
+                self.publish_usage_settings()
+            }
             AppCommand::SetProviderSpendLimit {
                 profile_id,
                 monthly_tokens,
@@ -13349,6 +13354,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::UiPreferencesLoaded { .. }
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
+        | AppEvent::UsageSettingsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
@@ -13512,6 +13518,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::UiPreferencesLoaded { .. }
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
+        | AppEvent::UsageSettingsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)

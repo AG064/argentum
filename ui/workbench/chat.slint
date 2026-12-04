@@ -557,7 +557,8 @@ component LiveTurn inherits VerticalLayout {
         Label {
             private property <int> seconds: floor(max(0ms, animation-tick() - root.started) / 1s);
             text: (App.run_state == "Running" && App.live_status != "" ? App.live_status : App.run_state)
-                + "  " + (self.seconds >= 60 ? floor(self.seconds / 60) + "m " + mod(self.seconds, 60) + "s" : self.seconds + "s");
+                + "  " + (self.seconds >= 60 ? floor(self.seconds / 60) + "m " + mod(self.seconds, 60) + "s" : self.seconds + "s")
+                + (App.run_tokens_label != "" ? "  ·  " + App.run_tokens_label : "");
             tone: "muted";
             size: "sm";
             opacity: Theme.reduced-motion ? 1 : 0.72 + 0.28 * (1 + sin(360deg * mod(animation-tick() / 1ms, 2200) / 2200)) / 2;
@@ -985,11 +986,9 @@ export component Composer inherits Rectangle {
                     width: 0;
                     height: 0;
                     // The latest request carries the whole session's history, so its
-                    // size is the session's context use.
-                    text: (!App.usage_reported ? "Session context: not reported yet"
-                        : !App.context_window_reported ? "Session context: " + App.usage_total_label + " tokens, limit not reported"
-                        : "Session context: " + App.usage_total_label + " of " + App.context_window_label + " tokens (" + round(root.context-fraction * 100) + "%)")
-                        + (App.session_tokens_used > 0 ? "\nUsed this session: " + App.session_tokens_label + " tokens" : "");
+                    // size is the session's context use. The host adds what is left
+                    // and how far it is to compaction.
+                    text: App.context_detail != "" ? App.context_detail : "Session context: not reported yet";
                 }
             }
             Rectangle {

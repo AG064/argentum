@@ -313,6 +313,13 @@ impl RuntimeService {
         }))
     }
 
+    pub(super) fn publish_usage_settings(&self) -> Result<(), RuntimeError> {
+        self.publish_transient(AppEvent::UsageSettingsLoaded {
+            settings: self.store.usage_settings()?,
+        });
+        Ok(())
+    }
+
     pub(super) fn publish_provider_usage(&self) -> Result<(), RuntimeError> {
         let profiles = self.store.provider_profiles(self.project_id)?;
         let mut rows = self.store.provider_usage(self.project_id)?;

@@ -588,3 +588,18 @@ export struct DeviceView {
     name: string,
     fingerprint: string,
 }
+
+// One model's share of this session's usage, with its price for the estimate.
+export struct SessionModelUsageView {
+    model: string,
+    // "41.8k in, 3.2k out".
+    tokens: string,
+    // "12.4k cached (30%)", or "" when the provider reported no cache hits.
+    cached: string,
+    // "$0.42" from the owner's price, or "" when no price is set.
+    cost: string,
+    // The owner's prices as typed, per million tokens. "" when not set.
+    input_price: string,
+    cached_price: string,
+    output_price: string,
+}

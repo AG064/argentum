@@ -1287,6 +1287,63 @@ where
                 }
             },
         );
+        // Prices and the status bar are the owner's settings, kept on this
+        // computer. Each change saves the whole document once.
+        let price_dispatch = dispatch.clone();
+        let price_window = window.as_weak();
+        app.on_save_model_price(move |model, input, cached, output| {
+            let Some(window) = price_window.upgrade() else {
+                return;
+            };
+            let app = window.global::<crate::App>();
+            match crate::settings_with_price(
+                crate::current_usage_settings(),
+                model.as_str(),
+                input.as_str(),
+                cached.as_str(),
+                output.as_str(),
+            ) {
+                Ok(settings) => {
+                    app.set_usage_settings_error(SharedString::default());
+                    price_dispatch(AppCommand::SaveUsageSettings { settings });
+                }
+                Err(message) => app.set_usage_settings_error(message.into()),
+            }
+        });
+        let currency_dispatch = dispatch.clone();
+        let currency_window = window.as_weak();
+        app.on_set_usage_currency(move |currency| {
+            let Some(window) = currency_window.upgrade() else {
+                return;
+            };
+            let mut settings = crate::current_usage_settings();
+            settings.currency = currency.trim().to_owned();
+            match settings.validate() {
+                Ok(()) => {
+                    window
+                        .global::<crate::App>()
+                        .set_usage_settings_error(SharedString::default());
+                    currency_dispatch(AppCommand::SaveUsageSettings { settings });
+                }
+                Err(message) => window
+                    .global::<crate::App>()
+                    .set_usage_settings_error(message.into()),
+            }
+        });
+        let status_dispatch = dispatch.clone();
+        app.on_set_status_item(move |id, shown| {
+            let Some(item) = argentum_domain::usage_settings::StatusBarItem::from_id(id.as_str())
+            else {
+                return;
+            };
+            let mut settings = crate::current_usage_settings();
+            settings.status_bar.retain(|existing| *existing != item);
+            if shown {
+                settings.status_bar.push(item);
+                settings.status_bar.sort();
+            }
+            status_dispatch(AppCommand::SaveUsageSettings { settings });
+        });
         let balance_dispatch = dispatch.clone();
         let balance_window = window.as_weak();
         app.on_load_balance(move |profile_id| {

@@ -6,6 +6,7 @@ import { Theme } from "theme.slint";
 import { App } from "state.slint";
 import { Badge, Btn, Divider, EmptyState, Field, Focus, Icon, IconBtn, Label, LiveDot, Meter, Row, Scroller, SectionLabel, Spinner } from "kit.slint";
 import { DiffView, RichBlocks } from "rich.slint";
+import { SessionModelUsageView } from "../view-models.slint";
 
 component StateDot inherits Rectangle {
     in property <string> state;
@@ -575,6 +576,82 @@ export component BrowserPanel inherits Rectangle {
 
 // Tokens reported per provider, and the rate limits a provider sent with its
 // latest reply. Argentum does not estimate missing usage or limits.
+// One model's usage in this session and the prices its estimate uses. The
+// prices are typed by the owner, per million tokens, and never fetched.
+component ModelPriceRow inherits VerticalLayout {
+    in property <SessionModelUsageView> item;
+    private property <bool> editing: false;
+    spacing: Theme.sp4;
+    HorizontalLayout {
+        spacing: Theme.sp8;
+        Label { text: root.item.model; size: "sm"; mono: true; horizontal-stretch: 1; overflow: elide; }
+        Label { text: root.item.cost != "" ? root.item.cost : "No price"; size: "sm"; mono: root.item.cost != ""; tone: root.item.cost != "" ? "secondary" : "muted"; }
+        Btn {
+            y: (parent.height - self.height) / 2;
+            small: true;
+            kind: "ghost";
+            label: root.editing ? "Close" : root.item.input_price != "" ? "Edit price" : "Set price";
+            clicked => { root.editing = !root.editing; }
+        }
+    }
+    Label { text: root.item.tokens + (root.item.cached != "" ? ", " + root.item.cached : ""); tone: "muted"; size: "xs"; }
+    if root.editing: VerticalLayout {
+        spacing: Theme.sp6;
+        Label { text: "Price per million tokens, in " + App.usage_currency + ". Leave both empty to remove it."; tone: "muted"; size: "xs"; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Theme.sp6;
+            input-field := Field { horizontal-stretch: 1; placeholder: "Input"; value: root.item.input_price; }
+            cached-field := Field { horizontal-stretch: 1; placeholder: "Cached input"; value: root.item.cached_price; }
+            output-field := Field { horizontal-stretch: 1; placeholder: "Output"; value: root.item.output_price; }
+        }
+        HorizontalLayout {
+            spacing: Theme.sp6;
+            alignment: start;
+            Btn {
+                small: true;
+                label: "Save";
+                clicked => {
+                    App.save_model_price(root.item.model, input-field.value, cached-field.value, output-field.value);
+                    root.editing = false;
+                }
+            }
+            if root.item.input_price != "": Btn {
+                small: true;
+                kind: "ghost";
+                label: "Remove";
+                clicked => {
+                    App.save_model_price(root.item.model, "", "", "");
+                    root.editing = false;
+                }
+            }
+        }
+    }
+}
+
+// This session's usage: tokens by model, cache hits and the estimated cost.
+component SessionUsage inherits VerticalLayout {
+    spacing: Theme.sp8;
+    SectionLabel { text: "THIS SESSION"; height: 22px; }
+    Label { text: App.session_usage_summary; size: "sm"; }
+    Label { text: App.session_cache_label; tone: "muted"; size: "xs"; }
+    if App.session_cost_label != "": Label { text: App.session_cost_label; tone: "secondary"; size: "sm"; wrap: word-wrap; }
+    if App.session_cost_label == "": Label {
+        text: "Set a price for a model to see an estimated cost.";
+        tone: "muted";
+        size: "xs";
+        wrap: word-wrap;
+    }
+    for row in App.session_usage_rows: ModelPriceRow { item: row; }
+    HorizontalLayout {
+        spacing: Theme.sp6;
+        Label { text: "Currency shown"; tone: "muted"; size: "xs"; vertical-alignment: center; }
+        currency-field := Field { width: 90px; placeholder: "$"; value: App.usage_currency; }
+        Btn { y: (parent.height - self.height) / 2; small: true; kind: "ghost"; label: "Save"; clicked => { App.set_usage_currency(currency-field.value); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if App.usage_settings_error != "": Label { text: App.usage_settings_error; tone: "danger"; size: "xs"; wrap: word-wrap; }
+}
+
 export component UsagePanel inherits Rectangle {
     init => { App.usage_refresh(); }
     VerticalLayout {
@@ -596,13 +673,13 @@ export component UsagePanel inherits Rectangle {
         }
         Divider { }
         if App.usage_state == "error": EmptyState { vertical-stretch: 1; icon: "triangle-alert"; title: "Usage could not load"; detail: App.usage_message; }
-        if App.usage_state != "error" && App.usage_rows.length == 0: EmptyState {
+        if App.usage_state != "error" && App.usage_rows.length == 0 && App.session_usage_rows.length == 0: EmptyState {
             vertical-stretch: 1;
             icon: "activity";
             title: "No usage reported";
             detail: "Totals appear after a provider reports tokens for a completed turn.";
         }
-        if App.usage_rows.length > 0: Scroller {
+        if App.usage_rows.length > 0 || App.session_usage_rows.length > 0: Scroller {
             vertical-stretch: 1;
             content-height: rows.preferred-height + 20px;
             rows := VerticalLayout {
@@ -611,6 +688,8 @@ export component UsagePanel inherits Rectangle {
                 y: 10px;
                 width: root.width - 28px;
                 spacing: Theme.sp16;
+                if App.session_usage_rows.length > 0: SessionUsage { }
+                if App.session_usage_rows.length > 0 && App.usage_rows.length > 0: SectionLabel { text: "ALL SESSIONS, BY PROVIDER"; height: 22px; }
                 for row in App.usage_rows: VerticalLayout {
                     spacing: Theme.sp6;
                     HorizontalLayout {
@@ -678,7 +757,7 @@ export component UsagePanel inherits Rectangle {
                     Label { text: project.detail; size: "xs"; tone: "muted"; }
                 }
                 Text {
-                    text: "Reported by each provider for turns in this workspace. Rate limits come from the provider's latest reply while Argentum is open. Costs are not reported to Argentum.";
+                    text: "Reported by each provider for turns in this workspace. Rate limits come from the provider's latest reply while Argentum is open. Providers do not report costs to Argentum. A session cost is estimated from the prices you type here, which stay on this computer and are never fetched.";
                     color: Theme.text-3;
                     font-size: Theme.fs-xs;
                     wrap: word-wrap;

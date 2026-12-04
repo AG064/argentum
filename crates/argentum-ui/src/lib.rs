@@ -31,6 +31,7 @@ mod activity;
 mod markdown;
 mod paged;
 mod requests;
+mod usage;
 pub mod workbench;
 
 /// Formats a workspace path for presentation without exposing a raw verbatim
@@ -62,6 +63,8 @@ thread_local! {
     /// Pictures attached to the next composer message. Held in memory only.
     static PENDING_IMAGES: RefCell<Vec<argentum_domain::ImageAttachment>> = const { RefCell::new(Vec::new()) };
     static PROVIDER_PRESETS: RefCell<Vec<ProviderPresetSummary>> = const { RefCell::new(Vec::new()) };
+    /// The owner's prices and status bar choices, as last loaded.
+    static USAGE_SETTINGS: RefCell<Option<argentum_domain::usage_settings::UsageSettings>> = const { RefCell::new(None) };
     /// Where wide tables sit on screen, by table text, for the swipe axis lock.
     static WIDE_TABLES: RefCell<WideTables> = const { RefCell::new(WideTables(Vec::new())) };
     static DEFERRED: RefCell<DeferredCommands> = const {
@@ -179,6 +182,19 @@ struct ProjectionState {
     session_activity: HashMap<SessionId, SessionActivity>,
     /// The last search result from the store, shown while a search is typed.
     listed_sessions: Option<argentum_domain::SessionListSnapshot>,
+    /// The latest main request's accounting, for the distance to compaction.
+    meter_accounting: Option<argentum_domain::context_budget::RequestAccounting>,
+    /// Tokens by model for the stored replies of the shown session.
+    session_usage: std::collections::BTreeMap<String, argentum_domain::usage_settings::TokenCounts>,
+    /// The working run's tokens by model, until its reply is stored.
+    live_run_usage: Option<(
+        RunId,
+        std::collections::BTreeMap<String, argentum_domain::usage_settings::TokenCounts>,
+    )>,
+    /// The latest usage shown by the context meter.
+    meter_usage: Option<argentum_domain::ModelUsage>,
+    /// Tokens of the shown session's stored replies, summed.
+    session_tokens: u64,
 }
 
 /// The session list's view of one session: whether a run is working or
@@ -455,6 +471,10 @@ impl UiHandle {
                         .requests
                         .accounted(*request_id, *run_id, purpose, accounting);
                     self.refresh_requests();
+                    if purpose == "main_generation" {
+                        self.projection().meter_accounting = Some(accounting.clone());
+                        self.refresh_usage_views();
+                    }
                 }
             }
             AppEvent::ModelRequestAttempt {
@@ -680,6 +700,14 @@ impl UiHandle {
                 // latest stored usage instead of "not reported". A reply that
                 // was interrupted may have none, so the newest one that does
                 // is used, which also holds after the app restarts.
+                {
+                    let mut projection = self.projection();
+                    projection.session_usage = usage::session_usage(&snapshot.messages);
+                    projection.session_tokens = session_tokens_used(&snapshot.messages);
+                    projection.live_run_usage = None;
+                    projection.meter_usage = latest_reported_usage(&snapshot.messages);
+                }
+                self.refresh_usage_views();
                 if let Some(usage) = latest_reported_usage(&snapshot.messages) {
                     self.window.set_usage_reported(true);
                     self.window
@@ -1063,6 +1091,21 @@ impl UiHandle {
                     .global::<App>()
                     .set_served_model(model.clone().into());
                 self.refresh_model_name();
+                {
+                    let mut projection = self.projection();
+                    projection.meter_usage = Some(usage.clone());
+                    let live = projection
+                        .live_run_usage
+                        .get_or_insert_with(|| (*run_id, std::collections::BTreeMap::new()));
+                    if live.0 != *run_id {
+                        *live = (*run_id, std::collections::BTreeMap::new());
+                    }
+                    usage::add_counts(
+                        live.1.entry(model.clone()).or_default(),
+                        usage::turn_counts(usage),
+                    );
+                }
+                self.refresh_usage_views();
                 if !profile_id.is_empty() {
                     let profiles = self.window.get_provider_profiles();
                     let provider_label = (0..profiles.row_count())
@@ -1083,6 +1126,10 @@ impl UiHandle {
                 if lifecycle.is_terminal() {
                     self.finish_stage_projection(*lifecycle);
                     self.continue_queue(*lifecycle);
+                    // Rate limits come from the run's last reply.
+                    if self.window.global::<App>().get_status_limits() {
+                        dispatch_now(AppCommand::LoadProviderUsage);
+                    }
                 }
                 self.push_activity(
                     lifecycle_activity_title(*lifecycle),
@@ -2160,6 +2207,20 @@ impl UiHandle {
             } => {
                 workbench::apply_provider_usage(&self.window, rows);
                 workbench::apply_usage_report(&self.window, daily, projects);
+                let selected = self.window.get_provider_id();
+                self.window.global::<App>().set_status_limits_label(
+                    usage::status_limits_label(
+                        rows.iter()
+                            .find(|row| row.profile_id == selected.as_str())
+                            .and_then(|row| row.rate_limits.as_ref()),
+                    )
+                    .into(),
+                );
+            }
+            AppEvent::UsageSettingsLoaded { settings } => {
+                USAGE_SETTINGS.with(|saved| *saved.borrow_mut() = Some(settings.clone()));
+                apply_usage_settings(&self.window.global::<App>(), settings);
+                self.refresh_usage_views();
             }
             AppEvent::GitStatusLoaded(snapshot) => {
                 workbench::apply_git_status(&self.window, snapshot);
@@ -3077,7 +3138,14 @@ impl UiHandle {
         self.window
             .set_conversation_messages(empty_conversation_model());
         self.window.global::<App>().set_has_earlier_messages(false);
-        self.projection().conversation_session = None;
+        {
+            let mut projection = self.projection();
+            projection.conversation_session = None;
+            projection.session_usage.clear();
+            projection.session_tokens = 0;
+            projection.live_run_usage = None;
+            projection.meter_accounting = None;
+        }
         self.window.global::<App>().set_session_tokens_used(0);
         self.window
             .global::<App>()
@@ -3359,6 +3427,65 @@ impl UiHandle {
         }
     }
 
+    /// The meter, the working run's tokens and the session's usage and cost,
+    /// from what the projection holds now.
+    fn refresh_usage_views(&self) {
+        let settings = current_usage_settings();
+        let (detail, left, report, run_tokens) = {
+            let projection = self.projection();
+            let mut by_model = projection.session_usage.clone();
+            let mut run_tokens = 0_u64;
+            let mut live_tokens = 0_u64;
+            if let Some((_, live)) = &projection.live_run_usage {
+                for (model, counts) in live {
+                    usage::add_counts(by_model.entry(model.clone()).or_default(), *counts);
+                    run_tokens = run_tokens
+                        .saturating_add(counts.input)
+                        .saturating_add(counts.output);
+                }
+                live_tokens = run_tokens;
+            }
+            (
+                usage::context_detail(
+                    projection.meter_usage.as_ref(),
+                    projection.meter_accounting.as_ref(),
+                    projection.session_tokens.saturating_add(live_tokens),
+                ),
+                usage::context_left_label(projection.meter_usage.as_ref()),
+                usage::session_report(&by_model, &settings),
+                run_tokens,
+            )
+        };
+        let app = self.window.global::<App>();
+        app.set_context_detail(detail.into());
+        app.set_context_left_label(left.into());
+        app.set_run_tokens_label(if run_tokens == 0 {
+            SharedString::default()
+        } else {
+            format!("{} tokens", workbench::compact_count(run_tokens)).into()
+        });
+        app.set_session_usage_rows(ModelRc::new(VecModel::from(
+            report
+                .rows
+                .into_iter()
+                .map(|row| SessionModelUsageView {
+                    model: row.model.into(),
+                    tokens: row.tokens.into(),
+                    cached: row.cached.into(),
+                    cost: row.cost.into(),
+                    input_price: row.input_price.into(),
+                    cached_price: row.cached_price.into(),
+                    output_price: row.output_price.into(),
+                })
+                .collect::<Vec<_>>(),
+        )));
+        app.set_session_usage_summary(report.summary.into());
+        app.set_session_cache_label(report.cache.into());
+        app.set_session_cost_label(report.cost.into());
+        app.set_session_cost_partial(report.cost_partial);
+        app.set_status_cost_label(report.cost_short.into());
+        app.set_status_cache_label(report.cache_short.into());
+    }
     fn set_usage_labels(&self, usage: &argentum_domain::ModelUsage) {
         self.window
             .global::<App>()
@@ -3369,6 +3496,8 @@ impl UiHandle {
     }
 
     fn reset_usage_projection(&self) {
+        self.projection().meter_usage = None;
+        self.refresh_usage_views();
         self.window.set_usage_reported(false);
         self.window.set_usage_input_tokens(0);
         self.window.set_usage_output_tokens(0);
@@ -4495,6 +4624,51 @@ fn conversation_message_view(
 
 /// Tokens a turn used: every request summed when recorded, otherwise the
 /// latest request.
+/// The owner's usage settings as last loaded, or the defaults before then.
+fn current_usage_settings() -> argentum_domain::usage_settings::UsageSettings {
+    USAGE_SETTINGS.with(|saved| saved.borrow().clone().unwrap_or_default())
+}
+
+fn apply_usage_settings(app: &App<'_>, settings: &argentum_domain::usage_settings::UsageSettings) {
+    use argentum_domain::usage_settings::StatusBarItem;
+    let shows = |item| settings.status_bar.contains(&item);
+    app.set_status_model(shows(StatusBarItem::Model));
+    app.set_status_thinking(shows(StatusBarItem::Thinking));
+    app.set_status_context(shows(StatusBarItem::ContextLeft));
+    app.set_status_cost(shows(StatusBarItem::Cost));
+    app.set_status_limits(shows(StatusBarItem::Limits));
+    app.set_status_cache(shows(StatusBarItem::CacheHits));
+    app.set_usage_currency(settings.currency.clone().into());
+    app.set_usage_settings_error(SharedString::default());
+}
+
+/// The settings with one model's prices replaced, or removed when input and
+/// output are both empty. The message names what is wrong.
+fn settings_with_price(
+    mut settings: argentum_domain::usage_settings::UsageSettings,
+    model: &str,
+    input: &str,
+    cached: &str,
+    output: &str,
+) -> Result<argentum_domain::usage_settings::UsageSettings, String> {
+    use argentum_domain::usage_settings::{parse_price, ModelPrice};
+    let input = parse_price(input)?;
+    let cached = parse_price(cached)?;
+    let output = parse_price(output)?;
+    let price = match (input, output) {
+        (None, None) if cached.is_none() => None,
+        (Some(input), Some(output)) => Some(ModelPrice {
+            model: model.to_owned(),
+            input,
+            cached_input: cached,
+            output,
+        }),
+        _ => return Err("Enter both an input and an output price, or neither.".to_owned()),
+    };
+    settings.set_price(model, price);
+    settings.validate()?;
+    Ok(settings)
+}
 fn turn_tokens(usage: &argentum_domain::ModelUsage) -> u64 {
     usage.turn_total.map_or(usage.total_tokens, |total| {
         total.input_tokens.saturating_add(total.output_tokens)
@@ -7918,8 +8092,9 @@ mod tests {
     fn context_use_copy_describes_the_session() {
         let chat = include_str!("../../../ui/workbench/chat.slint");
 
-        assert!(chat.contains("\"Session context: \" + App.usage_total_label"));
-        assert!(chat.contains("App.session_tokens_label"));
+        assert!(chat.contains("App.context_detail"));
+        let text = usage::context_detail(None, None, 0);
+        assert!(text.starts_with("Session context:"), "{text}");
     }
 
     #[test]
@@ -8715,6 +8890,112 @@ mod tests {
         ui.window().set_inspector_modes(ModelRc::default());
     }
 
+    fn session_usage_and_status_bar_follow_the_owner_settings(ui: &UiHandle) {
+        use argentum_domain::usage_settings::{StatusBarItem, UsageSettings};
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let app = ui.window().global::<App>();
+        let project_id: ProjectId = "00000000-0000-0000-0000-0000000000e1"
+            .parse()
+            .expect("project id");
+        let session_id: SessionId = "00000000-0000-0000-0000-0000000000e2"
+            .parse()
+            .expect("session id");
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        let reply = |model: &str, input: u64, cached: u64, output: u64| ConversationMessage {
+            id: argentum_domain::MessageId::new_v4(),
+            project_id,
+            session_id,
+            run_id: RunId::new_v4(),
+            role: ConversationRole::Assistant,
+            text: "Done.".into(),
+            reasoning: String::new(),
+            usage: Some(argentum_domain::ModelUsage {
+                input_tokens: input,
+                output_tokens: output,
+                total_tokens: input + output,
+                reasoning_tokens: None,
+                cached_input_tokens: Some(cached),
+                context_window_tokens: Some(128_000),
+                turn_total: None,
+            }),
+            profile_id: "deepseek".into(),
+            model: model.into(),
+            status: argentum_domain::ConversationMessageStatus::Complete,
+            created_at: now(),
+        };
+        ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
+            ConversationSnapshot {
+                project_id,
+                session_id,
+                tool_traces: Vec::new(),
+                steering: Vec::new(),
+                messages: vec![
+                    reply("deepseek-flash", 20_000, 10_000, 1_000),
+                    reply("deepseek-v4-pro", 40_000, 0, 2_000),
+                ],
+            },
+        ));
+        assert_eq!(app.get_session_usage_rows().row_count(), 2);
+        assert_eq!(
+            app.get_session_cache_label(),
+            "Cache hits: 10k cached (16%)"
+        );
+        assert_eq!(app.get_session_cost_label(), "");
+        assert_eq!(app.get_context_left_label(), "86k left");
+        assert!(app
+            .get_context_detail()
+            .contains("Compaction: known after the next request"));
+
+        // A price for one model gives a partial estimate, and says so.
+        app.invoke_save_model_price("deepseek-flash".into(), "1".into(), "".into(), "2".into());
+        let Some(AppCommand::SaveUsageSettings { settings }) = commands.borrow_mut().pop() else {
+            panic!("a saved price sends the settings");
+        };
+        assert_eq!(settings.prices.len(), 1);
+        ui.apply_event(&AppEvent::UsageSettingsLoaded {
+            settings: UsageSettings {
+                status_bar: vec![StatusBarItem::Cost, StatusBarItem::CacheHits],
+                ..settings
+            },
+        });
+        assert_eq!(
+            app.get_session_usage_rows().row_data(0).unwrap().cost,
+            "$0.02"
+        );
+        assert!(app.get_session_cost_partial());
+        assert_eq!(app.get_status_cost_label(), "$0.02+");
+        assert_eq!(app.get_status_cache_label(), "16% cached");
+        assert!(app.get_status_cost() && app.get_status_cache() && !app.get_status_model());
+
+        // Half a price is refused before anything is sent.
+        commands.borrow_mut().clear();
+        app.invoke_save_model_price("deepseek-v4-pro".into(), "1".into(), "".into(), "".into());
+        assert!(!commands
+            .borrow()
+            .iter()
+            .any(|command| matches!(command, AppCommand::SaveUsageSettings { .. })));
+        assert!(!app.get_usage_settings_error().is_empty());
+
+        // Status bar choices are saved as the owner's settings.
+        app.invoke_set_status_item("model".into(), true);
+        let Some(AppCommand::SaveUsageSettings { settings }) = commands.borrow_mut().pop() else {
+            panic!("a status bar choice sends the settings");
+        };
+        assert_eq!(
+            settings.status_bar,
+            vec![
+                StatusBarItem::Model,
+                StatusBarItem::Cost,
+                StatusBarItem::CacheHits
+            ]
+        );
+        ui.window().set_active_session_id(SharedString::default());
+    }
     fn model_picker_and_thinking_chip_follow_the_selected_model(ui: &UiHandle) {
         use argentum_domain::ProviderCatalogSource;
         use argentum_domain::ThinkingMode::{High, Low, Max};
@@ -9357,6 +9638,7 @@ Second grows
         workbench_callbacks_send_the_expected_commands(&ui);
         failed_commands_report_their_error_in_the_right_place(&ui);
         steering_and_the_queue_follow_the_run(&ui);
+        session_usage_and_status_bar_follow_the_owner_settings(&ui);
         ui.window().set_error_message(SharedString::default());
         ui.window().set_draft(SharedString::default());
         ui.window().set_active_session_id(SharedString::default());
