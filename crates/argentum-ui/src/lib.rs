@@ -64,6 +64,10 @@ thread_local! {
     static PENDING_IMAGES: RefCell<Vec<argentum_domain::ImageAttachment>> = const { RefCell::new(Vec::new()) };
     static PROVIDER_PRESETS: RefCell<Vec<ProviderPresetSummary>> = const { RefCell::new(Vec::new()) };
     /// The owner's prices and status bar choices, as last loaded.
+    /// When the provider limit that stopped the run resets, in Unix seconds, or 0.
+    static LIMIT_RESET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The wait for that reset, while the owner chose to wait.
+    static LIMIT_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     static USAGE_SETTINGS: RefCell<Option<argentum_domain::usage_settings::UsageSettings>> = const { RefCell::new(None) };
     /// Where wide tables sit on screen, by table text, for the swipe axis lock.
     static WIDE_TABLES: RefCell<WideTables> = const { RefCell::new(WideTables(Vec::new())) };
@@ -507,10 +511,62 @@ impl UiHandle {
             // Model tiers are set in `argentum chat` for now; which model each
             // step used shows in run details.
             AppEvent::ModelStepChosen { .. } | AppEvent::ModelTiersLoaded { .. } => {}
-            // Limit and fallback notices are shown by `argentum chat` and run details.
-            AppEvent::ProviderLimitWarning { .. }
-            | AppEvent::ProviderLimitReached { .. }
-            | AppEvent::ModelFallback { .. } => {}
+            // A provider's limit is close: a note above the composer, once per run.
+            AppEvent::ProviderLimitWarning {
+                session_id,
+                profile_id,
+                window,
+                remaining,
+                limit,
+                resets_at_unix_seconds,
+                ..
+            } => {
+                if self.active_session_id() == Some(*session_id) {
+                    let label = self.profile_label(profile_id);
+                    self.window.global::<App>().set_run_notice(
+                        format!(
+                            "{label} is near its {window} limit: {remaining} of {limit} left{}.",
+                            reset_note(*resets_at_unix_seconds, unix_now())
+                        )
+                        .into(),
+                    );
+                }
+            }
+            // The run stopped at a provider's limit. The owner chooses what next.
+            AppEvent::ProviderLimitReached {
+                session_id,
+                profile_id,
+                window,
+                resets_at_unix_seconds,
+                ..
+            } => {
+                if self.active_session_id() == Some(*session_id) {
+                    let label = self.profile_label(profile_id);
+                    open_limit_stop(
+                        &self.window,
+                        &label,
+                        profile_id,
+                        window,
+                        *resets_at_unix_seconds,
+                    );
+                }
+            }
+            AppEvent::ModelFallback {
+                session_id,
+                from_model,
+                to_model,
+                reason,
+                ..
+            } => {
+                if self.active_session_id() == Some(*session_id) {
+                    let text = format!(
+                        "{from_model} is unavailable ({}), so this run now uses {to_model} on the same provider. Permissions are unchanged.",
+                        reason.replace('_', " ")
+                    );
+                    self.push_activity("Model changed", text.clone(), "neutral");
+                    self.window.global::<App>().set_run_notice(text.into());
+                }
+            }
             // A local model's own timing, shown with its request in Requests.
             AppEvent::LocalResponseTiming {
                 session_id,
@@ -977,6 +1033,11 @@ impl UiHandle {
                 }
                 self.window.set_submission_pending(false);
                 clear_question(&self.window.global::<App>());
+                // A new turn, whoever sent it, replaces the choices at a limit.
+                close_limit_stop(&self.window.global::<App>());
+                self.window
+                    .global::<App>()
+                    .set_run_notice(SharedString::default());
                 self.window.set_user_prompt(task.prompt.clone().into());
                 self.window.set_draft(SharedString::default());
                 self.window.set_transcript(SharedString::default());
@@ -3128,6 +3189,8 @@ impl UiHandle {
         }
         app.set_queue_paused(false);
         app.set_steer_notice(SharedString::default());
+        close_limit_stop(&app);
+        app.set_run_notice(SharedString::default());
         clear_live_steers(&app);
         // A table from the previous session no longer holds any part of the screen.
         app.set_scrolled_table_top(0.0);
@@ -3425,6 +3488,18 @@ impl UiHandle {
             self.window
                 .set_goal_invocation_next_action(SharedString::default());
         }
+    }
+
+    /// A provider profile's label, or its ID when the profile is not listed.
+    fn profile_label(&self, profile_id: &str) -> String {
+        let profiles = self.window.get_provider_profiles();
+        (0..profiles.row_count())
+            .filter_map(|index| profiles.row_data(index))
+            .find(|profile| profile.id.as_str() == profile_id)
+            .map_or_else(
+                || profile_id.to_owned(),
+                |profile| profile.label.to_string(),
+            )
     }
 
     /// The meter, the working run's tokens and the session's usage and cost,
@@ -4624,6 +4699,115 @@ fn conversation_message_view(
 
 /// Tokens a turn used: every request summed when recorded, otherwise the
 /// latest request.
+/// Seconds since the Unix epoch, or 0 when the clock is before it.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// "42s" or "3 min", rounded up, for a wait of `seconds`.
+fn wait_text(seconds: u64) -> String {
+    if seconds < 120 {
+        format!("{seconds}s")
+    } else {
+        format!("{} min", seconds.div_ceil(60))
+    }
+}
+
+/// ", resets in 2 min" when a reset time is known and still ahead, else "".
+fn reset_note(resets_at_unix_seconds: Option<u64>, now: u64) -> String {
+    match resets_at_unix_seconds {
+        Some(reset) if reset > now => format!(", resets in {}", wait_text(reset - now)),
+        _ => String::new(),
+    }
+}
+
+/// The prompt that continues a run stopped at a usage limit. It is sent as a
+/// normal turn, so goal budgets, the spend limit and approvals apply to it as
+/// to any other.
+const LIMIT_CONTINUE_PROMPT: &str = "Continue.";
+
+const LIMIT_WAIT_NOTE: &str = "Waiting sends a new turn after the reset. It keeps to goal budgets, the spend limit and approvals.";
+
+/// Shows the choices for a run stopped at a provider's usage limit.
+fn open_limit_stop(
+    window: &MainWindow,
+    label: &str,
+    profile_id: &str,
+    limit_window: &str,
+    resets_at_unix_seconds: Option<u64>,
+) {
+    stop_limit_wait();
+    let app = window.global::<App>();
+    let now = unix_now();
+    let reset = resets_at_unix_seconds.filter(|reset| *reset > now);
+    LIMIT_RESET.with(|saved| saved.set(reset.unwrap_or(0)));
+    app.set_limit_stop_title(
+        format!(
+            "{label} reached its {limit_window} limit. The run stopped before its next request."
+        )
+        .into(),
+    );
+    app.set_limit_stop_detail(
+        match reset {
+            Some(reset) => format!("Resets in {}. {LIMIT_WAIT_NOTE}", wait_text(reset - now)),
+            None => "The provider did not say when it resets. Switch model, or send your message again later.".to_owned(),
+        }
+        .into(),
+    );
+    app.set_limit_reset_known(reset.is_some());
+    app.set_limit_waiting(false);
+    app.set_limit_stop_profile(profile_id.into());
+    app.set_limit_stop_model(window.get_provider_model());
+    app.set_run_notice(SharedString::default());
+    app.set_limit_stop_open(true);
+}
+
+fn stop_limit_wait() {
+    LIMIT_TIMER.with(|timer| {
+        if let Some(timer) = timer.borrow().as_ref() {
+            timer.stop();
+        }
+    });
+}
+
+/// Closes the choices and stops any wait. Nothing is sent.
+fn close_limit_stop(app: &App<'_>) {
+    stop_limit_wait();
+    app.set_limit_stop_open(false);
+    app.set_limit_waiting(false);
+}
+
+/// One tick of a wait for a reset: the countdown, then the continuation once
+/// the reset has passed and nothing else is running or waiting for approval.
+fn limit_wait_tick(window: &MainWindow) {
+    let app = window.global::<App>();
+    if !app.get_limit_stop_open() || !app.get_limit_waiting() {
+        stop_limit_wait();
+        return;
+    }
+    let reset = LIMIT_RESET.with(std::cell::Cell::get);
+    let now = unix_now();
+    if now <= reset {
+        app.set_limit_stop_detail(
+            format!(
+                "Continuing in {}. {LIMIT_WAIT_NOTE}",
+                wait_text(reset - now + 1)
+            )
+            .into(),
+        );
+        return;
+    }
+    if window.get_running() || window.get_submission_pending() || window.get_approval_open() {
+        app.set_limit_stop_detail(
+            "The limit has reset. Continuing when the current work ends.".into(),
+        );
+        return;
+    }
+    app.invoke_limit_continue();
+}
+
 /// The owner's usage settings as last loaded, or the defaults before then.
 fn current_usage_settings() -> argentum_domain::usage_settings::UsageSettings {
     USAGE_SETTINGS.with(|saved| saved.borrow().clone().unwrap_or_default())
@@ -6284,6 +6468,51 @@ where
         let prompt = queue_next.remove(0);
         window.global::<App>().set_queue_paused(false);
         window.global::<App>().invoke_submit_task(prompt);
+    });
+
+    // The choices at a provider's usage limit. Every path that sends a turn
+    // goes through submit_task, so the turn is checked like any other.
+    let limit_window = window.as_weak();
+    window.global::<App>().on_limit_wait(move || {
+        let Some(window) = limit_window.upgrade() else {
+            return;
+        };
+        let app = window.global::<App>();
+        if !app.get_limit_stop_open() || !app.get_limit_reset_known() {
+            return;
+        }
+        app.set_limit_waiting(true);
+        let tick_window = window.as_weak();
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            move || {
+                if let Some(window) = tick_window.upgrade() {
+                    limit_wait_tick(&window);
+                }
+            },
+        );
+        LIMIT_TIMER.with(|saved| *saved.borrow_mut() = Some(timer));
+        limit_wait_tick(&window);
+    });
+    let continue_window = window.as_weak();
+    window.global::<App>().on_limit_continue(move || {
+        let Some(window) = continue_window.upgrade() else {
+            return;
+        };
+        let app = window.global::<App>();
+        if !app.get_limit_stop_open() {
+            return;
+        }
+        close_limit_stop(&app);
+        app.invoke_submit_task(LIMIT_CONTINUE_PROMPT.into());
+    });
+    let dismiss_window = window.as_weak();
+    window.global::<App>().on_limit_dismiss(move || {
+        if let Some(window) = dismiss_window.upgrade() {
+            close_limit_stop(&window.global::<App>());
+        }
     });
 
     let new_dispatch = dispatch.clone();
@@ -8890,6 +9119,106 @@ mod tests {
         ui.window().set_inspector_modes(ModelRc::default());
     }
 
+    fn a_usage_limit_offers_wait_switch_and_stop(ui: &UiHandle) {
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let app = ui.window().global::<App>();
+        let session_id: SessionId = "00000000-0000-0000-0000-0000000000f1"
+            .parse()
+            .expect("session id");
+        let run_id: RunId = "00000000-0000-0000-0000-0000000000f2"
+            .parse()
+            .expect("run id");
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        ui.window().set_running(false);
+        ui.window().set_provider_id("deepseek".into());
+        ui.window().set_provider_model("deepseek-flash".into());
+
+        ui.apply_event(&AppEvent::ProviderLimitWarning {
+            session_id,
+            run_id,
+            profile_id: "deepseek".into(),
+            window: "requests".into(),
+            remaining: 4,
+            limit: 50,
+            resets_at_unix_seconds: None,
+        });
+        assert_eq!(
+            app.get_run_notice(),
+            "deepseek is near its requests limit: 4 of 50 left."
+        );
+
+        // A reset in the future: waiting is offered, and the text says what it keeps to.
+        ui.apply_event(&AppEvent::ProviderLimitReached {
+            session_id,
+            run_id,
+            profile_id: "deepseek".into(),
+            window: "requests".into(),
+            resets_at_unix_seconds: Some(unix_now() + 600),
+        });
+        assert!(app.get_limit_stop_open());
+        assert!(app.get_limit_reset_known());
+        assert_eq!(app.get_limit_stop_model(), "deepseek-flash");
+        assert!(app.get_limit_stop_detail().contains("Resets in 10 min"));
+        assert!(app
+            .get_limit_stop_detail()
+            .contains("goal budgets, the spend limit and approvals"));
+        assert_eq!(app.get_run_notice(), "");
+
+        app.invoke_limit_wait();
+        assert!(app.get_limit_waiting());
+        assert!(app.get_limit_stop_detail().starts_with("Continuing in"));
+        // Before the reset nothing is sent.
+        assert!(!commands
+            .borrow()
+            .iter()
+            .any(|command| matches!(command, AppCommand::SubmitTask { .. })));
+
+        // Stop closes the choices and ends the wait. Nothing is sent.
+        app.invoke_limit_dismiss();
+        assert!(!app.get_limit_stop_open() && !app.get_limit_waiting());
+        assert!(!commands
+            .borrow()
+            .iter()
+            .any(|command| matches!(command, AppCommand::SubmitTask { .. })));
+
+        // An unknown reset offers no wait.
+        ui.apply_event(&AppEvent::ProviderLimitReached {
+            session_id,
+            run_id,
+            profile_id: "deepseek".into(),
+            window: "tokens".into(),
+            resets_at_unix_seconds: None,
+        });
+        assert!(app.get_limit_stop_open() && !app.get_limit_reset_known());
+        app.invoke_limit_wait();
+        assert!(!app.get_limit_waiting());
+
+        // Continuing sends a normal turn, the same command the composer sends.
+        commands.borrow_mut().clear();
+        app.invoke_limit_continue();
+        assert!(!app.get_limit_stop_open());
+        assert!(commands.borrow().iter().any(|command| matches!(
+            command,
+            AppCommand::SubmitTask { prompt } if prompt == LIMIT_CONTINUE_PROMPT
+        )));
+
+        // A fallback says the model changed and that permissions did not.
+        ui.apply_event(&AppEvent::ModelFallback {
+            session_id,
+            run_id,
+            from_model: "deepseek-v4-pro".into(),
+            to_model: "deepseek-flash".into(),
+            reason: "model_overloaded".into(),
+        });
+        assert!(app.get_run_notice().contains("Permissions are unchanged"));
+        ui.window().set_submission_pending(false);
+        ui.window().set_active_session_id(SharedString::default());
+    }
     fn session_usage_and_status_bar_follow_the_owner_settings(ui: &UiHandle) {
         use argentum_domain::usage_settings::{StatusBarItem, UsageSettings};
         let commands = Rc::new(RefCell::new(Vec::new()));
@@ -9639,6 +9968,7 @@ Second grows
         failed_commands_report_their_error_in_the_right_place(&ui);
         steering_and_the_queue_follow_the_run(&ui);
         session_usage_and_status_bar_follow_the_owner_settings(&ui);
+        a_usage_limit_offers_wait_switch_and_stop(&ui);
         ui.window().set_error_message(SharedString::default());
         ui.window().set_draft(SharedString::default());
         ui.window().set_active_session_id(SharedString::default());

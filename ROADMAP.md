@@ -167,7 +167,8 @@ separate 0.1.1 or 0.1.2 release.
   left, and a stop before the next request when it is used up until a known
   reset, with the choices in `argentum chat`. The run does not wait on its own,
   and waiting keeps to the goal budgets, the spend limit and approvals. The
-  desktop app shows the state; choosing from its interface is still to do.
+  desktop app offers the same choices above the composer: wait for the reset
+  and continue, switch model, or stop.
 - **Fallback model:** when a model is overloaded or retired, the run moves once
   to another model configured on the same provider, and run details say so.
   Switching model never changes permissions. Falling back to another provider

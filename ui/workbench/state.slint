@@ -173,6 +173,22 @@ export global App {
     // A question the agent asked in this session, waiting for an answer.
     in-out property <string> question_text: "";
     in-out property <[string]> question_choices: [];
+    // A provider's usage limit stopped the run. The owner chooses: wait for
+    // the reset and continue, switch model, or stop. Waiting sends a normal
+    // turn, which keeps to goal budgets, the spend limit and approvals.
+    in-out property <bool> limit_stop_open: false;
+    in-out property <string> limit_stop_title: "";
+    in-out property <string> limit_stop_detail: "";
+    in-out property <bool> limit_reset_known: false;
+    in-out property <bool> limit_waiting: false;
+    // The provider and model when the run stopped, so a switch shows.
+    in-out property <string> limit_stop_profile: "";
+    in-out property <string> limit_stop_model: "";
+    // A warning near a limit, or a note that the run moved to another model.
+    in-out property <string> run_notice: "";
+    callback limit_wait();
+    callback limit_continue();
+    callback limit_dismiss();
     in-out property <string> plan_summary: "No stages yet";
     in-out property <[PlanStepView]> plan_steps: [];
     in-out property <string> activity_summary: "No activity yet";
