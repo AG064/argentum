@@ -420,6 +420,11 @@ pub enum ToolInput {
         timeout_ms: u64,
         #[serde(default)]
         environment: BTreeMap<String, String>,
+        /// When true, a command still running at its time limit keeps running
+        /// in the background under the same approval, and the result carries a
+        /// job handle for the owned poll and cancel tools.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        background: bool,
     },
     Git {
         operation: GitOperation,

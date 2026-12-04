@@ -11293,7 +11293,8 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
             "type": "object", "properties": {
                 "command": { "type": "string", "maxLength": 65536 }, "cwd": path,
                 "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 300000 },
-                "environment": { "type": "object", "maxProperties": 64, "additionalProperties": { "type": "string", "maxLength": 16384 } }
+                "environment": { "type": "object", "maxProperties": 64, "additionalProperties": { "type": "string", "maxLength": 16384 } },
+                "background": { "type": "boolean" }
             }, "required": ["command", "timeout_ms"], "additionalProperties": false
         }),
         "git_read" | "git_write" => {
@@ -11586,11 +11587,17 @@ fn tool_target(input: &ToolInput) -> String {
             cwd,
             timeout_ms,
             environment,
+            background,
         } => format!(
-            "{}\ncwd {}; timeout {} ms; environment {}",
+            "{}\ncwd {}; timeout {} ms{}; environment {}",
             approval_command_text(command),
             cwd.as_deref().unwrap_or("workspace root"),
             timeout_ms,
+            if *background {
+                "; keeps running in the background past the timeout, up to 30 minutes"
+            } else {
+                ""
+            },
             environment_names(environment)
         ),
         ToolInput::Git { operation } => git_target(operation),
@@ -11812,7 +11819,7 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
         ),
         "execute_shell" => (
             "execute_shell",
-            &["command", "cwd", "timeout_ms", "environment"],
+            &["command", "cwd", "timeout_ms", "environment", "background"],
         ),
         "git_read" | "git_write" => ("git", &["operation"]),
         "verify" => ("verify", &["runners"]),
@@ -11978,6 +11985,7 @@ fn validate_model_tool_object(
             ("cwd", "string"),
             ("timeout_ms", "integer"),
             ("environment", "object"),
+            ("background", "boolean"),
         ],
         "apply_patch" => &[("files", "array")],
         "git_read" | "git_write" => &[("operation", "object")],
@@ -21198,6 +21206,7 @@ mod tests {
                 cwd: None,
                 timeout_ms: 1_000,
                 environment: BTreeMap::new(),
+                background: false,
             })
             .expect("first shell binding"),
             tool_binding(&ToolInput::ExecuteShell {
@@ -21205,6 +21214,7 @@ mod tests {
                 cwd: None,
                 timeout_ms: 1_000,
                 environment: BTreeMap::new(),
+                background: false,
             })
             .expect("second shell binding")
         );

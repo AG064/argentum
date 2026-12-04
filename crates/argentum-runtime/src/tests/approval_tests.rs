@@ -931,6 +931,7 @@ async fn policy_denial_is_not_misclassified_as_unavailable_approval() {
         cwd: None,
         timeout_ms: 1000,
         environment: BTreeMap::new(),
+        background: false,
     };
     let error = fixture
         .owner
