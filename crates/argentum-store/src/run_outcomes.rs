@@ -63,6 +63,12 @@ impl Store {
                         "repeated_tool_rejection"
                     } else if message.contains("tool loop exceeded") {
                         "tool_loop_limit"
+                    } else if message.contains("run_budget_tokens_reached") {
+                        "run_budget_tokens_reached"
+                    } else if message.contains("run_budget_time_reached") {
+                        "run_budget_time_reached"
+                    } else if message.contains("provider_limit_reached") {
+                        "provider_limit_reached"
                     } else if message.contains("context_compaction_failed") {
                         "context_compaction_failed"
                     } else if message.contains("instruction_loading_failed") {

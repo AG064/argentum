@@ -149,7 +149,7 @@ async fn real06_late_assertion_uses_the_same_captured_output_for_projection() {
         let snapshot = argentum_execution::ProcessJobSnapshot {
             job_id: "synthetic-owned-projection".into(),
             state: argentum_execution::ProcessJobState::Exited,
-            runner: VerificationRunnerId::CargoTestLocked,
+            runner: Some(VerificationRunnerId::CargoTestLocked),
             exit_code: Some(101),
             stdout: stream(argentum_execution::ProcessStream::Stdout, &rendered),
             stderr: stream(argentum_execution::ProcessStream::Stderr, &stderr),

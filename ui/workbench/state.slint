@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AG064
 // Generated once from the previous MainWindow. Shared application state and
 // command callbacks. Rust reaches these through the aliases on MainWindow.
-import { UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView } from "../view-models.slint";
+import { UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView } from "../view-models.slint";
 
 export global App {
     in-out property <string> draft: "";
@@ -31,6 +31,28 @@ export global App {
     // Whether the selected model has an effort control Argentum can send.
     in-out property <bool> thinking_available: false;
     callback cycle_thinking_mode();
+    // Off and each level the model in use supports, for the model picker.
+    in-out property <[ChoiceView]> thinking_choices: [];
+    // The model this session uses instead of provider_model, or "" for none.
+    // It never changes permissions.
+    in-out property <string> session_model: "";
+    in-out property <string> session_model_label: "";
+    // Whether the picker's next model choice is for this session only.
+    in-out property <bool> model_scope_session: false;
+    callback set_session_model(string);
+    // The local runtime's hardware presets, the chosen one ("" when the
+    // suggested one applies) and the one this computer suits.
+    in-out property <[ChoiceView]> local_presets: [];
+    in-out property <string> local_preset_chosen: "";
+    in-out property <string> local_preset_suggested: "";
+    callback set_local_preset(string);
+    // Text cleared from the composer without being sent, newest first, as
+    // `(index, preview)`. Each session's unsent text comes back on its own.
+    in-out property <[ChoiceView]> recent_drafts: [];
+    in-out property <bool> drafts_open: false;
+    callback draft_edited(string);
+    callback restore_draft(int);
+    callback forget_drafts();
     in-out property <bool> usage_reported: false;
     in-out property <int> usage_input_tokens: 0;
     in-out property <int> usage_output_tokens: 0;
@@ -43,6 +65,54 @@ export global App {
     in-out property <int> session_tokens_used: 0;
     in-out property <bool> context_window_reported: false;
     in-out property <int> context_window_tokens: 0;
+    // The meter's text: context used and left, and how far it is to compaction.
+    in-out property <string> context_detail: "";
+    // "86.2k left" for the status bar, or "" before usage is reported.
+    in-out property <string> context_left_label: "";
+    // Tokens the working run has used so far, such as "12.4k tokens".
+    in-out property <string> run_tokens_label: "";
+    // This session's usage by model, with cache hits and an estimated cost
+    // from prices the owner typed. Nothing is fetched.
+    in-out property <[SessionModelUsageView]> session_usage_rows: [];
+    in-out property <string> session_usage_summary: "";
+    in-out property <string> session_cache_label: "";
+    // "$0.42 estimated", or "" when no model of this session has a price.
+    in-out property <string> session_cost_label: "";
+    // True when some model of this session has no price, so the cost is partial.
+    in-out property <bool> session_cost_partial: false;
+    in-out property <string> usage_currency: "$";
+    in-out property <string> usage_settings_error: "";
+    // Saves a model's prices per million tokens. Empty input and output remove it.
+    callback save_model_price(string, string, string, string);
+    callback set_usage_currency(string);
+    // The Limits page. Tool limits are kept in the data folder and empty means
+    // "sized from the model's context window". The run budget is per project.
+    // Nothing here grants a permission.
+    in-out property <string> limits_read_lines: "";
+    in-out property <string> limits_write_bytes: "";
+    in-out property <string> limits_search_files: "";
+    in-out property <string> limits_budget_tokens: "";
+    in-out property <string> limits_budget_minutes: "";
+    // Values set with --tool-limit when Argentum started, or "".
+    in-out property <string> limits_command_line: "";
+    in-out property <bool> limits_can_save_tool_limits: true;
+    in-out property <bool> limits_pending: false;
+    in-out property <string> limits_error: "";
+    in-out property <string> limits_notice: "";
+    callback load_limits();
+    callback save_limits();
+    callback limits_use_defaults();
+    // The status bar: which items the owner chose, and their text.
+    in-out property <bool> status_model: true;
+    in-out property <bool> status_thinking: true;
+    in-out property <bool> status_context: true;
+    in-out property <bool> status_cost: false;
+    in-out property <bool> status_limits: false;
+    in-out property <bool> status_cache: false;
+    in-out property <string> status_limits_label: "";
+    in-out property <string> status_cost_label: "";
+    in-out property <string> status_cache_label: "";
+    callback set_status_item(string, bool);
     in-out property <string> error_message: "";
     in-out property <string> provider_label: "LM Studio";
     in-out property <string> provider_id: "lm-studio";
@@ -122,6 +192,9 @@ export global App {
     in-out property <bool> goal_start_pending: false;
     in-out property <string> user_prompt: "";
     in-out property <[ConversationMessageView]> conversation_messages: [];
+    // The conversation is shown a page at a time, newest first.
+    in-out property <bool> has_earlier_messages: false;
+    callback load_earlier_messages();
     // Files panel: the folder shown, its entries, and an open file.
     in-out property <string> files_path: "";
     in-out property <[WorkspaceEntryView]> files_entries: [];
@@ -139,6 +212,22 @@ export global App {
     // A question the agent asked in this session, waiting for an answer.
     in-out property <string> question_text: "";
     in-out property <[string]> question_choices: [];
+    // A provider's usage limit stopped the run. The owner chooses: wait for
+    // the reset and continue, switch model, or stop. Waiting sends a normal
+    // turn, which keeps to goal budgets, the spend limit and approvals.
+    in-out property <bool> limit_stop_open: false;
+    in-out property <string> limit_stop_title: "";
+    in-out property <string> limit_stop_detail: "";
+    in-out property <bool> limit_reset_known: false;
+    in-out property <bool> limit_waiting: false;
+    // The provider and model when the run stopped, so a switch shows.
+    in-out property <string> limit_stop_profile: "";
+    in-out property <string> limit_stop_model: "";
+    // A warning near a limit, or a note that the run moved to another model.
+    in-out property <string> run_notice: "";
+    callback limit_wait();
+    callback limit_continue();
+    callback limit_dismiss();
     in-out property <string> plan_summary: "No stages yet";
     in-out property <[PlanStepView]> plan_steps: [];
     in-out property <string> activity_summary: "No activity yet";

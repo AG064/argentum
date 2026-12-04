@@ -10,6 +10,7 @@ use argentum_changes::{
     capture, line_counts_with_availability, load_unified_diff, CapturedSnapshot, ChangeError,
     PreparedChange, MAX_SNAPSHOT_BYTES,
 };
+use argentum_domain::hooks::HookPoint;
 use argentum_domain::process_job_contract::{
     MAX_POLL_CURSOR, MAX_PROCESS_JOB_ID_BYTES, POLL_WAIT_MS,
 };
@@ -96,10 +97,14 @@ mod authority;
 mod diagnostics;
 #[cfg(feature = "extensions")]
 mod extensions;
+mod hooks;
 mod imports;
+mod limits_settings;
 pub mod memory;
 mod model_tiers;
 mod modules;
+mod run_limits;
+mod session_model;
 pub use authority::RuntimeHostAuthority;
 
 const TRAJECTORY_ENTRY_LIMIT: usize = 200;
@@ -107,6 +112,8 @@ const TRAJECTORY_TEXT_LIMIT: usize = 320;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("tool limits are not valid: {0}")]
+    ToolLimits(String),
     #[error("goal_deadline_exceeded: cancellation initiated; owned work must drain")]
     GoalDeadline,
     #[error(
@@ -122,11 +129,17 @@ pub enum RuntimeError {
     },
     #[error("goal_usage_overrun: full reported consumption recorded; further goal work stopped")]
     GoalUsageOverrun,
-    #[error("goal_accounting_unresolved: accounting persistence failed; retained reservations and observed evidence must not be replayed or refunded")]
+    #[error(
+        "goal_accounting_unresolved: accounting persistence failed; retained reservations and observed evidence must not be replayed or refunded"
+    )]
     GoalAccountingUnresolved,
-    #[error("native_no_progress: repeated unfinished reports contained no tool work; the objective remains incomplete")]
+    #[error(
+        "native_no_progress: repeated unfinished reports contained no tool work; the objective remains incomplete"
+    )]
     NativeNoProgress,
-    #[error("context_busy: compaction overlaps provider or tool activity; the next operation did not start and earlier effects remain recorded")]
+    #[error(
+        "context_busy: compaction overlaps provider or tool activity; the next operation did not start and earlier effects remain recorded"
+    )]
     ContextBusy,
     #[error(
         "context_compaction_failed: {0}; prior checkpoint and original evidence were preserved"
@@ -134,19 +147,37 @@ pub enum RuntimeError {
     ContextCompaction(&'static str),
     #[error("{0}; no oversized main request was sent")]
     AutomaticCompactionFailed(String),
-    #[error("context_budget_invalid: {0}; set model limits in Settings > Providers or with 'argentum provider budget'")]
+    #[error(
+        "context_budget_invalid: {0}; set model limits in Settings > Providers or with 'argentum provider budget'"
+    )]
     ContextBudget(&'static str),
-    #[error("context_token_capacity_exceeded: estimated input, uncertainty and requested output do not fit the declared model limits; the session or its files need more room than the model allows. Compact the session, start a new one, or raise the limits with 'argentum provider budget' or Settings > Providers")]
+    #[error(
+        "context_token_capacity_exceeded: estimated input, uncertainty and requested output do not fit the declared model limits; the session or its files need more room than the model allows. Compact the session, start a new one, or raise the limits with 'argentum provider budget' or Settings > Providers"
+    )]
     ContextTokenCapacity,
-    #[error("spend_limit_reached: this provider reported {used} tokens this month, and its monthly limit is {limit}. Raise or clear the limit in the Usage panel to send new requests")]
+    #[error(
+        "spend_limit_reached: this provider reported {used} tokens this month, and its monthly limit is {limit}. Raise or clear the limit in the Usage panel to send new requests"
+    )]
     SpendLimitReached { used: u64, limit: u64 },
+    #[error("run_budget_tokens_reached: this run used {used} tokens, and its token budget is {limit}. The run stopped before its next request; raise the run budget to continue")]
+    RunBudgetTokens { used: u64, limit: u64 },
+    #[error("run_budget_time_reached: this run lasted {elapsed_seconds} seconds, and its time budget is {limit} seconds. The run stopped before its next request; raise the run budget to continue")]
+    RunBudgetTime { elapsed_seconds: u64, limit: u64 },
+    #[error("provider_limit_reached: the {window} limit of provider {profile_id} is used up until its reset. The run stopped before its next request. Wait for the reset and continue, switch model, or stop")]
+    ProviderLimitReached { profile_id: String, window: String },
     #[error("context_capacity_exceeded: required context exceeds the byte/message bound; reduce the task or tool result size; completed effects remain recorded")]
     ContextCapacity,
-    #[error("context_recording_failed: working context is incomplete; existing effect receipts remain authoritative; do not repeat actions to rebuild history")]
+    #[error(
+        "context_recording_failed: working context is incomplete; existing effect receipts remain authoritative; do not repeat actions to rebuild history"
+    )]
     ContextRecording,
-    #[error("selected skill context exceeds the {limit_bytes} byte request limit; choose a smaller skill")]
+    #[error(
+        "selected skill context exceeds the {limit_bytes} byte request limit; choose a smaller skill"
+    )]
     SkillContextTooLarge { limit_bytes: usize },
-    #[error("model request context projection exceeds the {limit_bytes} byte limit; shorten the task or history")]
+    #[error(
+        "model request context projection exceeds the {limit_bytes} byte limit; shorten the task or history"
+    )]
     ModelContextTooLarge { limit_bytes: usize },
     #[error("instruction_context_refresh_required")]
     InstructionRefresh,
@@ -246,25 +277,41 @@ pub enum RuntimeError {
     ToolLoopLimit,
     #[error("the model asked for the same tool calls four rounds in a row, so the run stopped")]
     RepeatedToolCalls,
-    #[error("delegated_readonly_allowance_exhausted: no further child or parent inference was dispatched")]
+    #[error(
+        "delegated_readonly_allowance_exhausted: no further child or parent inference was dispatched"
+    )]
     DelegationAllowanceExhausted,
-    #[error("delegated_readonly_usage_unresolved: dispatched child usage is unavailable or conflicting; no further inference was dispatched")]
+    #[error(
+        "delegated_readonly_usage_unresolved: dispatched child usage is unavailable or conflicting; no further inference was dispatched"
+    )]
     DelegationUsageUnresolved,
-    #[error("delegated_readonly_timed_out: cancellation was initiated and the owned child request was drained")]
+    #[error(
+        "delegated_readonly_timed_out: cancellation was initiated and the owned child request was drained"
+    )]
     DelegationTimedOut,
     #[error("delegated_readonly_result_too_large: the parent-facing result exceeded 16 KiB")]
     DelegationResultTooLarge,
-    #[error("delegated_readonly_source_unavailable: a contributing source is no longer eligible for disclosure")]
+    #[error(
+        "delegated_readonly_source_unavailable: a contributing source is no longer eligible for disclosure"
+    )]
     DelegationSourceUnavailable,
-    #[error("delegated_readonly_ownership_unsettled: the parent cannot settle while its child is active")]
+    #[error(
+        "delegated_readonly_ownership_unsettled: the parent cannot settle while its child is active"
+    )]
     DelegationOwnershipUnsettled,
-    #[error("repeated_tool_rejection: three consecutive calls failed for the same operation and target ({0}); the run stopped without retrying that failure further")]
+    #[error(
+        "repeated_tool_rejection: three consecutive calls failed for the same operation and target ({0}); the run stopped without retrying that failure further"
+    )]
     RepeatedToolRejection(String),
     #[error("the pending tool continuation closed before completion")]
     ToolContinuationClosed,
-    #[error("supplemental_checks_failed: a known failed or unavailable check on the current source remains unresolved; completion is not verified")]
+    #[error(
+        "supplemental_checks_failed: a known failed or unavailable check on the current source remains unresolved; completion is not verified"
+    )]
     SupplementalChecksFailed,
-    #[error("approval_required: the requested action was not executed because approval is unavailable in this mode. Use an interactive owner-controlled session (argentum chat) to review the action.")]
+    #[error(
+        "approval_required: the requested action was not executed because approval is unavailable in this mode. Use an interactive owner-controlled session (argentum chat) to review the action."
+    )]
     ApprovalRequired(ApprovalFailureContext),
     #[error("approval_denied: the owner rejected the requested action; it was not executed")]
     ApprovalDenied(ApprovalFailureContext),
@@ -288,7 +335,9 @@ pub enum RuntimeError {
     ToolBindingUnavailable,
     #[error("runtime is shutting down")]
     ShuttingDown,
-    #[error("local authority is required for this command; run it yourself in an interactive terminal, without --json or --non-interactive")]
+    #[error(
+        "local authority is required for this command; run it yourself in an interactive terminal, without --json or --non-interactive"
+    )]
     LocalAuthorityRequired,
     #[error("local authority is unavailable or stale")]
     LocalAuthorityUnavailable,
@@ -298,6 +347,8 @@ pub enum RuntimeError {
     ServiceHost(#[from] argentum_harness::ServiceHostError),
     #[error("module is not supported by this host")]
     UnknownModule,
+    #[error("owner_hook_rejected: {0}")]
+    AgentHookRejected(String),
     #[error("install this module before enabling it")]
     ModuleNotInstalled,
     #[error("module management is busy or unavailable")]
@@ -471,9 +522,13 @@ const MAX_VISIBLE_ASSISTANT_BYTES: usize = 512 * 1024;
 const MAX_VISIBLE_REASONING_BYTES: usize = 512 * 1024;
 const MAX_MODEL_TOOL_CALL_ID_BYTES: usize = 256;
 const MAX_MODEL_TOOL_NAME_BYTES: usize = 64;
-const MAX_MODEL_TOOL_ARGUMENT_BYTES: usize = 128 * 1024;
+/// JSON escapes a byte of content as at most six characters (`\u00XX`), so a
+/// write of N bytes takes at most 6 * N bytes of arguments.
+const MODEL_TOOL_ARGUMENT_ESCAPE_FACTOR: usize = 6;
+/// Room for the path, the other fields and the JSON syntax in one call.
+const MODEL_TOOL_ARGUMENT_OVERHEAD_BYTES: usize = 64 * 1024;
 const MAX_MODEL_TOOL_PATH_BYTES: usize = 4 * 1024;
-const MAX_MODEL_WRITE_BYTES: usize = 64 * 1024;
+const MAX_TRACKED_RUN_TOOL_LIMITS: usize = 64;
 const MAX_MODEL_TOOL_RESULT_BYTES: usize = argentum_domain::text_contract::MAX_TEXT_RESULT_BYTES;
 const MAX_MODEL_CONTEXT_CACHE_ENTRIES: usize = 16_384;
 const MAX_SKILL_SYSTEM_BYTES: usize = 128 * 1024;
@@ -513,7 +568,17 @@ pub struct RuntimeService {
     context_activity: Arc<tokio::sync::RwLock<()>>,
     run_lifecycles: Arc<Mutex<BTreeMap<RunId, TaskLifecycle>>>,
     model_context_windows: Arc<Mutex<BTreeMap<ModelContextKey, u64>>>,
+    /// Tool limits of recent runs, sized from the run's model context window.
+    run_tool_limits:
+        Arc<Mutex<std::collections::VecDeque<(RunId, argentum_domain::tool_limits::ToolLimits)>>>,
+    /// Owner overrides for tool limits, from the settings file and the command line.
+    tool_limit_overrides: Arc<Mutex<limits_settings::ToolLimitSources>>,
+    /// Long tool output kept in full and read back in pages.
+    long_output: Arc<argentum_tools::long_output::LongOutputStore>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
+    /// The model a session uses instead of the selected one, as
+    /// `(profile id, model)`. In memory only; see `session_model`.
+    session_models: Arc<Mutex<BTreeMap<SessionId, (String, String)>>>,
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
     prompt_images: Arc<Mutex<BTreeMap<RunId, Vec<argentum_providers::ModelImage>>>>,
@@ -892,6 +957,7 @@ impl RuntimeService {
                 &harness.reconcile_execution_policy(&HarnessExecutionPolicy::default()),
             )?;
         }
+        let long_output_root = long_output_root_for(&store);
         let (events, _) = broadcast::channel(256);
         // Module tools are always registered. Each one is offered to the model
         // and admitted only while its module's capability is on in the policy.
@@ -920,8 +986,14 @@ impl RuntimeService {
             context_activity: Arc::new(tokio::sync::RwLock::new(())),
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
+            run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            tool_limit_overrides: Arc::new(Mutex::new(Default::default())),
+            long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
+                long_output_root,
+            )),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
+            session_models: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
             approval_responder: Arc::new(Mutex::new(None)),
@@ -961,6 +1033,7 @@ impl RuntimeService {
             .ok_or(RuntimeError::MissingActiveSession)?;
         let layout_key = format!("project:{}", resolution.snapshot.project.id);
         let (events, _) = broadcast::channel(256);
+        let long_output_root = long_output_root_for(&store);
         Ok(Self {
             diagnostics: diagnostics::DiagnosticCapture::default(),
             harness_publication: Arc::new(Mutex::new(())),
@@ -984,8 +1057,14 @@ impl RuntimeService {
             context_activity: Arc::new(tokio::sync::RwLock::new(())),
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
+            run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            tool_limit_overrides: Arc::new(Mutex::new(Default::default())),
+            long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
+                long_output_root,
+            )),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
+            session_models: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
             approval_responder: Arc::new(Mutex::new(None)),
@@ -2426,6 +2505,8 @@ impl RuntimeService {
             AppCommand::SelectExecutionProfile { .. }
                 | AppCommand::SetHarnessCapabilityEnabled { .. }
                 | AppCommand::SetModuleSetting { .. }
+                | AppCommand::AddAgentHook { .. }
+                | AppCommand::RemoveAgentHook { .. }
                 | AppCommand::SetOnboardingPermission { .. }
                 | AppCommand::ApproveTool { .. }
         ) || ticket.is_some();
@@ -2535,7 +2616,13 @@ impl RuntimeService {
             AppCommand::SetSessionArchived {
                 session_id,
                 archived,
-            } => self.organize_session(session_id, None, None, Some(archived)),
+            } => {
+                self.organize_session(session_id, None, None, Some(archived))?;
+                if archived {
+                    self.clear_session_model(session_id)?;
+                }
+                Ok(())
+            }
             AppCommand::SetGoal {
                 objective,
                 token_budget,
@@ -2707,6 +2794,8 @@ impl RuntimeService {
             }
             AppCommand::SelectProviderProfile { provider_id } => {
                 self.select_provider_profile(provider_id)?;
+                // Session models belong to the provider that was selected.
+                self.clear_session_models()?;
                 self.publish_harness_snapshot()?;
                 Ok(())
             }
@@ -2714,8 +2803,19 @@ impl RuntimeService {
                 self.list_provider_models(provider_id).await
             }
             AppCommand::SelectProviderModel { provider_id, model } => {
-                self.select_provider_model(provider_id, model)
+                self.select_provider_model(provider_id, model)?;
+                // A new default model ends every session's own choice.
+                self.clear_session_models()
             }
+            AppCommand::SetSessionModel { session_id, model } => {
+                let result = self.set_session_model(session_id, model);
+                self.publish_profile_command_error(&result);
+                result
+            }
+            AppCommand::LoadLocalPresets => self.publish_local_presets(),
+            AppCommand::LoadDrafts => self.publish_composer_drafts(),
+            AppCommand::SaveDrafts { drafts } => self.save_composer_drafts(drafts),
+            AppCommand::SetLocalPreset { preset } => self.set_local_preset(preset),
             AppCommand::SaveProviderBudget { profile_id, limits } => {
                 self.declare_model_budget(&profile_id, limits)?;
                 // Publish the saved values in the same command turn. No polling
@@ -2966,6 +3066,33 @@ impl RuntimeService {
                 }
                 self.set_harness_capability_enabled(capability_id, enabled, authority)
             }
+            AppCommand::AddAgentHook { hook } => {
+                let action = hooks::add_hook_action(&hook);
+                self.authorize_exact_local_action(Some(&action), authority)?;
+                let mut owner_hooks = self.store.load_agent_hooks(self.project_id)?;
+                owner_hooks.push(hook);
+                self.store.save_agent_hooks(self.project_id, &owner_hooks)?;
+                Ok(())
+            }
+            AppCommand::RemoveAgentHook { hook_id } => {
+                let action = hooks::remove_hook_action(&hook_id);
+                self.authorize_exact_local_action(Some(&action), authority)?;
+                let mut owner_hooks = self.store.load_agent_hooks(self.project_id)?;
+                let before = owner_hooks.len();
+                owner_hooks.retain(|hook| hook.id != hook_id);
+                if owner_hooks.len() == before {
+                    return Err(RuntimeError::AgentHookRejected(format!(
+                        "no hook is named {hook_id}"
+                    )));
+                }
+                self.store.save_agent_hooks(self.project_id, &owner_hooks)?;
+                Ok(())
+            }
+            AppCommand::ListAgentHooks => {
+                let hooks = self.store.load_agent_hooks(self.project_id)?;
+                self.publish_transient(AppEvent::AgentHooksSnapshot { hooks });
+                Ok(())
+            }
             AppCommand::SetModuleSetting {
                 module_id,
                 key,
@@ -3076,6 +3203,20 @@ impl RuntimeService {
             }
             AppCommand::LoadModelTiers => self.publish_model_tiers(None),
             AppCommand::SaveModelTiers { settings } => self.save_model_tiers(settings),
+            AppCommand::SetRunBudget { budget } => {
+                self.store.set_run_budget(self.project_id, &budget)?;
+                Ok(())
+            }
+            AppCommand::LoadLimits => self.publish_limits(),
+            AppCommand::SaveLimits {
+                tool_limits,
+                run_budget,
+            } => self.save_limits(tool_limits, run_budget),
+            AppCommand::LoadUsageSettings => self.publish_usage_settings(),
+            AppCommand::SaveUsageSettings { settings } => {
+                self.store.save_usage_settings(&settings)?;
+                self.publish_usage_settings()
+            }
             AppCommand::SetProviderSpendLimit {
                 profile_id,
                 monthly_tokens,
@@ -4135,6 +4276,75 @@ impl RuntimeService {
         Ok(())
     }
 
+    /// Sets the tool limit overrides for runs that start from now on, as if
+    /// they came from the settings file. The values are checked here, so a bad
+    /// value is refused before any run uses it.
+    pub fn set_tool_limit_overrides(
+        &self,
+        overrides: argentum_domain::tool_limits::ToolLimitOverrides,
+    ) -> Result<(), RuntimeError> {
+        self.set_tool_limit_sources(overrides, Default::default())
+    }
+
+    /// Sets the tool limits from the settings file and from the command line.
+    /// Command line values replace the file's for as long as this runtime
+    /// runs; the Limits page saves only the file's.
+    pub fn set_tool_limit_sources(
+        &self,
+        file: argentum_domain::tool_limits::ToolLimitOverrides,
+        command_line: argentum_domain::tool_limits::ToolLimitOverrides,
+    ) -> Result<(), RuntimeError> {
+        let sources = limits_settings::ToolLimitSources { file, command_line };
+        sources.check()?;
+        *self
+            .tool_limit_overrides
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)? = sources;
+        Ok(())
+    }
+
+    /// Records the limits for a run, in insertion order. Runs remove their
+    /// entry when they end (see `clear_run_state`). As a backstop the list is
+    /// capped; the oldest entry is dropped first, and a dropped run falls back
+    /// to the floor limits.
+    fn remember_run_tool_limits(
+        &self,
+        run_id: RunId,
+        limits: argentum_domain::tool_limits::ToolLimits,
+    ) -> Result<(), RuntimeError> {
+        let mut entries = self
+            .run_tool_limits
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)?;
+        entries.retain(|(entry_run, _)| *entry_run != run_id);
+        entries.push_back((run_id, limits));
+        while entries.len() > MAX_TRACKED_RUN_TOOL_LIMITS {
+            entries.pop_front();
+        }
+        Ok(())
+    }
+
+    /// Drops a run's limits once the run has ended.
+    fn forget_run_tool_limits(&self, run_id: RunId) {
+        if let Ok(mut entries) = self.run_tool_limits.lock() {
+            entries.retain(|(entry_run, _)| *entry_run != run_id);
+        }
+    }
+
+    /// Limits for a run's tool calls. Unknown runs get the floor limits.
+    fn run_tool_limits(&self, run_id: RunId) -> argentum_domain::tool_limits::ToolLimits {
+        self.run_tool_limits
+            .lock()
+            .ok()
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|(entry_run, _)| *entry_run == run_id)
+                    .map(|(_, limits)| *limits)
+            })
+            .unwrap_or_else(|| argentum_domain::tool_limits::ToolLimits::for_context_window(None))
+    }
+
     fn model_context_window(
         &self,
         profile_id: &str,
@@ -4402,7 +4612,9 @@ impl RuntimeService {
             return Err(RuntimeError::NoProvider);
         };
         if !self.selected_model_reads_images(&profile)? {
-            return refuse("The selected model does not read images, or its provider does not say. Choose a model that does, or add it to the Images module's list of models that read images.");
+            return refuse(
+                "The selected model does not read images, or its provider does not say. Choose a model that does, or add it to the Images module's list of models that read images.",
+            );
         }
         let mut admitted = Vec::with_capacity(images.len());
         for image in &images {
@@ -4419,7 +4631,7 @@ impl RuntimeService {
                 Err(_) => {
                     return refuse(
                         "Attach PNG or JPEG pictures of at most 5 MiB and 8192 pixels a side.",
-                    )
+                    );
                 }
             }
         }
@@ -4726,7 +4938,57 @@ impl RuntimeService {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Runs the owner's run-start hooks, then the run, then the run-stop hooks.
+    /// A run-start hook that fails stops the run before any model call. A
+    /// run-stop hook cannot change how the run ended.
     async fn run_task(
+        &self,
+        run_id: RunId,
+        session_id: SessionId,
+        task_id: argentum_domain::TaskId,
+        prompt: String,
+        skill: Option<SelectedSkill>,
+        answer_contract: Option<AcceptedAnswerContract>,
+        defer_success_terminal: bool,
+        durable_execution: Option<DurableSubmissionExecution>,
+    ) -> Result<(), RuntimeError> {
+        let started = self
+            .run_owner_hooks(HookPoint::RunStart, None, run_id, run_id, true)
+            .await;
+        let refused = match started {
+            Ok(runs) => runs.into_iter().find(|run| !run.succeeded).map(|run| {
+                RuntimeError::AgentHookRejected(format!(
+                    "run-start hook {} did not finish, so the run did not start",
+                    run.hook_id
+                ))
+            }),
+            Err(error_value) => Some(error_value),
+        };
+        if let Some(error_value) = refused {
+            self.publish_conversation_snapshot(session_id)?;
+            self.fail_run(run_id, &error_value)?;
+            return Err(error_value);
+        }
+        let result = self
+            .run_task_body(
+                run_id,
+                session_id,
+                task_id,
+                prompt,
+                skill,
+                answer_contract,
+                defer_success_terminal,
+                durable_execution,
+            )
+            .await;
+        let _ = self
+            .run_owner_hooks(HookPoint::RunStop, None, run_id, run_id, false)
+            .await;
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_task_body(
         &self,
         run_id: RunId,
         session_id: SessionId,
@@ -4816,6 +5078,17 @@ impl RuntimeService {
             run_id,
             self.model_tool_definitions_for_policy(&catalog_policy, Some(&profile)),
         )?;
+        let overrides = self
+            .tool_limit_overrides
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)?
+            .in_effect();
+        let tool_limits = argentum_domain::tool_limits::ToolLimits::for_context_window(
+            self.model_context_window(&profile_id, &model)?,
+        )
+        .with_overrides(overrides)
+        .map_err(|error| RuntimeError::ToolLimits(error.to_string()))?;
+        self.remember_run_tool_limits(run_id, tool_limits)?;
         let model_run = ModelRunContext {
             continuation_scope: argentum_providers::ContinuationScope { session_id, run_id },
             profile: profile.clone(),
@@ -4987,13 +5260,40 @@ impl RuntimeService {
         let mut rejected_streak = 0usize;
         let mut last_rejection = None;
         let mut repeated_rounds = RepeatedRounds::default();
+        // Set by the first usage warning of the run, so it shows once.
+        let mut limit_warned = false;
+        // Set once the run moves to a fallback model; it moves at most once.
+        let mut fallback: Option<run_limits::FallbackChoice> = None;
+        let run_started = std::time::Instant::now();
         let result = async {
             // This host's trusted task directory is the canonical workspace root.
             // State belongs to this admitted run, not UI selection or process cwd.
             let mut instruction_run = instructions::InstructionRun::new(Path::new(""))?;
-            for round_index in 0..MAX_MODEL_ROUNDS {
+            // The owner's budget is read once, when the run starts.
+            let run_budget = self.run_budget_for_project()?;
+            'rounds: for round_index in 0..MAX_MODEL_ROUNDS {
                 if context.cancellation.is_cancelled() {
                     return Ok(RunCompletion::Cancelled);
+                }
+                let tokens_used = stream
+                    .turn_total
+                    .input_tokens
+                    .saturating_add(stream.turn_total.output_tokens);
+                let elapsed_seconds = run_started.elapsed().as_secs();
+                match argentum_domain::run_budget::exhausted(&run_budget, tokens_used, elapsed_seconds) {
+                    Some(argentum_domain::run_budget::BudgetKind::Tokens) => {
+                        return Err(RuntimeError::RunBudgetTokens {
+                            used: tokens_used,
+                            limit: run_budget.max_tokens,
+                        });
+                    }
+                    Some(argentum_domain::run_budget::BudgetKind::Time) => {
+                        return Err(RuntimeError::RunBudgetTime {
+                            elapsed_seconds,
+                            limit: run_budget.max_seconds,
+                        });
+                    }
+                    None => {}
                 }
                 let mut handoff_report = self.native_soft_handoff(context.run_id, round_index)?;
                 if exchanges.is_empty() {
@@ -5143,7 +5443,7 @@ impl RuntimeService {
                 .ok_or(RuntimeError::ContextBudget(
                     "usable model limits are unknown",
                 ))?;
-                argentum_providers::set_deepseek_thinking(
+                argentum_providers::set_thinking_mode(
                     self.store.load_ui_preferences()?.thinking,
                 );
                 // The first request of a run plans; later ones read and edit.
@@ -5156,13 +5456,35 @@ impl RuntimeService {
                 // only within the run's own provider profile.
                 let selected_profile = profile.clone();
                 let selected_budget = budget.clone();
-                let (profile, budget, step_choice) = self.step_route(step, &profile, &budget)?;
+                // A session's own model, like a fallback, changes only the
+                // model; the run keeps its profile, budget and permissions.
+                let session_model = self.session_model(context.session_id, &profile)?;
+                let (profile, budget, step_choice) = match (fallback.as_ref(), &session_model) {
+                    (Some(choice), _) => {
+                        self.fallback_route(step, &selected_profile, &selected_budget, choice)?
+                    }
+                    (None, Some(model)) => self.session_model_route(
+                        step,
+                        &selected_profile,
+                        &selected_budget,
+                        model,
+                    )?,
+                    (None, None) => self.step_route(step, &profile, &budget)?,
+                };
                 if stream.step_choice.as_ref() != Some(&step_choice) {
-                    self.record_step_model(
-                        context.session_id,
-                        context.run_id,
-                        step_choice.clone(),
-                    )?;
+                    if fallback.is_none() && session_model.is_some() {
+                        self.record_session_model(
+                            context.session_id,
+                            context.run_id,
+                            step_choice.clone(),
+                        )?;
+                    } else {
+                        self.record_step_model(
+                            context.session_id,
+                            context.run_id,
+                            step_choice.clone(),
+                        )?;
+                    }
                     stream.step_choice = Some(step_choice.clone());
                 }
                 stream.round_model = Some(step_choice.model.clone());
@@ -5175,7 +5497,7 @@ impl RuntimeService {
                         && self.native_requires_tool_work(context.run_id)?,
                     continuation_scope: Some(context.continuation_scope),
                     output_limit: budget.requested_output_tokens,
-                    model: step_choice.model,
+                    model: step_choice.model.clone(),
                     system: Some(system),
                     history: history.messages,
                     prompt: current_prompt.clone(),
@@ -5210,6 +5532,14 @@ impl RuntimeService {
                 }
                 // Validate assembly inside the normal run-error settlement path.
                 argentum_providers::ModelToolContract::validate_catalog(&request.tools)?;
+                // A provider whose rate-limit window is used up gets no new
+                // request until its reset; a nearly used one warns once.
+                self.ensure_provider_window_open(
+                    context.session_id,
+                    context.run_id,
+                    &profile,
+                    &mut limit_warned,
+                )?;
                 // A provider at its monthly limit gets no new request.
                 self.ensure_within_spend_limit(&profile.id)?;
                 let mut prepared = self.prepare_context_request(
@@ -5645,6 +5975,50 @@ impl RuntimeService {
                                 });
                                 return Err(error);
                             };
+                            // An overloaded or retired model moves the run to
+                            // another configured model on the same profile, once,
+                            // before any output of this request was shown.
+                            if !stream.attempt_had_response_events {
+                                if let Some(reason) = run_limits::fallback_reason(provider_error) {
+                                    if let Some(next) = self.fallback_candidate(
+                                        &selected_profile,
+                                        &selected_budget,
+                                        &step_choice.model,
+                                        fallback.is_some(),
+                                    )? {
+                                        self.publish_transient(AppEvent::ModelRequestAttempt {
+                                            session_id: context.session_id,
+                                            run_id: context.run_id,
+                                            request_id,
+                                            purpose: "main_generation".into(),
+                                            attempt,
+                                            max_attempts: retry::MAX_ATTEMPTS,
+                                            outcome: "stopped".into(),
+                                            error_class: retry::error_class(provider_error)
+                                                .map(str::to_owned),
+                                            status: retry::status(provider_error),
+                                            planned_delay_ms: None,
+                                            stop_reason: Some("model_fallback".into()),
+                                        });
+                                        self.emit_for_run(
+                                            AppEvent::ModelFallback {
+                                                session_id: context.session_id,
+                                                run_id: context.run_id,
+                                                from_model: step_choice.model.clone(),
+                                                to_model: next.clone(),
+                                                reason: reason.into(),
+                                            },
+                                            context.run_id,
+                                        )?;
+                                        fallback = Some(run_limits::FallbackChoice {
+                                            model: next,
+                                            from: step_choice.model.clone(),
+                                            reason,
+                                        });
+                                        continue 'rounds;
+                                    }
+                                }
+                            }
                             if !eligible {
                                 self.publish_transient(AppEvent::ModelRequestAttempt {
                                     session_id: context.session_id,
@@ -5684,6 +6058,37 @@ impl RuntimeService {
                                 retry_after_ms,
                                 waited,
                             ) else {
+                                // A rate limit that resets later than the run will
+                                // wait is offered to the owner, not waited for.
+                                if let Some(wait_ms) = run_limits::long_rate_limit_wait(provider_error) {
+                                    self.publish_transient(AppEvent::ModelRequestAttempt {
+                                        session_id: context.session_id,
+                                        run_id: context.run_id,
+                                        request_id,
+                                        purpose: "main_generation".into(),
+                                        attempt,
+                                        max_attempts: retry::MAX_ATTEMPTS,
+                                        outcome: "stopped".into(),
+                                        error_class: retry::error_class(provider_error)
+                                            .map(str::to_owned),
+                                        status: retry::status(provider_error),
+                                        planned_delay_ms: None,
+                                        stop_reason: Some("provider_limit_reached".into()),
+                                    });
+                                    self.publish_transient(AppEvent::ProviderLimitReached {
+                                        session_id: context.session_id,
+                                        run_id: context.run_id,
+                                        profile_id: profile.id.clone(),
+                                        window: "requests".into(),
+                                        resets_at_unix_seconds: Some(
+                                            run_limits::unix_now().saturating_add(wait_ms / 1000),
+                                        ),
+                                    });
+                                    return Err(RuntimeError::ProviderLimitReached {
+                                        profile_id: profile.id.clone(),
+                                        window: "requests".into(),
+                                    });
+                                }
                                 self.publish_transient(AppEvent::ModelRequestAttempt {
                                     session_id: context.session_id,
                                     run_id: context.run_id,
@@ -5836,8 +6241,9 @@ impl RuntimeService {
                 }
 
                 let mut call_ids = std::collections::BTreeSet::new();
+                let write_bytes = self.run_tool_limits(context.run_id).write_bytes;
                 for call in &tool_calls {
-                    validate_runtime_model_tool_call(call)?;
+                    validate_runtime_model_tool_call(call, write_bytes)?;
                     if !call_ids.insert(call.id.as_str()) {
                         return Err(ProviderError::InvalidResponse(
                             "provider returned duplicate tool-call identifiers".into(),
@@ -6781,12 +7187,13 @@ impl RuntimeService {
                     failure.code,
                     None,
                     failure.issue,
-                )
+                );
             }
         };
         self.normalize_workspace_input(&mut input);
         let attempted_path = model_input_path(&input).map(str::to_owned);
-        let input = match validate_model_tool_input(input, policy.sandbox_scope) {
+        let write_bytes = self.run_tool_limits(invocation.run_id).write_bytes;
+        let input = match validate_model_tool_input(input, policy.sandbox_scope, write_bytes) {
             Ok(input) => input,
             Err(code) => {
                 return self.reject_model_input(
@@ -6795,7 +7202,7 @@ impl RuntimeService {
                     code,
                     attempted_path.as_deref(),
                     None,
-                )
+                );
             }
         };
         let request = ToolRequest {
@@ -7433,6 +7840,8 @@ impl RuntimeService {
         if let Ok(mut tokens) = self.cancellation_tokens.lock() {
             tokens.remove(&run_id);
         }
+        self.forget_run_tool_limits(run_id);
+        self.long_output.forget_run(run_id);
         if let Ok(mut sessions) = self.run_sessions.lock() {
             sessions.remove(&run_id);
         }
@@ -9209,6 +9618,26 @@ impl RuntimeService {
                 return Ok(instruction_refresh(provider_call_id));
             }
         }
+        let tool_name = self.tool_descriptor(&request)?.id;
+        let hook_seed = request.call_id;
+        let hook_run = request.run_id;
+        let before = self
+            .run_owner_hooks(
+                HookPoint::BeforeTool,
+                Some(&tool_name),
+                hook_seed,
+                hook_run,
+                true,
+            )
+            .await?;
+        if let Some(refused) = before.iter().find(|run| !run.succeeded) {
+            let content = hooks::refused_tool_content(refused);
+            return Ok(ModelToolStep::Ready(ModelToolResult {
+                images: Default::default(),
+                call_id: provider_call_id,
+                content,
+            }));
+        }
         let mut failed_read = false;
         let mut content = match self
             .execute_tool_with_trace_guarded(
@@ -9220,7 +9649,7 @@ impl RuntimeService {
             .await
         {
             Err(RuntimeError::InstructionRefresh) => {
-                return Ok(instruction_refresh(provider_call_id))
+                return Ok(instruction_refresh(provider_call_id));
             }
             Err(error_value) => return Err(error_value),
             Ok(Ok(result)) => {
@@ -9267,6 +9696,34 @@ impl RuntimeService {
                     );
                 }
             }
+        }
+        // The tool has run, so an after-tool hook must not turn into an
+        // approval pause: a retry would run the tool again. A hook that cannot
+        // run is reported to the model instead.
+        let after = match self
+            .run_owner_hooks(
+                HookPoint::AfterTool,
+                Some(&tool_name),
+                hook_seed,
+                hook_run,
+                false,
+            )
+            .await
+        {
+            Ok(runs) => runs,
+            Err(error_value) => vec![hooks::HookRun {
+                hook_id: String::new(),
+                succeeded: false,
+                text: format!("An after-tool hook could not run: {error_value}"),
+            }],
+        };
+        for run in after.iter().filter(|run| !run.text.is_empty()) {
+            content.push_str(
+                "
+
+",
+            );
+            content.push_str(&run.text);
         }
         Ok(ModelToolStep::Ready(ModelToolResult {
             images,
@@ -9431,7 +9888,9 @@ impl RuntimeService {
                 session_id,
                 self.workspace_key.clone(),
             )
-            .with_module_settings(Arc::new(self.store.load_module_settings(self.project_id)?));
+            .with_module_settings(Arc::new(self.store.load_module_settings(self.project_id)?))
+            .with_tool_limits(self.run_tool_limits(request.run_id))
+            .with_long_output(Arc::clone(&self.long_output));
             #[cfg(feature = "extensions")]
             {
                 context.extension_executor = Some(self.extension_owner());
@@ -10174,7 +10633,7 @@ impl RuntimeService {
                 return Err(StoreError::InvalidRecord(
                     "command is not covered by durable JSONL identity".into(),
                 )
-                .into())
+                .into());
             }
         };
         Ok(scope)
@@ -10832,8 +11291,17 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                 "max_results": { "type": "integer", "minimum": 1, "maximum": 1000 },
                 "mode": { "type": "string", "enum": ["literal", "regex"], "default": "literal" },
                 "before_context": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 },
-                "after_context": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 }
+                "after_context": { "type": "integer", "minimum": 0, "maximum": 8, "default": 0 },
+                "file_offset": { "type": "integer", "minimum": 0, "default": 0 }
             }, "required": ["path", "query", "max_results"], "additionalProperties": false
+        }),
+        "read_output" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "handle": { "type": "string", "minLength": 36, "maxLength": 36 },
+                "offset": { "type": "integer", "minimum": 0 },
+                "length": { "type": "integer", "minimum": 1, "maximum": 16384 }
+            }, "required": ["handle", "offset", "length"], "additionalProperties": false
         }),
         "search_filenames" => serde_json::json!({
             "type": "object", "description": "Example: {\"path\":\".\",\"pattern\":\"*.rs\",\"max_results\":20}", "properties": {
@@ -10848,12 +11316,12 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                 "items": { "type": "object", "properties": {
                     "path": path,
                     "expected_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-                    "content": { "type": ["string", "null"], "maxLength": MAX_MODEL_WRITE_BYTES }
+                    "content": { "type": ["string", "null"], "maxLength": argentum_domain::tool_limits::WRITE_BYTES_MAX }
                 }, "required": ["path"], "additionalProperties": false }
             } }, "required": ["files"], "additionalProperties": false
         }),
         "write_text" => serde_json::json!({
-            "type": "object", "properties": { "path": path, "content": { "type": "string", "maxLength": MAX_MODEL_WRITE_BYTES } },
+            "type": "object", "properties": { "path": path, "content": { "type": "string", "maxLength": argentum_domain::tool_limits::WRITE_BYTES_MAX } },
             "required": ["path", "content"], "additionalProperties": false
         }),
         "move_file" | "copy_file" => serde_json::json!({
@@ -10871,7 +11339,8 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
             "type": "object", "properties": {
                 "command": { "type": "string", "maxLength": 65536 }, "cwd": path,
                 "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 300000 },
-                "environment": { "type": "object", "maxProperties": 64, "additionalProperties": { "type": "string", "maxLength": 16384 } }
+                "environment": { "type": "object", "maxProperties": 64, "additionalProperties": { "type": "string", "maxLength": 16384 } },
+                "background": { "type": "boolean" }
             }, "required": ["command", "timeout_ms"], "additionalProperties": false
         }),
         "git_read" | "git_write" => {
@@ -10958,6 +11427,7 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
 fn tool_action(input: &ToolInput) -> &'static str {
     match input {
         ToolInput::ListDirectory { .. } => "List directory",
+        ToolInput::ReadOutput { .. } => "Read long output",
         ToolInput::FileMetadata { .. } => "Read file metadata",
         ToolInput::ReadText { .. } => "Read text file",
         ToolInput::ReadBinaryMetadata { .. } => "Read binary metadata",
@@ -11163,11 +11633,17 @@ fn tool_target(input: &ToolInput) -> String {
             cwd,
             timeout_ms,
             environment,
+            background,
         } => format!(
-            "{}\ncwd {}; timeout {} ms; environment {}",
+            "{}\ncwd {}; timeout {} ms{}; environment {}",
             approval_command_text(command),
             cwd.as_deref().unwrap_or("workspace root"),
             timeout_ms,
+            if *background {
+                "; keeps running in the background past the timeout, up to 30 minutes"
+            } else {
+                ""
+            },
             environment_names(environment)
         ),
         ToolInput::Git { operation } => git_target(operation),
@@ -11184,6 +11660,7 @@ fn tool_target(input: &ToolInput) -> String {
             "isolated rust checks: {}",
             hex::encode(Sha256::digest(test_source.as_str().as_bytes()))
         ),
+        ToolInput::ReadOutput { handle, .. } => format!("long output {handle}"),
         ToolInput::PollProcessJob { job_id, .. } | ToolInput::CancelProcessJob { job_id } => {
             format!(
                 "owned process job {}",
@@ -11272,7 +11749,29 @@ fn inspector_surface_is_active(
     !profile.inspector_collapsed && profile.active_inspector == Some(surface)
 }
 
-fn validate_runtime_model_tool_call(call: &ModelToolCall) -> Result<(), RuntimeError> {
+/// Largest argument string one model tool call may carry for a run whose
+/// write limit is `write_bytes`: six times the write limit for escaped
+/// content, plus fixed room for the other fields. With the 1 MB ceiling this
+/// is about 6.4 MB per call.
+fn model_tool_argument_limit(write_bytes: usize) -> usize {
+    write_bytes
+        .saturating_mul(MODEL_TOOL_ARGUMENT_ESCAPE_FACTOR)
+        .saturating_add(MODEL_TOOL_ARGUMENT_OVERHEAD_BYTES)
+}
+
+/// Persistent long output lives in a folder beside the database, in the
+/// session data area. Without a database path it is not kept at all.
+fn long_output_root_for(store: &Store) -> Option<std::path::PathBuf> {
+    store
+        .path()
+        .and_then(std::path::Path::parent)
+        .map(argentum_tools::long_output::output_root_under)
+}
+
+fn validate_runtime_model_tool_call(
+    call: &ModelToolCall,
+    write_bytes: usize,
+) -> Result<(), RuntimeError> {
     let valid_id = !call.id.is_empty()
         && call.id.len() <= MAX_MODEL_TOOL_CALL_ID_BYTES
         && !call.id.chars().any(char::is_control);
@@ -11282,7 +11781,7 @@ fn validate_runtime_model_tool_call(call: &ModelToolCall) -> Result<(), RuntimeE
             .name
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'));
-    if !valid_id || !valid_name || call.arguments.len() > MAX_MODEL_TOOL_ARGUMENT_BYTES {
+    if !valid_id || !valid_name || call.arguments.len() > model_tool_argument_limit(write_bytes) {
         return Err(ProviderError::InvalidResponse("invalid model tool call".into()).into());
     }
     Ok(())
@@ -11349,9 +11848,11 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
                 "mode",
                 "before_context",
                 "after_context",
+                "file_offset",
             ],
         ),
         "search_filenames" => ("search_filenames", &["path", "pattern", "max_results"]),
+        "read_output" => ("read_output", &["handle", "offset", "length"]),
         "create_directory" => ("create_directory", &["path"]),
         "apply_patch" => ("apply_patch", &["files"]),
         "write_text" => ("write_text", &["path", "content"]),
@@ -11364,7 +11865,7 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
         ),
         "execute_shell" => (
             "execute_shell",
-            &["command", "cwd", "timeout_ms", "environment"],
+            &["command", "cwd", "timeout_ms", "environment", "background"],
         ),
         "git_read" | "git_write" => ("git", &["operation"]),
         "verify" => ("verify", &["runners"]),
@@ -11436,6 +11937,7 @@ fn validate_model_tool_object(
         "edit_text" => &["path", "expected_sha256"],
         "search_text" => &["path", "query", "max_results"],
         "search_filenames" => &["path", "pattern", "max_results"],
+        "read_output" => &["handle", "offset", "length"],
         "apply_patch" => &["files"],
         "write_text" => &["path", "content"],
         "move_file" | "copy_file" => &["from", "to"],
@@ -11503,6 +12005,12 @@ fn validate_model_tool_object(
             ("mode", "string"),
             ("before_context", "integer"),
             ("after_context", "integer"),
+            ("file_offset", "integer"),
+        ],
+        "read_output" => &[
+            ("handle", "string"),
+            ("offset", "integer"),
+            ("length", "integer"),
         ],
         "search_filenames" => &[
             ("path", "string"),
@@ -11523,6 +12031,7 @@ fn validate_model_tool_object(
             ("cwd", "string"),
             ("timeout_ms", "integer"),
             ("environment", "object"),
+            ("background", "boolean"),
         ],
         "apply_patch" => &[("files", "array")],
         "git_read" | "git_write" => &[("operation", "object")],
@@ -11612,11 +12121,14 @@ fn validate_model_tool_object(
                         category: "bounded_property",
                         field: Some("job_id"),
                         expected: Some("nonempty_string_up_to_64_bytes"),
-                        actual: Some(if job_id.is_empty() { "empty" } else { "too_long" }),
+                        actual: Some(if job_id.is_empty() {
+                            "empty"
+                        } else {
+                            "too_long"
+                        }),
                         decoded_bytes: None,
                         limit_bytes: Some(MAX_PROCESS_JOB_ID_BYTES),
-                        correction:
-                            "Use the job_id returned by start_verification or poll_selection unchanged.",
+                        correction: "Use the job_id returned by start_verification or poll_selection unchanged.",
                     }),
                 ));
             }
@@ -11777,12 +12289,18 @@ fn validate_model_tool_object(
                             <= usize::from(argentum_domain::text_contract::MAX_TEXT_LINE_COUNT)
                 })
             {
-                return Err(model_input_failure(PreflightCode::InvalidSelector, Some(FeedbackIssue {
-                    category: "line_edit_bounds", field: None,
-                    expected: Some("positive_start_and_1_to_200_lines"), actual: Some("out_of_range"),
-                    decoded_bytes: None, limit_bytes: None,
-                    correction: "Use an existing one-based start_line, a line_count from 1 to 200, and 1 to 200 replacement line bodies.",
-                })));
+                return Err(model_input_failure(
+                    PreflightCode::InvalidSelector,
+                    Some(FeedbackIssue {
+                        category: "line_edit_bounds",
+                        field: None,
+                        expected: Some("positive_start_and_1_to_200_lines"),
+                        actual: Some("out_of_range"),
+                        decoded_bytes: None,
+                        limit_bytes: None,
+                        correction: "Use an existing one-based start_line, a line_count from 1 to 200, and 1 to 200 replacement line bodies.",
+                    }),
+                ));
             }
             let bodies = bodies.expect("validated replacement line array");
             // The source style is not known until the digest-bound snapshot is
@@ -11791,23 +12309,35 @@ fn validate_model_tool_object(
             let mut logical_bytes = bodies.len() - 1;
             for body in bodies {
                 let Some(body) = body.as_str() else {
-                    return Err(model_input_failure(PreflightCode::WrongType, Some(FeedbackIssue {
-                        category: "line_body_type", field: Some("replacement_lines"),
-                        expected: Some("array_of_strings"), actual: Some("non_string_item"),
-                        decoded_bytes: None, limit_bytes: None,
-                        correction: "Send each replacement line as a JSON string without physical line separators.",
-                    })));
+                    return Err(model_input_failure(
+                        PreflightCode::WrongType,
+                        Some(FeedbackIssue {
+                            category: "line_body_type",
+                            field: Some("replacement_lines"),
+                            expected: Some("array_of_strings"),
+                            actual: Some("non_string_item"),
+                            decoded_bytes: None,
+                            limit_bytes: None,
+                            correction: "Send each replacement line as a JSON string without physical line separators.",
+                        }),
+                    ));
                 };
                 if body
                     .bytes()
                     .any(|byte| matches!(byte, b'\r' | b'\n' | b'\0'))
                 {
-                    return Err(model_input_failure(PreflightCode::InvalidArguments, Some(FeedbackIssue {
-                        category: "line_body_separator", field: Some("replacement_lines"),
-                        expected: Some("logical_line_bodies"), actual: Some("physical_separator_or_nul"),
-                        decoded_bytes: None, limit_bytes: None,
-                        correction: "Split physical lines into separate replacement_lines elements; literal backslash escapes are allowed.",
-                    })));
+                    return Err(model_input_failure(
+                        PreflightCode::InvalidArguments,
+                        Some(FeedbackIssue {
+                            category: "line_body_separator",
+                            field: Some("replacement_lines"),
+                            expected: Some("logical_line_bodies"),
+                            actual: Some("physical_separator_or_nul"),
+                            decoded_bytes: None,
+                            limit_bytes: None,
+                            correction: "Split physical lines into separate replacement_lines elements; literal backslash escapes are allowed.",
+                        }),
+                    ));
                 }
                 logical_bytes = logical_bytes.saturating_add(body.len());
             }
@@ -11887,11 +12417,18 @@ fn validate_model_tool_object(
             .and_then(serde_json::Value::as_str)
             .is_some_and(|mode| !matches!(mode, "literal" | "regex"))
         {
-            return Err(model_input_failure(PreflightCode::InvalidArguments, Some(FeedbackIssue {
-                category: "enum_value", field: Some("mode"), expected: Some("literal_or_regex"), actual: Some("unsupported"),
-                decoded_bytes: None, limit_bytes: None,
-                correction: "Use mode=literal for content text or mode=regex for a bounded Rust-regex query; use search_filenames for names.",
-            })));
+            return Err(model_input_failure(
+                PreflightCode::InvalidArguments,
+                Some(FeedbackIssue {
+                    category: "enum_value",
+                    field: Some("mode"),
+                    expected: Some("literal_or_regex"),
+                    actual: Some("unsupported"),
+                    decoded_bytes: None,
+                    limit_bytes: None,
+                    correction: "Use mode=literal for content text or mode=regex for a bounded Rust-regex query; use search_filenames for names.",
+                }),
+            ));
         }
         let query = object
             .get("query")
@@ -11933,11 +12470,26 @@ fn validate_model_tool_object(
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
         if pattern.is_empty() || pattern.len() > 512 {
-            return Err(model_input_failure(if pattern.is_empty() { PreflightCode::InvalidQuery } else { PreflightCode::LimitExceeded }, Some(FeedbackIssue {
-                category: "filename_pattern", field: Some("pattern"), expected: Some("nonempty_up_to_512_utf8_bytes"),
-                actual: Some(if pattern.is_empty() { "empty" } else { "oversized" }), decoded_bytes: Some(pattern.len()), limit_bytes: Some(512),
-                correction: "Send a nonempty simple wildcard pattern within 512 UTF-8 bytes. Use search_text for content and do not add regex fields.",
-            })));
+            return Err(model_input_failure(
+                if pattern.is_empty() {
+                    PreflightCode::InvalidQuery
+                } else {
+                    PreflightCode::LimitExceeded
+                },
+                Some(FeedbackIssue {
+                    category: "filename_pattern",
+                    field: Some("pattern"),
+                    expected: Some("nonempty_up_to_512_utf8_bytes"),
+                    actual: Some(if pattern.is_empty() {
+                        "empty"
+                    } else {
+                        "oversized"
+                    }),
+                    decoded_bytes: Some(pattern.len()),
+                    limit_bytes: Some(512),
+                    correction: "Send a nonempty simple wildcard pattern within 512 UTF-8 bytes. Use search_text for content and do not add regex fields.",
+                }),
+            ));
         }
     }
     if matches!(tool, "search_text" | "search_filenames") {
@@ -11951,12 +12503,22 @@ fn validate_model_tool_object(
                 .and_then(serde_json::Value::as_u64)
                 .is_some_and(|value| value < min || value > max)
             {
-                return Err(model_input_failure(PreflightCode::InvalidArguments, Some(FeedbackIssue {
-                    category: "bounded_property", field: Some(field),
-                    expected: Some(if field == "max_results" { "integer_1_to_1000" } else { "integer_0_to_8" }),
-                    actual: Some("out_of_range"), decoded_bytes: None, limit_bytes: None,
-                    correction: "Use max_results from 1 through 1000 and optional search_text context counts from 0 through 8. Do not change types or add fields.",
-                })));
+                return Err(model_input_failure(
+                    PreflightCode::InvalidArguments,
+                    Some(FeedbackIssue {
+                        category: "bounded_property",
+                        field: Some(field),
+                        expected: Some(if field == "max_results" {
+                            "integer_1_to_1000"
+                        } else {
+                            "integer_0_to_8"
+                        }),
+                        actual: Some("out_of_range"),
+                        decoded_bytes: None,
+                        limit_bytes: None,
+                        correction: "Use max_results from 1 through 1000 and optional search_text context counts from 0 through 8. Do not change types or add fields.",
+                    }),
+                ));
             }
         }
     }
@@ -12055,8 +12617,10 @@ fn visit_model_paths(input: &mut ToolInput, mut map: impl FnMut(&mut String)) {
 fn validate_model_tool_input(
     input: ToolInput,
     scope: argentum_domain::SandboxScope,
+    write_bytes: usize,
 ) -> Result<ToolInput, PreflightCode> {
     let paths = match &input {
+        ToolInput::ReadOutput { .. } => Vec::new(),
         ToolInput::ListDirectory { path, .. }
         | ToolInput::FileMetadata { path }
         | ToolInput::ReadText { path, .. }
@@ -12120,9 +12684,9 @@ fn validate_model_tool_input(
             return Err(PreflightCode::NotFile);
         }
     }
-    if matches!(&input, ToolInput::WriteText { content, .. } if content.len() > MAX_MODEL_WRITE_BYTES)
+    if matches!(&input, ToolInput::WriteText { content, .. } if content.len() > write_bytes)
         || matches!(&input, ToolInput::EditText { old_text, new_text, .. } if old_text.as_ref().is_some_and(|text| text.len() > argentum_domain::text_contract::MAX_TARGETED_EDIT_BYTES) || new_text.as_ref().is_some_and(|text| text.len() > argentum_domain::text_contract::MAX_TARGETED_EDIT_BYTES))
-        || matches!(&input, ToolInput::ApplyPatch { files } if files.iter().any(|file| file.content.as_ref().is_some_and(|content| content.len() > MAX_MODEL_WRITE_BYTES)))
+        || matches!(&input, ToolInput::ApplyPatch { files } if files.iter().any(|file| file.content.as_ref().is_some_and(|content| content.len() > write_bytes)))
     {
         return Err(PreflightCode::LimitExceeded);
     }
@@ -12369,46 +12933,48 @@ fn provider_probe_failure_detail(label: &str, error_value: &ProviderError) -> St
         ProviderError::ContextBudgetInvalid(_)
         | ProviderError::ContextAccountingUnsupported(_)
         | ProviderError::CodingCapabilityUnavailable { .. } => error_value.to_string(),
-        ProviderError::LocalBackendBusy => format!("{label} backend is changing. Retry when the change completes."),
+        ProviderError::LocalBackendBusy => {
+            format!("{label} backend is changing. Retry when the change completes.")
+        }
         ProviderError::ProviderNotConfigured { .. } => {
             format!("{label} is not configured. Check the provider ID and settings.")
         }
-        ProviderError::CredentialsRequired { .. } => format!(
-            "{label} requires credentials before it can be used or tested."
-        ),
+        ProviderError::CredentialsRequired { .. } => {
+            format!("{label} requires credentials before it can be used or tested.")
+        }
         ProviderError::UnsupportedProviderKind { .. } => {
             format!("{label} uses a provider kind that is not available in this build.")
         }
         ProviderError::InvalidProfile { .. } => {
             format!("{label} has an invalid saved profile. Check its provider settings.")
         }
-        ProviderError::ProbeUnsupported { .. } => format!(
-            "{label} does not provide a safe non-billable connectivity probe."
-        ),
+        ProviderError::ProbeUnsupported { .. } => {
+            format!("{label} does not provide a safe non-billable connectivity probe.")
+        }
         ProviderError::ProbeHttpStatus { status: 401 | 403 } => {
             format!("{label} rejected the probe. Check its credentials and endpoint.")
         }
-        ProviderError::ProbeHttpStatus { status: 404 } => format!(
-            "{label} has no models endpoint at the configured URL. Check the endpoint."
-        ),
-        ProviderError::ProbeHttpStatus { status } => format!(
-            "{label} returned HTTP {status} from its models endpoint. Check the service."
-        ),
+        ProviderError::ProbeHttpStatus { status: 404 } => {
+            format!("{label} has no models endpoint at the configured URL. Check the endpoint.")
+        }
+        ProviderError::ProbeHttpStatus { status } => {
+            format!("{label} returned HTTP {status} from its models endpoint. Check the service.")
+        }
         ProviderError::ProbeTimeout { timeout_ms } => format!(
             "{label} did not respond within {timeout_ms} ms. Start the service or check the endpoint."
         ),
-        ProviderError::ProbeResponseTooLarge { .. } => format!(
-            "{label} returned an oversized models response. Check the configured endpoint."
-        ),
-        ProviderError::UnsafeProbeEndpoint { .. } => format!(
-            "{label} has an endpoint that cannot be probed safely. Check the provider URL."
-        ),
+        ProviderError::ProbeResponseTooLarge { .. } => {
+            format!("{label} returned an oversized models response. Check the configured endpoint.")
+        }
+        ProviderError::UnsafeProbeEndpoint { .. } => {
+            format!("{label} has an endpoint that cannot be probed safely. Check the provider URL.")
+        }
         ProviderError::UnsafeHostedEndpoint { .. } => format!(
             "{label} must use its approved HTTPS API endpoint before credentials can be sent."
         ),
-        ProviderError::InvalidResponse(_) => format!(
-            "{label} returned an invalid models response. Check OpenAI API compatibility."
-        ),
+        ProviderError::InvalidResponse(_) => {
+            format!("{label} returned an invalid models response. Check OpenAI API compatibility.")
+        }
         ProviderError::InvalidRequest(_) => {
             "Argentum could not assemble a valid local model request.".into()
         }
@@ -12417,9 +12983,9 @@ fn provider_probe_failure_detail(label: &str, error_value: &ProviderError) -> St
         }
         ProviderError::Http(_)
         | ProviderError::LocalModelDownloadDeadline { .. }
-        | ProviderError::LocalRuntimeDownloadDeadline { .. } => format!(
-            "{label} could not be reached. Start the service or check the endpoint."
-        ),
+        | ProviderError::LocalRuntimeDownloadDeadline { .. } => {
+            format!("{label} could not be reached. Start the service or check the endpoint.")
+        }
         ProviderError::LocalRuntimeUnavailable { .. } => {
             format!("{label} local runtime is unavailable in this build or configuration.")
         }
@@ -12575,6 +13141,9 @@ fn provider_catalog_failure_detail(label: &str, error_value: &ProviderError) -> 
 
 fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryEntry> {
     let (kind, state, title, detail) = match record.event {
+        AppEvent::ProviderLimitWarning { .. }
+        | AppEvent::ProviderLimitReached { .. }
+        | AppEvent::ModelFallback { .. } => return None,
         AppEvent::TaskAccepted(_) => (
             TrajectoryKind::Task,
             TrajectoryState::Active,
@@ -12851,6 +13420,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::AssistantDelta { .. }
         | AppEvent::AssistantReasoningDelta { .. }
         | AppEvent::ApprovalGrantsSnapshot { .. }
+        | AppEvent::AgentHooksSnapshot { .. }
         | AppEvent::ExecutionAuditSnapshot { .. }
         | AppEvent::VerificationEvidenceSnapshot { .. }
         | AppEvent::VerificationRunnersSnapshot { .. }
@@ -12880,6 +13450,11 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::UiPreferencesLoaded { .. }
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
+        | AppEvent::UsageSettingsLoaded { .. }
+        | AppEvent::LimitsLoaded { .. }
+        | AppEvent::SessionModelChanged { .. }
+        | AppEvent::LocalPresetsLoaded { .. }
+        | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
@@ -12961,7 +13536,10 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ModelStepChosen { run_id, .. }
         | AppEvent::SummaryTransportObserved { run_id, .. }
         | AppEvent::ExtensionOperationRecorded { run_id, .. }
-        | AppEvent::GoalRequestAccounting { run_id, .. } => Some(*run_id),
+        | AppEvent::GoalRequestAccounting { run_id, .. }
+        | AppEvent::ProviderLimitWarning { run_id, .. }
+        | AppEvent::ProviderLimitReached { run_id, .. }
+        | AppEvent::ModelFallback { run_id, .. } => Some(*run_id),
         AppEvent::SteeringChanged(status) => Some(status.run_id),
         AppEvent::PlanUpdated { run_id, .. }
         | AppEvent::QuestionAsked { run_id, .. }
@@ -13017,6 +13595,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ApprovalGrantIssued(_)
         | AppEvent::ApprovalGrantRevoked { .. }
         | AppEvent::ApprovalGrantsSnapshot { .. }
+        | AppEvent::AgentHooksSnapshot { .. }
         | AppEvent::ExecutionAuditSnapshot { .. }
         | AppEvent::VerificationEvidenceSnapshot { .. }
         | AppEvent::VerificationRunnersSnapshot { .. }
@@ -13039,6 +13618,11 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::UiPreferencesLoaded { .. }
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
+        | AppEvent::UsageSettingsLoaded { .. }
+        | AppEvent::LimitsLoaded { .. }
+        | AppEvent::SessionModelChanged { .. }
+        | AppEvent::LocalPresetsLoaded { .. }
+        | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
@@ -13055,6 +13639,7 @@ mod tests {
     mod goal_composer_tests;
     mod goal_freshness_tests;
     mod grant_lookup_tests;
+    mod hook_tests;
     mod local_contained_tests;
     mod minimax_continuation_tests;
     mod module_tests;
@@ -14614,7 +15199,7 @@ mod tests {
         // Includes the plan, question and memory tools.
         assert_eq!(
             definitions.len(),
-            11 - hidden_by_workspace(runtime.workspace.root(), &["git_read"])
+            12 - hidden_by_workspace(runtime.workspace.root(), &["git_read"])
         );
         assert!(definitions.iter().any(|tool| tool.name == "ui_inspect"));
         assert!(!definitions.iter().any(|tool| tool.name == "ui_update"));
@@ -16286,8 +16871,8 @@ mod tests {
         );
         assert_eq!(
             runtime.tool_count(),
-            // 25 built-in tools and the two Web module tools.
-            27 + usize::from(cfg!(feature = "extensions"))
+            // 26 built-in tools and the two Web module tools.
+            28 + usize::from(cfg!(feature = "extensions"))
         );
         assert!(runtime
             .tools
@@ -17819,6 +18404,734 @@ mod tests {
             .unwrap()
             .profile_catalog_context_limit
             .is_none());
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ScriptedMode {
+        /// The selected model is retired; any other model answers.
+        RetiredModel,
+        /// The first request is refused as overloaded, the second answers.
+        OverloadedOnce,
+        /// Every request asks to wait longer than the run will wait.
+        LongRateLimit,
+        /// Every request answers with a tool call and a usage report.
+        UsageLoop,
+        /// Every request answers.
+        Answers,
+    }
+
+    #[derive(Debug)]
+    struct ScriptedProvider {
+        id: &'static str,
+        mode: ScriptedMode,
+        requests: Arc<Mutex<Vec<ModelRequest>>>,
+    }
+
+    #[async_trait]
+    impl ModelProvider for ScriptedProvider {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn status(&self) -> argentum_domain::ProviderStatus {
+            test_provider_status(self.id())
+        }
+
+        async fn stream(
+            &self,
+            request: ModelRequest,
+            sender: mpsc::Sender<ProviderEvent>,
+        ) -> Result<(), ProviderError> {
+            let model = request.model.clone();
+            let call_number = request.tool_exchanges.len();
+            let seen = {
+                let mut requests = self.requests.lock().expect("requests");
+                requests.push(request);
+                requests.len()
+            };
+            match self.mode {
+                ScriptedMode::RetiredModel if model == "retired-model" => {
+                    return Err(ProviderError::ApiHttpStatus {
+                        status: 404,
+                        safe_detail: "; provider detail: code=model_not_found, message=the model does not exist".into(),
+                    });
+                }
+                ScriptedMode::OverloadedOnce if seen == 1 => {
+                    return Err(ProviderError::TransientHttpStatus {
+                        status: 503,
+                        retry_after_ms: None,
+                        safe_detail: String::new(),
+                    });
+                }
+                ScriptedMode::LongRateLimit => {
+                    return Err(ProviderError::TransientHttpStatus {
+                        status: 429,
+                        retry_after_ms: Some(120_001),
+                        safe_detail: String::new(),
+                    });
+                }
+                ScriptedMode::UsageLoop => {
+                    sender
+                        .send(ProviderEvent::ToolCall(ModelToolCall {
+                            id: format!("usage-call-{call_number}"),
+                            name: "read_text".into(),
+                            arguments: r#"{"path":"loop.txt"}"#.into(),
+                        }))
+                        .await
+                        .map_err(|_| ProviderError::ConsumerClosed)?;
+                    sender
+                        .send(ProviderEvent::Usage(argentum_providers::ModelUsage {
+                            input_tokens: 500,
+                            output_tokens: 100,
+                            total_tokens: 600,
+                            reasoning_tokens: None,
+                            cached_input_tokens: None,
+                            context_window_tokens: None,
+                        }))
+                        .await
+                        .map_err(|_| ProviderError::ConsumerClosed)?;
+                }
+                _ => {
+                    sender
+                        .send(ProviderEvent::Delta("Done.".into()))
+                        .await
+                        .map_err(|_| ProviderError::ConsumerClosed)?;
+                }
+            }
+            sender
+                .send(ProviderEvent::Completed)
+                .await
+                .map_err(|_| ProviderError::ConsumerClosed)
+        }
+    }
+
+    fn scripted_runtime(
+        providers: Vec<ScriptedProvider>,
+        workspace: &tempfile::TempDir,
+    ) -> RuntimeService {
+        std::fs::write(workspace.path().join("loop.txt"), "again").expect("fixture");
+        let mut registry = ProviderRegistry::default();
+        for provider in providers {
+            registry.register(provider);
+        }
+        let broker =
+            CapabilityBroker::new(workspace.path(), ApprovalPolicy::default()).expect("broker");
+        let workspace_manager = WorkspaceManager::new(broker);
+        let tools = ToolRegistry::with_builtins(workspace_manager.clone());
+        RuntimeService::new(
+            Store::open_in_memory().expect("store"),
+            registry,
+            tools,
+            workspace_manager,
+        )
+        .expect("runtime")
+    }
+
+    fn model_attempts(events: &[AppEvent], stop_reason: &str) -> usize {
+        events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    AppEvent::ModelRequestAttempt { stop_reason: Some(reason), .. }
+                        if reason == stop_reason
+                )
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_retired_model_falls_back_once_to_a_configured_model_on_the_same_provider() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "deepseek",
+                mode: ScriptedMode::RetiredModel,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        runtime
+            .dispatch(AppCommand::SaveProviderProfile {
+                profile: ProviderProfile {
+                    id: "deepseek".into(),
+                    label: "DeepSeek".into(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: "https://api.deepseek.com/".into(),
+                    model: "retired-model".into(),
+                    selected: true,
+                },
+            })
+            .await
+            .expect("profile");
+        runtime
+            .declare_model_budget("deepseek", [100_000, 90_000, 8192, 4096, 1024])
+            .expect("budget");
+        runtime
+            .dispatch(AppCommand::SaveModelTiers {
+                settings: argentum_domain::model_tiers::ModelTierSettings {
+                    tiers: vec![argentum_domain::model_tiers::ModelTier {
+                        name: "backup".into(),
+                        profile_id: "deepseek".into(),
+                        model: "deepseek-flash".into(),
+                    }],
+                    steps: BTreeMap::new(),
+                },
+            })
+            .await
+            .expect("tiers");
+        let mut events = runtime.subscribe();
+
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("the run completes on the fallback model");
+
+        let models: Vec<String> = requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .map(|request| request.model.clone())
+            .collect();
+        assert_eq!(models, ["retired-model", "deepseek-flash"]);
+        let emitted = drain_events(&mut events);
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::ModelFallback { from_model, to_model, reason, .. }
+                if from_model == "retired-model"
+                    && to_model == "deepseek-flash"
+                    && reason == "model_retired"
+        )));
+    }
+
+    #[tokio::test]
+    async fn drafts_with_a_key_shaped_string_are_never_saved() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let runtime = scripted_runtime(Vec::new(), &workspace);
+        let mut drafts = argentum_domain::drafts::ComposerDrafts::default();
+        drafts.remember_cleared("Why does the import take so long?");
+        drafts.remember_cleared("set the key to sk-SYNTHETICabcdefghijklmnop please");
+        drafts.keep_for_session(
+            runtime.session_id(),
+            "token ghp_SYNTHETICabcdefghijklmnop in the config",
+        );
+        let mut events = runtime.subscribe();
+        runtime
+            .dispatch(AppCommand::SaveDrafts { drafts })
+            .await
+            .expect("save");
+        runtime
+            .dispatch(AppCommand::LoadDrafts)
+            .await
+            .expect("load");
+        let loaded = drain_events(&mut events)
+            .into_iter()
+            .find_map(|event| match event {
+                AppEvent::DraftsLoaded { drafts } => Some(drafts),
+                _ => None,
+            })
+            .expect("drafts published");
+        assert_eq!(loaded.recent, ["Why does the import take so long?"]);
+        assert!(loaded.sessions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_limits_page_saves_tool_limits_in_the_data_folder_only() {
+        use argentum_domain::run_budget::RunBudget;
+        use argentum_domain::tool_limits::{ToolLimitOverrides, TOOL_LIMITS_FILE_NAME};
+        let directory = tempfile::tempdir().expect("directory");
+        let workspace_root = directory.path().join("workspace");
+        std::fs::create_dir(&workspace_root).expect("workspace");
+        let data_folder = directory.path().join("data");
+        std::fs::create_dir(&data_folder).expect("data folder");
+        let broker =
+            CapabilityBroker::new(&workspace_root, ApprovalPolicy::default()).expect("broker");
+        let workspace = WorkspaceManager::new(broker);
+        let tools = ToolRegistry::with_builtins(workspace.clone());
+        let (store, _owner) = Store::open_for_host(data_folder.join("argentum.db")).expect("store");
+        let runtime = test_runtime(store, ProviderRegistry::default(), tools, workspace);
+        let command_line = ToolLimitOverrides {
+            search_files: Some(4_096),
+            ..ToolLimitOverrides::default()
+        };
+        runtime
+            .set_tool_limit_sources(ToolLimitOverrides::default(), command_line)
+            .expect("sources");
+        let mut events = runtime.subscribe();
+        let limits_loaded = |events: Vec<AppEvent>| {
+            events.into_iter().find_map(|event| match event {
+                AppEvent::LimitsLoaded {
+                    tool_limits,
+                    command_line,
+                    run_budget,
+                    can_save_tool_limits,
+                } => Some((tool_limits, command_line, run_budget, can_save_tool_limits)),
+                _ => None,
+            })
+        };
+
+        runtime
+            .dispatch(AppCommand::LoadLimits)
+            .await
+            .expect("load");
+        assert_eq!(
+            limits_loaded(drain_events(&mut events)),
+            Some((
+                ToolLimitOverrides::default(),
+                command_line,
+                RunBudget::default(),
+                true
+            ))
+        );
+
+        // A value outside its range saves nothing, not even the valid budget.
+        let budget = RunBudget {
+            max_tokens: 200_000,
+            max_seconds: 1_800,
+        };
+        assert!(runtime
+            .dispatch(AppCommand::SaveLimits {
+                tool_limits: ToolLimitOverrides {
+                    read_lines: Some(9_000),
+                    ..ToolLimitOverrides::default()
+                },
+                run_budget: budget,
+            })
+            .await
+            .is_err());
+        assert!(!data_folder.join(TOOL_LIMITS_FILE_NAME).exists());
+        assert!(runtime
+            .dispatch(AppCommand::SaveLimits {
+                tool_limits: ToolLimitOverrides::default(),
+                run_budget: RunBudget {
+                    max_seconds: 10,
+                    ..budget
+                },
+            })
+            .await
+            .is_err());
+        assert_eq!(
+            runtime.run_budget_for_project().expect("budget"),
+            RunBudget::default()
+        );
+
+        let saved = ToolLimitOverrides {
+            read_lines: Some(1_200),
+            write_bytes: Some(131_072),
+            search_files: None,
+        };
+        drain_events(&mut events);
+        runtime
+            .dispatch(AppCommand::SaveLimits {
+                tool_limits: saved,
+                run_budget: budget,
+            })
+            .await
+            .expect("save");
+        assert_eq!(
+            limits_loaded(drain_events(&mut events)),
+            Some((saved, command_line, budget, true))
+        );
+        let text =
+            std::fs::read_to_string(data_folder.join(TOOL_LIMITS_FILE_NAME)).expect("saved file");
+        assert_eq!(
+            ToolLimitOverrides::from_settings_json(&text).expect("the CLI reads it"),
+            saved
+        );
+        assert!(!workspace_root.join(TOOL_LIMITS_FILE_NAME).exists());
+        assert_eq!(runtime.run_budget_for_project().expect("budget"), budget);
+        // The command line still wins for the value it set.
+        assert_eq!(
+            runtime
+                .tool_limit_overrides
+                .lock()
+                .expect("limits")
+                .in_effect(),
+            ToolLimitOverrides {
+                search_files: Some(4_096),
+                ..saved
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_data_folder_tool_limits_are_not_saved() {
+        use argentum_domain::run_budget::RunBudget;
+        use argentum_domain::tool_limits::ToolLimitOverrides;
+        let workspace = tempfile::tempdir().expect("workspace");
+        let runtime = scripted_runtime(Vec::new(), &workspace);
+        let mut events = runtime.subscribe();
+        assert!(runtime
+            .dispatch(AppCommand::SaveLimits {
+                tool_limits: ToolLimitOverrides {
+                    read_lines: Some(1_000),
+                    ..ToolLimitOverrides::default()
+                },
+                run_budget: RunBudget::default(),
+            })
+            .await
+            .is_err());
+        // The run budget alone is kept in the store.
+        let budget = RunBudget {
+            max_tokens: 50_000,
+            max_seconds: 600,
+        };
+        runtime
+            .dispatch(AppCommand::SaveLimits {
+                tool_limits: ToolLimitOverrides::default(),
+                run_budget: budget,
+            })
+            .await
+            .expect("budget only");
+        assert!(drain_events(&mut events).iter().any(|event| matches!(
+            event,
+            AppEvent::LimitsLoaded {
+                can_save_tool_limits: false,
+                run_budget,
+                ..
+            } if *run_budget == budget
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_session_model_changes_only_the_model_and_ends_with_a_new_default() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "deepseek",
+                mode: ScriptedMode::Answers,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        runtime
+            .dispatch(AppCommand::SaveProviderProfile {
+                profile: ProviderProfile {
+                    id: "deepseek".into(),
+                    label: "DeepSeek".into(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: "https://api.deepseek.com/".into(),
+                    model: "deepseek-v4-pro".into(),
+                    selected: true,
+                },
+            })
+            .await
+            .expect("profile");
+        runtime
+            .declare_model_budget("deepseek", [100_000, 90_000, 8192, 4096, 1024])
+            .expect("budget");
+        let policy = runtime.execution_policy().expect("policy");
+        let session_id = runtime.session_id();
+        let mut events = runtime.subscribe();
+
+        // A model with no known context window cannot hold the run's limits.
+        assert!(runtime
+            .dispatch(AppCommand::SetSessionModel {
+                session_id,
+                model: Some("unknown-model".into()),
+            })
+            .await
+            .is_err());
+        runtime
+            .dispatch(AppCommand::SetSessionModel {
+                session_id,
+                model: Some("deepseek-flash".into()),
+            })
+            .await
+            .expect("session model");
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("the run completes on the session model");
+
+        let emitted = drain_events(&mut events);
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::SessionModelChanged { session_id: id, profile_id, model: Some(model) }
+                if *id == session_id && profile_id == "deepseek" && model == "deepseek-flash"
+        )));
+        // Run details name the model the run used.
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::ModelStepChosen { choice, .. }
+                if choice.model == "deepseek-flash" && choice.tier.is_none()
+        )));
+        assert!(requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .all(|request| request.model == "deepseek-flash"));
+        // Nothing else changed: the stored default and the permissions.
+        let profile = runtime
+            .store
+            .selected_provider_profile(runtime.project_id)
+            .expect("store")
+            .expect("profile");
+        assert_eq!(profile.model, "deepseek-v4-pro");
+        assert_eq!(runtime.execution_policy().expect("policy"), policy);
+
+        // Choosing a new default ends the session's own model.
+        runtime
+            .dispatch(AppCommand::SelectProviderModel {
+                provider_id: "deepseek".into(),
+                model: "deepseek-v4-pro".into(),
+            })
+            .await
+            .expect("default model");
+        assert!(drain_events(&mut events)
+            .iter()
+            .any(|event| matches!(event, AppEvent::SessionModelChanged { model: None, .. })));
+        requests.lock().expect("requests").clear();
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Again".into(),
+            })
+            .await
+            .expect("the run completes on the default model");
+        assert!(requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .all(|request| request.model == "deepseek-v4-pro"));
+
+        // Archiving the session ends its model too.
+        runtime
+            .dispatch(AppCommand::SetSessionModel {
+                session_id,
+                model: Some("deepseek-flash".into()),
+            })
+            .await
+            .expect("session model");
+        let _ = drain_events(&mut events);
+        runtime
+            .dispatch(AppCommand::NewSession)
+            .await
+            .expect("another session");
+        runtime
+            .dispatch(AppCommand::SetSessionArchived {
+                session_id,
+                archived: true,
+            })
+            .await
+            .expect("archive");
+        assert!(runtime
+            .session_model(session_id, &profile)
+            .expect("session model")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_overloaded_model_is_retried_with_a_visible_wait_and_then_answers() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "overloaded-once",
+                mode: ScriptedMode::OverloadedOnce,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        configure_selected_provider(&runtime, "overloaded-once").await;
+        let mut events = runtime.subscribe();
+
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("the retry answers");
+
+        assert_eq!(requests.lock().expect("requests").len(), 2);
+        let emitted = drain_events(&mut events);
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::ModelRequestAttempt {
+                attempt: 1,
+                max_attempts: 6,
+                outcome,
+                planned_delay_ms: Some(_),
+                ..
+            } if outcome == "retry_scheduled"
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_run_stops_at_the_owners_token_budget() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "budgeted",
+                mode: ScriptedMode::UsageLoop,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        configure_selected_provider(&runtime, "budgeted").await;
+        runtime
+            .dispatch(AppCommand::SetRunBudget {
+                budget: argentum_domain::run_budget::RunBudget {
+                    max_tokens: 1_000,
+                    max_seconds: 3_600,
+                },
+            })
+            .await
+            .expect("owner budget");
+
+        let result = runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Loop".into(),
+            })
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(RuntimeError::RunBudgetTokens {
+                used: 1_200,
+                limit: 1_000
+            })
+        ));
+        // Two rounds of 600 tokens reach the budget before a third request.
+        assert_eq!(requests.lock().expect("requests").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_used_up_provider_window_stops_the_run_before_its_next_request() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "window-used",
+                mode: ScriptedMode::Answers,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        configure_selected_provider(&runtime, "window-used").await;
+        let reset = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs()
+            + 600;
+        assert!(argentum_providers::rate_limits::remember_rate_limits(
+            "https://window-used.example.test/v1/",
+            argentum_domain::ProviderRateLimits {
+                requests: Some(argentum_domain::RateLimitWindow {
+                    limit: Some(100),
+                    remaining: Some(0),
+                    resets_at_unix_seconds: Some(reset),
+                }),
+                tokens: None,
+                observed_at_unix_seconds: reset - 600,
+            },
+        ));
+        let mut events = runtime.subscribe();
+
+        let result = runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(RuntimeError::ProviderLimitReached { ref window, .. }) if window == "requests"
+        ));
+        assert!(requests.lock().expect("requests").is_empty());
+        let emitted = drain_events(&mut events);
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::ProviderLimitReached {
+                resets_at_unix_seconds: Some(_),
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_nearly_used_provider_window_warns_once_and_the_run_continues() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "window-low",
+                mode: ScriptedMode::Answers,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        configure_selected_provider(&runtime, "window-low").await;
+        let reset = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs()
+            + 600;
+        assert!(argentum_providers::rate_limits::remember_rate_limits(
+            "https://window-low.example.test/v1/",
+            argentum_domain::ProviderRateLimits {
+                requests: None,
+                tokens: Some(argentum_domain::RateLimitWindow {
+                    limit: Some(100_000),
+                    remaining: Some(5_000),
+                    resets_at_unix_seconds: Some(reset),
+                }),
+                observed_at_unix_seconds: reset - 600,
+            },
+        ));
+        let mut events = runtime.subscribe();
+
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("a warning does not stop the run");
+
+        assert_eq!(requests.lock().expect("requests").len(), 1);
+        let emitted = drain_events(&mut events);
+        let warnings = emitted
+            .iter()
+            .filter(|event| matches!(event, AppEvent::ProviderLimitWarning { .. }))
+            .count();
+        assert_eq!(warnings, 1);
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_that_resets_later_than_the_run_waits_is_offered_not_waited_for() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "long-limit",
+                mode: ScriptedMode::LongRateLimit,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        configure_selected_provider(&runtime, "long-limit").await;
+        let mut events = runtime.subscribe();
+
+        let result = runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await;
+
+        assert!(matches!(
+            result,
+            Err(RuntimeError::ProviderLimitReached { .. })
+        ));
+        assert_eq!(requests.lock().expect("requests").len(), 1);
+        let emitted = drain_events(&mut events);
+        assert_eq!(model_attempts(&emitted, "provider_limit_reached"), 1);
+        assert_eq!(model_attempts(&emitted, "wait_bound"), 0);
     }
 
     #[tokio::test]
@@ -20099,6 +21412,7 @@ mod tests {
                 cwd: None,
                 timeout_ms: 1_000,
                 environment: BTreeMap::new(),
+                background: false,
             })
             .expect("first shell binding"),
             tool_binding(&ToolInput::ExecuteShell {
@@ -20106,6 +21420,7 @@ mod tests {
                 cwd: None,
                 timeout_ms: 1_000,
                 environment: BTreeMap::new(),
+                background: false,
             })
             .expect("second shell binding")
         );
@@ -22101,5 +23416,80 @@ mod tool_failure_tests {
             .unwrap()
             .contains("third identical attempt"));
         assert!(with_repeat_warning("plain").starts_with("plain\n"));
+    }
+}
+
+#[cfg(test)]
+mod tool_limit_wiring_tests {
+    use super::*;
+
+    #[test]
+    fn large_write_passes_argument_check_parse_and_validation_at_the_run_limit() {
+        let floor = argentum_domain::tool_limits::ToolLimits::for_context_window(None).write_bytes;
+        let large = argentum_domain::tool_limits::ToolLimits::for_context_window(Some(
+            argentum_domain::tool_limits::TOOL_LIMITS_FULL_CONTEXT_TOKENS,
+        ))
+        .write_bytes;
+        // 200 KiB of quotes and newlines: about 400 KiB of JSON, above the old
+        // 128 KiB argument cap and below the escape-aware limit.
+        let content = "\"\n".repeat(100 * 1024);
+        assert!(content.len() > 128 * 1024);
+        let call = ModelToolCall {
+            id: "call-large-write".into(),
+            name: "write_text".into(),
+            arguments: serde_json::json!({ "path": "notes.txt", "content": content }).to_string(),
+        };
+        let scope = argentum_domain::SandboxScope::WorkspaceWrite;
+
+        validate_runtime_model_tool_call(&call, large)
+            .expect("argument check follows the run's write limit");
+        let input = parse_model_tool_input(&call).expect("write parses");
+        validate_model_tool_input(input.clone(), scope, large)
+            .expect("write within the run's limit is accepted");
+
+        // The same call is refused by a run with the floor write limit.
+        assert_eq!(
+            validate_model_tool_input(input, scope, floor),
+            Err(PreflightCode::LimitExceeded)
+        );
+    }
+
+    #[test]
+    fn argument_limit_grows_with_the_write_limit_and_has_a_documented_bound() {
+        assert_eq!(
+            model_tool_argument_limit(argentum_domain::tool_limits::WRITE_BYTES_MAX),
+            6 * 1024 * 1024 + 64 * 1024
+        );
+        assert!(
+            model_tool_argument_limit(argentum_domain::tool_limits::WRITE_BYTES_MIN) > 128 * 1024
+        );
+    }
+
+    fn write_of(bytes: usize) -> ToolInput {
+        ToolInput::WriteText {
+            path: "notes.txt".into(),
+            content: "x".repeat(bytes),
+        }
+    }
+
+    #[test]
+    fn write_size_follows_the_run_limit_not_a_fixed_cap() {
+        let floor = argentum_domain::tool_limits::ToolLimits::for_context_window(None).write_bytes;
+        let large = argentum_domain::tool_limits::ToolLimits::for_context_window(Some(
+            argentum_domain::tool_limits::TOOL_LIMITS_FULL_CONTEXT_TOKENS,
+        ))
+        .write_bytes;
+        let scope = argentum_domain::SandboxScope::WorkspaceWrite;
+
+        assert_eq!(
+            validate_model_tool_input(write_of(floor + 1), scope, floor),
+            Err(PreflightCode::LimitExceeded)
+        );
+        assert!(validate_model_tool_input(write_of(floor), scope, floor).is_ok());
+        assert!(validate_model_tool_input(write_of(floor + 1), scope, large).is_ok());
+        assert_eq!(
+            validate_model_tool_input(write_of(large + 1), scope, large),
+            Err(PreflightCode::LimitExceeded)
+        );
     }
 }

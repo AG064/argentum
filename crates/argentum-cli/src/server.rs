@@ -850,6 +850,9 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::SelectExecutionProfile { .. }
         | AppCommand::SetHarnessCapabilityEnabled { .. }
         | AppCommand::SetModuleSetting { .. }
+        | AppCommand::AddAgentHook { .. }
+        | AppCommand::RemoveAgentHook { .. }
+        | AppCommand::ListAgentHooks
         | AppCommand::SetHarnessModule { .. }
         | AppCommand::SetLocalBackendEnabled { .. }
         | AppCommand::BeginOnboarding
@@ -870,6 +873,22 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::PreviewWorkspaceFile { .. }
         // Spend limits are the owner's setting, in the app or the local CLI.
         | AppCommand::SetProviderSpendLimit { .. }
+        // The run budget is the owner's setting too: no prompt or client raises it.
+        | AppCommand::SetRunBudget { .. }
+        // Tool limits and the run budget are set on the owner's Limits page.
+        | AppCommand::LoadLimits
+        | AppCommand::SaveLimits { .. }
+        // Prices and the status bar are the owner's settings in the app.
+        | AppCommand::LoadUsageSettings
+        | AppCommand::SaveUsageSettings { .. }
+        // A session's model and the local preset are the owner's choice in the
+        // app, like the selected model.
+        | AppCommand::SetSessionModel { .. }
+        | AppCommand::LoadLocalPresets
+        | AppCommand::SetLocalPreset { .. }
+        // Drafts are the owner's own unsent text, kept for the app only.
+        | AppCommand::LoadDrafts
+        | AppCommand::SaveDrafts { .. }
         // Model tiers are the owner's setting, like the selected model.
         | AppCommand::LoadModelTiers
         | AppCommand::SaveModelTiers { .. }

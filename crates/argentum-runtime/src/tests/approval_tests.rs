@@ -675,11 +675,11 @@ async fn f05_observe_guidance_and_context_access_follow_effective_policy() {
     Fixture::finish(fixture.start()).await.unwrap();
     {
         let requests = fixture.requests.lock().unwrap();
-        // Observe tools, the plan, question and memory tools, and Git only
-        // in a repository.
+        // Observe tools, the read-output tool, the plan, question and memory
+        // tools, and Git only in a repository.
         assert_eq!(
             requests[0].tools.len(),
-            11 - super::hidden_by_workspace(fixture.directory.path(), &["git_read"])
+            12 - super::hidden_by_workspace(fixture.directory.path(), &["git_read"])
         );
         assert!(requests[0]
             .system
@@ -931,6 +931,7 @@ async fn policy_denial_is_not_misclassified_as_unavailable_approval() {
         cwd: None,
         timeout_ms: 1000,
         environment: BTreeMap::new(),
+        background: false,
     };
     let error = fixture
         .owner
@@ -991,4 +992,25 @@ async fn unavailable_restore_does_not_rewrite_a_historical_run_or_file() {
             b"after\r\n"
         );
     }
+}
+
+#[tokio::test]
+async fn tool_limit_overrides_are_checked_when_set_and_bad_ones_are_refused() {
+    let fixture = Fixture::new(false).await;
+    let in_range = argentum_domain::tool_limits::ToolLimitOverrides {
+        read_lines: Some(1_500),
+        ..Default::default()
+    };
+    fixture
+        .owner
+        .set_tool_limit_overrides(in_range)
+        .expect("a value inside its range is accepted");
+    let out_of_range = argentum_domain::tool_limits::ToolLimitOverrides {
+        read_lines: Some(9_000),
+        ..Default::default()
+    };
+    assert!(matches!(
+        fixture.owner.set_tool_limit_overrides(out_of_range),
+        Err(RuntimeError::ToolLimits(_))
+    ));
 }

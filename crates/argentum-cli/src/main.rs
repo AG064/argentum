@@ -68,6 +68,43 @@ fn main() -> ExitCode {
     }
 }
 
+/// Takes `--tool-limit name=value` pairs out of the arguments. The flag applies
+/// to every command, so no command has to parse it. A value that does not
+/// parse or lies outside its range is an error, not a clamped value.
+fn split_tool_limit_flags(
+    args: Vec<String>,
+) -> Result<
+    (
+        Vec<String>,
+        argentum_domain::tool_limits::ToolLimitOverrides,
+    ),
+    String,
+> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut overrides = argentum_domain::tool_limits::ToolLimitOverrides::default();
+    let mut values = args.into_iter();
+    while let Some(arg) = values.next() {
+        let value = if arg == "--tool-limit" {
+            values
+                .next()
+                .ok_or_else(|| "--tool-limit needs name=value".to_owned())?
+        } else if let Some(value) = arg.strip_prefix("--tool-limit=") {
+            value.to_owned()
+        } else {
+            rest.push(arg);
+            continue;
+        };
+        let parsed = argentum_domain::tool_limits::ToolLimits::parse_override(&value)
+            .map_err(|error| format!("--tool-limit {value}: {error}"))?;
+        // Check the range now; the value is refused, not clamped.
+        argentum_domain::tool_limits::ToolLimits::for_context_window(None)
+            .with_overrides(parsed)
+            .map_err(|error| format!("--tool-limit {value}: {error}"))?;
+        overrides = overrides.merged_with(parsed);
+    }
+    Ok((rest, overrides))
+}
+
 #[tokio::main]
 async fn run_main() -> ExitCode {
     let raw_os_args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
@@ -75,6 +112,16 @@ async fn run_main() -> ExitCode {
         .iter()
         .map(|value| value.to_string_lossy().into_owned())
         .collect();
+    let raw_args = match split_tool_limit_flags(raw_args) {
+        Ok((rest, overrides)) => {
+            argentum_cli::set_command_line_tool_limits(overrides);
+            rest
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
+        }
+    };
     let json_requested = raw_args.iter().any(|value| value == "--json");
     let command_path = command_path_from_args(&raw_args);
 
@@ -1702,6 +1749,7 @@ async fn run_benchmark_task(args: Vec<String>) -> Result<(), Box<dyn std::error:
                 thinking = Some(match value()?.as_str() {
                     "off" => argentum_domain::ThinkingMode::Off,
                     "low" => argentum_domain::ThinkingMode::Low,
+                    "medium" => argentum_domain::ThinkingMode::Medium,
                     "high" => argentum_domain::ThinkingMode::High,
                     "max" => argentum_domain::ThinkingMode::Max,
                     other => return Err(format!("unknown thinking mode: {other}").into()),
@@ -3415,6 +3463,23 @@ async fn run_harness_command(
         Box::pin(async move {
             match action {
                 HarnessAction::Status => {}
+                HarnessAction::Hook(HookCliAction::List) => print_hooks(host, json).await?,
+                HarnessAction::Hook(HookCliAction::Add(hook)) => {
+                    let command = AppCommand::AddAgentHook { hook };
+                    if local_authority_observed {
+                        host.local_handle().dispatch(command).await?;
+                    } else {
+                        host.client().dispatch(command).await?;
+                    }
+                }
+                HarnessAction::Hook(HookCliAction::Remove(hook_id)) => {
+                    let command = AppCommand::RemoveAgentHook { hook_id };
+                    if local_authority_observed {
+                        host.local_handle().dispatch(command).await?;
+                    } else {
+                        host.client().dispatch(command).await?;
+                    }
+                }
                 HarnessAction::SetBackend { enabled } => {
                     host.client()
                         .dispatch(AppCommand::SetLocalBackendEnabled { enabled })
@@ -4321,6 +4386,36 @@ fn print_permissions(host: &CommandHost, json: bool) -> Result<(), Box<dyn std::
                 "derived"
             };
             println!("  {} [{}]: {}", profile.id, state, profile.detail);
+        }
+    }
+    Ok(())
+}
+
+async fn print_hooks(host: &CommandHost, json: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let client = host.client();
+    let mut events = client.subscribe();
+    client.dispatch(AppCommand::ListAgentHooks).await?;
+    let hooks = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            argentum_domain::AppEvent::AgentHooksSnapshot { hooks } => Some(hooks),
+            _ => None,
+        })
+        .ok_or("hook list completed without a snapshot")?;
+    if json {
+        println!("{}", serde_json::json!({ "hooks": hooks }));
+    } else if hooks.is_empty() {
+        println!("No owner hooks. Add one with argentum harness hook add.");
+    } else {
+        for hook in &hooks {
+            println!(
+                "{}  {}  tool={}  timeout={}ms  {} {}",
+                hook.id,
+                hook.point.as_str(),
+                hook.tool.as_deref().unwrap_or("any"),
+                hook.timeout_ms,
+                hook.program,
+                hook.args.join(" ")
+            );
         }
     }
     Ok(())
@@ -6560,8 +6655,69 @@ enum ChangeAction {
     },
 }
 
+/// `argentum harness hook ...`: the owner's hooks before and after tool calls
+/// and at run start and stop.
+#[derive(Debug)]
+enum HookCliAction {
+    List,
+    Add(argentum_domain::hooks::AgentHook),
+    Remove(String),
+}
+
+const HOOK_USAGE: &str = "Usage: argentum harness hook list [--json] | remove ID | add ID --point before-tool|after-tool|run-start|run-stop [--tool NAME] [--timeout-ms N] -- PROGRAM [ARG...]";
+
+fn parse_hook_action(words: &[&str]) -> Result<HookCliAction, String> {
+    match words {
+        ["list"] => Ok(HookCliAction::List),
+        ["remove", id] => Ok(HookCliAction::Remove((*id).to_owned())),
+        ["add", id, rest @ ..] => {
+            let mut point = None;
+            let mut tool = None;
+            let mut timeout_ms = argentum_domain::hooks::DEFAULT_HOOK_TIMEOUT_MS;
+            let mut program_words: &[&str] = &[];
+            let mut index = 0;
+            while index < rest.len() {
+                match rest[index] {
+                    "--" => {
+                        program_words = &rest[index + 1..];
+                        break;
+                    }
+                    "--point" => point = rest.get(index + 1).copied(),
+                    "--tool" => tool = rest.get(index + 1).map(|name| (*name).to_owned()),
+                    "--timeout-ms" => {
+                        timeout_ms = rest
+                            .get(index + 1)
+                            .and_then(|value| value.parse::<u64>().ok())
+                            .ok_or_else(|| {
+                                "--timeout-ms takes a number of milliseconds".to_owned()
+                            })?;
+                    }
+                    _ => return Err(HOOK_USAGE.into()),
+                }
+                index += 2;
+            }
+            let (program, args) = program_words.split_first().ok_or(HOOK_USAGE)?;
+            let point = point
+                .and_then(argentum_domain::hooks::HookPoint::parse)
+                .ok_or_else(|| {
+                    "--point takes before-tool, after-tool, run-start or run-stop".to_owned()
+                })?;
+            Ok(HookCliAction::Add(argentum_domain::hooks::AgentHook {
+                id: (*id).to_owned(),
+                point,
+                tool,
+                program: (*program).to_owned(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                timeout_ms,
+            }))
+        }
+        _ => Err(HOOK_USAGE.into()),
+    }
+}
+
 #[derive(Debug)]
 enum HarnessAction {
+    Hook(HookCliAction),
     SetBackend {
         enabled: bool,
     },
@@ -6921,6 +7077,20 @@ where
     } else {
         CommonOptions::default()
     };
+    if command == "harness" && values.get(1).map(String::as_str) == Some("hook") {
+        let wants_json = values.iter().any(|value| value == "--json");
+        let words = values[2..]
+            .iter()
+            .filter(|value| value.as_str() != "--json")
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let action = parse_hook_action(&words)?;
+        return Ok(Arguments::Harness {
+            options,
+            action: HarnessAction::Hook(action),
+            json: wants_json,
+        });
+    }
     let mut json = false;
     let mut probe_local = false;
     let mut final_result = false;
@@ -9409,6 +9579,8 @@ argentum harness surface SURFACE show|hide [OPTIONS]\n  \
 argentum harness execution PROFILE_ID [OPTIONS]\n  \
 argentum harness capability CAPABILITY_ID enable|disable [OPTIONS]\n  \
 argentum harness module-setting MODULE_ID KEY=VALUE [OPTIONS]\n  \
+argentum harness hook list|remove ID|add ID --point POINT -- PROGRAM [ARG...] [OPTIONS]
+  \
 argentum harness backend enable|disable [OPTIONS]\n  \
 argentum harness module MODULE_ID install|enable|disable|remove [OPTIONS]\n  \
 argentum harness trajectory [SESSION_ID] [OPTIONS]\n  \
@@ -11045,6 +11217,46 @@ mod tests {
         assert!(parse_args(["harness", "module-setting", "web-search", "no-equals"]).is_err());
         assert!(matches!(
             parse_args([
+                "harness",
+                "hook",
+                "add",
+                "lint",
+                "--point",
+                "before-tool",
+                "--tool",
+                "execution.shell",
+                "--timeout-ms",
+                "5000",
+                "--",
+                "lint-tool",
+                "--strict",
+            ])
+            .expect("hook add"),
+            Arguments::Harness {
+                action: HarnessAction::Hook(HookCliAction::Add(hook)),
+                ..
+            } if hook.id == "lint"
+                && hook.point == argentum_domain::hooks::HookPoint::BeforeTool
+                && hook.tool.as_deref() == Some("execution.shell")
+                && hook.timeout_ms == 5000
+                && hook.program == "lint-tool"
+                && hook.args == ["--strict"]
+        ));
+        assert!(matches!(
+            parse_args(["harness", "hook", "list", "--json"]).expect("hook list"),
+            Arguments::Harness {
+                action: HarnessAction::Hook(HookCliAction::List),
+                json: true,
+                ..
+            }
+        ));
+        assert!(parse_args(["harness", "hook", "add", "lint", "--point", "before-tool"]).is_err());
+        assert!(
+            parse_args(["harness", "hook", "add", "lint", "--point", "later", "--", "x"]).is_err()
+        );
+        assert!(parse_args(["harness", "hook", "remove"]).is_err());
+        assert!(matches!(
+            parse_args([
                 "run", "--prompt", "what is this?", "--image", "a.png", "--image", "b.jpg",
             ])
             .expect("run with images"),
@@ -12016,5 +12228,37 @@ mod local_preset_cli_tests {
             database,
         ])
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod tool_limit_flag_tests {
+    use super::split_tool_limit_flags;
+
+    fn words(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn tool_limit_flags_are_removed_wherever_they_appear() {
+        let (rest, overrides) = split_tool_limit_flags(words(&[
+            "--tool-limit",
+            "read-lines=1500",
+            "chat",
+            "--tool-limit=write_bytes=131072",
+            "--workspace",
+            "a",
+        ]))
+        .expect("valid flags");
+        assert_eq!(rest, words(&["chat", "--workspace", "a"]));
+        assert_eq!(overrides.read_lines, Some(1_500));
+        assert_eq!(overrides.write_bytes, Some(131_072));
+    }
+
+    #[test]
+    fn bad_tool_limit_flags_are_refused_not_clamped() {
+        assert!(split_tool_limit_flags(words(&["--tool-limit", "read-lines=9000"])).is_err());
+        assert!(split_tool_limit_flags(words(&["--tool-limit", "speed=9"])).is_err());
+        assert!(split_tool_limit_flags(words(&["--tool-limit"])).is_err());
     }
 }

@@ -239,7 +239,7 @@ The catalog covers hosted services, aggregators, your own server, and local mode
 Every preset, with its address, default model, and key variable, is listed in
 [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
-- **Thinking:** choose Off, Low, High, or Max from the composer, or with `/thinking`. Only the levels the model supports are offered.
+- **Thinking:** choose Off, Low, Medium, High, or Max from the composer, or with `/thinking`. Only the levels the model supports are offered. DeepSeek, OpenAI GPT-5.6 models and ChatGPT models whose catalogue lists effort levels support them.
 - **While it works:** type a follow-up and press Enter to queue it for when the run finishes, or press Steer to add a note the model reads at its next request. A steering note shows in the chat with its state: waiting, added to the run, or not added because the run ended first. The terminal has the same with `/queue` and `/steer`. On a phone, Enter starts a new line and the send button sends.
 - **Secure keys:** API keys go in the operating system's credential store, and each is only sent to its provider's own address.
 - **Tested and Testing tabs:** Settings > Providers lists tested providers first, and the rest on a Testing tab, so you know which have not been run against Argentum. First run shows only tested providers until you choose Show all.
@@ -257,6 +257,17 @@ Change these in Settings > Providers, or with `argentum provider budget`:
 
 A request that would not fit is refused before it is sent.
 
+### Limits
+
+Settings > Limits sets how much one tool call or one run may do:
+
+- **Tool limits:** lines per read, bytes per write, and files per search. Empty means sized from the model's context window. They are saved in `tool-limits.json` in Argentum's data folder, and `argentum --tool-limit name=value` sets them for one start.
+- **Run budget:** the tokens and minutes one run may use, for each project.
+
+Values outside their ranges are refused. A limit never grants a permission.
+
+![The Limits page in Settings](docs/screenshots/desktop-limits.png)
+
 ### Control and safety
 
 - **Permission profiles:** Observe, Guided, Automatic, Verification, Developer, and Full Access. Guided is the default.
@@ -270,6 +281,7 @@ A request that would not fit is refused before it is sent.
 
 - **Modules:** turn on only what you want: Sessions, Context meter, Reasoning, Goal, Command palette, Status bar, Changes, Git diff, Usage, Activity, and Trajectory. Browser and Plan are listed as coming soon.
 - **Sessions:** search, rename, pin, archive, and fork.
+- **Drafts:** each session keeps its unsent text, and text you clear without sending can be brought back from the Drafts chip. Drafts stay on this computer, and one holding a key-shaped string is never saved.
 - **Themes:** Argentum, Obsidian, Graphite, Ember, and Silver, plus density, text size, corners, colors, and fonts.
 - **Interface tools:** the agent can adjust the interface when you approve it, and can never touch permissions or the approval prompt.
 - **Updates:** contacts GitHub only when you click, checks the SHA-256 sum, and rolls back if installing fails.

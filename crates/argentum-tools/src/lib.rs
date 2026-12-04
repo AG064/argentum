@@ -9,6 +9,7 @@ use std::time::Duration;
 
 #[cfg(all(windows, feature = "desktop-control"))]
 use argentum_domain::desktop::{MAX_DESKTOP_KEYS, MAX_DESKTOP_TEXT_UTF16};
+use argentum_domain::tool_limits::ToolLimits;
 use argentum_domain::{
     goal_supervision::{
         GoalCriterion, VerificationInputScope, VerificationInputSnapshot, VerificationTreeIdentity,
@@ -34,6 +35,7 @@ use argentum_workspaces::{
     MAX_SEARCH_CONTEXT_LINES,
 };
 use async_trait::async_trait;
+use long_output::{LongOutputError, OutputRetention, SpillOutcome};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use thiserror::Error;
@@ -43,6 +45,7 @@ use tokio_util::sync::CancellationToken;
 // selections retain the existing larger bound; no full provider state is lost.
 const DEFAULT_MODEL_READ_RESULT_BYTES: usize = 8 * 1024;
 
+pub mod long_output;
 #[cfg(test)]
 mod verification_diagnostics_tests;
 
@@ -160,6 +163,11 @@ pub struct ToolContext {
     /// Owner settings of agent modules, by module id and then key. Read-only
     /// data for module tools; settings never grant authority.
     pub module_settings: Arc<ModuleSettings>,
+    /// Sizes for this call's reads, writes and searches. Derived from the
+    /// active model's context window by the runtime; the floor by default.
+    pub tool_limits: ToolLimits,
+    /// Long output kept by earlier calls, read back in pages by `read_output`.
+    pub long_output: Arc<long_output::LongOutputStore>,
 }
 
 /// Owner settings of agent modules, by module id and then key.
@@ -184,7 +192,19 @@ impl ToolContext {
             process_job_owner: None,
             remaining_execution_time: None,
             module_settings: Arc::default(),
+            tool_limits: ToolLimits::for_context_window(None),
+            long_output: Arc::new(long_output::LongOutputStore::new(None)),
         }
+    }
+
+    pub fn with_long_output(mut self, long_output: Arc<long_output::LongOutputStore>) -> Self {
+        self.long_output = long_output;
+        self
+    }
+
+    pub fn with_tool_limits(mut self, tool_limits: ToolLimits) -> Self {
+        self.tool_limits = tool_limits;
+        self
     }
 
     pub fn with_module_settings(mut self, settings: Arc<ModuleSettings>) -> Self {
@@ -390,6 +410,7 @@ impl ToolRegistry {
             | ToolInput::StartVerification { .. }
             | ToolInput::CheckRust { .. }
             | ToolInput::PollProcessJob { .. }
+            | ToolInput::ReadOutput { .. }
             | ToolInput::CancelProcessJob { .. }
             | ToolInput::Extension { .. }
             | ToolInput::InspectUi
@@ -694,6 +715,7 @@ enum BuiltinTool {
     CheckRust,
     PollProcessJob,
     CancelProcessJob,
+    ReadOutput,
     #[cfg(feature = "extensions")]
     Extension,
     #[cfg(feature = "desktop-control")]
@@ -734,6 +756,7 @@ impl BuiltinTool {
         Self::CheckRust,
         Self::PollProcessJob,
         Self::CancelProcessJob,
+        Self::ReadOutput,
         #[cfg(feature = "extensions")]
         Self::Extension,
         #[cfg(feature = "desktop-control")]
@@ -753,7 +776,14 @@ impl BuiltinTool {
     fn descriptor(self) -> ToolDescriptor {
         let (id, capability_id, title, summary, capabilities, risk) = match self {
             #[cfg(feature = "extensions")]
-            Self::Extension => ("extension", "extension.external", "Reviewed extensions", "Discover selected pinned skills/MCP tools, then use current handles. Installation and descriptions do not grant authority.", vec![Capability::UseExtensions], ToolRisk::Mutation),
+            Self::Extension => (
+                "extension",
+                "extension.external",
+                "Reviewed extensions",
+                "Discover selected pinned skills/MCP tools, then use current handles. Installation and descriptions do not grant authority.",
+                vec![Capability::UseExtensions],
+                ToolRisk::Mutation,
+            ),
             #[cfg(feature = "desktop-control")]
             Self::DesktopListWindows => (
                 "desktop_list_windows",
@@ -961,7 +991,11 @@ impl BuiltinTool {
                 "verification.runner",
                 "Start verification job",
                 "Start one registered Rust check as a job of this run. Poll it until it finishes before you report.",
-                vec![Capability::Verify, Capability::ExecuteCommands, Capability::ExternalProcess],
+                vec![
+                    Capability::Verify,
+                    Capability::ExecuteCommands,
+                    Capability::ExternalProcess,
+                ],
                 ToolRisk::Verification,
             ),
             Self::PollProcessJob => (
@@ -977,8 +1011,20 @@ impl BuiltinTool {
                 "verification.supplemental-rust",
                 "Supplemental Rust check",
                 "Run your own integration test against the workspace's Rust library in an isolated copy. It does not run the project's tests and does not prove the task is done.",
-                vec![Capability::Verify,Capability::ExecuteCommands,Capability::ExternalProcess],
+                vec![
+                    Capability::Verify,
+                    Capability::ExecuteCommands,
+                    Capability::ExternalProcess,
+                ],
                 ToolRisk::Verification,
+            ),
+            Self::ReadOutput => (
+                "read_output",
+                "tool.read-output",
+                "Read long output",
+                "Read a page of long output kept earlier. Needs its handle.",
+                vec![Capability::ReadFiles],
+                ToolRisk::ReadOnly,
             ),
             Self::CancelProcessJob => (
                 "cancel_process_job",
@@ -1114,6 +1160,7 @@ fn tool_id_for_input(input: &ToolInput) -> &str {
         ToolInput::CheckRust { .. } => "check_rust",
         ToolInput::PollProcessJob { .. } => "poll_process_job",
         ToolInput::CancelProcessJob { .. } => "cancel_process_job",
+        ToolInput::ReadOutput { .. } => "read_output",
         ToolInput::Extension { .. } => "extension",
         ToolInput::DesktopListWindows { .. } => "desktop_list_windows",
         ToolInput::DesktopInspect { .. } => "desktop_inspect",
@@ -1136,6 +1183,12 @@ async fn execute_builtin(
             .execute(operation.clone(), &request, &context)
             .await;
     }
+    let run_id = request.run_id;
+    let owner_session = context
+        .process_job_owner
+        .as_ref()
+        .map(|(_, session, _)| *session);
+    let outputs = Arc::clone(&context.long_output);
     let edit_newline_mode = match &request.input {
         ToolInput::EditText {
             newline_mode,
@@ -1177,13 +1230,23 @@ async fn execute_builtin(
                 body["note"] = serde_json::Value::String(format!(
                     "Showing the first {} of {}{} entries by name. List a subfolder or use search_filenames to find specific entries instead of listing this folder again.",
                     listing.entries.len(),
-                    if listing.total_is_lower_bound { "at least " } else { "" },
+                    if listing.total_is_lower_bound {
+                        "at least "
+                    } else {
+                        ""
+                    },
                     listing.total_entries,
                 ));
             }
             let output = serde_json::to_string(&body)
                 .map_err(|error_value| ToolError::Execution(error_value.to_string()))?;
-            Ok(success("Listed directory", output))
+            Ok(keep_long_output(
+                &outputs,
+                owner_session,
+                run_id,
+                OutputRetention::Persistent,
+                success("Listed directory", output),
+            ))
         }
         ToolInput::FileMetadata { path } => {
             let metadata = context
@@ -1244,7 +1307,7 @@ async fn execute_builtin(
                     return Err(ToolError::InvalidInput(
                         "read_text line addressing requires start_line and line_count together"
                             .into(),
-                    ))
+                    ));
                 }
             }
             .map_err(|error_value| match error_value {
@@ -1285,6 +1348,7 @@ async fn execute_builtin(
             mode,
             before_context,
             after_context,
+            file_offset,
         } => {
             if query.is_empty()
                 || query.len() > 4096
@@ -1308,6 +1372,8 @@ async fn execute_builtin(
                         mode,
                         before_context,
                         after_context,
+                        file_offset,
+                        file_limit: context.tool_limits.search_files,
                     },
                     context.policy.sandbox_scope,
                     move || search_cancellation.is_cancelled(),
@@ -1485,26 +1551,82 @@ async fn execute_builtin(
                 .with_timeout(Duration::from_millis(timeout_ms))?
                 .with_environment(environment)?;
             let result = ProcessRunner.run(spec, context.cancellation).await?;
-            Ok(process_tool_result("Executed argument vector", result))
+            Ok(keep_long_output(
+                &outputs,
+                owner_session,
+                run_id,
+                OutputRetention::TurnOnly,
+                process_tool_result("Executed argument vector", result),
+            ))
         }
         ToolInput::ExecuteShell {
             command,
             cwd,
             timeout_ms,
             environment,
+            background,
         } => {
             let cwd = resolve_cwd(&context.workspace, context.policy.sandbox_scope, cwd)?;
+            let timeout = Duration::from_millis(timeout_ms);
             let spec = ProcessSpec::shell(command, cwd)?
-                .with_timeout(Duration::from_millis(timeout_ms))?
+                .with_timeout(timeout)?
                 .with_environment(environment)?;
+            if background {
+                // The approved command keeps running past its time limit as an
+                // owned job. Its poll and cancel tools are the existing ones.
+                let jobs = context.process_jobs.ok_or_else(|| {
+                    ToolError::InvalidInput("process jobs are unavailable".into())
+                })?;
+                let (project_id, session_id, workspace_key) =
+                    context.process_job_owner.ok_or_else(|| {
+                        ToolError::InvalidInput("process job owner is unavailable".into())
+                    })?;
+                let owner = ProcessJobOwner {
+                    host_generation: jobs.host_generation(),
+                    project_id,
+                    workspace_key,
+                    session_id,
+                    run_id: request.run_id,
+                };
+                let job_id = jobs.start_shell(owner.clone(), spec, context.cancellation)?;
+                let snapshot = jobs.wait_for_terminal(&owner, &job_id, timeout).await?;
+                let outcome = shell_job_outcome(&snapshot);
+                let summary = if snapshot.state.is_terminal() {
+                    "Executed explicit shell"
+                } else {
+                    "Shell command is still running in the background"
+                };
+                return Ok(ToolResult {
+                    summary: summary.into(),
+                    output: process_job_output(&snapshot)?,
+                    evidence: ToolExecutionEvidence {
+                        outcome,
+                        exit_code: snapshot.exit_code,
+                        process_job: Some(snapshot),
+                        ..ToolExecutionEvidence::default()
+                    },
+                });
+            }
             let result = ProcessRunner.run(spec, context.cancellation).await?;
-            Ok(process_tool_result("Executed explicit shell", result))
+            Ok(keep_long_output(
+                &outputs,
+                owner_session,
+                run_id,
+                OutputRetention::TurnOnly,
+                process_tool_result("Executed explicit shell", result),
+            ))
         }
         ToolInput::Git { operation } => {
             let result = GitExecutor::default()
                 .execute(&operation, context.workspace.root(), context.cancellation)
                 .await?;
-            Ok(process_tool_result("Executed Git operation", result))
+            Ok(keep_long_output(
+                &outputs,
+                owner_session,
+                run_id,
+                OutputRetention::TurnOnly,
+                process_tool_result("Executed Git operation", result),
+            ))
         }
         ToolInput::Verify { runners } => {
             let registry = if runners.iter().any(|runner| runner.project_id().is_some()) {
@@ -1723,6 +1845,7 @@ async fn execute_builtin(
                 )
                 .await?;
             let outcome = match snapshot.state {
+                _ if snapshot.runner.is_none() => shell_job_outcome(&snapshot),
                 argentum_execution::ProcessJobState::Exited
                     if snapshot.verification.as_ref().is_some_and(|evidence| {
                         evidence.state == argentum_domain::VerificationState::Passed
@@ -1751,6 +1874,34 @@ async fn execute_builtin(
         ToolInput::Extension { .. } => Err(ToolError::NotRegistered(
             "extension executor is unavailable".into(),
         )),
+        ToolInput::ReadOutput {
+            handle,
+            offset,
+            length,
+        } => {
+            let page = outputs
+                .read(
+                    &handle,
+                    run_id,
+                    owner_session,
+                    offset,
+                    usize::try_from(length).unwrap_or(usize::MAX),
+                )
+                .map_err(|error_value| match error_value {
+                    LongOutputError::InvalidHandle | LongOutputError::InvalidOffset => {
+                        ToolError::InvalidInput(error_value.to_string())
+                    }
+                    error_value => ToolError::Execution(error_value.to_string()),
+                })?;
+            let output = serde_json::json!({
+                "text": page.text,
+                "offset": page.offset,
+                "next_offset": page.next_offset,
+                "total_bytes": page.total_bytes,
+            })
+            .to_string();
+            Ok(success("Read long output page", output))
+        }
         ToolInput::CancelProcessJob { job_id } => {
             let jobs = context
                 .process_jobs
@@ -1926,6 +2077,21 @@ fn desktop_tool_error(error: argentum_extensions::desktop::DesktopError) -> Tool
         DesktopError::Cancelled => ToolError::Cancelled,
         DesktopError::InvalidInput(reason) => ToolError::InvalidInput(reason.into()),
         other => ToolError::Execution(other.to_string()),
+    }
+}
+
+/// Outcome of a shell command that ran as a job. It has no verification
+/// receipt, so it succeeded when it exited with code 0.
+fn shell_job_outcome(snapshot: &argentum_execution::ProcessJobSnapshot) -> ExecutionOutcome {
+    match snapshot.state {
+        argentum_execution::ProcessJobState::Exited if snapshot.exit_code == Some(0) => {
+            ExecutionOutcome::Succeeded
+        }
+        argentum_execution::ProcessJobState::Exited => ExecutionOutcome::Failed,
+        argentum_execution::ProcessJobState::Cancelled => ExecutionOutcome::Cancelled,
+        argentum_execution::ProcessJobState::TimedOut => ExecutionOutcome::TimedOut,
+        state if state.is_terminal() => ExecutionOutcome::Failed,
+        _ => ExecutionOutcome::Running,
     }
 }
 
@@ -2165,6 +2331,7 @@ impl<T> Serialize for SearchOutputEnvelope<'_, T> {
         map.serialize_entry("matches", self.matches)?;
         map.serialize_entry("matches_observed", &self.report.matches_observed)?;
         map.serialize_entry("matches_returned", &self.matches.len())?;
+        map.serialize_entry("next_file_offset", &self.report.next_file_offset)?;
         map.serialize_entry("output_truncated", &self.output_truncated)?;
         map.serialize_entry(
             "oversized_files_skipped",
@@ -2382,6 +2549,52 @@ fn bounded_search_output_with_limit<T, C: FnMut() -> bool>(
     Ok((output, work))
 }
 
+/// Keeps long output and replaces it with a head, a tail and a note that
+/// says how to read the rest. Short output is returned unchanged.
+fn keep_long_output(
+    outputs: &long_output::LongOutputStore,
+    session: Option<argentum_domain::SessionId>,
+    run_id: argentum_domain::RunId,
+    retention: OutputRetention,
+    mut result: ToolResult,
+) -> ToolResult {
+    match outputs.spill(&result.output, retention, run_id, session) {
+        SpillOutcome::Inline => {}
+        SpillOutcome::Kept {
+            handle,
+            head,
+            tail,
+            total_bytes,
+            retention,
+        } => {
+            let scope = match retention {
+                OutputRetention::Persistent => "",
+                OutputRetention::TurnOnly => " This output is readable only during this turn.",
+            };
+            result.output = long_output::model_view(
+                &head,
+                &tail,
+                total_bytes,
+                &format!("read_output with handle {handle} shows the rest.{scope}"),
+            );
+        }
+        SpillOutcome::Withheld {
+            head,
+            tail,
+            total_bytes,
+            reason,
+        } => {
+            result.output = long_output::model_view(
+                &head,
+                &tail,
+                total_bytes,
+                &format!("the rest was not kept ({reason})"),
+            );
+        }
+    }
+    result
+}
+
 fn process_tool_result(summary: &str, result: argentum_execution::ProcessResult) -> ToolResult {
     let outcome = match result.state {
         ProcessState::Exited if result.exit_code == Some(0) => ExecutionOutcome::Succeeded,
@@ -2487,12 +2700,475 @@ mod tests {
         )
     }
 
+    /// What a shell job's failure message needs: the program the job runs,
+    /// its arguments, the child's process ID and the job state.
+    fn shell_job_diagnostics(
+        jobs: &ProcessJobManager,
+        context: &ToolContext,
+        run_id: Uuid,
+        job_id: &str,
+        command: &str,
+    ) -> String {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let spec = argentum_execution::ProcessSpec::shell(command, &cwd);
+        let program = spec
+            .as_ref()
+            .map(|spec| format!("{} {:?}", spec.program(), spec.args()))
+            .unwrap_or_else(|error| format!("unresolved: {error}"));
+        let (project_id, session_id, workspace_key) = context
+            .process_job_owner
+            .clone()
+            .expect("job owner in test context");
+        let owner = argentum_execution::ProcessJobOwner {
+            host_generation: jobs.host_generation(),
+            project_id,
+            workspace_key,
+            session_id,
+            run_id,
+        };
+        let process_id = jobs.process_id(&owner, job_id);
+        format!("program: {program}; process id: {process_id:?}")
+    }
+
+    fn shell_background_fixture() -> (
+        tempfile::TempDir,
+        WorkspaceManager,
+        Arc<ProcessJobManager>,
+        ToolContext,
+    ) {
+        let root = tempfile::tempdir().expect("workspace");
+        let workspace = WorkspaceManager::new(
+            CapabilityBroker::new(root.path(), ApprovalPolicy::default()).expect("broker"),
+        );
+        let jobs = Arc::new(ProcessJobManager::new());
+        let context = context(workspace.clone()).with_process_jobs(
+            Arc::clone(&jobs),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "workspace".into(),
+        );
+        (root, workspace, jobs, context)
+    }
+
+    /// The cursors after the output a job has already returned, so a poll
+    /// waits for new output instead of returning at once.
+    fn poll_cursors(result: &ToolResult) -> (u64, u64) {
+        result
+            .evidence
+            .process_job
+            .as_ref()
+            .map(|job| (job.stdout.next_cursor, job.stderr.next_cursor))
+            .unwrap_or((0, 0))
+    }
+
+    fn shell_request(
+        run_id: Uuid,
+        command: &str,
+        timeout_ms: u64,
+        background: bool,
+    ) -> ToolRequest {
+        ToolRequest {
+            call_id: Uuid::new_v4(),
+            run_id,
+            input: ToolInput::ExecuteShell {
+                command: command.into(),
+                cwd: None,
+                timeout_ms,
+                environment: BTreeMap::new(),
+                background,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn background_shell_command_that_finishes_in_time_reports_its_exit() {
+        let (_root, workspace, jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let mut result = registry
+            .execute(
+                shell_request(run_id, "echo shell-background-done", 10_000, true),
+                context.clone(),
+            )
+            .await
+            .expect("background command");
+        let mut output = result.output.clone();
+        // A slow runner can still have the command running when the first
+        // wait ends. Poll the job until it leaves Running, for up to 30 seconds.
+        if result.evidence.outcome == ExecutionOutcome::Running {
+            let job_id = result
+                .evidence
+                .process_job
+                .as_ref()
+                .expect("job handle")
+                .job_id
+                .clone();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while result.evidence.outcome == ExecutionOutcome::Running {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "background command did not finish within 30 seconds; state {:?}; output bytes {}; {}; output: {}",
+                    result.evidence.process_job.as_ref().map(|job| job.state),
+                    result.output.len(),
+                    shell_job_diagnostics(&jobs, &context, run_id, &job_id, "echo shell-background-done"),
+                    result.output
+                );
+                result = registry
+                    .execute(
+                        ToolRequest {
+                            call_id: Uuid::new_v4(),
+                            run_id,
+                            input: ToolInput::PollProcessJob {
+                                job_id: job_id.clone(),
+                                stdout_cursor: poll_cursors(&result).0,
+                                stderr_cursor: poll_cursors(&result).1,
+                                wait_ms: 1_000,
+                            },
+                        },
+                        context.clone(),
+                    )
+                    .await
+                    .expect("poll background command");
+                output.push_str(&result.output);
+            }
+        }
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(result.evidence.exit_code, Some(0));
+        assert!(output.contains("shell-background-done"));
+    }
+
+    /// Runs a background command that writes its output and exits after a
+    /// delay, then polls until it leaves Running. Used to check that the
+    /// exit is recorded while the test thread is only polling.
+    #[cfg(windows)]
+    async fn background_shell_delayed_exit_is_recorded(command: &str, marker: &str) {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let mut result = registry
+            .execute(shell_request(run_id, command, 500, true), context.clone())
+            .await
+            .expect("background command");
+        let mut output = result.output.clone();
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Running);
+        let job_id = result
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while result.evidence.outcome == ExecutionOutcome::Running {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "delayed background command did not finish within 30 seconds; state {:?}; output: {}",
+                result.evidence.process_job.as_ref().map(|job| job.state),
+                result.output
+            );
+            result = registry
+                .execute(
+                    ToolRequest {
+                        call_id: Uuid::new_v4(),
+                        run_id,
+                        input: ToolInput::PollProcessJob {
+                            job_id: job_id.clone(),
+                            stdout_cursor: poll_cursors(&result).0,
+                            stderr_cursor: poll_cursors(&result).1,
+                            wait_ms: 1_000,
+                        },
+                    },
+                    context.clone(),
+                )
+                .await
+                .expect("poll background command");
+            output.push_str(&result.output);
+        }
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(result.evidence.exit_code, Some(0));
+        assert!(output.contains(marker));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn background_shell_delayed_exit_is_recorded_on_current_thread_runtime() {
+        background_shell_delayed_exit_is_recorded(
+            "Start-Sleep -Milliseconds 1500; echo shell-delayed-done",
+            "shell-delayed-done",
+        )
+        .await;
+    }
+
+    /// A model can poll with a stale cursor in a tight loop. On a
+    /// current-thread runtime, that loop must not starve the job's waiter.
+    #[tokio::test]
+    async fn background_shell_job_reaches_success_when_polled_with_cursor_zero_in_a_tight_loop() {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let command = if cfg!(windows) {
+            "Start-Sleep -Milliseconds 1500; echo shell-stale-cursor-done"
+        } else {
+            "sleep 1.5; echo shell-stale-cursor-done"
+        };
+        let result = registry
+            .execute(shell_request(run_id, command, 500, true), context.clone())
+            .await
+            .expect("background command");
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Running);
+        let job_id = result
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut output = String::new();
+        let final_result = loop {
+            // Always cursor 0, as a stale or hostile caller would send.
+            let poll = registry
+                .execute(
+                    ToolRequest {
+                        call_id: Uuid::new_v4(),
+                        run_id,
+                        input: ToolInput::PollProcessJob {
+                            job_id: job_id.clone(),
+                            stdout_cursor: 0,
+                            stderr_cursor: 0,
+                            wait_ms: 1_000,
+                        },
+                    },
+                    context.clone(),
+                )
+                .await
+                .expect("poll background command");
+            output.push_str(&poll.output);
+            if poll.evidence.outcome != ExecutionOutcome::Running {
+                break poll;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "job stayed Running for 30 seconds under a tight poll loop"
+            );
+        };
+        assert_eq!(final_result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(final_result.evidence.exit_code, Some(0));
+        assert!(output.contains("shell-stale-cursor-done"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn background_shell_delayed_exit_is_recorded_on_multi_thread_runtime() {
+        background_shell_delayed_exit_is_recorded(
+            "Start-Sleep -Milliseconds 1500; echo shell-delayed-done",
+            "shell-delayed-done",
+        )
+        .await;
+    }
+
+    /// Manual reproduction for the exit-observation race: many background
+    /// commands that exit at once, each of which must report Succeeded.
+    /// Run with `--ignored`.
+    #[tokio::test]
+    #[ignore = "manual reproduction; takes minutes"]
+    async fn background_shell_exits_are_recorded_in_a_tight_loop() {
+        let mut stuck = Vec::new();
+        for iteration in 0..200 {
+            // A fresh job manager each time: finished jobs stay retained, and
+            // the manager refuses new jobs after 64 of them.
+            let (_root, workspace, _jobs, context) = shell_background_fixture();
+            let registry = ToolRegistry::with_builtins(workspace);
+            let run_id = Uuid::new_v4();
+            let mut result = registry
+                .execute(
+                    shell_request(run_id, "exit 0", 10_000, true),
+                    context.clone(),
+                )
+                .await
+                .expect("background command");
+            let job_id = result
+                .evidence
+                .process_job
+                .as_ref()
+                .expect("job handle")
+                .job_id
+                .clone();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while result.evidence.outcome == ExecutionOutcome::Running
+                && std::time::Instant::now() < deadline
+            {
+                result = registry
+                    .execute(
+                        ToolRequest {
+                            call_id: Uuid::new_v4(),
+                            run_id,
+                            input: ToolInput::PollProcessJob {
+                                job_id: job_id.clone(),
+                                stdout_cursor: 0,
+                                stderr_cursor: 0,
+                                wait_ms: 1_000,
+                            },
+                        },
+                        context.clone(),
+                    )
+                    .await
+                    .expect("poll background command");
+            }
+            if result.evidence.outcome != ExecutionOutcome::Succeeded {
+                stuck.push(format!(
+                    "iteration {iteration}: outcome {:?}, state {:?}, exit {:?}",
+                    result.evidence.outcome,
+                    result.evidence.process_job.as_ref().map(|job| job.state),
+                    result.evidence.exit_code
+                ));
+            }
+        }
+        assert!(stuck.is_empty(), "exits not recorded: {stuck:#?}");
+    }
+
+    #[tokio::test]
+    async fn background_shell_job_finishes_when_a_grandchild_keeps_the_output_pipe_open() {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        // The grandchild inherits the shell's output pipes and outlives the
+        // shell by about 20 seconds.
+        let command = if cfg!(windows) {
+            "Start-Process -NoNewWindow -FilePath powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 20'; echo parent-done"
+        } else {
+            "(sleep 20 &); echo parent-done"
+        };
+        let mut result = registry
+            .execute(
+                shell_request(run_id, command, 10_000, true),
+                context.clone(),
+            )
+            .await
+            .expect("background command starts");
+        let job_id = result
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while result.evidence.outcome == ExecutionOutcome::Running {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "job still Running after 30 seconds; state {:?}; output: {}",
+                result.evidence.process_job.as_ref().map(|job| job.state),
+                result.output
+            );
+            result = registry
+                .execute(
+                    ToolRequest {
+                        call_id: Uuid::new_v4(),
+                        run_id,
+                        input: ToolInput::PollProcessJob {
+                            job_id: job_id.clone(),
+                            stdout_cursor: 0,
+                            stderr_cursor: 0,
+                            wait_ms: 1_000,
+                        },
+                    },
+                    context.clone(),
+                )
+                .await
+                .expect("poll background command");
+        }
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(result.evidence.exit_code, Some(0));
+        assert!(result.output.contains("parent-done"));
+    }
+
+    #[tokio::test]
+    async fn background_shell_command_past_its_limit_keeps_running_until_stopped() {
+        let (_root, workspace, jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let command = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+        let started = registry
+            .execute(shell_request(run_id, command, 500, true), context.clone())
+            .await
+            .expect("background command starts");
+        assert_eq!(started.evidence.outcome, ExecutionOutcome::Running);
+        let job_id = started
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+
+        let polled = registry
+            .execute(
+                ToolRequest {
+                    call_id: Uuid::new_v4(),
+                    run_id,
+                    input: ToolInput::PollProcessJob {
+                        job_id: job_id.clone(),
+                        stdout_cursor: 0,
+                        stderr_cursor: 0,
+                        wait_ms: 0,
+                    },
+                },
+                context.clone(),
+            )
+            .await
+            .expect("poll background command");
+        assert_eq!(polled.evidence.outcome, ExecutionOutcome::Running);
+
+        let stopped = registry
+            .execute(
+                ToolRequest {
+                    call_id: Uuid::new_v4(),
+                    run_id,
+                    input: ToolInput::CancelProcessJob { job_id },
+                },
+                context,
+            )
+            .await
+            .expect("stop background command");
+        assert_eq!(stopped.evidence.outcome, ExecutionOutcome::Cancelled);
+        jobs.settle_run(run_id)
+            .await
+            .expect("stopped command settles");
+    }
+
+    #[tokio::test]
+    async fn foreground_shell_command_is_still_stopped_at_its_limit() {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let command = if cfg!(windows) {
+            "Start-Sleep -Seconds 30"
+        } else {
+            "sleep 30"
+        };
+        let result = ToolRegistry::with_builtins(workspace)
+            .execute(shell_request(Uuid::new_v4(), command, 500, false), context)
+            .await
+            .expect("foreground command");
+        assert_eq!(
+            result.evidence.outcome,
+            ExecutionOutcome::TimedOut,
+            "{}",
+            result.output
+        );
+        assert!(result.evidence.process_job.is_none());
+    }
+
     fn search_report<T>(
         matches: Vec<T>,
         complete: bool,
         stop_reason: argentum_workspaces::WorkspaceSearchStopReason,
     ) -> argentum_workspaces::WorkspaceSearchReport<T> {
         argentum_workspaces::WorkspaceSearchReport {
+            next_file_offset: None,
             matches_observed: matches.len() as u64,
             matches,
             complete,
@@ -2680,6 +3356,7 @@ mod tests {
                     call_id: Uuid::new_v4(),
                     run_id: Uuid::new_v4(),
                     input: ToolInput::SearchText {
+                        file_offset: 0,
                         path: ".".into(),
                         query: "needle".into(),
                         max_results: 4,
@@ -2812,6 +3489,7 @@ mod tests {
                     call_id: Uuid::new_v4(),
                     run_id: Uuid::new_v4(),
                     input: ToolInput::SearchText {
+                        file_offset: 0,
                         path: ".".into(),
                         query: "^PRESSURE".into(),
                         max_results: 1_000,
@@ -3160,6 +3838,7 @@ mod tests {
                     call_id: Uuid::new_v4(),
                     run_id: Uuid::new_v4(),
                     input: ToolInput::SearchText {
+                        file_offset: 0,
                         path: ".".into(),
                         query: r"^DEFECT_[0-9]+$".into(),
                         max_results: 8,
@@ -3192,6 +3871,7 @@ mod tests {
                         call_id: Uuid::new_v4(),
                         run_id: Uuid::new_v4(),
                         input: ToolInput::SearchText {
+                            file_offset: 0,
                             path: ".".into(),
                             query: query.into(),
                             max_results: 8,
@@ -3595,5 +4275,67 @@ mod tests {
         assert!(registry
             .validate_goal_criteria_for_workspace(&workspace, &criteria)
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod long_output_wiring_tests {
+    use super::*;
+
+    fn result_with(output: String) -> ToolResult {
+        ToolResult {
+            summary: "Executed explicit shell".into(),
+            output,
+            evidence: ToolExecutionEvidence::default(),
+        }
+    }
+
+    #[test]
+    fn turn_only_output_reaches_the_model_as_head_tail_and_turn_note() {
+        let outputs = long_output::LongOutputStore::new(None);
+        let run = uuid::Uuid::new_v4();
+        let text = format!(
+            "head-marker {}tail-marker",
+            "x".repeat(long_output::SPILL_THRESHOLD_BYTES)
+        );
+
+        let shown = keep_long_output(
+            &outputs,
+            None,
+            run,
+            OutputRetention::TurnOnly,
+            result_with(text.clone()),
+        );
+        assert!(shown.output.starts_with("head-marker"));
+        assert!(shown.output.contains("tail-marker"));
+        assert!(shown.output.len() < text.len());
+        assert!(shown.output.contains("readable only during this turn"));
+
+        let marker = "read_output with handle ";
+        let start = shown.output.find(marker).expect("handle note") + marker.len();
+        let handle = &shown.output[start..start + 36];
+        let page = outputs
+            .read(handle, run, None, 0, 10)
+            .expect("the same run can read the rest");
+        assert_eq!(page.text, "head-marke");
+
+        outputs.forget_run(run);
+        assert!(outputs.read(handle, run, None, 0, 10).is_err());
+    }
+
+    #[test]
+    fn persistent_output_without_a_session_area_says_it_was_not_kept() {
+        let outputs = long_output::LongOutputStore::new(None);
+        let text = "x".repeat(long_output::SPILL_THRESHOLD_BYTES + 1);
+        let shown = keep_long_output(
+            &outputs,
+            None,
+            uuid::Uuid::new_v4(),
+            OutputRetention::Persistent,
+            result_with(text),
+        );
+        assert!(shown
+            .output
+            .contains("the rest was not kept (no_data_area)"));
     }
 }

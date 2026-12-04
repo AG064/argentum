@@ -154,6 +154,7 @@ fn domain_events_render_session_stream_tools_and_approvals() {
         session_id,
         tool_traces: Vec::new(),
         steering: Vec::new(),
+        usage_totals: Vec::new(),
         messages: Vec::new(),
     }));
     state.apply_event(AppEvent::ActiveRunsSnapshot {

@@ -966,6 +966,7 @@ fn built_in_capabilities() -> Vec<CapabilityRegistration> {
         configurable_capability("tool.list-directory", "List directory", HarnessCapabilityKind::Tool, "Bounded directory listings are available.", vec![]),
         configurable_capability("tool.file-metadata", "File metadata", HarnessCapabilityKind::Tool, "Bounded file metadata inspection is available.", vec![]),
         configurable_capability("tool.read-text", "Read text", HarnessCapabilityKind::Tool, "Bounded UTF-8 text reads are available.", vec![]),
+        configurable_capability("tool.read-output", "Read long output", HarnessCapabilityKind::Tool, "Pages of tool output kept because it was long can be read back by the run or session that produced it.", vec![]),
         configurable_capability("tool.read-binary-metadata", "Binary metadata", HarnessCapabilityKind::Tool, "Binary files can be inspected without returning raw binary content.", vec![]),
         configurable_capability("tool.search-text", "Search text", HarnessCapabilityKind::Tool, "Bounded workspace text search is available.", vec![]),
         configurable_capability("tool.search-filenames", "Search filenames", HarnessCapabilityKind::Tool, "Bounded workspace filename search is available.", vec![]),
@@ -1501,6 +1502,7 @@ fn execution_profile(
         "tool.read-binary-metadata",
         "tool.search-text",
         "tool.search-filenames",
+        "tool.read-output",
         "tool.ui-inspect",
         "git.read",
     ];
@@ -2066,11 +2068,11 @@ mod tests {
 
         assert_eq!(policy.profile_id, CUSTOM_EXECUTION_PROFILE_ID);
         // Release builds list the Page reader as coming soon, so it is not
-        // configurable there. The last three are the Web fetch, Web search
-        // and Images agent modules. A build with extensions, now the default
-        // CLI build, also makes `extension.external` configurable.
+        // configurable there. The last four are the Web fetch, Web search,
+        // Images and Hooks agent modules. A build with extensions, now the
+        // default CLI build, also makes `extension.external` configurable.
         let configurable =
-            if PREVIEW_MODULES { 26 } else { 25 } + usize::from(cfg!(feature = "extensions"));
+            if PREVIEW_MODULES { 28 } else { 27 } + usize::from(cfg!(feature = "extensions"));
         assert_eq!(policy.capability_enabled.len(), configurable);
         assert_eq!(
             policy

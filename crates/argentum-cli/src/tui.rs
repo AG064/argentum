@@ -556,6 +556,60 @@ impl TuiState {
             } if self.active_session_id == Some(session_id) => {
                 self.append_system(&format!("Context compaction: {phase}"));
             }
+            AppEvent::ModelRequestAttempt {
+                session_id,
+                attempt,
+                max_attempts,
+                outcome,
+                planned_delay_ms: Some(delay_ms),
+                ..
+            } if outcome == "retry_scheduled" && self.active_session_id == Some(session_id) => {
+                // The next attempt is the one after the failed one.
+                self.append_system(&format!(
+                    "Retrying in {}s, attempt {} of {}",
+                    delay_ms.div_ceil(1_000),
+                    attempt.saturating_add(1),
+                    max_attempts
+                ));
+            }
+            AppEvent::ModelFallback {
+                session_id,
+                from_model,
+                to_model,
+                reason,
+                ..
+            } if self.active_session_id == Some(session_id) => {
+                self.append_system(&format!(
+                    "Model {from_model} is unavailable ({}). This run now uses {to_model} on the same provider; permissions are unchanged.",
+                    reason.replace('_', " ")
+                ));
+            }
+            AppEvent::ProviderLimitWarning {
+                session_id,
+                profile_id,
+                window,
+                remaining,
+                limit,
+                resets_at_unix_seconds,
+                ..
+            } if self.active_session_id == Some(session_id) => {
+                self.append_system(&format!(
+                    "Provider {profile_id} is near its {window} limit: {remaining} of {limit} left{}.",
+                    reset_note(resets_at_unix_seconds)
+                ));
+            }
+            AppEvent::ProviderLimitReached {
+                session_id,
+                profile_id,
+                window,
+                resets_at_unix_seconds,
+                ..
+            } if self.active_session_id == Some(session_id) => {
+                self.append_system(&format!(
+                    "Provider {profile_id} reached its {window} limit{}. The run stopped before its next request. Send your message again after the reset to continue, switch model with /tiers, or stop.",
+                    reset_note(resets_at_unix_seconds)
+                ));
+            }
             AppEvent::PlatformAuthorityChanged(snapshot) => {
                 self.platform_authority = Some(snapshot);
             }
@@ -1650,7 +1704,7 @@ impl TuiState {
                         TuiAction::Dispatch(AppCommand::SetThinkingMode { mode })
                     }
                     None => {
-                        self.append_system("Usage: /thinking off, low, high, or max.");
+                        self.append_system("Usage: /thinking off, low, medium, high, or max.");
                         TuiAction::Redraw
                     }
                 }
@@ -2212,6 +2266,24 @@ fn plan_text(steps: &[argentum_domain::PlanStep]) -> String {
         }
     }
     text
+}
+
+/// ", resets in 2 min" when a reset time is known and still ahead, else "".
+fn reset_note(resets_at_unix_seconds: Option<u64>) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    match resets_at_unix_seconds {
+        Some(reset) if reset > now => {
+            let left = reset - now;
+            if left < 120 {
+                format!(", resets in {left}s")
+            } else {
+                format!(", resets in {} min", left.div_ceil(60))
+            }
+        }
+        _ => String::new(),
+    }
 }
 
 fn bounded_text(text: &str) -> String {

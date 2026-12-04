@@ -138,7 +138,7 @@ impl RequestLog {
         record.detail = [
             stop_reason.map(|reason| reason.replace('_', " ")),
             error_class.map(|class| class.replace('_', " ")),
-            planned_delay_ms.map(|delay| format!("retry in {delay} ms")),
+            planned_delay_ms.map(|delay| format!("retrying in {}s", delay.div_ceil(1_000))),
         ]
         .into_iter()
         .flatten()

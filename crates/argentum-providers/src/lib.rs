@@ -467,28 +467,84 @@ pub enum ModelMessageRole {
 
 // The owner's thinking mode. One process serves one owner, and the wire builder and
 // its accounting must read the same value.
-static DEEPSEEK_THINKING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static THINKING_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-pub fn set_deepseek_thinking(mode: argentum_domain::ThinkingMode) {
+/// Sets the thinking mode every provider with effort levels reads when it
+/// builds a request.
+pub fn set_thinking_mode(mode: argentum_domain::ThinkingMode) {
     let value = match mode {
         argentum_domain::ThinkingMode::Off => 0,
         argentum_domain::ThinkingMode::High => 1,
         argentum_domain::ThinkingMode::Max => 2,
         argentum_domain::ThinkingMode::Low => 3,
+        argentum_domain::ThinkingMode::Medium => 4,
     };
-    DEEPSEEK_THINKING.store(value, std::sync::atomic::Ordering::Relaxed);
+    THINKING_MODE.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn thinking_mode() -> argentum_domain::ThinkingMode {
+    match THINKING_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => argentum_domain::ThinkingMode::High,
+        2 => argentum_domain::ThinkingMode::Max,
+        3 => argentum_domain::ThinkingMode::Low,
+        4 => argentum_domain::ThinkingMode::Medium,
+        _ => argentum_domain::ThinkingMode::Off,
+    }
 }
 
 /// The `reasoning_effort` value DeepSeek takes for a mode: `low`, `high` or `max`.
+/// DeepSeek has no medium level, so Medium sends `high`.
 /// Off sends `thinking: {"type": "disabled"}` and no effort.
 /// See <https://api-docs.deepseek.com/api/create-chat-completion>.
 fn deepseek_reasoning_effort() -> Option<&'static str> {
-    match DEEPSEEK_THINKING.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => Some("high"),
-        2 => Some("max"),
-        3 => Some("low"),
-        _ => None,
+    match thinking_mode() {
+        argentum_domain::ThinkingMode::Off => None,
+        argentum_domain::ThinkingMode::Low => Some("low"),
+        argentum_domain::ThinkingMode::Medium | argentum_domain::ThinkingMode::High => Some("high"),
+        argentum_domain::ThinkingMode::Max => Some("max"),
     }
+}
+
+/// The effort word OpenAI takes for a mode, in Chat Completions'
+/// `reasoning_effort` and in the Responses API's `reasoning.effort`. Off is
+/// `none`. See <https://developers.openai.com/api/reference/resources/chat>.
+const fn openai_effort(mode: argentum_domain::ThinkingMode) -> &'static str {
+    match mode {
+        argentum_domain::ThinkingMode::Off => "none",
+        argentum_domain::ThinkingMode::Low => "low",
+        argentum_domain::ThinkingMode::Medium => "medium",
+        argentum_domain::ThinkingMode::High => "high",
+        argentum_domain::ThinkingMode::Max => "max",
+    }
+}
+
+/// The `reasoning_effort` for a request on OpenAI's own API, or `None` when the
+/// route or model has no documented effort levels. A request that asks for no
+/// thinking, such as a compaction summary, sends `none`.
+fn openai_chat_reasoning_effort(
+    endpoint: &Url,
+    model: &str,
+    disable_thinking: bool,
+) -> Option<&'static str> {
+    openai_chat_effort_for(
+        endpoint,
+        model,
+        if disable_thinking {
+            argentum_domain::ThinkingMode::Off
+        } else {
+            thinking_mode()
+        },
+    )
+}
+
+fn openai_chat_effort_for(
+    endpoint: &Url,
+    model: &str,
+    mode: argentum_domain::ThinkingMode,
+) -> Option<&'static str> {
+    (is_openai_route(endpoint)
+        && !argentum_domain::known_thinking_levels(endpoint.as_str(), model).is_empty())
+    .then(|| openai_effort(mode))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1825,7 +1881,12 @@ const MAX_TOOL_EXCHANGES: usize = argentum_domain::working_context::MAX_RUN_GROU
 const MAX_TOOL_CALLS_PER_RESPONSE: usize = 8;
 const MAX_TOOL_CALL_ID_BYTES: usize = 256;
 const MAX_TOOL_NAME_BYTES: usize = 64;
-const MAX_TOOL_ARGUMENT_BYTES: usize = 128 * 1024;
+/// Hard memory bound on one streamed tool call's arguments. It is the largest
+/// size any run can allow: six times the largest write, because JSON escapes
+/// each content byte as at most six characters, plus 64 KiB for the other
+/// fields. Each run's own limit is enforced later by the runtime.
+const MAX_TOOL_ARGUMENT_BYTES: usize =
+    6 * argentum_domain::tool_limits::WRITE_BYTES_MAX + 64 * 1024;
 const MAX_TOOL_RESULT_BYTES: usize = 64 * 1024;
 const MAX_VISIBLE_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_REASONING_RESPONSE_BYTES: usize = 512 * 1024;
@@ -2063,7 +2124,9 @@ impl OpenAiCompatibleProvider {
         } else {
             request.model.clone()
         };
-        let body = build_chat_request_inner(
+        let openai_effort =
+            openai_chat_reasoning_effort(&self.endpoint, &selected_model, request.disable_thinking);
+        let mut body = build_chat_request_inner(
             ModelRequest {
                 model: selected_model,
                 ..request
@@ -2072,6 +2135,7 @@ impl OpenAiCompatibleProvider {
             self.supports_deepseek_protocol(),
             self.sidecar_protocol,
         )?;
+        body.reasoning_effort = body.reasoning_effort.or(openai_effort);
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         let built = self
@@ -2260,7 +2324,9 @@ impl OpenAiCompatibleProvider {
         let context_window_tokens = profile_id_for_endpoint(&self.endpoint)
             .and_then(|profile_id| canonical_context_window(profile_id, &selected_model));
         let session_id = request.continuation_scope.map(|scope| scope.session_id);
-        let body = build_chat_request_inner(
+        let openai_effort =
+            openai_chat_reasoning_effort(&self.endpoint, &selected_model, request.disable_thinking);
+        let mut body = build_chat_request_inner(
             ModelRequest {
                 model: selected_model,
                 ..request
@@ -2269,6 +2335,7 @@ impl OpenAiCompatibleProvider {
             self.supports_deepseek_protocol(),
             self.sidecar_protocol,
         )?;
+        body.reasoning_effort = body.reasoning_effort.or(openai_effort);
         let body = Bytes::from(
             serde_json::to_vec(&body)
                 .map_err(|_| ProviderError::InvalidRequest("wire encoding failed"))?,
@@ -2488,11 +2555,11 @@ impl OpenAiCompatibleProvider {
                     if matches!(status.as_u16(), 429 | 503)
                         || (status.as_u16() == 529 && self.supports_minimax_reasoning_protocol())
                     {
-                        return Err(ProviderError::TransientHttpStatus {
-                            status: status.as_u16(),
+                        return Err(transient_status_error(
+                            status.as_u16(),
                             retry_after_ms,
                             safe_detail,
-                        });
+                        ));
                     }
                     return Err(ProviderError::ApiHttpStatus {
                         status: status.as_u16(),
@@ -2607,6 +2674,14 @@ fn is_deepseek_route(endpoint: &Url, model: &str) -> bool {
         && endpoint.host_str() == Some("api.deepseek.com")
         && endpoint.port_or_known_default() == Some(443);
     direct || (is_opencode_go_route(endpoint) && model.starts_with("deepseek-"))
+}
+
+/// OpenAI's own API, where Chat Completions takes `reasoning_effort`.
+fn is_openai_route(endpoint: &Url) -> bool {
+    endpoint.scheme() == "https"
+        && endpoint.host_str() == Some("api.openai.com")
+        && endpoint.port_or_known_default() == Some(443)
+        && endpoint.path().trim_end_matches('/') == "/v1"
 }
 
 fn is_minimax_continuation_origin(endpoint: &Url) -> bool {
@@ -3448,8 +3523,12 @@ impl ProviderRegistry {
         for model in &mut models {
             model.context_window_tokens =
                 canonical_context_window(&profile.id, &model.id).or(model.context_window_tokens);
-            model.thinking_levels =
-                sendable_thinking_levels(endpoint.as_ref(), &profile.endpoint, model);
+            // ChatGPT's levels come from its own catalogue, and its request
+            // builder sends only the effort words that catalogue lists.
+            if profile.id != "chatgpt" {
+                model.thinking_levels =
+                    sendable_thinking_levels(endpoint.as_ref(), &profile.endpoint, model);
+            }
         }
         Ok(models)
     }
@@ -3627,6 +3706,47 @@ fn validate_resource_credential_origin(
         return Err(unsafe_endpoint());
     }
     Ok(())
+}
+
+/// Whether a provider's error text says the account is out of spend, plan or
+/// quota. Such a 429 is never retried: retrying would not free the account and
+/// would only send more requests.
+pub fn is_spend_or_plan_limit(safe_detail: &str) -> bool {
+    let lower = safe_detail.to_ascii_lowercase();
+    [
+        "quota",
+        "billing",
+        "insufficient",
+        "credit",
+        "spend",
+        "payment",
+        "subscription",
+        "plan",
+        "usage limit",
+        "balance",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+/// The error for a transient HTTP status: retryable, unless it is a 429 that
+/// reports a spend or plan limit, which is an ordinary API error.
+pub(crate) fn transient_status_error(
+    status: u16,
+    retry_after_ms: Option<u64>,
+    safe_detail: String,
+) -> ProviderError {
+    if status == 429 && is_spend_or_plan_limit(&safe_detail) {
+        return ProviderError::ApiHttpStatus {
+            status,
+            safe_detail,
+        };
+    }
+    ProviderError::TransientHttpStatus {
+        status,
+        retry_after_ms,
+        safe_detail,
+    }
 }
 
 fn parse_retry_after(value: Option<&HeaderValue>) -> Option<u64> {
@@ -4184,7 +4304,12 @@ fn prepare_compatible_wire(
             "completed assistant continuation is unavailable",
         ));
     }
-    let body = build_chat_request_inner(request.clone(), minimax, deepseek, false)?;
+    let mut body = build_chat_request_inner(request.clone(), minimax, deepseek, false)?;
+    body.reasoning_effort = body.reasoning_effort.or(openai_chat_reasoning_effort(
+        &endpoint,
+        &profile.model,
+        request.disable_thinking,
+    ));
     let messages = serde_json::to_vec(&body.messages)
         .map_err(|_| ProviderError::InvalidRequest("message accounting failed"))?
         .len() as u64;
@@ -5296,15 +5421,18 @@ fn sanitize_provider_models(
     Ok(normalized.into_values().collect())
 }
 
-/// The levels Argentum can send for a model. Only DeepSeek routes carry the
-/// `reasoning_effort` field, so levels reported by any other route are dropped.
-/// A route that reports no levels falls back to the known table.
+/// The levels Argentum can send for a model. Only DeepSeek routes and OpenAI's
+/// own API carry the `reasoning_effort` field, so levels reported by any other
+/// route are dropped. A route that reports no levels falls back to the known
+/// table.
 fn sendable_thinking_levels(
     endpoint: Option<&Url>,
     endpoint_text: &str,
     model: &ProviderModel,
 ) -> Vec<argentum_domain::ThinkingMode> {
-    if !endpoint.is_some_and(|endpoint| is_deepseek_route(endpoint, &model.id)) {
+    if !endpoint
+        .is_some_and(|endpoint| is_deepseek_route(endpoint, &model.id) || is_openai_route(endpoint))
+    {
         return Vec::new();
     }
     if model.thinking_levels.is_empty() {
@@ -7059,11 +7187,61 @@ mod tests {
                 kind: Some("function".into()),
                 function: Some(ChatFunctionCallDelta {
                     name: Some("write_text".into()),
-                    arguments: Some("sensitive".repeat(MAX_TOOL_ARGUMENT_BYTES)),
+                    arguments: Some(
+                        "sensitive".repeat(MAX_TOOL_ARGUMENT_BYTES / "sensitive".len() + 1),
+                    ),
                 }),
             }])
             .expect_err("oversized arguments");
         assert!(!error.to_string().contains("sensitive"));
+    }
+
+    #[test]
+    fn streamed_tool_arguments_above_the_old_cap_accumulate_in_pieces() {
+        // 200 KiB of arguments, sent as 50 KiB fragments: above the 128 KiB
+        // cap that used to apply, and within the provider's hard bound.
+        let piece = "x".repeat(50 * 1024);
+        let mut calls = ToolCallAccumulator::default();
+        calls
+            .push(vec![ChatToolCallDelta {
+                index: 0,
+                id: Some("call_big".into()),
+                kind: Some("function".into()),
+                function: Some(ChatFunctionCallDelta {
+                    name: Some("write_text".into()),
+                    arguments: Some(r#"{"path":"big.txt","content":""#.into()),
+                }),
+            }])
+            .expect("first fragment");
+        for _ in 0..4 {
+            calls
+                .push(vec![ChatToolCallDelta {
+                    index: 0,
+                    id: None,
+                    kind: None,
+                    function: Some(ChatFunctionCallDelta {
+                        name: None,
+                        arguments: Some(piece.clone()),
+                    }),
+                }])
+                .expect("content fragment above the old cap");
+        }
+        calls
+            .push(vec![ChatToolCallDelta {
+                index: 0,
+                id: None,
+                kind: None,
+                function: Some(ChatFunctionCallDelta {
+                    name: None,
+                    arguments: Some(r#""}"#.into()),
+                }),
+            }])
+            .expect("closing fragment");
+
+        let finished = calls.finish().expect("completed tool call");
+        assert_eq!(finished.len(), 1);
+        assert!(finished[0].arguments.len() > 128 * 1024);
+        assert!(finished[0].arguments.starts_with(r#"{"path":"big.txt""#));
     }
 
     #[test]
@@ -7712,7 +7890,15 @@ mod tests {
         ));
         assert_eq!(custom.len(), 5);
         assert_eq!(custom.last().unwrap().id, "my-fine-tune");
-        assert!(custom.iter().all(|model| model.thinking_levels.is_empty()));
+        for model in &custom[..4] {
+            assert_eq!(
+                model.thinking_levels,
+                [Low, argentum_domain::ThinkingMode::Medium, High, Max],
+                "{}",
+                model.id
+            );
+        }
+        assert!(custom.last().unwrap().thinking_levels.is_empty());
         let unknown = known_provider_models(&profile(
             "openai-compatible",
             "http://127.0.0.1:8080/v1/",
@@ -7725,6 +7911,55 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["local"]
         );
+    }
+
+    #[test]
+    fn openai_reasoning_effort_reaches_the_chat_request_body() {
+        use argentum_domain::ThinkingMode::{High, Low, Max, Medium, Off};
+        let openai = Url::parse("https://api.openai.com/v1/").unwrap();
+        for (mode, effort) in [
+            (Off, "none"),
+            (Low, "low"),
+            (Medium, "medium"),
+            (High, "high"),
+            (Max, "max"),
+        ] {
+            for model in ["gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] {
+                assert_eq!(openai_chat_effort_for(&openai, model, mode), Some(effort));
+            }
+            // The same composition the request builders use.
+            let mut body =
+                build_chat_request_inner(tool_catalog_request(1), false, false, false).unwrap();
+            body.reasoning_effort = body
+                .reasoning_effort
+                .or(openai_chat_effort_for(&openai, "gpt-5.6", mode));
+            let body = serde_json::to_value(body).unwrap();
+            assert_eq!(body["reasoning_effort"], effort);
+            assert!(body.get("thinking").is_none());
+        }
+        // A request that asks for no thinking sends none, whatever the mode.
+        assert_eq!(
+            openai_chat_reasoning_effort(&openai, "gpt-5.6", true),
+            Some("none")
+        );
+        // Other routes and models without documented levels send nothing.
+        for (endpoint, model) in [
+            ("https://api.openai.com/v1/", "my-fine-tune"),
+            ("https://api.openai.com/v2/", "gpt-5.6"),
+            ("http://api.openai.com/v1/", "gpt-5.6"),
+            ("https://api.openai.com:8443/v1/", "gpt-5.6"),
+            ("https://openrouter.ai/api/v1/", "gpt-5.6"),
+            ("https://example.openai.azure.com/openai/v1/", "gpt-5.6"),
+        ] {
+            let endpoint = Url::parse(endpoint).unwrap();
+            assert_eq!(openai_chat_effort_for(&endpoint, model, High), None);
+            assert_eq!(openai_chat_reasoning_effort(&endpoint, model, true), None);
+        }
+        let plain = serde_json::to_value(
+            build_chat_request_inner(tool_catalog_request(1), false, false, false).unwrap(),
+        )
+        .unwrap();
+        assert!(plain.get("reasoning_effort").is_none());
     }
 
     #[test]
@@ -7855,6 +8090,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_429_that_reports_a_spend_or_plan_limit_is_never_retried() {
+        let cases = [
+            (
+                r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+                false,
+            ),
+            (
+                r#"{"error":{"code":"rate_limit_exceeded","message":"Too many requests per minute"}}"#,
+                true,
+            ),
+        ];
+        for (body, retryable) in cases {
+            let server = spawn_observed_server(format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 2\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            ));
+            let provider = test_provider(&server.endpoint, None);
+            let (sender, _receiver) = mpsc::channel(2);
+            let error = provider
+                .stream(empty_model_request(), sender)
+                .await
+                .expect_err("rate or quota rejection");
+            let request = server.finish().expect("one physical request");
+            assert!(request.starts_with("POST "));
+            assert_eq!(error.retry_class().is_some(), retryable, "{body}");
+            if retryable {
+                assert_eq!(
+                    error.retry_class(),
+                    Some(ProviderRetryClass::TransientHttpStatus {
+                        status: 429,
+                        retry_after_ms: Some(2_000),
+                    })
+                );
+            } else {
+                assert!(matches!(
+                    error,
+                    ProviderError::ApiHttpStatus { status: 429, .. }
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn compatible_http_503_is_classified_without_body_exposure_or_hidden_retry() {
         let server = spawn_observed_server(
             "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/event-stream\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
@@ -7955,16 +8234,16 @@ mod tests {
             .stream(empty_model_request(), sender)
             .await
             .expect_err("rate-limited request");
-        let ProviderError::TransientHttpStatus {
+        // A weekly quota is a plan limit, so the 429 is not retried.
+        let ProviderError::ApiHttpStatus {
             status,
-            retry_after_ms,
             safe_detail,
         } = &error
         else {
             panic!("unexpected error: {error}");
         };
         assert_eq!(*status, 429);
-        assert_eq!(*retry_after_ms, None);
+        assert!(error.retry_class().is_none());
         assert_eq!(
             safe_detail,
             "; provider detail: code=2062, message=Weekly quota exhausted for [REDACTED] retry after reset, request_id=req-safe-42"
@@ -7973,13 +8252,7 @@ mod tests {
         assert!(!format!("{error:?}").contains(secret));
         assert!(!error.to_string().contains("private_context"));
         assert!(!error.to_string().contains("untrusted_extra"));
-        assert_eq!(
-            error.retry_class(),
-            Some(ProviderRetryClass::TransientHttpStatus {
-                status: 429,
-                retry_after_ms: None,
-            })
-        );
+        assert_eq!(error.retry_class(), None);
         assert!(server
             .finish()
             .expect("one physical request")

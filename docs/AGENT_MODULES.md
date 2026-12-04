@@ -79,7 +79,7 @@ module adds a manifest and an implementation, not new branches in the runtime.
 | 3 | `mcp-and-skills` | Built. The existing extension host is in the standard build, and its switch is the existing `extension.external` capability (`existing_capability: true` in the manifest). `argentum extensions import-draft` turns an imported server into a reviewed definition |
 | 4 | Skills marketplace | Planned for 0.1.5. See below |
 | 5 | Helpers (subagents) | Planned for 0.1.5. See below |
-| 6 | Hooks | Planned for 0.1.5. Owner-written commands before or after a tool, at run start and at run stop, run through the existing process runner and approvals |
+| 6 | Hooks | Built. Owner-written commands before or after a tool, at run start and at run stop. See Hooks below |
 | 7 | Worktree per session | Planned for 0.1.5. Uses the existing `git worktree` operation, with the session bound to its own worktree root |
 | 8 | Language server diagnostics | Planned for 0.1.5. A language server runs as an approved process and reports errors, types and symbols |
 | 9 | Scheduled tasks, approval reviewer, run timeline, fork and replay | Planned for a later release. The reviewer only suggests and never grants |
@@ -152,6 +152,50 @@ model provider already chosen.
 argentum harness capability module.images enable
 argentum harness module-setting images image-models=gpt-4o,claude-sonnet-4-5
 argentum run --prompt "What is wrong in this screenshot?" --image error.png
+```
+
+## Hooks
+
+Hooks are commands the owner writes. They run before a tool call, after a tool
+call, when a run starts and when a run stops. The switch is `module.hooks`, off
+by default. Turning it on needs local owner authority, as for any module.
+
+- A hook is stored only in the local database, per project. It is never read
+  from the repository, prompt text, model output, tool arguments, remote or
+  JSONL clients, or paired devices. Adding or removing one needs local owner
+  authority, and the authority covers that exact change. The model has no tool
+  to add or see hooks.
+- A hook is a program, its arguments, a point, an optional tool id (such as
+  `execution.shell`, as shown by the tool's descriptor), and a timeout from 1 ms
+  to 5 minutes (30 seconds by default). At most 16 hooks per project.
+- A hook runs through the same path as a shell command: the approval prompt
+  shows its exact program and arguments, grants and process limits apply, and
+  the execution is audited. Its environment holds `ARGENTUM_HOOK_POINT`,
+  `ARGENTUM_HOOK_ID` and, for a tool hook, `ARGENTUM_TOOL`. Nothing from the
+  model is passed to it.
+- Hooks at one point run in the order they were added. A before-tool hook runs
+  before the policy check of its tool, so it can run for a call the policy then
+  refuses. Each hook still needs its own approval, as any command does.
+- A before-tool hook that does not exit with status 0 (a nonzero exit, a
+  timeout, or a program that cannot start) stops that tool call and the later
+  hooks at that point. The tool does not run. The model reads that the owner's
+  hook refused the call, and the hook's output as untrusted data.
+- A run-start hook that fails stops the run before the model is called.
+- An after-tool hook runs after the tool, whatever its outcome. It cannot stop
+  anything. Its output is added to the tool result as untrusted text, cut to
+  16 KiB. A hook that needs an approval at that point does not run, and the
+  model is told.
+- A run-stop hook cannot change how the run ended. A hook that needs an approval
+  at that point does not run.
+- Tool hooks run for every tool call the runtime executes, including the calls
+  of a delegated read-only child run. Run-start and run-stop hooks run for each
+  run that starts through the normal task path.
+
+```powershell
+argentum harness capability module.hooks enable
+argentum harness hook add lint --point before-tool --tool execution.shell --timeout-ms 10000 -- cargo-lint --quiet
+argentum harness hook list
+argentum harness hook remove lint
 ```
 
 ## Web fetch and web search

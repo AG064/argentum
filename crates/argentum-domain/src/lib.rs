@@ -22,15 +22,20 @@ pub mod final_result;
 pub mod goal_accounting;
 pub mod reply_steps;
 pub use reply_steps::{REASONING_STEP_BREAK, REASONING_STEP_MARK};
+pub mod drafts;
 pub mod goal_supervision;
+pub mod hooks;
 pub mod imports;
 pub mod memory;
 pub mod model_tiers;
 pub mod modules;
 pub mod process_job_contract;
 pub mod recovery;
+pub mod run_budget;
 pub mod supplemental;
 pub mod text_contract;
+pub mod tool_limits;
+pub mod usage_settings;
 pub mod verification_inputs;
 pub mod working_context;
 
@@ -348,6 +353,11 @@ pub enum ToolInput {
         before_context: u8,
         #[serde(default)]
         after_context: u8,
+        /// Index of the first file of this page, in the search's fixed file
+        /// order. Zero starts at the beginning; a later page starts at the
+        /// `next_file_offset` the previous page reported.
+        #[serde(default)]
+        file_offset: u64,
     },
     SearchFilenames {
         path: String,
@@ -410,6 +420,11 @@ pub enum ToolInput {
         timeout_ms: u64,
         #[serde(default)]
         environment: BTreeMap<String, String>,
+        /// When true, a command still running at its time limit keeps running
+        /// in the background under the same approval, and the result carries a
+        /// job handle for the owned poll and cancel tools.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        background: bool,
     },
     Git {
         operation: GitOperation,
@@ -436,6 +451,11 @@ pub enum ToolInput {
     },
     CancelProcessJob {
         job_id: String,
+    },
+    ReadOutput {
+        handle: String,
+        offset: u64,
+        length: u32,
     },
     Extension {
         operation: extensions::ExtensionOperation,
@@ -1165,8 +1185,7 @@ pub struct SessionListQuery {
     pub cursor: Option<String>,
 }
 
-pub const SESSION_FORK_WARNING: &str =
-    "This forks conversation context only. Workspace files are shared and are not restored or copied.";
+pub const SESSION_FORK_WARNING: &str = "This forks conversation context only. Workspace files are shared and are not restored or copied.";
 
 pub const MAX_SESSION_FORK_SOURCES: usize = 128;
 pub const MAX_SESSION_FORK_MESSAGES: usize = 200;
@@ -1738,6 +1757,50 @@ pub struct ConversationSnapshot {
     /// reached the model, oldest first, so the chat shows where steering went.
     #[serde(default)]
     pub steering: Vec<SteeringNote>,
+    /// Tokens by model over every stored reply of this session, not only the
+    /// loaded page. History a fork inherited is not counted: it was used in
+    /// the source session.
+    #[serde(default)]
+    pub usage_totals: Vec<SessionModelUsage>,
+}
+
+/// One model's tokens over every stored reply of a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionModelUsage {
+    /// The model ID, or empty when the reply did not record one.
+    pub model: String,
+    pub input_tokens: u64,
+    /// The part of `input_tokens` read from the prompt cache.
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+    /// Input and output of every request, or the provider's own total when a
+    /// reply recorded only its latest request.
+    pub total_tokens: u64,
+}
+
+impl SessionModelUsage {
+    /// Adds one reply: every request of its turn when recorded, else the
+    /// latest request.
+    pub fn add_reply(&mut self, usage: &ModelUsage) {
+        let (input, cached, output, total) = match usage.turn_total {
+            Some(turn) => (
+                turn.input_tokens,
+                turn.cached_input_tokens,
+                turn.output_tokens,
+                turn.input_tokens.saturating_add(turn.output_tokens),
+            ),
+            None => (
+                usage.input_tokens,
+                usage.cached_input_tokens.unwrap_or(0),
+                usage.output_tokens,
+                usage.total_tokens,
+            ),
+        };
+        self.input_tokens = self.input_tokens.saturating_add(input);
+        self.cached_input_tokens = self.cached_input_tokens.saturating_add(cached);
+        self.output_tokens = self.output_tokens.saturating_add(output);
+        self.total_tokens = self.total_tokens.saturating_add(total);
+    }
 }
 
 /// A steering note that was added to a run's request.
@@ -2492,6 +2555,12 @@ const DEEPSEEK_EFFORT_LEVELS: [ThinkingMode; 3] =
     [ThinkingMode::Low, ThinkingMode::High, ThinkingMode::Max];
 const OPENCODE_GO_DEEPSEEK_EFFORT_LEVELS: [ThinkingMode; 2] =
     [ThinkingMode::High, ThinkingMode::Max];
+const OPENAI_EFFORT_LEVELS: [ThinkingMode; 4] = [
+    ThinkingMode::Low,
+    ThinkingMode::Medium,
+    ThinkingMode::High,
+    ThinkingMode::Max,
+];
 
 /// The thinking effort levels a model is known to accept when its provider's model
 /// list does not report them. A live list that reports levels wins over this table.
@@ -2502,7 +2571,11 @@ const OPENCODE_GO_DEEPSEEK_EFFORT_LEVELS: [ThinkingMode; 2] =
 /// `deepseek-v4-flash` names are served by the same model
 /// (<https://api-docs.deepseek.com/quick_start/pricing>). OpenCode Go keeps the
 /// two levels Argentum offered before, because its documentation for DeepSeek
-/// effort levels has not been checked. The endpoint must match exactly.
+/// effort levels has not been checked. OpenAI's `GET /models` reports no
+/// levels; each GPT-5.6 model page lists `none`, `low`, `medium`, `high`,
+/// `xhigh` and `max` (<https://developers.openai.com/api/docs/models/gpt-5.6>).
+/// `none` is the Off mode, and `xhigh` is not offered. The endpoint must match
+/// exactly.
 #[must_use]
 pub fn known_thinking_levels(endpoint: &str, model: &str) -> &'static [ThinkingMode] {
     let Some(rest) = endpoint.strip_prefix("https://") else {
@@ -2521,6 +2594,9 @@ pub fn known_thinking_levels(endpoint: &str, model: &str) -> &'static [ThinkingM
         ) => &DEEPSEEK_EFFORT_LEVELS,
         ("opencode.ai", "inference/go/openai/v1", "deepseek-v4.1-flash" | "deepseek-v4-pro") => {
             &OPENCODE_GO_DEEPSEEK_EFFORT_LEVELS
+        }
+        ("api.openai.com", "v1", "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna") => {
+            &OPENAI_EFFORT_LEVELS
         }
         _ => &[],
     }
@@ -2786,6 +2862,28 @@ pub enum AppCommand {
         provider_id: String,
         model: String,
     },
+    /// Uses another model of the selected provider for one session only.
+    /// `None` goes back to the selected model. Held in memory and dropped when
+    /// the session is archived, the provider or default model changes, or the
+    /// app closes. It never changes permissions or the workspace policy.
+    SetSessionModel {
+        session_id: SessionId,
+        model: Option<String>,
+    },
+    /// Publishes the local runtime's hardware presets and the chosen one.
+    LoadLocalPresets,
+    /// Publishes the composer drafts kept for this project.
+    LoadDrafts,
+    /// Saves the composer drafts. Text that holds a key-shaped string is
+    /// dropped before it is saved.
+    SaveDrafts {
+        drafts: drafts::ComposerDrafts,
+    },
+    /// Chooses a local runtime hardware preset. `None` uses the one this
+    /// computer suits.
+    SetLocalPreset {
+        preset: Option<String>,
+    },
     SaveProviderBudget {
         profile_id: String,
         limits: [u64; 5],
@@ -2852,6 +2950,17 @@ pub enum AppCommand {
         key: String,
         value: String,
     },
+    /// Add an owner hook. Needs local owner authority, as for any change to
+    /// module settings. Hooks never come from the repository or a remote client.
+    AddAgentHook {
+        hook: hooks::AgentHook,
+    },
+    /// Remove an owner hook by id. Needs local owner authority.
+    RemoveAgentHook {
+        hook_id: String,
+    },
+    /// Read the owner hooks of this project. Publishes `AgentHooksSnapshot`.
+    ListAgentHooks,
     ListApprovalGrants,
     RevokeApprovalGrant {
         grant_id: GrantId,
@@ -3006,6 +3115,29 @@ pub enum AppCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         monthly_tokens: Option<u64>,
     },
+    /// Sets the project's run budget: the tokens and seconds one run may use.
+    /// The owner's setting; prompts, model output and JSONL clients cannot set it.
+    SetRunBudget {
+        budget: run_budget::RunBudget,
+    },
+    /// Reads the owner's limits: the tool limits in the data folder and the
+    /// project's run budget.
+    LoadLimits,
+    /// Saves the owner's limits. Tool limits go to `tool-limits.json` in the
+    /// data folder, never the workspace, and the run budget to the project.
+    /// Values outside their ranges are refused. The owner's setting; prompts,
+    /// model output and JSONL clients cannot set it, and it grants nothing.
+    SaveLimits {
+        tool_limits: tool_limits::ToolLimitOverrides,
+        run_budget: run_budget::RunBudget,
+    },
+    /// Reads the owner's usage settings: prices and the status bar.
+    LoadUsageSettings,
+    /// Saves the owner's usage settings. Prices are typed by the owner, never
+    /// fetched. The owner's setting; prompts and JSONL clients cannot set it.
+    SaveUsageSettings {
+        settings: usage_settings::UsageSettings,
+    },
     /// Model per task: reads the project's tiers.
     LoadModelTiers,
     /// Replaces the project's tiers and the tier each step uses. The owner's
@@ -3143,6 +3275,36 @@ pub enum AppEvent {
         status: Option<u16>,
         planned_delay_ms: Option<u64>,
         stop_reason: Option<String>,
+    },
+    /// A provider's rate limit is close to its end. Shown once per run.
+    ProviderLimitWarning {
+        session_id: SessionId,
+        run_id: RunId,
+        profile_id: String,
+        window: String,
+        remaining: u64,
+        limit: u64,
+        resets_at_unix_seconds: Option<u64>,
+    },
+    /// A provider's rate limit is used up, so the run stopped before its next
+    /// request. The owner can wait for the reset and continue, switch model,
+    /// or stop. Waiting still keeps to the goal budgets, the spend limit and
+    /// approvals.
+    ProviderLimitReached {
+        session_id: SessionId,
+        run_id: RunId,
+        profile_id: String,
+        window: String,
+        resets_at_unix_seconds: Option<u64>,
+    },
+    /// The run moved to another model configured on the same provider, because
+    /// its model was overloaded or retired. Permissions do not change.
+    ModelFallback {
+        session_id: SessionId,
+        run_id: RunId,
+        from_model: String,
+        to_model: String,
+        reason: String,
     },
     /// Timing for one completed local model response.
     LocalResponseTiming {
@@ -3302,6 +3464,9 @@ pub enum AppEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         coverage: Option<ApprovalGrantHistoryCoverage>,
     },
+    AgentHooksSnapshot {
+        hooks: Vec<hooks::AgentHook>,
+    },
     ExecutionAuditRecorded(ExecutionAuditRecord),
     ExecutionAuditSnapshot {
         records: Vec<ExecutionAuditRecord>,
@@ -3439,6 +3604,39 @@ pub enum AppEvent {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         error: String,
     },
+    UsageSettingsLoaded {
+        settings: usage_settings::UsageSettings,
+    },
+    /// The owner's limits as runs use them now.
+    LimitsLoaded {
+        /// The values saved in `tool-limits.json`. An unset value follows the
+        /// model's context window.
+        tool_limits: tool_limits::ToolLimitOverrides,
+        /// Values given with `--tool-limit` when Argentum started. They
+        /// replace the saved ones until it closes.
+        command_line: tool_limits::ToolLimitOverrides,
+        run_budget: run_budget::RunBudget,
+        /// False when there is no data folder to save tool limits in, as with
+        /// an in-memory store.
+        can_save_tool_limits: bool,
+    },
+    DraftsLoaded {
+        drafts: drafts::ComposerDrafts,
+    },
+    /// The model a session uses instead of the selected one, or `None` when it
+    /// uses the selected model.
+    SessionModelChanged {
+        session_id: SessionId,
+        profile_id: String,
+        model: Option<String>,
+    },
+    /// The local runtime's hardware presets as `(id, label)`, the one the
+    /// owner chose, and the one this computer suits.
+    LocalPresetsLoaded {
+        presets: Vec<(String, String)>,
+        chosen: Option<String>,
+        suggested: String,
+    },
     ModelTiersLoaded {
         settings: model_tiers::ModelTierSettings,
         /// Profiles a tier can use, as `(id, label)`.
@@ -3483,6 +3681,9 @@ impl AppEvent {
             Self::GoalRequestAccounting { .. } => "goal_request_accounting",
             Self::ContextRequestAccounted { .. } => "context_request_accounted",
             Self::ModelRequestAttempt { .. } => "model_request_attempt",
+            Self::ProviderLimitWarning { .. } => "provider_limit_warning",
+            Self::ProviderLimitReached { .. } => "provider_limit_reached",
+            Self::ModelFallback { .. } => "model_fallback",
             Self::LocalResponseTiming { .. } => "local_response_timing",
             Self::ModelStepChosen { .. } => "model_step_chosen",
             Self::SteeringChanged(_) => "steering_changed",
@@ -3520,6 +3721,11 @@ impl AppEvent {
             Self::UiPreferencesLoaded { .. } => "ui_preferences_loaded",
             Self::ProviderUsageLoaded { .. } => "provider_usage_loaded",
             Self::ModelTiersLoaded { .. } => "model_tiers_loaded",
+            Self::UsageSettingsLoaded { .. } => "usage_settings_loaded",
+            Self::LimitsLoaded { .. } => "limits_loaded",
+            Self::SessionModelChanged { .. } => "session_model_changed",
+            Self::DraftsLoaded { .. } => "drafts_loaded",
+            Self::LocalPresetsLoaded { .. } => "local_presets_loaded",
             Self::ProviderBalanceLoaded { .. } => "provider_balance_loaded",
             Self::GitStatusLoaded(_) => "git_status_loaded",
             Self::GitDiffLoaded(_) => "git_diff_loaded",
@@ -3533,6 +3739,7 @@ impl AppEvent {
             Self::ApprovalGrantIssued(_) => "approval_grant_issued",
             Self::ApprovalGrantRevoked { .. } => "approval_grant_revoked",
             Self::ApprovalGrantsSnapshot { .. } => "approval_grants_snapshot",
+            Self::AgentHooksSnapshot { .. } => "agent_hooks_snapshot",
             Self::ExecutionAuditRecorded(_) => "execution_audit_recorded",
             Self::ExecutionAuditSnapshot { .. } => "execution_audit_snapshot",
             Self::ChangeSetReady(_) => "change_set_ready",
@@ -4245,6 +4452,12 @@ mod model_name_tests {
                 [High, Max]
             );
         }
+        for model in ["gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] {
+            assert_eq!(
+                known_thinking_levels("https://api.openai.com/v1/", model),
+                [Low, ThinkingMode::Medium, High, Max]
+            );
+        }
         for (endpoint, model) in [
             ("https://api.deepseek.com/", "future-model"),
             ("http://api.deepseek.com/", "deepseek-flash"),
@@ -4253,7 +4466,10 @@ mod model_name_tests {
             ("https://proxy.example/deepseek/", "deepseek-flash"),
             ("https://opencode.ai/inference/go/openai/v1/", "glm-5.3"),
             ("https://opencode.ai/other/", "deepseek-v4-pro"),
-            ("https://api.openai.com/v1/", "gpt-5.6"),
+            ("https://api.openai.com/v1/", "gpt-4.1"),
+            ("https://api.openai.com/v2/", "gpt-5.6"),
+            ("http://api.openai.com/v1/", "gpt-5.6"),
+            ("https://proxy.example/v1/", "gpt-5.6"),
         ] {
             assert!(
                 known_thinking_levels(endpoint, model).is_empty(),

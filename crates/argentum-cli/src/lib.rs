@@ -8,8 +8,13 @@ pub mod remote_app;
 pub mod server;
 pub mod tui;
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use argentum_domain::tool_limits::{
+    ToolLimitError, ToolLimitOverrides, TOOL_LIMITS_FILE_MAX_BYTES, TOOL_LIMITS_FILE_NAME,
+};
 
 use argentum_android_inference::{
     ActivationApproval, AndroidInferenceModule, BackendReport, InferenceConfig, InferenceError,
@@ -108,6 +113,45 @@ impl std::fmt::Debug for HostConfig {
             .field("setup_from", &self.setup_from)
             .finish()
     }
+}
+
+/// Tool limit overrides given with `--tool-limit` on the command line. Set once
+/// by the CLI before a host starts.
+static COMMAND_LINE_TOOL_LIMITS: OnceLock<ToolLimitOverrides> = OnceLock::new();
+
+/// Records the `--tool-limit` values for this process. Only the first call counts.
+pub fn set_command_line_tool_limits(overrides: ToolLimitOverrides) {
+    let _ = COMMAND_LINE_TOOL_LIMITS.set(overrides);
+}
+
+/// Overrides for a host: the settings file in the data directory, and the
+/// command line values, which replace the file's. The file is read each time a
+/// host starts. The two are kept apart so the Limits page saves only the file.
+fn tool_limit_overrides_for(
+    database: Option<&Path>,
+) -> Result<(ToolLimitOverrides, ToolLimitOverrides), HostError> {
+    let file = match database.and_then(Path::parent) {
+        Some(data_dir) => read_tool_limits_file(&data_dir.join(TOOL_LIMITS_FILE_NAME))?,
+        None => ToolLimitOverrides::default(),
+    };
+    let command_line = COMMAND_LINE_TOOL_LIMITS.get().copied().unwrap_or_default();
+    Ok((file, command_line))
+}
+
+fn read_tool_limits_file(path: &Path) -> Result<ToolLimitOverrides, HostError> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ToolLimitOverrides::default());
+        }
+        Err(error) => return Err(ToolLimitError::Settings(error.to_string()).into()),
+    };
+    // One byte past the limit is enough to show that the file is too large.
+    let mut text = String::new();
+    file.take(TOOL_LIMITS_FILE_MAX_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| ToolLimitError::Settings(error.to_string()))?;
+    Ok(ToolLimitOverrides::from_settings_json(&text)?)
 }
 
 impl HostConfig {
@@ -364,6 +408,8 @@ fn provider_credentials_from_lookup(
 
 #[derive(Debug, Error)]
 pub enum HostError {
+    #[error(transparent)]
+    ToolLimits(#[from] ToolLimitError),
     #[error(transparent)]
     ChatGptAuth(#[from] argentum_providers::chatgpt_auth::AuthError),
     #[error(transparent)]
@@ -867,6 +913,7 @@ impl CommandHost {
 
     pub fn start(config: HostConfig) -> Result<Self, HostError> {
         let secret_store = config.secret_store.clone();
+        let tool_limits = tool_limit_overrides_for(config.database.as_deref())?;
         let (store, store_owner) = match config.database {
             Some(path) => Store::open_for_host(path)?,
             None => Store::open_in_memory_for_host()?,
@@ -906,15 +953,17 @@ impl CommandHost {
             model: config.model,
             selected: true,
         };
+        let runtime = RuntimeService::new_with_default_provider_profile_and_host_authority(
+            store,
+            providers,
+            tools,
+            workspace,
+            default_provider,
+            runtime_authority,
+        )?;
+        runtime.set_tool_limit_sources(tool_limits.0, tool_limits.1)?;
         Self::from_runtime_with_local_runtime_and_authority(
-            RuntimeService::new_with_default_provider_profile_and_host_authority(
-                store,
-                providers,
-                tools,
-                workspace,
-                default_provider,
-                runtime_authority,
-            )?,
+            runtime,
             secret_store,
             local_runtime,
             android_inference,
@@ -991,6 +1040,7 @@ impl CommandHost {
         F: FnOnce(LocalRuntimeConfig, Arc<PlatformAuthorityBroker>) -> Arc<LocalRuntimeModule>,
     {
         let secret_store = config.secret_store.clone();
+        let tool_limits = tool_limit_overrides_for(config.database.as_deref())?;
         let (store, store_owner) = match config.database {
             Some(path) => Store::open_for_host(path)?,
             None => Store::open_in_memory_for_host()?,
@@ -1047,6 +1097,7 @@ impl CommandHost {
                 runtime_authority,
             )
             .await?;
+        runtime.set_tool_limit_sources(tool_limits.0, tool_limits.1)?;
         let provider_authority_mounted = if let Some(provider_registry) = provider_authority {
             if let Err(error) = local_authority
                 .platform_authority
@@ -4465,5 +4516,34 @@ mod tests {
             .expect("trajectory event");
 
         assert!(layout_position < trajectory_position);
+    }
+}
+
+#[cfg(test)]
+mod tool_limit_settings_tests {
+    use super::*;
+
+    #[test]
+    fn settings_file_in_the_data_directory_sets_the_limits() {
+        let directory = tempfile::tempdir().expect("data directory");
+        let path = directory.path().join(TOOL_LIMITS_FILE_NAME);
+        std::fs::write(&path, r#"{"read_lines": 900}"#).expect("settings file");
+        let overrides = read_tool_limits_file(&path).expect("valid settings file");
+        assert_eq!(overrides.read_lines, Some(900));
+        assert_eq!(
+            read_tool_limits_file(&directory.path().join("missing.json")).expect("no file"),
+            ToolLimitOverrides::default()
+        );
+    }
+
+    #[test]
+    fn a_bad_settings_file_is_refused_when_the_host_starts() {
+        let directory = tempfile::tempdir().expect("data directory");
+        let path = directory.path().join(TOOL_LIMITS_FILE_NAME);
+        std::fs::write(&path, r#"{"read_lines": 9000}"#).expect("settings file");
+        assert!(matches!(
+            read_tool_limits_file(&path),
+            Err(HostError::ToolLimits(_))
+        ));
     }
 }

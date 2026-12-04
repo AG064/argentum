@@ -28,8 +28,12 @@ use tracing::warn;
 slint::include_modules!();
 
 mod activity;
+mod drafts;
+mod limits;
 mod markdown;
+mod paged;
 mod requests;
+mod usage;
 pub mod workbench;
 
 /// Formats a workspace path for presentation without exposing a raw verbatim
@@ -61,6 +65,12 @@ thread_local! {
     /// Pictures attached to the next composer message. Held in memory only.
     static PENDING_IMAGES: RefCell<Vec<argentum_domain::ImageAttachment>> = const { RefCell::new(Vec::new()) };
     static PROVIDER_PRESETS: RefCell<Vec<ProviderPresetSummary>> = const { RefCell::new(Vec::new()) };
+    /// The owner's prices and status bar choices, as last loaded.
+    /// When the provider limit that stopped the run resets, in Unix seconds, or 0.
+    static LIMIT_RESET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The wait for that reset, while the owner chose to wait.
+    static LIMIT_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+    static USAGE_SETTINGS: RefCell<Option<argentum_domain::usage_settings::UsageSettings>> = const { RefCell::new(None) };
     /// Where wide tables sit on screen, by table text, for the swipe axis lock.
     static WIDE_TABLES: RefCell<WideTables> = const { RefCell::new(WideTables(Vec::new())) };
     static DEFERRED: RefCell<DeferredCommands> = const {
@@ -168,10 +178,32 @@ struct ProjectionState {
     touch_layout_seen: bool,
     /// A redraw of the streaming reply is already scheduled.
     live_redraw_pending: bool,
+    /// Streamed reply and thinking text not yet shown. Chunks are appended
+    /// here, and the window's copy is rebuilt once per redraw, not per chunk.
+    pending_reply: String,
+    pending_reasoning: String,
+    /// The session the shown conversation belongs to.
+    conversation_session: Option<SessionId>,
     /// What each session is doing, for the session list.
     session_activity: HashMap<SessionId, SessionActivity>,
     /// The last search result from the store, shown while a search is typed.
     listed_sessions: Option<argentum_domain::SessionListSnapshot>,
+    /// The model each session uses instead of the selected one, as the
+    /// runtime last published it.
+    session_models: HashMap<SessionId, String>,
+    /// The latest main request's accounting, for the distance to compaction.
+    meter_accounting: Option<argentum_domain::context_budget::RequestAccounting>,
+    /// Tokens by model for the stored replies of the shown session.
+    session_usage: std::collections::BTreeMap<String, argentum_domain::usage_settings::TokenCounts>,
+    /// The working run's tokens by model, until its reply is stored.
+    live_run_usage: Option<(
+        RunId,
+        std::collections::BTreeMap<String, argentum_domain::usage_settings::TokenCounts>,
+    )>,
+    /// The latest usage shown by the context meter.
+    meter_usage: Option<argentum_domain::ModelUsage>,
+    /// Tokens of the shown session's stored replies, summed.
+    session_tokens: u64,
 }
 
 /// The session list's view of one session: whether a run is working or
@@ -204,17 +236,73 @@ const LIVE_REDRAW_INTERVAL: std::time::Duration = std::time::Duration::from_mill
 
 impl UiHandle {
     pub fn new() -> Result<Self, slint::PlatformError> {
-        Ok(Self {
-            window: Rc::new(MainWindow::new()?),
-            projection: Arc::default(),
-        })
+        Ok(Self::from_window(MainWindow::new()?))
     }
 
     pub fn from_window(window: MainWindow) -> Self {
+        let weak = window.as_weak();
+        window.global::<App>().on_load_earlier_messages(move || {
+            if let Some(window) = weak.upgrade() {
+                show_earlier_messages(&window.global::<App>());
+            }
+        });
         Self {
             window: Rc::new(window),
             projection: Arc::default(),
         }
+    }
+
+    /// Shows a conversation from its newest page. A refresh of the same
+    /// session keeps the pages the reader had already loaded.
+    fn show_conversation(&self, session: SessionId, rows: Vec<ConversationMessageView>) {
+        let kept = if self.projection().conversation_session.replace(session) == Some(session) {
+            let current = self.window.get_conversation_messages();
+            current
+                .as_any()
+                .downcast_ref::<paged::PagedMessages>()
+                .map_or(0, |shown| {
+                    shown.row_count() + rows.len().saturating_sub(shown.total())
+                })
+        } else {
+            0
+        };
+        let model = paged::PagedMessages::new(rows, kept);
+        self.window
+            .global::<App>()
+            .set_has_earlier_messages(model.has_earlier());
+        self.window.set_conversation_messages(ModelRc::new(model));
+    }
+
+    /// Brings the window's streamed text up to the chunks received so far.
+    fn flush_stream(&self) {
+        let (reply, reasoning) = {
+            let mut projection = self.projection();
+            (
+                std::mem::take(&mut projection.pending_reply),
+                std::mem::take(&mut projection.pending_reasoning),
+            )
+        };
+        if !reply.is_empty() {
+            let shown = self.window.get_transcript();
+            let mut text = String::with_capacity(shown.len() + reply.len());
+            text.push_str(&shown);
+            text.push_str(&reply);
+            self.window.set_transcript(text.into());
+        }
+        if !reasoning.is_empty() {
+            let mut text = self.window.get_current_reasoning().to_string();
+            text.push_str(&reasoning);
+            self.window
+                .set_current_reasoning(without_reasoning_markers(&text).into());
+        }
+    }
+
+    /// Shows the first chunk at once and gathers the rest until the redraw.
+    fn show_chunk(&self) {
+        if !self.projection().live_redraw_pending {
+            self.flush_stream();
+        }
+        self.schedule_live_redraw();
     }
 
     pub fn window(&self) -> &MainWindow {
@@ -332,6 +420,14 @@ impl UiHandle {
     }
 
     pub fn apply_event(&self, event: &AppEvent) {
+        // Everything else reads or replaces the streamed text, so it must be
+        // complete first.
+        if !matches!(
+            event,
+            AppEvent::AssistantDelta { .. } | AppEvent::AssistantReasoningDelta { .. }
+        ) {
+            self.flush_stream();
+        }
         self.track_session_activity(event);
         match event {
             AppEvent::ContextCompactionProgress {
@@ -384,6 +480,10 @@ impl UiHandle {
                         .requests
                         .accounted(*request_id, *run_id, purpose, accounting);
                     self.refresh_requests();
+                    if purpose == "main_generation" {
+                        self.projection().meter_accounting = Some(accounting.clone());
+                        self.refresh_usage_views();
+                    }
                 }
             }
             AppEvent::ModelRequestAttempt {
@@ -416,6 +516,62 @@ impl UiHandle {
             // Model tiers are set in `argentum chat` for now; which model each
             // step used shows in run details.
             AppEvent::ModelStepChosen { .. } | AppEvent::ModelTiersLoaded { .. } => {}
+            // A provider's limit is close: a note above the composer, once per run.
+            AppEvent::ProviderLimitWarning {
+                session_id,
+                profile_id,
+                window,
+                remaining,
+                limit,
+                resets_at_unix_seconds,
+                ..
+            } => {
+                if self.active_session_id() == Some(*session_id) {
+                    let label = self.profile_label(profile_id);
+                    self.window.global::<App>().set_run_notice(
+                        format!(
+                            "{label} is near its {window} limit: {remaining} of {limit} left{}.",
+                            reset_note(*resets_at_unix_seconds, unix_now())
+                        )
+                        .into(),
+                    );
+                }
+            }
+            // The run stopped at a provider's limit. The owner chooses what next.
+            AppEvent::ProviderLimitReached {
+                session_id,
+                profile_id,
+                window,
+                resets_at_unix_seconds,
+                ..
+            } => {
+                if self.active_session_id() == Some(*session_id) {
+                    let label = self.profile_label(profile_id);
+                    open_limit_stop(
+                        &self.window,
+                        &label,
+                        profile_id,
+                        window,
+                        *resets_at_unix_seconds,
+                    );
+                }
+            }
+            AppEvent::ModelFallback {
+                session_id,
+                from_model,
+                to_model,
+                reason,
+                ..
+            } => {
+                if self.active_session_id() == Some(*session_id) {
+                    let text = format!(
+                        "{from_model} is unavailable ({}), so this run now uses {to_model} on the same provider. Permissions are unchanged.",
+                        reason.replace('_', " ")
+                    );
+                    self.push_activity("Model changed", text.clone(), "neutral");
+                    self.window.global::<App>().set_run_notice(text.into());
+                }
+            }
             // A local model's own timing, shown with its request in Requests.
             AppEvent::LocalResponseTiming {
                 session_id,
@@ -450,6 +606,7 @@ impl UiHandle {
                 self.window
                     .set_active_session_id(active_session_id.clone().into());
                 self.projection().workspace = Some(snapshot.clone());
+                self.refresh_model_name();
                 self.refresh_session_items();
                 if let Some(active_session_uuid) = snapshot.active_session_id {
                     if let Some(session) = snapshot
@@ -542,12 +699,10 @@ impl UiHandle {
                 }
                 {
                     let steps = self.projection().run_steps.clone();
-                    self.window
-                        .set_conversation_messages(conversation_message_model_with_steps(
-                            &snapshot.messages,
-                            &steps,
-                            &snapshot.steering,
-                        ));
+                    self.show_conversation(
+                        snapshot.session_id,
+                        conversation_message_rows(&snapshot.messages, &steps, &snapshot.steering),
+                    );
                     let app = self.window.global::<App>();
                     if let Some(live) = app
                         .get_live_steers()
@@ -569,11 +724,12 @@ impl UiHandle {
                     }
                     self.window
                         .global::<App>()
-                        .set_session_tokens_used(saturating_i32_u64(session_tokens_used(
-                            &snapshot.messages,
+                        .set_session_tokens_used(saturating_i32_u64(usage::session_tokens(
+                            &snapshot.usage_totals,
                         )));
                     self.window.global::<App>().set_session_tokens_label(
-                        workbench::compact_count(session_tokens_used(&snapshot.messages)).into(),
+                        workbench::compact_count(usage::session_tokens(&snapshot.usage_totals))
+                            .into(),
                     );
                 }
                 self.apply_live_activity(&activity::RunActivity::default());
@@ -607,6 +763,14 @@ impl UiHandle {
                 // latest stored usage instead of "not reported". A reply that
                 // was interrupted may have none, so the newest one that does
                 // is used, which also holds after the app restarts.
+                {
+                    let mut projection = self.projection();
+                    projection.session_usage = usage::session_usage(&snapshot.usage_totals);
+                    projection.session_tokens = usage::session_tokens(&snapshot.usage_totals);
+                    projection.live_run_usage = None;
+                    projection.meter_usage = latest_reported_usage(&snapshot.messages);
+                }
+                self.refresh_usage_views();
                 if let Some(usage) = latest_reported_usage(&snapshot.messages) {
                     self.window.set_usage_reported(true);
                     self.window
@@ -851,6 +1015,7 @@ impl UiHandle {
                     .set_active_session_id(session.id.to_string().into());
                 self.window.set_session_title(session.title.clone().into());
                 self.reset_session_view();
+                self.refresh_model_name();
                 self.push_activity("Session created", session.title.clone(), "neutral");
             }
             AppEvent::SessionForked(fork) => {
@@ -876,7 +1041,13 @@ impl UiHandle {
                 }
                 self.window.set_submission_pending(false);
                 clear_question(&self.window.global::<App>());
+                // A new turn, whoever sent it, replaces the choices at a limit.
+                close_limit_stop(&self.window.global::<App>());
+                self.window
+                    .global::<App>()
+                    .set_run_notice(SharedString::default());
                 self.window.set_user_prompt(task.prompt.clone().into());
+                drafts::sent(&self.window);
                 self.window.set_draft(SharedString::default());
                 self.window.set_transcript(SharedString::default());
                 self.window.set_live_blocks(ModelRc::default());
@@ -934,27 +1105,22 @@ impl UiHandle {
                     return;
                 }
                 self.window.set_active_run_id(run_id.to_string().into());
-                let mut transcript = self.window.get_transcript().to_string();
-                transcript.push_str(text);
-                self.window.set_transcript(transcript.into());
+                self.projection().pending_reply.push_str(text);
                 self.set_live_status("Writing");
                 self.window.set_error_message(SharedString::default());
-                self.schedule_live_redraw();
+                self.show_chunk();
             }
             AppEvent::AssistantReasoningDelta { run_id, text } => {
                 if !self.run_targets_active_session(*run_id) {
                     return;
                 }
                 self.window.set_active_run_id(run_id.to_string().into());
-                let mut reasoning = self.window.get_current_reasoning().to_string();
-                reasoning.push_str(text);
-                let reasoning = without_reasoning_markers(&reasoning);
-                self.window.set_current_reasoning(reasoning.into());
+                self.projection().pending_reasoning.push_str(text);
                 if !text.contains(argentum_domain::reply_steps::REASONING_STEP_ANCHOR) {
                     self.set_live_status("Thinking");
                 }
                 self.window.set_current_reasoning_available(true);
-                self.schedule_live_redraw();
+                self.show_chunk();
                 self.window.set_error_message(SharedString::default());
             }
             AppEvent::ModelUsageUpdated {
@@ -995,6 +1161,21 @@ impl UiHandle {
                     .global::<App>()
                     .set_served_model(model.clone().into());
                 self.refresh_model_name();
+                {
+                    let mut projection = self.projection();
+                    projection.meter_usage = Some(usage.clone());
+                    let live = projection
+                        .live_run_usage
+                        .get_or_insert_with(|| (*run_id, std::collections::BTreeMap::new()));
+                    if live.0 != *run_id {
+                        *live = (*run_id, std::collections::BTreeMap::new());
+                    }
+                    usage::add_counts(
+                        live.1.entry(model.clone()).or_default(),
+                        usage::turn_counts(usage),
+                    );
+                }
+                self.refresh_usage_views();
                 if !profile_id.is_empty() {
                     let profiles = self.window.get_provider_profiles();
                     let provider_label = (0..profiles.row_count())
@@ -1015,6 +1196,10 @@ impl UiHandle {
                 if lifecycle.is_terminal() {
                     self.finish_stage_projection(*lifecycle);
                     self.continue_queue(*lifecycle);
+                    // Rate limits come from the run's last reply.
+                    if self.window.global::<App>().get_status_limits() {
+                        dispatch_now(AppCommand::LoadProviderUsage);
+                    }
                 }
                 self.push_activity(
                     lifecycle_activity_title(*lifecycle),
@@ -1025,6 +1210,7 @@ impl UiHandle {
             AppEvent::Error { message, .. } => {
                 self.window.set_submission_pending(false);
                 self.window.set_approval_response_pending(false);
+                let limits_failed = limits::failed(&self.window, &present_error(message));
                 if self.window.get_session_action_pending() {
                     self.window.set_session_action_pending(false);
                     self.window
@@ -1156,6 +1342,7 @@ impl UiHandle {
                     || !provider_models_pending.is_empty()
                     || budget_failed
                     || context_failed
+                    || limits_failed
                 {
                     // The command-specific failure callback owns provider presentation. Profile
                     // and model requests can overlap, so a global error cannot safely identify
@@ -1890,6 +2077,8 @@ impl UiHandle {
                     if *passed { "success" } else { "error" },
                 );
             }
+            // Owner hooks are not shown in the interface yet.
+            AppEvent::AgentHooksSnapshot { .. } => {}
             AppEvent::ApprovalGrantsSnapshot { grants, coverage } => {
                 self.projection().grants = grants.clone();
                 self.window.set_approval_grants_loading(false);
@@ -2090,6 +2279,68 @@ impl UiHandle {
             } => {
                 workbench::apply_provider_usage(&self.window, rows);
                 workbench::apply_usage_report(&self.window, daily, projects);
+                let selected = self.window.get_provider_id();
+                self.window.global::<App>().set_status_limits_label(
+                    usage::status_limits_label(
+                        rows.iter()
+                            .find(|row| row.profile_id == selected.as_str())
+                            .and_then(|row| row.rate_limits.as_ref()),
+                    )
+                    .into(),
+                );
+            }
+            AppEvent::UsageSettingsLoaded { settings } => {
+                USAGE_SETTINGS.with(|saved| *saved.borrow_mut() = Some(settings.clone()));
+                apply_usage_settings(&self.window.global::<App>(), settings);
+                self.refresh_usage_views();
+            }
+            // A session's own model: shown on the model chip and in the picker.
+            AppEvent::SessionModelChanged {
+                session_id, model, ..
+            } => {
+                {
+                    let mut projection = self.projection();
+                    match model {
+                        Some(model) => {
+                            projection.session_models.insert(*session_id, model.clone());
+                        }
+                        None => {
+                            projection.session_models.remove(session_id);
+                        }
+                    }
+                }
+                self.refresh_model_name();
+            }
+            AppEvent::DraftsLoaded { drafts } => drafts::loaded(&self.window, drafts),
+            AppEvent::LimitsLoaded {
+                tool_limits,
+                command_line,
+                run_budget,
+                can_save_tool_limits,
+            } => limits::loaded(
+                &self.window,
+                *tool_limits,
+                *command_line,
+                *run_budget,
+                *can_save_tool_limits,
+            ),
+            AppEvent::LocalPresetsLoaded {
+                presets,
+                chosen,
+                suggested,
+            } => {
+                let app = self.window.global::<App>();
+                app.set_local_presets(ModelRc::new(VecModel::from(
+                    presets
+                        .iter()
+                        .map(|(id, label)| ChoiceView {
+                            id: id.as_str().into(),
+                            label: label.as_str().into(),
+                        })
+                        .collect::<Vec<_>>(),
+                )));
+                app.set_local_preset_chosen(chosen.clone().unwrap_or_default().into());
+                app.set_local_preset_suggested(suggested.as_str().into());
             }
             AppEvent::GitStatusLoaded(snapshot) => {
                 workbench::apply_git_status(&self.window, snapshot);
@@ -2646,11 +2897,17 @@ impl UiHandle {
     /// The name on screen: what the server said it ran, or what is configured.
     fn refresh_model_name(&self) {
         let app = self.window.global::<App>();
+        let session_model = self
+            .active_session_id()
+            .and_then(|session_id| self.projection().session_models.get(&session_id).cloned())
+            .unwrap_or_default();
+        app.set_session_model(session_model.as_str().into());
+        app.set_session_model_label(self.model_label(&session_model).into());
         let served = app.get_served_model();
-        let model = if served.is_empty() {
-            self.window.get_provider_model()
-        } else {
+        let model = if !served.is_empty() {
             served
+        } else {
+            self.window.get_provider_model()
         };
         let mut name =
             argentum_domain::model_display_name(&self.window.get_provider_endpoint(), &model);
@@ -2666,7 +2923,39 @@ impl UiHandle {
             }
         }
         app.set_provider_model_name(name.into());
-        app.set_thinking_available(!thinking_levels(&self.window).is_empty());
+        let levels = thinking_levels(&self.window);
+        app.set_thinking_available(!levels.is_empty());
+        let choices = if levels.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(argentum_domain::ThinkingMode::Off)
+                .chain(levels)
+                .map(|level| ChoiceView {
+                    id: level.id().into(),
+                    label: level.label().into(),
+                })
+                .collect()
+        };
+        app.set_thinking_choices(ModelRc::new(VecModel::from(choices)));
+    }
+
+    /// What to call a model of the selected provider on screen: the published
+    /// name, or the label its model list gives, or its ID.
+    fn model_label(&self, model: &str) -> String {
+        if model.is_empty() {
+            return String::new();
+        }
+        let name = argentum_domain::model_display_name(&self.window.get_provider_endpoint(), model);
+        if name != model
+            || self.window.get_provider_models_provider_id() != self.window.get_provider_id()
+        {
+            return name;
+        }
+        let rows = self.window.get_provider_models();
+        (0..rows.row_count())
+            .filter_map(|index| rows.row_data(index))
+            .find(|row| row.id == model)
+            .map_or(name, |row| row.label.to_string())
     }
 
     /// First run shows the provider chooser and nothing else. A workspace already
@@ -2997,6 +3286,8 @@ impl UiHandle {
         }
         app.set_queue_paused(false);
         app.set_steer_notice(SharedString::default());
+        close_limit_stop(&app);
+        app.set_run_notice(SharedString::default());
         clear_live_steers(&app);
         // A table from the previous session no longer holds any part of the screen.
         app.set_scrolled_table_top(0.0);
@@ -3006,11 +3297,21 @@ impl UiHandle {
         self.window.set_user_prompt(SharedString::default());
         self.window
             .set_conversation_messages(empty_conversation_model());
+        self.window.global::<App>().set_has_earlier_messages(false);
+        {
+            let mut projection = self.projection();
+            projection.conversation_session = None;
+            projection.session_usage.clear();
+            projection.session_tokens = 0;
+            projection.live_run_usage = None;
+            projection.meter_accounting = None;
+        }
         self.window.global::<App>().set_session_tokens_used(0);
         self.window
             .global::<App>()
             .set_session_tokens_label(SharedString::default());
-        self.window.set_draft(SharedString::default());
+        // The previous session keeps its unsent text; this one gets its own.
+        drafts::session_changing(&self.window);
         self.window.set_transcript(SharedString::default());
         self.window.set_live_blocks(ModelRc::default());
         self.window.set_current_reasoning(SharedString::default());
@@ -3287,6 +3588,77 @@ impl UiHandle {
         }
     }
 
+    /// A provider profile's label, or its ID when the profile is not listed.
+    fn profile_label(&self, profile_id: &str) -> String {
+        let profiles = self.window.get_provider_profiles();
+        (0..profiles.row_count())
+            .filter_map(|index| profiles.row_data(index))
+            .find(|profile| profile.id.as_str() == profile_id)
+            .map_or_else(
+                || profile_id.to_owned(),
+                |profile| profile.label.to_string(),
+            )
+    }
+
+    /// The meter, the working run's tokens and the session's usage and cost,
+    /// from what the projection holds now.
+    fn refresh_usage_views(&self) {
+        let settings = current_usage_settings();
+        let (detail, left, report, run_tokens) = {
+            let projection = self.projection();
+            let mut by_model = projection.session_usage.clone();
+            let mut run_tokens = 0_u64;
+            let mut live_tokens = 0_u64;
+            if let Some((_, live)) = &projection.live_run_usage {
+                for (model, counts) in live {
+                    usage::add_counts(by_model.entry(model.clone()).or_default(), *counts);
+                    run_tokens = run_tokens
+                        .saturating_add(counts.input)
+                        .saturating_add(counts.output);
+                }
+                live_tokens = run_tokens;
+            }
+            (
+                usage::context_detail(
+                    projection.meter_usage.as_ref(),
+                    projection.meter_accounting.as_ref(),
+                    projection.session_tokens.saturating_add(live_tokens),
+                ),
+                usage::context_left_label(projection.meter_usage.as_ref()),
+                usage::session_report(&by_model, &settings),
+                run_tokens,
+            )
+        };
+        let app = self.window.global::<App>();
+        app.set_context_detail(detail.into());
+        app.set_context_left_label(left.into());
+        app.set_run_tokens_label(if run_tokens == 0 {
+            SharedString::default()
+        } else {
+            format!("{} tokens", workbench::compact_count(run_tokens)).into()
+        });
+        app.set_session_usage_rows(ModelRc::new(VecModel::from(
+            report
+                .rows
+                .into_iter()
+                .map(|row| SessionModelUsageView {
+                    model: row.model.into(),
+                    tokens: row.tokens.into(),
+                    cached: row.cached.into(),
+                    cost: row.cost.into(),
+                    input_price: row.input_price.into(),
+                    cached_price: row.cached_price.into(),
+                    output_price: row.output_price.into(),
+                })
+                .collect::<Vec<_>>(),
+        )));
+        app.set_session_usage_summary(report.summary.into());
+        app.set_session_cache_label(report.cache.into());
+        app.set_session_cost_label(report.cost.into());
+        app.set_session_cost_partial(report.cost_partial);
+        app.set_status_cost_label(report.cost_short.into());
+        app.set_status_cache_label(report.cache_short.into());
+    }
     fn set_usage_labels(&self, usage: &argentum_domain::ModelUsage) {
         self.window
             .global::<App>()
@@ -3297,6 +3669,8 @@ impl UiHandle {
     }
 
     fn reset_usage_projection(&self) {
+        self.projection().meter_usage = None;
+        self.refresh_usage_views();
         self.window.set_usage_reported(false);
         self.window.set_usage_input_tokens(0);
         self.window.set_usage_output_tokens(0);
@@ -3656,6 +4030,7 @@ impl UiHandle {
     /// received so far, rebuilding only the blocks that changed.
     fn redraw_live(&self) {
         self.projection().live_redraw_pending = false;
+        self.flush_stream();
         let blocks = markdown::parse(&self.window.get_transcript());
         let current = self.window.get_live_blocks();
         if let Some(rows) = current.as_any().downcast_ref::<VecModel<RichBlockView>>() {
@@ -4139,6 +4514,14 @@ const STEER_ADDED: &str = "Steering. Added to the run.";
 const STEER_STORED: &str = "Steered this run.";
 const STEER_NOT_ADDED: &str = "Not added. The run ended first, so send it as a new message.";
 
+fn show_earlier_messages(app: &App<'_>) {
+    let model = app.get_conversation_messages();
+    if let Some(paged) = model.as_any().downcast_ref::<paged::PagedMessages>() {
+        paged.show_earlier();
+        app.set_has_earlier_messages(paged.has_earlier());
+    }
+}
+
 fn clear_live_steers(app: &App<'_>) {
     if let Some(live) = app
         .get_live_steers()
@@ -4259,6 +4642,16 @@ fn conversation_message_model_with_steps(
     steps: &std::collections::BTreeMap<RunId, activity::RunActivity>,
     steering: &[argentum_domain::SteeringNote],
 ) -> ModelRc<ConversationMessageView> {
+    ModelRc::new(VecModel::from(conversation_message_rows(
+        messages, steps, steering,
+    )))
+}
+
+fn conversation_message_rows(
+    messages: &[argentum_domain::ConversationMessage],
+    steps: &std::collections::BTreeMap<RunId, activity::RunActivity>,
+    steering: &[argentum_domain::SteeringNote],
+) -> Vec<ConversationMessageView> {
     // Each run's notes go just before its reply, or after its prompt while
     // the reply is still being written.
     let mut pending =
@@ -4297,7 +4690,7 @@ fn conversation_message_model_with_steps(
     if let Some(notes) = open_run.and_then(|run| pending.remove(&run)) {
         rows.extend(notes.into_iter().map(steering_message_view));
     }
-    ModelRc::new(VecModel::from(rows))
+    rows
 }
 
 fn conversation_message_view(
@@ -4404,6 +4797,165 @@ fn conversation_message_view(
 
 /// Tokens a turn used: every request summed when recorded, otherwise the
 /// latest request.
+/// Seconds since the Unix epoch, or 0 when the clock is before it.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// "42s" or "3 min", rounded up, for a wait of `seconds`.
+fn wait_text(seconds: u64) -> String {
+    if seconds < 120 {
+        format!("{seconds}s")
+    } else {
+        format!("{} min", seconds.div_ceil(60))
+    }
+}
+
+/// ", resets in 2 min" when a reset time is known and still ahead, else "".
+fn reset_note(resets_at_unix_seconds: Option<u64>, now: u64) -> String {
+    match resets_at_unix_seconds {
+        Some(reset) if reset > now => format!(", resets in {}", wait_text(reset - now)),
+        _ => String::new(),
+    }
+}
+
+/// The prompt that continues a run stopped at a usage limit. It is sent as a
+/// normal turn, so goal budgets, the spend limit and approvals apply to it as
+/// to any other.
+const LIMIT_CONTINUE_PROMPT: &str = "Continue.";
+
+const LIMIT_WAIT_NOTE: &str = "Waiting sends a new turn after the reset. It keeps to goal budgets, the spend limit and approvals.";
+
+/// Shows the choices for a run stopped at a provider's usage limit.
+fn open_limit_stop(
+    window: &MainWindow,
+    label: &str,
+    profile_id: &str,
+    limit_window: &str,
+    resets_at_unix_seconds: Option<u64>,
+) {
+    stop_limit_wait();
+    let app = window.global::<App>();
+    let now = unix_now();
+    let reset = resets_at_unix_seconds.filter(|reset| *reset > now);
+    LIMIT_RESET.with(|saved| saved.set(reset.unwrap_or(0)));
+    app.set_limit_stop_title(
+        format!(
+            "{label} reached its {limit_window} limit. The run stopped before its next request."
+        )
+        .into(),
+    );
+    app.set_limit_stop_detail(
+        match reset {
+            Some(reset) => format!("Resets in {}. {LIMIT_WAIT_NOTE}", wait_text(reset - now)),
+            None => "The provider did not say when it resets. Switch model, or send your message again later.".to_owned(),
+        }
+        .into(),
+    );
+    app.set_limit_reset_known(reset.is_some());
+    app.set_limit_waiting(false);
+    app.set_limit_stop_profile(profile_id.into());
+    let session_model = app.get_session_model();
+    app.set_limit_stop_model(if session_model.is_empty() {
+        window.get_provider_model()
+    } else {
+        session_model
+    });
+    app.set_run_notice(SharedString::default());
+    app.set_limit_stop_open(true);
+}
+
+fn stop_limit_wait() {
+    LIMIT_TIMER.with(|timer| {
+        if let Some(timer) = timer.borrow().as_ref() {
+            timer.stop();
+        }
+    });
+}
+
+/// Closes the choices and stops any wait. Nothing is sent.
+fn close_limit_stop(app: &App<'_>) {
+    stop_limit_wait();
+    app.set_limit_stop_open(false);
+    app.set_limit_waiting(false);
+}
+
+/// One tick of a wait for a reset: the countdown, then the continuation once
+/// the reset has passed and nothing else is running or waiting for approval.
+fn limit_wait_tick(window: &MainWindow) {
+    let app = window.global::<App>();
+    if !app.get_limit_stop_open() || !app.get_limit_waiting() {
+        stop_limit_wait();
+        return;
+    }
+    let reset = LIMIT_RESET.with(std::cell::Cell::get);
+    let now = unix_now();
+    if now <= reset {
+        app.set_limit_stop_detail(
+            format!(
+                "Continuing in {}. {LIMIT_WAIT_NOTE}",
+                wait_text(reset - now + 1)
+            )
+            .into(),
+        );
+        return;
+    }
+    if window.get_running() || window.get_submission_pending() || window.get_approval_open() {
+        app.set_limit_stop_detail(
+            "The limit has reset. Continuing when the current work ends.".into(),
+        );
+        return;
+    }
+    app.invoke_limit_continue();
+}
+
+/// The owner's usage settings as last loaded, or the defaults before then.
+fn current_usage_settings() -> argentum_domain::usage_settings::UsageSettings {
+    USAGE_SETTINGS.with(|saved| saved.borrow().clone().unwrap_or_default())
+}
+
+fn apply_usage_settings(app: &App<'_>, settings: &argentum_domain::usage_settings::UsageSettings) {
+    use argentum_domain::usage_settings::StatusBarItem;
+    let shows = |item| settings.status_bar.contains(&item);
+    app.set_status_model(shows(StatusBarItem::Model));
+    app.set_status_thinking(shows(StatusBarItem::Thinking));
+    app.set_status_context(shows(StatusBarItem::ContextLeft));
+    app.set_status_cost(shows(StatusBarItem::Cost));
+    app.set_status_limits(shows(StatusBarItem::Limits));
+    app.set_status_cache(shows(StatusBarItem::CacheHits));
+    app.set_usage_currency(settings.currency.clone().into());
+    app.set_usage_settings_error(SharedString::default());
+}
+
+/// The settings with one model's prices replaced, or removed when input and
+/// output are both empty. The message names what is wrong.
+fn settings_with_price(
+    mut settings: argentum_domain::usage_settings::UsageSettings,
+    model: &str,
+    input: &str,
+    cached: &str,
+    output: &str,
+) -> Result<argentum_domain::usage_settings::UsageSettings, String> {
+    use argentum_domain::usage_settings::{parse_price, ModelPrice};
+    let input = parse_price(input)?;
+    let cached = parse_price(cached)?;
+    let output = parse_price(output)?;
+    let price = match (input, output) {
+        (None, None) if cached.is_none() => None,
+        (Some(input), Some(output)) => Some(ModelPrice {
+            model: model.to_owned(),
+            input,
+            cached_input: cached,
+            output,
+        }),
+        _ => return Err("Enter both an input and an output price, or neither.".to_owned()),
+    };
+    settings.set_price(model, price);
+    settings.validate()?;
+    Ok(settings)
+}
 fn turn_tokens(usage: &argentum_domain::ModelUsage) -> u64 {
     usage.turn_total.map_or(usage.total_tokens, |total| {
         total.input_tokens.saturating_add(total.output_tokens)
@@ -4428,14 +4980,6 @@ fn latest_reported_usage(
             .find_map(|usage| usage.context_window_tokens);
     }
     Some(usage)
-}
-
-fn session_tokens_used(messages: &[argentum_domain::ConversationMessage]) -> u64 {
-    messages
-        .iter()
-        .filter_map(|message| message.usage.as_ref())
-        .map(turn_tokens)
-        .fold(0, u64::saturating_add)
 }
 
 /// "14:32 - 12.4k tokens" in local time. An older day also shows its date.
@@ -5224,7 +5768,12 @@ fn provider_model_view_model(
 /// The effort levels the configured model supports: what the provider's list
 /// reported for it, or Argentum's known table before a list has loaded.
 fn thinking_levels(window: &MainWindow) -> Vec<argentum_domain::ThinkingMode> {
-    let model = window.get_provider_model();
+    let session_model = window.global::<App>().get_session_model();
+    let model = if session_model.is_empty() {
+        window.get_provider_model()
+    } else {
+        session_model
+    };
     if window.get_provider_models_provider_id() == window.get_provider_id() {
         let rows = window.get_provider_models();
         if let Some(row) = (0..rows.row_count())
@@ -6021,6 +6570,51 @@ where
         window.global::<App>().invoke_submit_task(prompt);
     });
 
+    // The choices at a provider's usage limit. Every path that sends a turn
+    // goes through submit_task, so the turn is checked like any other.
+    let limit_window = window.as_weak();
+    window.global::<App>().on_limit_wait(move || {
+        let Some(window) = limit_window.upgrade() else {
+            return;
+        };
+        let app = window.global::<App>();
+        if !app.get_limit_stop_open() || !app.get_limit_reset_known() {
+            return;
+        }
+        app.set_limit_waiting(true);
+        let tick_window = window.as_weak();
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            move || {
+                if let Some(window) = tick_window.upgrade() {
+                    limit_wait_tick(&window);
+                }
+            },
+        );
+        LIMIT_TIMER.with(|saved| *saved.borrow_mut() = Some(timer));
+        limit_wait_tick(&window);
+    });
+    let continue_window = window.as_weak();
+    window.global::<App>().on_limit_continue(move || {
+        let Some(window) = continue_window.upgrade() else {
+            return;
+        };
+        let app = window.global::<App>();
+        if !app.get_limit_stop_open() {
+            return;
+        }
+        close_limit_stop(&app);
+        app.invoke_submit_task(LIMIT_CONTINUE_PROMPT.into());
+    });
+    let dismiss_window = window.as_weak();
+    window.global::<App>().on_limit_dismiss(move || {
+        if let Some(window) = dismiss_window.upgrade() {
+            close_limit_stop(&window.global::<App>());
+        }
+    });
+
     let new_dispatch = dispatch.clone();
     let thinking_dispatch = dispatch.clone();
     let cycle_thinking_dispatch = thinking_dispatch.clone();
@@ -6028,6 +6622,70 @@ where
         if let Some(mode) = argentum_domain::ThinkingMode::from_id(&mode) {
             thinking_dispatch(AppCommand::SetThinkingMode { mode });
         }
+    });
+    // A model for the open session only. The runtime checks the model against
+    // the selected provider and its limits; permissions never change.
+    let session_model_dispatch = dispatch.clone();
+    let session_model_window = window.as_weak();
+    window.global::<App>().on_set_session_model(move |model| {
+        let Some(window) = session_model_window.upgrade() else {
+            return;
+        };
+        if window.get_running() {
+            warn!("session model change ignored while a run is active");
+            return;
+        }
+        let Ok(session_id) = window.get_active_session_id().as_str().parse() else {
+            return;
+        };
+        let model = model.trim();
+        session_model_dispatch(AppCommand::SetSessionModel {
+            session_id,
+            model: (!model.is_empty()).then(|| model.to_owned()),
+        });
+    });
+    let draft_window = window.as_weak();
+    window.global::<App>().on_draft_edited(move |text| {
+        if let Some(window) = draft_window.upgrade() {
+            drafts::edited(&window, &text);
+        }
+    });
+    let restore_window = window.as_weak();
+    window.global::<App>().on_restore_draft(move |index| {
+        if let (Some(window), Ok(index)) = (restore_window.upgrade(), usize::try_from(index)) {
+            drafts::restore(&window, index);
+        }
+    });
+    let forget_window = window.as_weak();
+    window.global::<App>().on_forget_drafts(move || {
+        if let Some(window) = forget_window.upgrade() {
+            drafts::forget_recent(&window);
+        }
+    });
+    let load_limits_window = window.as_weak();
+    window.global::<App>().on_load_limits(move || {
+        if let Some(window) = load_limits_window.upgrade() {
+            limits::load(&window);
+        }
+    });
+    let save_limits_window = window.as_weak();
+    window.global::<App>().on_save_limits(move || {
+        if let Some(window) = save_limits_window.upgrade() {
+            limits::save(&window);
+        }
+    });
+    let default_limits_window = window.as_weak();
+    window.global::<App>().on_limits_use_defaults(move || {
+        if let Some(window) = default_limits_window.upgrade() {
+            limits::use_defaults(&window);
+        }
+    });
+    let local_preset_dispatch = dispatch.clone();
+    window.global::<App>().on_set_local_preset(move |preset| {
+        let preset = preset.trim();
+        local_preset_dispatch(AppCommand::SetLocalPreset {
+            preset: (!preset.is_empty()).then(|| preset.to_owned()),
+        });
     });
     let cycle_thinking_window = window.as_weak();
     window.global::<App>().on_cycle_thinking_mode(move || {
@@ -7827,8 +8485,9 @@ mod tests {
     fn context_use_copy_describes_the_session() {
         let chat = include_str!("../../../ui/workbench/chat.slint");
 
-        assert!(chat.contains("\"Session context: \" + App.usage_total_label"));
-        assert!(chat.contains("App.session_tokens_label"));
+        assert!(chat.contains("App.context_detail"));
+        let text = usage::context_detail(None, None, 0);
+        assert!(text.starts_with("Session context:"), "{text}");
     }
 
     #[test]
@@ -8189,6 +8848,7 @@ mod tests {
                 session_id,
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
+                usage_totals: Vec::new(),
                 messages,
             })
         };
@@ -8622,6 +9282,546 @@ mod tests {
         ui.window().set_first_run_error(SharedString::default());
         ui.window().set_first_run_stage("provider".into());
         ui.window().set_inspector_modes(ModelRc::default());
+    }
+
+    fn a_usage_limit_offers_wait_switch_and_stop(ui: &UiHandle) {
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let app = ui.window().global::<App>();
+        let session_id: SessionId = "00000000-0000-0000-0000-0000000000f1"
+            .parse()
+            .expect("session id");
+        let run_id: RunId = "00000000-0000-0000-0000-0000000000f2"
+            .parse()
+            .expect("run id");
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        ui.window().set_running(false);
+        ui.window().set_provider_id("deepseek".into());
+        ui.window().set_provider_model("deepseek-flash".into());
+
+        ui.apply_event(&AppEvent::ProviderLimitWarning {
+            session_id,
+            run_id,
+            profile_id: "deepseek".into(),
+            window: "requests".into(),
+            remaining: 4,
+            limit: 50,
+            resets_at_unix_seconds: None,
+        });
+        assert_eq!(
+            app.get_run_notice(),
+            "deepseek is near its requests limit: 4 of 50 left."
+        );
+
+        // A reset in the future: waiting is offered, and the text says what it keeps to.
+        ui.apply_event(&AppEvent::ProviderLimitReached {
+            session_id,
+            run_id,
+            profile_id: "deepseek".into(),
+            window: "requests".into(),
+            resets_at_unix_seconds: Some(unix_now() + 600),
+        });
+        assert!(app.get_limit_stop_open());
+        assert!(app.get_limit_reset_known());
+        assert_eq!(app.get_limit_stop_model(), "deepseek-flash");
+        assert!(app.get_limit_stop_detail().contains("Resets in 10 min"));
+        assert!(app
+            .get_limit_stop_detail()
+            .contains("goal budgets, the spend limit and approvals"));
+        assert_eq!(app.get_run_notice(), "");
+
+        app.invoke_limit_wait();
+        assert!(app.get_limit_waiting());
+        assert!(app.get_limit_stop_detail().starts_with("Continuing in"));
+        // Before the reset nothing is sent.
+        assert!(!commands
+            .borrow()
+            .iter()
+            .any(|command| matches!(command, AppCommand::SubmitTask { .. })));
+
+        // Stop closes the choices and ends the wait. Nothing is sent.
+        app.invoke_limit_dismiss();
+        assert!(!app.get_limit_stop_open() && !app.get_limit_waiting());
+        assert!(!commands
+            .borrow()
+            .iter()
+            .any(|command| matches!(command, AppCommand::SubmitTask { .. })));
+
+        // An unknown reset offers no wait.
+        ui.apply_event(&AppEvent::ProviderLimitReached {
+            session_id,
+            run_id,
+            profile_id: "deepseek".into(),
+            window: "tokens".into(),
+            resets_at_unix_seconds: None,
+        });
+        assert!(app.get_limit_stop_open() && !app.get_limit_reset_known());
+        app.invoke_limit_wait();
+        assert!(!app.get_limit_waiting());
+
+        // Continuing sends a normal turn, the same command the composer sends.
+        commands.borrow_mut().clear();
+        app.invoke_limit_continue();
+        assert!(!app.get_limit_stop_open());
+        assert!(commands.borrow().iter().any(|command| matches!(
+            command,
+            AppCommand::SubmitTask { prompt } if prompt == LIMIT_CONTINUE_PROMPT
+        )));
+
+        // A fallback says the model changed and that permissions did not.
+        ui.apply_event(&AppEvent::ModelFallback {
+            session_id,
+            run_id,
+            from_model: "deepseek-v4-pro".into(),
+            to_model: "deepseek-flash".into(),
+            reason: "model_overloaded".into(),
+        });
+        assert!(app.get_run_notice().contains("Permissions are unchanged"));
+        ui.window().set_submission_pending(false);
+        ui.window().set_active_session_id(SharedString::default());
+    }
+    fn session_usage_and_status_bar_follow_the_owner_settings(ui: &UiHandle) {
+        use argentum_domain::usage_settings::{StatusBarItem, UsageSettings};
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let app = ui.window().global::<App>();
+        let project_id: ProjectId = "00000000-0000-0000-0000-0000000000e1"
+            .parse()
+            .expect("project id");
+        let session_id: SessionId = "00000000-0000-0000-0000-0000000000e2"
+            .parse()
+            .expect("session id");
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        let reply = |model: &str, input: u64, cached: u64, output: u64| ConversationMessage {
+            id: argentum_domain::MessageId::new_v4(),
+            project_id,
+            session_id,
+            run_id: RunId::new_v4(),
+            role: ConversationRole::Assistant,
+            text: "Done.".into(),
+            reasoning: String::new(),
+            usage: Some(argentum_domain::ModelUsage {
+                input_tokens: input,
+                output_tokens: output,
+                total_tokens: input + output,
+                reasoning_tokens: None,
+                cached_input_tokens: Some(cached),
+                context_window_tokens: Some(128_000),
+                turn_total: None,
+            }),
+            profile_id: "deepseek".into(),
+            model: model.into(),
+            status: argentum_domain::ConversationMessageStatus::Complete,
+            created_at: now(),
+        };
+        ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
+            ConversationSnapshot {
+                project_id,
+                session_id,
+                tool_traces: Vec::new(),
+                steering: Vec::new(),
+                // The loaded page holds only the latest reply. The totals
+                // the store counted cover the whole session.
+                usage_totals: vec![
+                    argentum_domain::SessionModelUsage {
+                        model: "deepseek-flash".into(),
+                        input_tokens: 20_000,
+                        cached_input_tokens: 10_000,
+                        output_tokens: 1_000,
+                        total_tokens: 21_000,
+                    },
+                    argentum_domain::SessionModelUsage {
+                        model: "deepseek-v4-pro".into(),
+                        input_tokens: 40_000,
+                        cached_input_tokens: 0,
+                        output_tokens: 2_000,
+                        total_tokens: 42_000,
+                    },
+                ],
+                messages: vec![reply("deepseek-v4-pro", 40_000, 0, 2_000)],
+            },
+        ));
+        assert_eq!(app.get_session_usage_rows().row_count(), 2);
+        assert_eq!(app.get_session_tokens_label(), "63k");
+        assert_eq!(
+            app.get_session_cache_label(),
+            "Cache hits: 10k cached (16%)"
+        );
+        assert_eq!(app.get_session_cost_label(), "");
+        assert_eq!(app.get_context_left_label(), "86k left");
+        assert!(app
+            .get_context_detail()
+            .contains("Compaction: known after the next request"));
+
+        // A price for one model gives a partial estimate, and says so.
+        app.invoke_save_model_price("deepseek-flash".into(), "1".into(), "".into(), "2".into());
+        let Some(AppCommand::SaveUsageSettings { settings }) = commands.borrow_mut().pop() else {
+            panic!("a saved price sends the settings");
+        };
+        assert_eq!(settings.prices.len(), 1);
+        ui.apply_event(&AppEvent::UsageSettingsLoaded {
+            settings: UsageSettings {
+                status_bar: vec![StatusBarItem::Cost, StatusBarItem::CacheHits],
+                ..settings
+            },
+        });
+        assert_eq!(
+            app.get_session_usage_rows().row_data(0).unwrap().cost,
+            "$0.02"
+        );
+        assert!(app.get_session_cost_partial());
+        assert_eq!(app.get_status_cost_label(), "$0.02+");
+        assert_eq!(app.get_status_cache_label(), "16% cached");
+        assert!(app.get_status_cost() && app.get_status_cache() && !app.get_status_model());
+
+        // Half a price is refused before anything is sent.
+        commands.borrow_mut().clear();
+        app.invoke_save_model_price("deepseek-v4-pro".into(), "1".into(), "".into(), "".into());
+        assert!(!commands
+            .borrow()
+            .iter()
+            .any(|command| matches!(command, AppCommand::SaveUsageSettings { .. })));
+        assert!(!app.get_usage_settings_error().is_empty());
+
+        // Status bar choices are saved as the owner's settings.
+        app.invoke_set_status_item("model".into(), true);
+        let Some(AppCommand::SaveUsageSettings { settings }) = commands.borrow_mut().pop() else {
+            panic!("a status bar choice sends the settings");
+        };
+        assert_eq!(
+            settings.status_bar,
+            vec![
+                StatusBarItem::Model,
+                StatusBarItem::Cost,
+                StatusBarItem::CacheHits
+            ]
+        );
+        ui.window().set_active_session_id(SharedString::default());
+    }
+    fn the_limits_page_checks_and_saves_the_owner_limits(ui: &UiHandle) {
+        use argentum_domain::run_budget::RunBudget;
+        use argentum_domain::tool_limits::ToolLimitOverrides;
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let app = ui.window().global::<App>();
+
+        app.invoke_load_limits();
+        assert!(matches!(
+            commands.borrow().last(),
+            Some(AppCommand::LoadLimits)
+        ));
+        ui.apply_event(&AppEvent::LimitsLoaded {
+            tool_limits: ToolLimitOverrides {
+                read_lines: Some(1_000),
+                ..ToolLimitOverrides::default()
+            },
+            command_line: ToolLimitOverrides {
+                search_files: Some(8_192),
+                ..ToolLimitOverrides::default()
+            },
+            run_budget: RunBudget::default(),
+            can_save_tool_limits: true,
+        });
+        assert_eq!(app.get_limits_read_lines(), "1000");
+        assert_eq!(app.get_limits_write_bytes(), "");
+        assert_eq!(app.get_limits_search_files(), "");
+        assert_eq!(app.get_limits_budget_tokens(), "10000000");
+        assert_eq!(app.get_limits_budget_minutes(), "120");
+        assert!(app
+            .get_limits_command_line()
+            .contains("files per search 8192"));
+
+        // A value out of range is refused here and nothing is sent.
+        commands.borrow_mut().clear();
+        app.set_limits_read_lines("9000".into());
+        app.invoke_save_limits();
+        assert!(commands.borrow().is_empty());
+        assert!(app.get_limits_error().contains("Lines per read"));
+        assert!(!app.get_limits_pending());
+
+        app.set_limits_read_lines("1500".into());
+        app.set_limits_budget_minutes("30".into());
+        app.invoke_save_limits();
+        let sent = commands.borrow().last().cloned();
+        let Some(AppCommand::SaveLimits {
+            tool_limits,
+            run_budget,
+        }) = sent
+        else {
+            panic!("save sends the limits, got {sent:?}");
+        };
+        assert_eq!(tool_limits.read_lines, Some(1_500));
+        assert_eq!(tool_limits.search_files, None);
+        assert_eq!(run_budget.max_seconds, 1_800);
+        assert!(app.get_limits_pending() && app.get_limits_error().is_empty());
+        // A second press while saving sends nothing more.
+        app.invoke_save_limits();
+        assert_eq!(commands.borrow().len(), 1);
+
+        // A refused save says so on the page.
+        ui.apply_event(&AppEvent::Error {
+            message: "tool limits are not valid: the disk is full".into(),
+            recoverable: true,
+        });
+        assert!(!app.get_limits_pending());
+        assert!(app.get_limits_error().starts_with("Not saved"));
+
+        app.invoke_save_limits();
+        ui.apply_event(&AppEvent::LimitsLoaded {
+            tool_limits,
+            command_line: ToolLimitOverrides::default(),
+            run_budget,
+            can_save_tool_limits: true,
+        });
+        assert!(!app.get_limits_pending());
+        assert_eq!(app.get_limits_notice(), "Saved. New runs use these limits.");
+        assert_eq!(app.get_limits_command_line(), "");
+
+        // Defaults are filled in, not saved.
+        commands.borrow_mut().clear();
+        app.invoke_limits_use_defaults();
+        assert_eq!(app.get_limits_read_lines(), "");
+        assert_eq!(app.get_limits_budget_minutes(), "120");
+        assert!(commands.borrow().is_empty());
+
+        // Without a data folder the tool limits stay as they are.
+        ui.apply_event(&AppEvent::LimitsLoaded {
+            tool_limits: ToolLimitOverrides::default(),
+            command_line: ToolLimitOverrides::default(),
+            run_budget,
+            can_save_tool_limits: false,
+        });
+        assert!(!app.get_limits_can_save_tool_limits());
+        app.set_limits_notice(SharedString::default());
+    }
+    fn cleared_and_unsent_drafts_come_back(ui: &UiHandle) {
+        use argentum_domain::drafts::ComposerDrafts;
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let saved = || {
+            commands
+                .borrow()
+                .iter()
+                .rev()
+                .find_map(|command| match command {
+                    AppCommand::SaveDrafts { drafts } => Some(drafts.clone()),
+                    _ => None,
+                })
+                .expect("drafts were saved")
+        };
+        let app = ui.window().global::<App>();
+        let window = ui.window();
+        drafts::reset_for_test();
+        let first = SessionId::new_v4();
+        let second = SessionId::new_v4();
+        window.set_draft(SharedString::default());
+        window.set_active_session_id(first.to_string().into());
+
+        // Saved drafts come back: this session's unsent text and the list.
+        let mut kept = ComposerDrafts::default();
+        kept.remember_cleared("An older cleared question");
+        kept.keep_for_session(first, "Half of a question about the build");
+        ui.apply_event(&AppEvent::DraftsLoaded { drafts: kept });
+        assert_eq!(window.get_draft(), "Half of a question about the build");
+        assert_eq!(app.get_recent_drafts().row_count(), 1);
+
+        // Clearing the composer keeps what was there, newest first.
+        window.set_draft(SharedString::default());
+        app.invoke_draft_edited("".into());
+        let rows = app.get_recent_drafts();
+        assert_eq!(rows.row_count(), 2);
+        assert_eq!(
+            rows.row_data(0).unwrap().label,
+            "Half of a question about the build"
+        );
+        assert_eq!(saved().recent[0], "Half of a question about the build");
+        // A few characters are not worth keeping.
+        window.set_draft("ok".into());
+        app.invoke_draft_edited("ok".into());
+        window.set_draft(SharedString::default());
+        app.invoke_draft_edited("".into());
+        assert_eq!(app.get_recent_drafts().row_count(), 2);
+
+        // Each session keeps its own unsent text across a switch.
+        window.set_draft("Still typing in the first session".into());
+        app.invoke_draft_edited("Still typing in the first session".into());
+        window.set_active_session_id(second.to_string().into());
+        ui.reset_session_view();
+        assert_eq!(window.get_draft(), "");
+        assert_eq!(
+            saved().sessions.get(&first).map(String::as_str),
+            Some("Still typing in the first session")
+        );
+        window.set_active_session_id(first.to_string().into());
+        ui.reset_session_view();
+        assert_eq!(window.get_draft(), "Still typing in the first session");
+
+        // Bringing one back keeps the composer's text in the list.
+        app.set_drafts_open(true);
+        app.invoke_restore_draft(1);
+        assert_eq!(window.get_draft(), "An older cleared question");
+        assert!(!app.get_drafts_open());
+        let labels = (0..app.get_recent_drafts().row_count())
+            .filter_map(|index| app.get_recent_drafts().row_data(index))
+            .map(|row| row.label.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                "Still typing in the first session",
+                "Half of a question about the build"
+            ]
+        );
+
+        // Sent text is not a draft: it leaves the session's unsent text.
+        drafts::sent(window);
+        window.set_draft(SharedString::default());
+        window.set_active_session_id(second.to_string().into());
+        ui.reset_session_view();
+        assert!(!saved().sessions.contains_key(&first));
+
+        // Forgetting empties the list and hides it.
+        app.invoke_forget_drafts();
+        assert_eq!(app.get_recent_drafts().row_count(), 0);
+        assert!(saved().recent.is_empty());
+        window.set_active_session_id(SharedString::default());
+        drafts::reset_for_test();
+    }
+
+    fn a_session_model_and_local_presets_show_in_the_picker(ui: &UiHandle) {
+        use argentum_domain::ThinkingMode::{High, Low, Max, Medium};
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let app = ui.window().global::<App>();
+        let session_id = SessionId::new_v4();
+        ui.window().set_running(false);
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        ui.window().set_provider_id("openai".into());
+        ui.window()
+            .set_provider_endpoint("https://api.openai.com/v1/".into());
+        ui.window().set_provider_model("gpt-5.6".into());
+        let model =
+            |id: &str, label: &str, levels: Vec<argentum_domain::ThinkingMode>| ProviderModel {
+                accepts_images: None,
+                id: id.into(),
+                label: label.into(),
+                context_window_tokens: Some(400_000),
+                thinking_levels: levels,
+            };
+        app.invoke_refresh_provider_models("openai".into());
+        ui.apply_event(&AppEvent::ProviderModelsSnapshot {
+            provider_id: "openai".into(),
+            models: vec![
+                model("gpt-5.6", "GPT-5.6", vec![Low, Medium, High, Max]),
+                model("gpt-5.6-luna", "GPT-5.6 Luna", vec![Low, High]),
+            ],
+            selected_model: "gpt-5.6".into(),
+            source: argentum_domain::ProviderCatalogSource::Live,
+        });
+        ui.refresh_model_name();
+        let ids = |choices: ModelRc<ChoiceView>| {
+            (0..choices.row_count())
+                .filter_map(|index| choices.row_data(index))
+                .map(|choice| choice.id.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(app.get_thinking_choices()),
+            ["off", "low", "medium", "high", "max"]
+        );
+
+        // A choice for this session only sends the session command.
+        commands.borrow_mut().clear();
+        app.invoke_set_session_model("gpt-5.6-luna".into());
+        assert!(matches!(
+            commands.borrow().as_slice(),
+            [AppCommand::SetSessionModel { session_id: id, model: Some(model) }]
+                if *id == session_id && model == "gpt-5.6-luna"
+        ));
+        ui.apply_event(&AppEvent::SessionModelChanged {
+            session_id,
+            profile_id: "openai".into(),
+            model: Some("gpt-5.6-luna".into()),
+        });
+        assert_eq!(app.get_session_model(), "gpt-5.6-luna");
+        assert_eq!(app.get_session_model_label(), "GPT-5.6 Luna");
+        // The default stays, and the picker offers the session model's levels.
+        assert_eq!(ui.window().get_provider_model(), "gpt-5.6");
+        assert_eq!(ids(app.get_thinking_choices()), ["off", "low", "high"]);
+
+        // Another session does not show it; coming back does.
+        ui.window()
+            .set_active_session_id(SessionId::new_v4().to_string().into());
+        ui.refresh_model_name();
+        assert_eq!(app.get_session_model(), "");
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        ui.refresh_model_name();
+        assert_eq!(app.get_session_model(), "gpt-5.6-luna");
+
+        // Going back to the default clears it.
+        commands.borrow_mut().clear();
+        app.invoke_set_session_model("".into());
+        assert!(matches!(
+            commands.borrow().as_slice(),
+            [AppCommand::SetSessionModel { model: None, .. }]
+        ));
+        ui.apply_event(&AppEvent::SessionModelChanged {
+            session_id,
+            profile_id: "openai".into(),
+            model: None,
+        });
+        assert_eq!(app.get_session_model(), "");
+
+        // Nothing is sent while a run is working.
+        ui.window().set_running(true);
+        commands.borrow_mut().clear();
+        app.invoke_set_session_model("gpt-5.6-luna".into());
+        assert!(commands.borrow().is_empty());
+        ui.window().set_running(false);
+
+        // Local presets: the suggested one applies until another is chosen.
+        ui.apply_event(&AppEvent::LocalPresetsLoaded {
+            presets: vec![
+                ("cpu-only".into(), "CPU only".into()),
+                ("gpu-8gb".into(), "GPU with 8 GB".into()),
+            ],
+            chosen: None,
+            suggested: "gpu-8gb".into(),
+        });
+        assert_eq!(ids(app.get_local_presets()), ["cpu-only", "gpu-8gb"]);
+        assert_eq!(app.get_local_preset_chosen(), "");
+        assert_eq!(app.get_local_preset_suggested(), "gpu-8gb");
+        commands.borrow_mut().clear();
+        app.invoke_set_local_preset("cpu-only".into());
+        app.invoke_set_local_preset("".into());
+        assert!(matches!(
+            commands.borrow().as_slice(),
+            [
+                AppCommand::SetLocalPreset { preset: Some(preset) },
+                AppCommand::SetLocalPreset { preset: None },
+            ] if preset == "cpu-only"
+        ));
+        ui.window().set_active_session_id(SharedString::default());
+        ui.refresh_model_name();
     }
 
     fn model_picker_and_thinking_chip_follow_the_selected_model(ui: &UiHandle) {
@@ -9263,9 +10463,14 @@ Second grows
         back_closes_the_top_layer_before_it_leaves(&ui);
         interface_changes_can_be_undone_one_at_a_time(&ui);
         model_picker_and_thinking_chip_follow_the_selected_model(&ui);
+        a_session_model_and_local_presets_show_in_the_picker(&ui);
+        cleared_and_unsent_drafts_come_back(&ui);
+        the_limits_page_checks_and_saves_the_owner_limits(&ui);
         workbench_callbacks_send_the_expected_commands(&ui);
         failed_commands_report_their_error_in_the_right_place(&ui);
         steering_and_the_queue_follow_the_run(&ui);
+        session_usage_and_status_bar_follow_the_owner_settings(&ui);
+        a_usage_limit_offers_wait_switch_and_stop(&ui);
         ui.window().set_error_message(SharedString::default());
         ui.window().set_draft(SharedString::default());
         ui.window().set_active_session_id(SharedString::default());
@@ -10170,6 +11375,7 @@ Second grows
                 session_id,
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
+                usage_totals: Vec::new(),
                 messages: vec![
                     ConversationMessage {
                         id: "00000000-0000-0000-0000-0000000000b4"

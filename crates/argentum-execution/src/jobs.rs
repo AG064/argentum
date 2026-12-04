@@ -26,6 +26,34 @@ pub const MAX_ACTIVE_JOBS_PER_HOST: usize = 8;
 pub const MAX_RETAINED_JOBS: usize = 64;
 pub const MAX_RETAINED_OUTPUT_PER_STREAM: usize = 64 * 1024;
 pub const MAX_POLL_WAIT: Duration = Duration::from_millis(POLL_WAIT_MS);
+/// How long a shell command may keep running after its time limit passes.
+pub const MAX_BACKGROUND_SHELL_LIFETIME: Duration = Duration::from_secs(30 * 60);
+/// How long a finished shell job may take to drain its output pipes.
+const OUTPUT_DRAIN_LIMIT: Duration = Duration::from_secs(10);
+/// How often a running shell job checks its child directly for an exit.
+const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Waits for a shell child to exit. Besides the child's own wait, it checks
+/// the child directly on an interval, so an exit whose notification is
+/// missed is still recorded.
+async fn wait_for_exit(
+    detached: &mut crate::DetachedProcess,
+) -> Result<Option<i32>, crate::ProcessError> {
+    loop {
+        let waited = tokio::select! {
+            result = detached.wait_exit() => Some(result),
+            _ = tokio::time::sleep(EXIT_CHECK_INTERVAL) => None,
+        };
+        match waited {
+            Some(result) => return result,
+            None => {
+                if let Some(code) = detached.try_exit_code()? {
+                    return Ok(code);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ProcessJobError {
@@ -137,7 +165,8 @@ pub struct ProcessJobStream {
 pub struct ProcessJobSnapshot {
     pub job_id: String,
     pub state: ProcessJobState,
-    pub runner: VerificationRunnerId,
+    /// The verification runner, or `None` for a shell command.
+    pub runner: Option<VerificationRunnerId>,
     pub exit_code: Option<i32>,
     pub stdout: ProcessJobStream,
     pub stderr: ProcessJobStream,
@@ -224,13 +253,14 @@ impl StreamBuffer {
 struct JobRecord {
     owner: ProcessJobOwner,
     id: ProcessJobId,
-    runner: VerificationRunnerId,
+    runner: Option<VerificationRunnerId>,
     state: Mutex<ProcessJobState>,
     exit_code: Mutex<Option<i32>>,
     stdout: Mutex<StreamBuffer>,
     stderr: Mutex<StreamBuffer>,
     verification: Mutex<Option<VerificationEvidence>>,
     detail: Mutex<Option<String>>,
+    process_id: Mutex<Option<u32>>,
     cancellation: CancellationToken,
     changed: Notify,
 }
@@ -556,118 +586,22 @@ impl ProcessJobManager {
         let record = Arc::new(JobRecord {
             owner: owner.clone(),
             id: id.clone(),
-            runner,
+            runner: Some(runner),
             state: Mutex::new(ProcessJobState::Starting),
             exit_code: Mutex::new(None),
             stdout: Mutex::new(StreamBuffer::default()),
             stderr: Mutex::new(StreamBuffer::default()),
             verification: Mutex::new(None),
             detail: Mutex::new(None),
+            process_id: Mutex::new(None),
             cancellation: capture_cancellation,
             changed: Notify::new(),
         });
-        {
-            let mut jobs = self.jobs.lock().map_err(|_| ProcessJobError::State)?;
-            let active_host = jobs
-                .values()
-                .filter(|item| {
-                    !item
-                        .state
-                        .lock()
-                        .map(|state| state.is_terminal())
-                        .unwrap_or(true)
-                })
-                .count();
-            let active_run = jobs
-                .values()
-                .filter(|item| item.owner.run_id == owner.run_id)
-                .filter(|item| {
-                    !item
-                        .state
-                        .lock()
-                        .map(|state| state.is_terminal())
-                        .unwrap_or(true)
-                })
-                .count();
-            let checks = self
-                .rust_checks
-                .lock()
-                .map_err(|_| ProcessJobError::State)?;
-            let check_host = checks.values().filter(|r| r.active).count();
-            let check_run = checks
-                .get(&owner.run_id)
-                .map_or(0, |r| usize::from(r.active));
-            if active_host + check_host >= MAX_ACTIVE_JOBS_PER_HOST
-                || active_run + check_run >= MAX_ACTIVE_JOBS_PER_RUN
-                || jobs.len() >= MAX_RETAINED_JOBS
-            {
-                return Err(ProcessJobError::Capacity);
-            }
-            jobs.insert(id.0, Arc::clone(&record));
-        }
-        let (output_tx, mut output_rx) = mpsc::unbounded_channel::<ProcessOutputChunk>();
+        self.admit(&owner, &record)?;
+        let (output_tx, output_rx) = mpsc::unbounded_channel::<ProcessOutputChunk>();
         let manager = self.clone();
         let cancellation = record.cancellation.clone();
-        let record_for_output = Arc::clone(&record);
-        let redactor = self.redactor.clone();
-        let output_task = tokio::spawn(async move {
-            let mut tails = [String::new(), String::new()];
-            let overlap = redactor.max_secret_utf8_bytes().max(64);
-            let disclosure_allowed = overlap <= MAX_RETAINED_OUTPUT_PER_STREAM;
-            let mut withheld = [false, false];
-            while let Some(chunk) = output_rx.recv().await {
-                let index = match chunk.stream {
-                    ProcessStream::Stdout => 0,
-                    ProcessStream::Stderr => 1,
-                };
-                if !disclosure_allowed {
-                    if !withheld[index] {
-                        if let Ok(mut buffer) = if index == 0 {
-                            record_for_output.stdout.lock()
-                        } else {
-                            record_for_output.stderr.lock()
-                        } {
-                            buffer.append("[process output unavailable: disclosure overlap exceeds retained bound]");
-                        }
-                        withheld[index] = true;
-                    }
-                    continue;
-                }
-                // Redact before clipping: a complete secret spanning the split
-                // must not become two unrecognizable fragments. An unterminated
-                // key-value marker stays in the overlap with its redacted value.
-                let safe = disclosed_chunk(&redactor, &mut tails[index], &chunk.text, overlap);
-                if !safe.is_empty() {
-                    if let Ok(mut buffer) = match chunk.stream {
-                        ProcessStream::Stdout => record_for_output.stdout.lock(),
-                        ProcessStream::Stderr => record_for_output.stderr.lock(),
-                    } {
-                        buffer.append(&safe);
-                    }
-                    record_for_output.changed.notify_waiters();
-                }
-            }
-            for (index, tail) in tails.into_iter().enumerate() {
-                if tail.is_empty() {
-                    continue;
-                }
-                let rendered = redacted_process_text(&redactor, &tail);
-                if let Ok(mut buffer) = if index == 0 {
-                    record_for_output.stdout.lock()
-                } else {
-                    record_for_output.stderr.lock()
-                } {
-                    buffer.append(&rendered);
-                }
-            }
-            if let Ok(mut stdout) = record_for_output.stdout.lock() {
-                stdout.finish();
-            }
-            if let Ok(mut stderr) = record_for_output.stderr.lock() {
-                stderr.finish();
-            }
-            record_for_output.changed.notify_waiters();
-        });
+        let output_task = spawn_output_relay(self.redactor.clone(), Arc::clone(&record), output_rx);
         let record_for_task = Arc::clone(&record);
         let parent_for_task = parent_cancellation.clone();
         let task = tokio::spawn(async move {
@@ -778,6 +712,196 @@ impl ProcessJobManager {
         Ok(id.as_str())
     }
 
+    /// Starts an ordinary shell command or argument vector that the caller has
+    /// already approved. The job only keeps that process running and reports
+    /// on it; it grants nothing new.
+    pub fn start_shell(
+        &self,
+        owner: ProcessJobOwner,
+        spec: crate::ProcessSpec,
+        parent_cancellation: CancellationToken,
+    ) -> Result<String, ProcessJobError> {
+        if owner.host_generation != self.host_generation {
+            return Err(ProcessJobError::NotFound);
+        }
+        let id = ProcessJobId::new();
+        let record = Arc::new(JobRecord {
+            owner: owner.clone(),
+            id: id.clone(),
+            runner: None,
+            state: Mutex::new(ProcessJobState::Starting),
+            exit_code: Mutex::new(None),
+            stdout: Mutex::new(StreamBuffer::default()),
+            stderr: Mutex::new(StreamBuffer::default()),
+            verification: Mutex::new(None),
+            detail: Mutex::new(None),
+            process_id: Mutex::new(None),
+            cancellation: parent_cancellation.child_token(),
+            changed: Notify::new(),
+        });
+        self.admit(&owner, &record)?;
+        let (output_tx, output_rx) = mpsc::unbounded_channel::<ProcessOutputChunk>();
+        let output_task = spawn_output_relay(self.redactor.clone(), Arc::clone(&record), output_rx);
+        let manager = self.clone();
+        let record_for_task = Arc::clone(&record);
+        let task = tokio::spawn(async move {
+            let cancellation = record_for_task.cancellation.clone();
+            let mut detached = match crate::ProcessRunner
+                .spawn_detached(spec, Some(output_tx))
+                .await
+            {
+                Ok(detached) => detached,
+                Err(error) => {
+                    set_failed(&record_for_task, ProcessJobState::Failed, error.to_string());
+                    return;
+                }
+            };
+            if let Ok(mut process_id) = record_for_task.process_id.lock() {
+                *process_id = detached.id();
+            }
+            set_state(&record_for_task, ProcessJobState::Running);
+            enum Settled {
+                Exited(Result<Option<i32>, ProcessError>),
+                Stopped(ProcessJobState),
+            }
+            let settled = tokio::select! {
+                result = wait_for_exit(&mut detached) => Settled::Exited(result),
+                _ = cancellation.cancelled() => Settled::Stopped(ProcessJobState::Cancelled),
+                _ = tokio::time::sleep(MAX_BACKGROUND_SHELL_LIFETIME) => {
+                    Settled::Stopped(ProcessJobState::TimedOut)
+                }
+            };
+            let (state, exit_code) = match settled {
+                Settled::Exited(Ok(code)) => (ProcessJobState::Exited, code),
+                Settled::Exited(Err(_)) => (ProcessJobState::Unresolved, None),
+                Settled::Stopped(state) => (state, None),
+            };
+            // The exit status is known now. Record it before draining, so a
+            // stuck pipe cannot hide it.
+            if let Ok(mut code) = record_for_task.exit_code.lock() {
+                *code = exit_code;
+            }
+            // Draining the pipes has a hard bound. A grandchild that keeps a
+            // pipe open must not leave the job Running for good.
+            let drained = tokio::time::timeout(OUTPUT_DRAIN_LIMIT, async {
+                let finished = detached
+                    .finish(!matches!(state, ProcessJobState::Exited))
+                    .await;
+                let _ = output_task.await;
+                finished
+            })
+            .await;
+            match drained {
+                Ok(Ok(())) => set_state(&record_for_task, state),
+                Ok(Err(error)) => set_failed(
+                    &record_for_task,
+                    ProcessJobState::Unresolved,
+                    error.to_string(),
+                ),
+                Err(_) => set_failed(
+                    &record_for_task,
+                    ProcessJobState::Unresolved,
+                    "process output did not finish within the drain limit".into(),
+                ),
+            }
+            manager.reap_completed_tasks();
+        });
+        self.tasks
+            .lock()
+            .map_err(|_| ProcessJobError::State)?
+            .push(task);
+        Ok(id.as_str())
+    }
+
+    /// The operating system process ID of a shell job's child, once it has
+    /// started. For diagnostics.
+    pub fn process_id(
+        &self,
+        owner: &ProcessJobOwner,
+        job_id: &str,
+    ) -> Result<Option<u32>, ProcessJobError> {
+        let record = self.lookup(owner, job_id)?;
+        let process_id = *record
+            .process_id
+            .lock()
+            .map_err(|_| ProcessJobError::State)?;
+        Ok(process_id)
+    }
+
+    /// Waits until the job ends or `wait` passes, then returns it with the
+    /// output kept so far. A job still running is left running.
+    pub async fn wait_for_terminal(
+        &self,
+        owner: &ProcessJobOwner,
+        job_id: &str,
+        wait: Duration,
+    ) -> Result<ProcessJobSnapshot, ProcessJobError> {
+        let record = self.lookup(owner, job_id)?;
+        let deadline = tokio::time::sleep(wait);
+        tokio::pin!(deadline);
+        loop {
+            // Register for the next change before reading the state, so a
+            // change between the read and the wait is not missed.
+            let notification = record.changed.notified();
+            tokio::pin!(notification);
+            notification.as_mut().enable();
+            let current = snapshot(&record, 0, 0)?;
+            if current.state.is_terminal() {
+                return Ok(current);
+            }
+            tokio::select! {
+                _ = &mut notification => {}
+                _ = &mut deadline => return snapshot(&record, 0, 0),
+            }
+        }
+    }
+
+    /// Checks the host and run capacity limits and records the job.
+    fn admit(
+        &self,
+        owner: &ProcessJobOwner,
+        record: &Arc<JobRecord>,
+    ) -> Result<(), ProcessJobError> {
+        let mut jobs = self.jobs.lock().map_err(|_| ProcessJobError::State)?;
+        let active_host = jobs
+            .values()
+            .filter(|item| {
+                !item
+                    .state
+                    .lock()
+                    .map(|state| state.is_terminal())
+                    .unwrap_or(true)
+            })
+            .count();
+        let active_run = jobs
+            .values()
+            .filter(|item| item.owner.run_id == owner.run_id)
+            .filter(|item| {
+                !item
+                    .state
+                    .lock()
+                    .map(|state| state.is_terminal())
+                    .unwrap_or(true)
+            })
+            .count();
+        let checks = self
+            .rust_checks
+            .lock()
+            .map_err(|_| ProcessJobError::State)?;
+        let check_host = checks.values().filter(|r| r.active).count();
+        let check_run = checks
+            .get(&owner.run_id)
+            .map_or(0, |r| usize::from(r.active));
+        if active_host + check_host >= MAX_ACTIVE_JOBS_PER_HOST
+            || active_run + check_run >= MAX_ACTIVE_JOBS_PER_RUN
+            || jobs.len() >= MAX_RETAINED_JOBS
+        {
+            return Err(ProcessJobError::Capacity);
+        }
+        jobs.insert(record.id.0, Arc::clone(record));
+        Ok(())
+    }
+
     pub async fn poll(
         &self,
         owner: &ProcessJobOwner,
@@ -796,16 +920,26 @@ impl ProcessJobManager {
         let deadline = tokio::time::sleep(wait);
         tokio::pin!(deadline);
         loop {
+            // Register for the next change before reading the state, so a
+            // change between the read and the wait is not missed.
+            let notification = record.changed.notified();
+            tokio::pin!(notification);
+            notification.as_mut().enable();
             let current = snapshot(&record, stdout_cursor, stderr_cursor)?;
             if current.stdout.available || current.stderr.available || current.state.is_terminal() {
-                return Ok(current);
+                // The cursor comes from a tool argument and may be stale. Let
+                // other tasks run before returning, so a caller that polls in
+                // a tight loop cannot starve the job's own waiter on a
+                // current-thread runtime.
+                tokio::task::yield_now().await;
+                return snapshot(&record, stdout_cursor, stderr_cursor);
             }
             if wait.is_zero() {
-                return Ok(current);
+                tokio::task::yield_now().await;
+                return snapshot(&record, stdout_cursor, stderr_cursor);
             }
-            let notification = record.changed.notified();
             tokio::select! {
-                _ = notification => {}
+                _ = &mut notification => {}
                 _ = &mut deadline => return snapshot(&record, stdout_cursor, stderr_cursor),
             }
         }
@@ -933,6 +1067,76 @@ impl ProcessJobManager {
             tasks.retain(|task| !task.is_finished());
         }
     }
+}
+
+/// Copies a job's output into its retained buffers, redacting it first, and
+/// marks both streams complete when the output channel closes.
+fn spawn_output_relay(
+    redactor: SecretRedactor,
+    record: Arc<JobRecord>,
+    mut output_rx: mpsc::UnboundedReceiver<ProcessOutputChunk>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let record_for_output = record;
+        let mut tails = [String::new(), String::new()];
+        let overlap = redactor.max_secret_utf8_bytes().max(64);
+        let disclosure_allowed = overlap <= MAX_RETAINED_OUTPUT_PER_STREAM;
+        let mut withheld = [false, false];
+        while let Some(chunk) = output_rx.recv().await {
+            let index = match chunk.stream {
+                ProcessStream::Stdout => 0,
+                ProcessStream::Stderr => 1,
+            };
+            if !disclosure_allowed {
+                if !withheld[index] {
+                    if let Ok(mut buffer) = if index == 0 {
+                        record_for_output.stdout.lock()
+                    } else {
+                        record_for_output.stderr.lock()
+                    } {
+                        buffer.append(
+                            "[process output unavailable: disclosure overlap exceeds retained bound]",
+                        );
+                    }
+                    withheld[index] = true;
+                }
+                continue;
+            }
+            // Redact before clipping: a complete secret spanning the split
+            // must not become two unrecognizable fragments. An unterminated
+            // key-value marker stays in the overlap with its redacted value.
+            let safe = disclosed_chunk(&redactor, &mut tails[index], &chunk.text, overlap);
+            if !safe.is_empty() {
+                if let Ok(mut buffer) = match chunk.stream {
+                    ProcessStream::Stdout => record_for_output.stdout.lock(),
+                    ProcessStream::Stderr => record_for_output.stderr.lock(),
+                } {
+                    buffer.append(&safe);
+                }
+                record_for_output.changed.notify_waiters();
+            }
+        }
+        for (index, tail) in tails.into_iter().enumerate() {
+            if tail.is_empty() {
+                continue;
+            }
+            let rendered = redacted_process_text(&redactor, &tail);
+            if let Ok(mut buffer) = if index == 0 {
+                record_for_output.stdout.lock()
+            } else {
+                record_for_output.stderr.lock()
+            } {
+                buffer.append(&rendered);
+            }
+        }
+        if let Ok(mut stdout) = record_for_output.stdout.lock() {
+            stdout.finish();
+        }
+        if let Ok(mut stderr) = record_for_output.stderr.lock() {
+            stderr.finish();
+        }
+        record_for_output.changed.notify_waiters();
+    })
 }
 
 fn snapshot(
@@ -1182,7 +1386,7 @@ mod tests {
         let mut snapshot = ProcessJobSnapshot {
             job_id: "job-id".into(),
             state: ProcessJobState::Running,
-            runner: argentum_domain::VerificationRunnerId::CargoTestLocked,
+            runner: Some(argentum_domain::VerificationRunnerId::CargoTestLocked),
             exit_code: None,
             stdout: stream(12),
             stderr: stream(7),
