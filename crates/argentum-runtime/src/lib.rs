@@ -111,6 +111,8 @@ const TRAJECTORY_TEXT_LIMIT: usize = 320;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
+    #[error("tool limits are not valid: {0}")]
+    ToolLimits(String),
     #[error("goal_deadline_exceeded: cancellation initiated; owned work must drain")]
     GoalDeadline,
     #[error(
@@ -568,6 +570,8 @@ pub struct RuntimeService {
     /// Tool limits of recent runs, sized from the run's model context window.
     run_tool_limits:
         Arc<Mutex<std::collections::VecDeque<(RunId, argentum_domain::tool_limits::ToolLimits)>>>,
+    /// Owner overrides for tool limits, from the settings file and the command line.
+    tool_limit_overrides: Arc<Mutex<argentum_domain::tool_limits::ToolLimitOverrides>>,
     /// Long tool output kept in full and read back in pages.
     long_output: Arc<argentum_tools::long_output::LongOutputStore>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
@@ -982,6 +986,7 @@ impl RuntimeService {
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
             run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            tool_limit_overrides: Arc::new(Mutex::new(Default::default())),
             long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
                 long_output_root,
             )),
@@ -1052,6 +1057,7 @@ impl RuntimeService {
             run_lifecycles: Arc::new(Mutex::new(BTreeMap::new())),
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
             run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            tool_limit_overrides: Arc::new(Mutex::new(Default::default())),
             long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
                 long_output_root,
             )),
@@ -4264,6 +4270,22 @@ impl RuntimeService {
         Ok(())
     }
 
+    /// Sets the tool limit overrides for runs that start from now on. The
+    /// values are checked here, so a bad value is refused before any run uses it.
+    pub fn set_tool_limit_overrides(
+        &self,
+        overrides: argentum_domain::tool_limits::ToolLimitOverrides,
+    ) -> Result<(), RuntimeError> {
+        argentum_domain::tool_limits::ToolLimits::for_context_window(None)
+            .with_overrides(overrides)
+            .map_err(|error| RuntimeError::ToolLimits(error.to_string()))?;
+        *self
+            .tool_limit_overrides
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)? = overrides;
+        Ok(())
+    }
+
     /// Records the limits for a run, in insertion order. Runs remove their
     /// entry when they end (see `clear_run_state`). As a backstop the list is
     /// capped; the oldest entry is dropped first, and a dropped run falls back
@@ -5039,9 +5061,15 @@ impl RuntimeService {
             run_id,
             self.model_tool_definitions_for_policy(&catalog_policy, Some(&profile)),
         )?;
+        let overrides = *self
+            .tool_limit_overrides
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)?;
         let tool_limits = argentum_domain::tool_limits::ToolLimits::for_context_window(
             self.model_context_window(&profile_id, &model)?,
-        );
+        )
+        .with_overrides(overrides)
+        .map_err(|error| RuntimeError::ToolLimits(error.to_string()))?;
         self.remember_run_tool_limits(run_id, tool_limits)?;
         let model_run = ModelRunContext {
             continuation_scope: argentum_providers::ContinuationScope { session_id, run_id },

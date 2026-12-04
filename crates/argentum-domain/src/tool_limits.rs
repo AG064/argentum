@@ -40,8 +40,14 @@ pub struct ToolLimits {
     pub search_files: u64,
 }
 
+/// Largest settings file read for tool limits. A file that is bigger is refused.
+pub const TOOL_LIMITS_FILE_MAX_BYTES: usize = 4 * 1024;
+/// Name of the settings file, kept in the argentum data directory.
+pub const TOOL_LIMITS_FILE_NAME: &str = "tool-limits.json";
+
 /// Optional user overrides. `None` means "follow the context window".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolLimitOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_lines: Option<u16>,
@@ -63,6 +69,8 @@ pub enum ToolLimitError {
     NotANumber(String),
     #[error("unknown tool limit name: {0}")]
     UnknownName(String),
+    #[error("tool limits file is not valid: {0}")]
+    Settings(String),
 }
 
 impl ToolLimits {
@@ -140,6 +148,31 @@ impl ToolLimits {
             _ => return Err(ToolLimitError::UnknownName(name)),
         }
         Ok(overrides)
+    }
+}
+
+impl ToolLimitOverrides {
+    /// Reads overrides from the text of a settings file. Unknown keys, a file
+    /// over [`TOOL_LIMITS_FILE_MAX_BYTES`] and out-of-range values are refused,
+    /// so a bad file fails when it is read, not in the middle of a run.
+    pub fn from_settings_json(text: &str) -> Result<Self, ToolLimitError> {
+        if text.len() > TOOL_LIMITS_FILE_MAX_BYTES {
+            return Err(ToolLimitError::Settings("the file is too large".into()));
+        }
+        let overrides: Self = serde_json::from_str(text)
+            .map_err(|error| ToolLimitError::Settings(error.to_string()))?;
+        ToolLimits::for_context_window(None).with_overrides(overrides)?;
+        Ok(overrides)
+    }
+
+    /// Combines two sets of overrides. A value set in `later` replaces the
+    /// value in `self`; a value `later` leaves unset keeps `self`'s.
+    pub fn merged_with(self, later: Self) -> Self {
+        Self {
+            read_lines: later.read_lines.or(self.read_lines),
+            write_bytes: later.write_bytes.or(self.write_bytes),
+            search_files: later.search_files.or(self.search_files),
+        }
     }
 }
 
@@ -246,6 +279,58 @@ mod tests {
         assert_eq!(
             ToolLimits::parse_override("read-lines"),
             Err(ToolLimitError::UnknownName("read-lines".into()))
+        );
+    }
+
+    #[test]
+    fn settings_file_sets_only_the_limits_it_names() {
+        let overrides =
+            ToolLimitOverrides::from_settings_json(r#"{"read_lines": 1500, "search_files": 8192}"#)
+                .expect("valid settings");
+        assert_eq!(overrides.read_lines, Some(1_500));
+        assert_eq!(overrides.write_bytes, None);
+        assert_eq!(overrides.search_files, Some(8_192));
+    }
+
+    #[test]
+    fn settings_file_refuses_unknown_keys_bad_values_and_large_files() {
+        assert!(matches!(
+            ToolLimitOverrides::from_settings_json(r#"{"read_lines": 1500, "speed": 9}"#),
+            Err(ToolLimitError::Settings(_))
+        ));
+        assert_eq!(
+            ToolLimitOverrides::from_settings_json(r#"{"read_lines": 9000}"#),
+            Err(ToolLimitError::ReadLines(9_000))
+        );
+        assert!(matches!(
+            ToolLimitOverrides::from_settings_json("{"),
+            Err(ToolLimitError::Settings(_))
+        ));
+        let padding = " ".repeat(TOOL_LIMITS_FILE_MAX_BYTES);
+        assert!(matches!(
+            ToolLimitOverrides::from_settings_json(&format!("{{{padding}}}")),
+            Err(ToolLimitError::Settings(_))
+        ));
+    }
+
+    #[test]
+    fn later_overrides_replace_only_the_values_they_set() {
+        let file = ToolLimitOverrides {
+            read_lines: Some(1_000),
+            write_bytes: Some(131_072),
+            search_files: None,
+        };
+        let flags = ToolLimitOverrides {
+            read_lines: Some(1_500),
+            ..ToolLimitOverrides::default()
+        };
+        assert_eq!(
+            file.merged_with(flags),
+            ToolLimitOverrides {
+                read_lines: Some(1_500),
+                write_bytes: Some(131_072),
+                search_files: None,
+            }
         );
     }
 }

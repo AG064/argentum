@@ -58,6 +58,9 @@ separate 0.1.1 or 0.1.2 release.
 - **Long commands:** a shell command can keep running past its time limit in
   the background, under the same approval, and the agent checks on it or stops
   it later.
+- **Tool limits from a file and the command line:** `tool-limits.json` in the
+  data folder and `--tool-limit name=value` set the read, write and search
+  limits. Values outside their range are refused, not clamped.
 - **Long output kept:** command, Git and folder-listing output past 32 KB is
   kept instead of cut. Folder listings are kept in the session's data area;
   command and Git output is kept in memory for the run only. Output that looks
@@ -251,8 +254,10 @@ are used, including ideas from Claude Code and Codex.
   checks on it or stops it with the poll and cancel job tools. Commands without
   that flag are still stopped at their limit. Argument-vector commands are not
   covered yet.
-- **Limits page:** Settings shows every limit and lets you change it, and
-  `argentum` accepts the same settings from a file and on the command line.
+- **Limits page:** Settings shows every limit and lets you change it. The file
+  and the command line are done: `tool-limits.json` in the data folder, and
+  `--tool-limit name=value` on any `argentum` command. The Settings page is
+  not started. The agent cannot change the file; it lives outside the project.
 
 ### Model use
 
