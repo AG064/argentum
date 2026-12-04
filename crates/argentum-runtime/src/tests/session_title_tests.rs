@@ -299,3 +299,33 @@ async fn an_unusable_title_reply_keeps_the_prompt_title() {
         AppEvent::SessionTitleKept { reason, .. } if reason.contains("not a usable title")
     )));
 }
+
+#[tokio::test]
+async fn only_the_first_reply_sends_a_title_request_when_titles_are_on() {
+    let fixture = Fixture::new(TitleMode::Titled).await;
+    fixture.titles(Some("side-model")).await;
+    fixture.run_first_prompt().await;
+    assert_eq!(
+        title_models(&fixture.requests.lock().unwrap()),
+        vec!["side-model".to_owned()]
+    );
+    let mut events = fixture.runtime.subscribe();
+    fixture
+        .runtime
+        .dispatch(AppCommand::SubmitTask {
+            prompt: "And now a follow-up question".into(),
+        })
+        .await
+        .expect("the second run completes");
+    // Still one title request in total: the second run sends none.
+    assert_eq!(
+        title_models(&fixture.requests.lock().unwrap()),
+        vec!["side-model".to_owned()]
+    );
+    let events = drain_events(&mut events);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, AppEvent::SessionTitleKept { .. })));
+    // The title written by the first run is kept.
+    assert_eq!(fixture.session_title(), "Fixed parser crash");
+}

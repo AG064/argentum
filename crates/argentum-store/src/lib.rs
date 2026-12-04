@@ -2209,6 +2209,40 @@ impl Store {
         Ok(Some(self.workspace_snapshot(project_id)?))
     }
 
+    /// True when a model title may be written for this session: the title is
+    /// still the one the first prompt gave and the session has exactly one
+    /// assistant reply. Read-only, so a run after its first reply sends no
+    /// title request. `title_session_from_first_reply` checks it again at write.
+    pub fn session_awaits_first_reply_title(
+        &self,
+        project_id: ProjectId,
+        session_id: SessionId,
+        prompt: &str,
+    ) -> Result<bool, StoreError> {
+        let connection = self.reader()?;
+        let payload = connection
+            .query_row(
+                "SELECT payload FROM sessions WHERE id = ?1 AND project_id = ?2",
+                params![session_id.to_string(), project_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                StoreError::InvalidRecord("session does not belong to the current project".into())
+            })?;
+        let session = serde_json::from_str::<Session>(&payload)?;
+        if session.title != session_title_from_prompt(prompt) {
+            return Ok(false);
+        }
+        let assistant_replies: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM conversation_messages
+             WHERE project_id = ?1 AND session_id = ?2 AND role = 'assistant'",
+            params![project_id.to_string(), session_id.to_string()],
+            |row| row.get(0),
+        )?;
+        Ok(assistant_replies == 1)
+    }
+
     /// Replaces a session's prompt-derived title with a model-written one.
     /// It changes nothing unless the title is still the one the first prompt
     /// gave and the session has exactly one assistant reply, so a title the

@@ -103,6 +103,15 @@ impl RuntimeService {
         if !self.store.model_tiers(self.project_id)?.session_titles {
             return Ok(());
         }
+        // Only the first reply of a session is titled. A later run sends no
+        // request and records nothing; the write below checks again as the
+        // race guard.
+        if !self
+            .store
+            .session_awaits_first_reply_title(self.project_id, session, first_prompt)?
+        {
+            return Ok(());
+        }
         let title = match self
             .request_session_title(
                 run,
