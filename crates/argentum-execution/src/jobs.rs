@@ -28,6 +28,8 @@ pub const MAX_RETAINED_OUTPUT_PER_STREAM: usize = 64 * 1024;
 pub const MAX_POLL_WAIT: Duration = Duration::from_millis(POLL_WAIT_MS);
 /// How long a shell command may keep running after its time limit passes.
 pub const MAX_BACKGROUND_SHELL_LIFETIME: Duration = Duration::from_secs(30 * 60);
+/// How long a finished shell job may take to drain its output pipes.
+const OUTPUT_DRAIN_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Error)]
 pub enum ProcessJobError {
@@ -744,19 +746,32 @@ impl ProcessJobManager {
                 Settled::Exited(Err(_)) => (ProcessJobState::Unresolved, None),
                 Settled::Stopped(state) => (state, None),
             };
-            let finished = detached
-                .finish(!matches!(state, ProcessJobState::Exited))
-                .await;
-            let _ = output_task.await;
+            // The exit status is known now. Record it before draining, so a
+            // stuck pipe cannot hide it.
             if let Ok(mut code) = record_for_task.exit_code.lock() {
                 *code = exit_code;
             }
-            match finished {
-                Ok(()) => set_state(&record_for_task, state),
-                Err(error) => set_failed(
+            // Draining the pipes has a hard bound. A grandchild that keeps a
+            // pipe open must not leave the job Running for good.
+            let drained = tokio::time::timeout(OUTPUT_DRAIN_LIMIT, async {
+                let finished = detached
+                    .finish(!matches!(state, ProcessJobState::Exited))
+                    .await;
+                let _ = output_task.await;
+                finished
+            })
+            .await;
+            match drained {
+                Ok(Ok(())) => set_state(&record_for_task, state),
+                Ok(Err(error)) => set_failed(
                     &record_for_task,
                     ProcessJobState::Unresolved,
                     error.to_string(),
+                ),
+                Err(_) => set_failed(
+                    &record_for_task,
+                    ProcessJobState::Unresolved,
+                    "process output did not finish within the drain limit".into(),
                 ),
             }
             manager.reap_completed_tasks();
@@ -860,6 +875,11 @@ impl ProcessJobManager {
         let deadline = tokio::time::sleep(wait);
         tokio::pin!(deadline);
         loop {
+            // Register for the next change before reading the state, so a
+            // change between the read and the wait is not missed.
+            let notification = record.changed.notified();
+            tokio::pin!(notification);
+            notification.as_mut().enable();
             let current = snapshot(&record, stdout_cursor, stderr_cursor)?;
             if current.stdout.available || current.stderr.available || current.state.is_terminal() {
                 return Ok(current);
@@ -867,9 +887,8 @@ impl ProcessJobManager {
             if wait.is_zero() {
                 return Ok(current);
             }
-            let notification = record.changed.notified();
             tokio::select! {
-                _ = notification => {}
+                _ = &mut notification => {}
                 _ = &mut deadline => return snapshot(&record, stdout_cursor, stderr_cursor),
             }
         }

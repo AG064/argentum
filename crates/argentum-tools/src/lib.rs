@@ -2765,7 +2765,10 @@ mod tests {
             while result.evidence.outcome == ExecutionOutcome::Running {
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "background command did not finish within 30 seconds"
+                    "background command did not finish within 30 seconds; state {:?}; output bytes {}; output: {}",
+                    result.evidence.process_job.as_ref().map(|job| job.state),
+                    result.output.len(),
+                    result.output
                 );
                 result = registry
                     .execute(
@@ -2788,6 +2791,62 @@ mod tests {
         assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
         assert_eq!(result.evidence.exit_code, Some(0));
         assert!(result.output.contains("shell-background-done"));
+    }
+
+    #[tokio::test]
+    async fn background_shell_job_finishes_when_a_grandchild_keeps_the_output_pipe_open() {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        // The grandchild inherits the shell's output pipes and outlives the
+        // shell by about 20 seconds.
+        let command = if cfg!(windows) {
+            "Start-Process -NoNewWindow -FilePath powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 20'; echo parent-done"
+        } else {
+            "(sleep 20 &); echo parent-done"
+        };
+        let mut result = registry
+            .execute(
+                shell_request(run_id, command, 10_000, true),
+                context.clone(),
+            )
+            .await
+            .expect("background command starts");
+        let job_id = result
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while result.evidence.outcome == ExecutionOutcome::Running {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "job still Running after 30 seconds; state {:?}; output: {}",
+                result.evidence.process_job.as_ref().map(|job| job.state),
+                result.output
+            );
+            result = registry
+                .execute(
+                    ToolRequest {
+                        call_id: Uuid::new_v4(),
+                        run_id,
+                        input: ToolInput::PollProcessJob {
+                            job_id: job_id.clone(),
+                            stdout_cursor: 0,
+                            stderr_cursor: 0,
+                            wait_ms: 1_000,
+                        },
+                    },
+                    context.clone(),
+                )
+                .await
+                .expect("poll background command");
+        }
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(result.evidence.exit_code, Some(0));
+        assert!(result.output.contains("parent-done"));
     }
 
     #[tokio::test]
