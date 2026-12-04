@@ -934,6 +934,30 @@ struct Scene {
 }
 
 fn scenes() -> Vec<Scene> {
+    /// The Limits page with one saved tool limit, one set on the command line,
+    /// and a run budget of 30 minutes.
+    fn limits_page(ui: &UiHandle) {
+        use argentum_domain::run_budget::RunBudget;
+        use argentum_domain::tool_limits::ToolLimitOverrides;
+        use argentum_domain::AppEvent;
+        ui.window().set_settings_open(true);
+        ui.window().set_settings_section("limits".into());
+        ui.apply_event(&AppEvent::LimitsLoaded {
+            tool_limits: ToolLimitOverrides {
+                read_lines: Some(1_500),
+                ..ToolLimitOverrides::default()
+            },
+            command_line: ToolLimitOverrides {
+                search_files: Some(16_384),
+                ..ToolLimitOverrides::default()
+            },
+            run_budget: RunBudget {
+                max_tokens: 2_000_000,
+                max_seconds: 1_800,
+            },
+            can_save_tool_limits: true,
+        });
+    }
     fn s(name: &'static str, size: (u32, u32), setup: fn(&UiHandle)) -> Scene {
         Scene { name, size, setup }
     }
@@ -1292,6 +1316,20 @@ If you choose to share it, this is the whole report:
             capabilities(ui);
             ui.window().set_settings_open(true);
             ui.window().set_settings_section("permissions".into());
+        }),
+        s("13b-settings-limits", D, |ui| {
+            modules(ui, "standard");
+            limits_page(ui);
+        }),
+        s("13c-settings-limits-light", D, |ui| {
+            modules(ui, "standard");
+            limits_page(ui);
+            silver(ui);
+        }),
+        s("13d-settings-limits-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "standard");
+            limits_page(ui);
         }),
         s("25-settings-updates", D, |ui| {
             modules(ui, "standard");

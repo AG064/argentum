@@ -124,15 +124,18 @@ pub fn set_command_line_tool_limits(overrides: ToolLimitOverrides) {
     let _ = COMMAND_LINE_TOOL_LIMITS.set(overrides);
 }
 
-/// Overrides for a host: the settings file in the data directory, with command
-/// line values replacing the file's. The file is read each time a host starts.
-fn tool_limit_overrides_for(database: Option<&Path>) -> Result<ToolLimitOverrides, HostError> {
+/// Overrides for a host: the settings file in the data directory, and the
+/// command line values, which replace the file's. The file is read each time a
+/// host starts. The two are kept apart so the Limits page saves only the file.
+fn tool_limit_overrides_for(
+    database: Option<&Path>,
+) -> Result<(ToolLimitOverrides, ToolLimitOverrides), HostError> {
     let file = match database.and_then(Path::parent) {
         Some(data_dir) => read_tool_limits_file(&data_dir.join(TOOL_LIMITS_FILE_NAME))?,
         None => ToolLimitOverrides::default(),
     };
     let command_line = COMMAND_LINE_TOOL_LIMITS.get().copied().unwrap_or_default();
-    Ok(file.merged_with(command_line))
+    Ok((file, command_line))
 }
 
 fn read_tool_limits_file(path: &Path) -> Result<ToolLimitOverrides, HostError> {
@@ -958,7 +961,7 @@ impl CommandHost {
             default_provider,
             runtime_authority,
         )?;
-        runtime.set_tool_limit_overrides(tool_limits)?;
+        runtime.set_tool_limit_sources(tool_limits.0, tool_limits.1)?;
         Self::from_runtime_with_local_runtime_and_authority(
             runtime,
             secret_store,
@@ -1094,7 +1097,7 @@ impl CommandHost {
                 runtime_authority,
             )
             .await?;
-        runtime.set_tool_limit_overrides(tool_limits)?;
+        runtime.set_tool_limit_sources(tool_limits.0, tool_limits.1)?;
         let provider_authority_mounted = if let Some(provider_registry) = provider_authority {
             if let Err(error) = local_authority
                 .platform_authority

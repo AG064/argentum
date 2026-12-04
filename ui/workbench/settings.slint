@@ -7,7 +7,7 @@ import { App, Mods } from "state.slint";
 import { Badge, Btn, Divider, VDivider, Field, Focus, Icon, IconBtn, Label, Meter, Row, Scroller, SectionLabel, Sheet, Spinner, Switch } from "kit.slint";
 import { BrandMark } from "../components/brand.slint";
 import { RichBlocks } from "rich.slint";
-import { BudgetSection, CapabilitiesPage, CredentialSection, DiagnosticsPage, GrantsSection, LocalModelSection, MemorySection, PresetChips, ProviderCatalog, ToolsPage, VerificationPage } from "ops.slint";
+import { BudgetSection, CapabilitiesPage, CredentialSection, DiagnosticsPage, GrantsSection, LocalModelSection, MemorySection, Notice, PresetChips, ProviderCatalog, ToolsPage, VerificationPage } from "ops.slint";
 
 component Heading inherits VerticalLayout {
     in property <string> title;
@@ -477,6 +477,59 @@ component AppearancePage inherits VerticalLayout {
     }
 }
 
+// Tool limits and the run budget. Values are checked against the same ranges
+// the argentum command uses before anything is saved, and none of them grants
+// a permission.
+component LimitsPage inherits VerticalLayout {
+    spacing: Theme.sp14;
+    init => { App.load_limits(); }
+    Heading {
+        title: "Limits";
+        detail: "How much one tool call or one run may do. A limit never allows anything: approvals and the project's permissions still decide that.";
+    }
+    VerticalLayout {
+        spacing: Theme.sp6;
+        SectionLabel { text: "TOOL LIMITS"; height: 22px; }
+        Label {
+            text: "For every project on this computer. Leave a field empty to size it from the model's context window. Saved in tool-limits.json in Argentum's data folder, the file the argentum command reads too.";
+            tone: "muted";
+            size: "sm";
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: Theme.sp8;
+            Field { numeric: true; label: "Lines per read"; hint: "200 to 2000"; placeholder: "From the model"; enabled: App.limits_can_save_tool_limits; value: App.limits_read_lines; edited(text) => { App.limits_read_lines = text; } }
+            Field { numeric: true; label: "Files per search"; hint: "4096 to 65536"; placeholder: "From the model"; enabled: App.limits_can_save_tool_limits; value: App.limits_search_files; edited(text) => { App.limits_search_files = text; } }
+        }
+        Field { numeric: true; label: "Bytes per write"; hint: "65536 to 1048576 (64 KB to 1 MB)"; placeholder: "From the model"; enabled: App.limits_can_save_tool_limits; value: App.limits_write_bytes; edited(text) => { App.limits_write_bytes = text; } }
+        if App.limits_command_line != "": Notice { text: App.limits_command_line; tone: "secondary"; }
+        if !App.limits_can_save_tool_limits: Notice { text: "Tool limits cannot be saved here, because this app has no data folder."; tone: "secondary"; }
+    }
+    VerticalLayout {
+        spacing: Theme.sp6;
+        SectionLabel { text: "RUN BUDGET"; height: 22px; }
+        Label { text: "For this project. A run stops when it reaches either one."; tone: "muted"; size: "sm"; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Theme.sp8;
+            Field { numeric: true; label: "Tokens per run"; hint: "1000 to 1000000000"; value: App.limits_budget_tokens; edited(text) => { App.limits_budget_tokens = text; } }
+            Field { numeric: true; label: "Minutes per run"; hint: "1 to 10080 (7 days)"; value: App.limits_budget_minutes; edited(text) => { App.limits_budget_minutes = text; } }
+        }
+    }
+    VerticalLayout {
+        spacing: Theme.sp6;
+        SectionLabel { text: "MONTHLY TOKEN LIMITS"; height: 22px; }
+        Label { text: "Each provider's monthly limit is set in the Usage panel, under All sessions, by provider."; tone: "muted"; size: "sm"; wrap: word-wrap; }
+    }
+    if App.limits_error != "": Notice { text: App.limits_error; tone: "danger"; }
+    if App.limits_notice != "": Notice { text: App.limits_notice; tone: "ok"; }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.sp8;
+        Btn { label: "Use defaults"; small: true; enabled: !App.limits_pending; clicked => { App.limits_use_defaults(); } }
+        Btn { label: "Save limits"; small: true; busy: App.limits_pending; clicked => { App.save_limits(); } }
+    }
+}
+
 component PermissionsPage inherits VerticalLayout {
     spacing: Theme.sp16;
     Heading {
@@ -788,6 +841,7 @@ export component Settings inherits Rectangle {
                             { id: "capabilities", icon: "plug", label: "Capabilities" },
                             { id: "diagnostics", icon: "activity", label: "Diagnostics" },
                             { id: "permissions", icon: "approval", label: "Permissions" },
+                            { id: "limits", icon: "gauge", label: "Limits" },
                             { id: "devices", icon: "lock", label: "Devices" },
                             { id: "updates", icon: "refresh", label: "Updates" },
                             { id: "about", icon: "info", label: "About" },
@@ -846,6 +900,7 @@ export component Settings inherits Rectangle {
                         Row { title: "Capabilities"; icon: "plug"; selected: App.settings_section == "capabilities"; clicked => { App.settings_section = "capabilities"; } }
                         Row { title: "Diagnostics"; icon: "activity"; selected: App.settings_section == "diagnostics"; clicked => { App.settings_section = "diagnostics"; } }
                         Row { title: "Permissions"; icon: "approval"; selected: App.settings_section == "permissions"; clicked => { App.settings_section = "permissions"; } }
+                Row { title: "Limits"; icon: "gauge"; selected: App.settings_section == "limits"; clicked => { App.settings_section = "limits"; } }
                         Row { title: "Devices"; icon: "lock"; selected: App.settings_section == "devices"; clicked => { App.settings_section = "devices"; } }
                         Row { title: "Updates"; icon: "refresh"; selected: App.settings_section == "updates"; clicked => { App.settings_section = "updates"; } }
                         Row { title: "About"; icon: "info"; selected: App.settings_section == "about"; clicked => { App.settings_section = "about"; } }
@@ -867,6 +922,7 @@ export component Settings inherits Rectangle {
                             if App.settings_section == "modules": ModulesPage { }
                             if App.settings_section == "appearance": AppearancePage { }
                             if App.settings_section == "permissions": PermissionsPage { }
+                            if App.settings_section == "limits": LimitsPage { }
                             if App.settings_section == "verification": VerificationPage { }
                             if App.settings_section == "tools": ToolsPage { }
                             if App.settings_section == "capabilities": CapabilitiesPage { }

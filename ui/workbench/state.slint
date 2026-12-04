@@ -85,6 +85,23 @@ export global App {
     // Saves a model's prices per million tokens. Empty input and output remove it.
     callback save_model_price(string, string, string, string);
     callback set_usage_currency(string);
+    // The Limits page. Tool limits are kept in the data folder and empty means
+    // "sized from the model's context window". The run budget is per project.
+    // Nothing here grants a permission.
+    in-out property <string> limits_read_lines: "";
+    in-out property <string> limits_write_bytes: "";
+    in-out property <string> limits_search_files: "";
+    in-out property <string> limits_budget_tokens: "";
+    in-out property <string> limits_budget_minutes: "";
+    // Values set with --tool-limit when Argentum started, or "".
+    in-out property <string> limits_command_line: "";
+    in-out property <bool> limits_can_save_tool_limits: true;
+    in-out property <bool> limits_pending: false;
+    in-out property <string> limits_error: "";
+    in-out property <string> limits_notice: "";
+    callback load_limits();
+    callback save_limits();
+    callback limits_use_defaults();
     // The status bar: which items the owner chose, and their text.
     in-out property <bool> status_model: true;
     in-out property <bool> status_thinking: true;

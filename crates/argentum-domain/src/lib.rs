@@ -3120,6 +3120,17 @@ pub enum AppCommand {
     SetRunBudget {
         budget: run_budget::RunBudget,
     },
+    /// Reads the owner's limits: the tool limits in the data folder and the
+    /// project's run budget.
+    LoadLimits,
+    /// Saves the owner's limits. Tool limits go to `tool-limits.json` in the
+    /// data folder, never the workspace, and the run budget to the project.
+    /// Values outside their ranges are refused. The owner's setting; prompts,
+    /// model output and JSONL clients cannot set it, and it grants nothing.
+    SaveLimits {
+        tool_limits: tool_limits::ToolLimitOverrides,
+        run_budget: run_budget::RunBudget,
+    },
     /// Reads the owner's usage settings: prices and the status bar.
     LoadUsageSettings,
     /// Saves the owner's usage settings. Prices are typed by the owner, never
@@ -3596,6 +3607,19 @@ pub enum AppEvent {
     UsageSettingsLoaded {
         settings: usage_settings::UsageSettings,
     },
+    /// The owner's limits as runs use them now.
+    LimitsLoaded {
+        /// The values saved in `tool-limits.json`. An unset value follows the
+        /// model's context window.
+        tool_limits: tool_limits::ToolLimitOverrides,
+        /// Values given with `--tool-limit` when Argentum started. They
+        /// replace the saved ones until it closes.
+        command_line: tool_limits::ToolLimitOverrides,
+        run_budget: run_budget::RunBudget,
+        /// False when there is no data folder to save tool limits in, as with
+        /// an in-memory store.
+        can_save_tool_limits: bool,
+    },
     DraftsLoaded {
         drafts: drafts::ComposerDrafts,
     },
@@ -3698,6 +3722,7 @@ impl AppEvent {
             Self::ProviderUsageLoaded { .. } => "provider_usage_loaded",
             Self::ModelTiersLoaded { .. } => "model_tiers_loaded",
             Self::UsageSettingsLoaded { .. } => "usage_settings_loaded",
+            Self::LimitsLoaded { .. } => "limits_loaded",
             Self::SessionModelChanged { .. } => "session_model_changed",
             Self::DraftsLoaded { .. } => "drafts_loaded",
             Self::LocalPresetsLoaded { .. } => "local_presets_loaded",
