@@ -280,6 +280,7 @@ async fn owned_process_effect_fixture_process() {
                         PathBuf::from(completion).to_string_lossy().into_owned(),
                     ),
                 ]),
+                background: false,
             },
         })
         .await

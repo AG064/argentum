@@ -413,7 +413,7 @@ async fn child_has_fresh_context_real_read_references_and_accounted_requests() {
     );
     assert_eq!(
         child_read_schema.parameters["properties"]["line_count"]["maximum"],
-        200
+        argentum_domain::tool_limits::READ_LINES_MAX
     );
     let child_search = child[1].tool_exchanges[0]
         .results

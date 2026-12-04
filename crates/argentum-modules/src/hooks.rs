@@ -50,6 +50,7 @@ pub fn hook_input(hook: &AgentHook, point: HookPoint, tool: Option<&str>) -> Too
         cwd: None,
         timeout_ms: hook.timeout_ms,
         environment,
+        background: false,
     }
 }
 
@@ -123,6 +124,7 @@ mod tests {
             cwd,
             timeout_ms,
             environment,
+            ..
         } = input
         else {
             panic!("a hook is an argv request");

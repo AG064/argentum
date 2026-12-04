@@ -2073,7 +2073,7 @@ fn valid_read_result(body: &str) -> bool {
         ) => {
             requested_start > 0
                 && requested_count > 0
-                && requested_count <= argentum_domain::text_contract::MAX_TEXT_LINE_COUNT
+                && requested_count <= argentum_domain::tool_limits::READ_LINES_MAX
                 && returned_start == requested_start
                 && returned_count <= requested_count
                 && complete == value.range_complete
