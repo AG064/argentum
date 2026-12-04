@@ -518,8 +518,6 @@ impl UiHandle {
             AppEvent::ModelStepChosen { .. } => {}
             // The desktop does not show a kept title yet; the event log has it.
             AppEvent::SessionTitleKept { .. } => {}
-            // Which model each step used shows in run details.
-            AppEvent::ModelStepChosen { .. } => {}
             AppEvent::ModelTiersLoaded {
                 settings,
                 profiles,
