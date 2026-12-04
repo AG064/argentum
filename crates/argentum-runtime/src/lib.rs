@@ -698,6 +698,77 @@ enum ModelToolStep {
     Ready(ModelToolResult),
     Cancelled,
     Failed(RuntimeError),
+    /// A read-only call that passed every check and is ready to run. The
+    /// round runs it with the other consecutive reads, then settles it.
+    Read(Box<PlannedRead>),
+}
+
+/// Most read-only tool calls one model round runs at the same time.
+const MAX_PARALLEL_READS: usize = 4;
+
+/// A read-only call, checked and ready to run, that waits for its round.
+struct PlannedRead {
+    request: ToolRequest,
+    provider_call_id: String,
+    prepared_patch: Option<PreparedWorkspacePatch>,
+    instruction_check: instructions::InstructionCheck,
+    policy: HarnessExecutionPolicy,
+    enforce_execution_snapshot: bool,
+}
+
+/// A queued read and the call it answers, kept until its round settles it.
+struct QueuedToolCall {
+    call: ModelToolCall,
+    runtime_call_id: Uuid,
+    plan: PlannedRead,
+}
+
+/// What one model round has recorded so far, in call order.
+#[derive(Default)]
+struct RoundOutcomes {
+    results: Vec<ModelToolResult>,
+    observations: Vec<argentum_domain::working_context::Observation>,
+    settlement: Option<Result<RunCompletion, RuntimeError>>,
+    question: Option<plan::Question>,
+}
+
+/// Tool ids whose calls only read, so a round may run them at the same time.
+fn parallel_read_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "read_text"
+            | "read_binary_metadata"
+            | "file_metadata"
+            | "list_directory"
+            | "search_text"
+            | "search_filenames"
+            | "read_output"
+    )
+}
+
+/// Inputs that only read. Writes, commands, network and approvals never take
+/// this path: they run one at a time, in call order.
+fn parallel_read_input(input: &ToolInput) -> bool {
+    matches!(
+        input,
+        ToolInput::ReadText { .. }
+            | ToolInput::ReadBinaryMetadata { .. }
+            | ToolInput::FileMetadata { .. }
+            | ToolInput::ListDirectory { .. }
+            | ToolInput::SearchText { .. }
+            | ToolInput::SearchFilenames { .. }
+            | ToolInput::ReadOutput { .. }
+    )
+}
+
+/// Polls the futures together, with at most `MAX_PARALLEL_READS` running at a
+/// time, and returns their outputs in the order the futures were given.
+async fn run_in_order<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {
+    use futures_util::StreamExt;
+    futures_util::stream::iter(futures)
+        .buffered(MAX_PARALLEL_READS)
+        .collect()
+        .await
 }
 
 /// Tool failures the model can act on. They answer the call and the run goes
@@ -6251,16 +6322,27 @@ impl RuntimeService {
                         .into());
                     }
                 }
-                let mut results = Vec::with_capacity(tool_calls.len());
-                let mut observations = Vec::with_capacity(tool_calls.len());
-                let mut settlement = None;
+                let mut round = RoundOutcomes::default();
+                let mut queued: Vec<QueuedToolCall> = Vec::new();
                 let mut steering_deferred = false;
-                let mut question = None;
                 for call in &tool_calls {
                     use argentum_domain::working_context::ObservationState;
-                    if call.name == plan::ASK_TOOL_ID && settlement.is_none() && question.is_none() {
+                    // Reads wait in the queue only while they are consecutive.
+                    // Any other call first runs the queued reads and settles
+                    // them, so writes, questions and approvals keep their order.
+                    if !parallel_read_tool_name(&call.name) {
+                        self.run_queued_reads(
+                            &context,
+                            &mut queued,
+                            &mut round,
+                            &mut rejected_streak,
+                            &mut last_rejection,
+                        )
+                        .await?;
+                    }
+                    if call.name == plan::ASK_TOOL_ID && round.settlement.is_none() && round.question.is_none() {
                         let (result, asked) = self.record_agent_question(context.run_id, call)?;
-                        observations.push(
+                        round.observations.push(
                             self.capture_observation(
                                 context.session_id,
                                 context.run_id,
@@ -6271,12 +6353,12 @@ impl RuntimeService {
                             )
                             .map_err(|_| RuntimeError::ContextRecording)?,
                         );
-                        results.push(result);
-                        question = asked;
+                        round.results.push(result);
+                        round.question = asked;
                         continue;
                     }
-                    if settlement.is_some() || question.is_some() {
-                        observations.push(self.capture_observation(
+                    if round.settlement.is_some() || round.question.is_some() {
+                        round.observations.push(self.capture_observation(
                             context.session_id,
                             context.run_id,
                             call,
@@ -6291,6 +6373,14 @@ impl RuntimeService {
                         || !self.begin_steering_tool_admission(context.run_id)?
                     {
                         steering_deferred = true;
+                        self.run_queued_reads(
+                            &context,
+                            &mut queued,
+                            &mut round,
+                            &mut rejected_streak,
+                            &mut last_rejection,
+                        )
+                        .await?;
                         let result = ModelToolResult { images: Default::default(),
                             call_id: call.id.clone(),
                             content: steering::not_executed_result(),
@@ -6309,7 +6399,7 @@ impl RuntimeService {
                             }),
                             context.run_id,
                         )?;
-                        observations.push(self.capture_observation(
+                        round.observations.push(self.capture_observation(
                             context.session_id,
                             context.run_id,
                             call,
@@ -6317,7 +6407,7 @@ impl RuntimeService {
                             None,
                             ObservationState::NotAttempted,
                         )?);
-                        results.push(result);
+                        round.results.push(result);
                         continue;
                     }
                     let runtime_call_id = Uuid::new_v4();
@@ -6344,6 +6434,7 @@ impl RuntimeService {
                                 &context.capability_identity,
                                 context.runtime_capability_evidence.as_deref(),
                             )),
+                            true,
                         ),
                     )
                     .await;
@@ -6351,113 +6442,56 @@ impl RuntimeService {
                         step = Err(error);
                     }
                     match step {
-                        Ok(ModelToolStep::Ready(mut result)) => {
-                            if let Some(code) = tool_feedback::rejected_code(&result.content) {
-                                let signature =
-                                    tool_feedback::rejection_signature(call, &result.content, code);
-                                rejected_streak = if last_rejection.as_ref() == Some(&signature) {
-                                    rejected_streak + 1
-                                } else {
-                                    1
-                                };
-                                last_rejection = Some(signature);
-                                if rejected_streak >= 3 {
-                                    settlement = Some(Err(RuntimeError::RepeatedToolRejection(
-                                        format!("{code:?}"),
-                                    )));
-                                } else if rejected_streak == 2 {
-                                    result.content = with_repeat_warning(&result.content);
-                                }
-                            } else {
-                                rejected_streak = 0;
-                                last_rejection = None;
-                            }
-                            observations.push(
-                                self.capture_observation(
-                                    context.session_id,
-                                    context.run_id,
-                                    call,
-                                    Some(runtime_call_id),
-                                    Some(&result),
-                                    ObservationState::ResultAvailable,
-                                )
-                                .map_err(|_| RuntimeError::ContextRecording)?,
-                            );
-                            results.push(result);
-                        }
-                        Ok(ModelToolStep::Cancelled) => {
-                            observations.push(
-                                self.capture_observation(
-                                    context.session_id,
-                                    context.run_id,
-                                    call,
-                                    Some(runtime_call_id),
-                                    None,
-                                    ObservationState::Unresolved,
-                                )
-                                .map_err(|_| RuntimeError::ContextRecording)?,
-                            );
-                            settlement = Some(Ok(RunCompletion::Cancelled));
-                        }
-                        Ok(ModelToolStep::Failed(error_value)) | Err(error_value)
-                            if tool_failure_reaches_model(&error_value) =>
-                        {
-                            let result = tool_failure_result(call.id.clone(), &error_value);
-                            observations.push(
-                                self.capture_observation(
-                                    context.session_id,
-                                    context.run_id,
-                                    call,
-                                    Some(runtime_call_id),
-                                    Some(&result),
-                                    ObservationState::ResultAvailable,
-                                )
-                                .map_err(|_| RuntimeError::ContextRecording)?,
-                            );
-                            results.push(result);
-                        }
-                        Ok(ModelToolStep::Failed(error_value)) | Err(error_value) => {
-                            let observation_state = if matches!(
-                                error_value,
-                                RuntimeError::ApprovalRequired(_)
-                                    | RuntimeError::ApprovalDenied(_)
-                                    | RuntimeError::CapabilityDisabled(_)
-                            ) {
-                                ObservationState::Rejected
-                            } else {
-                                ObservationState::Unresolved
-                            };
-                            observations.push(
-                                self.capture_observation(
-                                    context.session_id,
-                                    context.run_id,
-                                    call,
-                                    Some(runtime_call_id),
-                                    None,
-                                    observation_state,
-                                )
-                                .map_err(|_| RuntimeError::ContextRecording)?,
-                            );
-                            settlement = Some(Err(error_value));
+                        Ok(ModelToolStep::Read(planned)) => queued.push(QueuedToolCall {
+                            call: call.clone(),
+                            runtime_call_id,
+                            plan: *planned,
+                        }),
+                        outcome => {
+                            self.run_queued_reads(
+                                &context,
+                                &mut queued,
+                                &mut round,
+                                &mut rejected_streak,
+                                &mut last_rejection,
+                            )
+                            .await?;
+                            self.settle_tool_step(
+                                &context,
+                                call,
+                                runtime_call_id,
+                                outcome,
+                                &mut round,
+                                &mut rejected_streak,
+                                &mut last_rejection,
+                            )?;
                         }
                     }
                 }
+                self.run_queued_reads(
+                    &context,
+                    &mut queued,
+                    &mut round,
+                    &mut rejected_streak,
+                    &mut last_rejection,
+                )
+                .await?;
                 self.record_context_exchange(
                     context.session_id,
                     context.task_id,
                     context.run_id,
                     next_context_ordinal,
                     round_text.clone(),
-                    observations,
+                    std::mem::take(&mut round.observations),
                 )?;
                 next_context_ordinal = next_context_ordinal.saturating_add(1);
-                if let Some(settlement) = settlement {
+                if let Some(settlement) = round.settlement.take() {
                     return settlement;
                 }
                 earlier_rounds_text.push(round_text.clone());
                 // A question ends the run: the reply is the question, and the
                 // owner's answer starts the next run.
-                if let Some(question) = question {
+                if let Some(question) = round.question.take() {
                     let text = question.reply_text();
                     self.record_context_final(
                         context.session_id,
@@ -6475,7 +6509,7 @@ impl RuntimeService {
                     assistant_content: round_text,
                     assistant_reasoning: round_reasoning,
                     calls: tool_calls,
-                    results,
+                    results: round.results,
                 });
             }
             Err(RuntimeError::ToolLoopLimit)
@@ -6500,6 +6534,188 @@ impl RuntimeService {
                 }),
             }
         })
+    }
+
+    /// Runs the queued reads of a round at the same time, at most
+    /// `MAX_PARALLEL_READS` at once, then settles each one in call order.
+    async fn run_queued_reads(
+        &self,
+        context: &ModelRunContext,
+        queued: &mut Vec<QueuedToolCall>,
+        round: &mut RoundOutcomes,
+        rejected_streak: &mut usize,
+        last_rejection: &mut Option<(String, PreflightCode, Option<String>)>,
+    ) -> Result<(), RuntimeError> {
+        if queued.is_empty() {
+            return Ok(());
+        }
+        let batch = std::mem::take(queued);
+        let mut calls = Vec::with_capacity(batch.len());
+        let mut executions = Vec::with_capacity(batch.len());
+        for item in batch {
+            calls.push((item.call, item.runtime_call_id));
+            executions.push(self.run_planned_read(item.plan, &context.cancellation));
+        }
+        let steps = run_in_order(executions).await;
+        for ((call, runtime_call_id), step) in calls.iter().zip(steps) {
+            self.settle_tool_step(
+                context,
+                call,
+                *runtime_call_id,
+                step,
+                round,
+                rejected_streak,
+                last_rejection,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Runs one checked read-only call. Its checks ran before it was queued;
+    /// the context guard and cancellation are checked again here.
+    async fn run_planned_read(
+        &self,
+        plan: PlannedRead,
+        cancellation: &CancellationToken,
+    ) -> Result<ModelToolStep, RuntimeError> {
+        let _activity = self
+            .context_activity
+            .try_read()
+            .map_err(|_| RuntimeError::ContextBusy)?;
+        if cancellation.is_cancelled() {
+            return Ok(ModelToolStep::Cancelled);
+        }
+        self.execute_model_tool_request(
+            plan.request,
+            plan.provider_call_id,
+            plan.prepared_patch,
+            plan.instruction_check,
+            &plan.policy,
+            plan.enforce_execution_snapshot,
+        )
+        .await
+    }
+
+    /// Records one call's outcome in call order: its observation, its result,
+    /// and any settlement that ends the round. A call after a settlement or a
+    /// question is not attempted.
+    #[allow(clippy::too_many_arguments)]
+    fn settle_tool_step(
+        &self,
+        context: &ModelRunContext,
+        call: &ModelToolCall,
+        runtime_call_id: Uuid,
+        step: Result<ModelToolStep, RuntimeError>,
+        round: &mut RoundOutcomes,
+        rejected_streak: &mut usize,
+        last_rejection: &mut Option<(String, PreflightCode, Option<String>)>,
+    ) -> Result<(), RuntimeError> {
+        use argentum_domain::working_context::ObservationState;
+        if round.settlement.is_some() || round.question.is_some() {
+            round.observations.push(self.capture_observation(
+                context.session_id,
+                context.run_id,
+                call,
+                None,
+                None,
+                ObservationState::NotAttempted,
+            )?);
+            return Ok(());
+        }
+        match step {
+            Ok(ModelToolStep::Ready(mut result)) => {
+                if let Some(code) = tool_feedback::rejected_code(&result.content) {
+                    let signature = tool_feedback::rejection_signature(call, &result.content, code);
+                    *rejected_streak = if last_rejection.as_ref() == Some(&signature) {
+                        *rejected_streak + 1
+                    } else {
+                        1
+                    };
+                    *last_rejection = Some(signature);
+                    if *rejected_streak >= 3 {
+                        round.settlement = Some(Err(RuntimeError::RepeatedToolRejection(format!(
+                            "{code:?}"
+                        ))));
+                    } else if *rejected_streak == 2 {
+                        result.content = with_repeat_warning(&result.content);
+                    }
+                } else {
+                    *rejected_streak = 0;
+                    *last_rejection = None;
+                }
+                round.observations.push(
+                    self.capture_observation(
+                        context.session_id,
+                        context.run_id,
+                        call,
+                        Some(runtime_call_id),
+                        Some(&result),
+                        ObservationState::ResultAvailable,
+                    )
+                    .map_err(|_| RuntimeError::ContextRecording)?,
+                );
+                round.results.push(result);
+            }
+            Ok(ModelToolStep::Cancelled) => {
+                round.observations.push(
+                    self.capture_observation(
+                        context.session_id,
+                        context.run_id,
+                        call,
+                        Some(runtime_call_id),
+                        None,
+                        ObservationState::Unresolved,
+                    )
+                    .map_err(|_| RuntimeError::ContextRecording)?,
+                );
+                round.settlement = Some(Ok(RunCompletion::Cancelled));
+            }
+            Ok(ModelToolStep::Failed(error_value)) | Err(error_value)
+                if tool_failure_reaches_model(&error_value) =>
+            {
+                let result = tool_failure_result(call.id.clone(), &error_value);
+                round.observations.push(
+                    self.capture_observation(
+                        context.session_id,
+                        context.run_id,
+                        call,
+                        Some(runtime_call_id),
+                        Some(&result),
+                        ObservationState::ResultAvailable,
+                    )
+                    .map_err(|_| RuntimeError::ContextRecording)?,
+                );
+                round.results.push(result);
+            }
+            Ok(ModelToolStep::Failed(error_value)) | Err(error_value) => {
+                let observation_state = if matches!(
+                    error_value,
+                    RuntimeError::ApprovalRequired(_)
+                        | RuntimeError::ApprovalDenied(_)
+                        | RuntimeError::CapabilityDisabled(_)
+                ) {
+                    ObservationState::Rejected
+                } else {
+                    ObservationState::Unresolved
+                };
+                round.observations.push(
+                    self.capture_observation(
+                        context.session_id,
+                        context.run_id,
+                        call,
+                        Some(runtime_call_id),
+                        None,
+                        observation_state,
+                    )
+                    .map_err(|_| RuntimeError::ContextRecording)?,
+                );
+                round.settlement = Some(Err(error_value));
+            }
+            Ok(ModelToolStep::Read(_)) => {
+                unreachable!("a read is run by its round before it is settled")
+            }
+        }
+        Ok(())
     }
 
     /// Notes in the shown reasoning where the reply text was when a tool call
@@ -7075,6 +7291,7 @@ impl RuntimeService {
             &argentum_providers::ProviderCapabilityIdentity,
             Option<&str>,
         )>,
+        defer_reads: bool,
     ) -> Result<ModelToolStep, RuntimeError> {
         let _activity = self
             .context_activity
@@ -7294,6 +7511,18 @@ impl RuntimeService {
             }
         };
         if !authorization.prompt && !authorization.try_without_grant {
+            // A read-only call with no approval waits for its round, which runs
+            // the consecutive reads at the same time. Its checks have all run.
+            if defer_reads && parallel_read_input(&request.input) {
+                return Ok(ModelToolStep::Read(Box::new(PlannedRead {
+                    request,
+                    provider_call_id: call.id,
+                    prepared_patch,
+                    instruction_check,
+                    policy,
+                    enforce_execution_snapshot,
+                })));
+            }
             self.steering_tool_execution_started(
                 invocation.run_id,
                 matches!(
@@ -13643,6 +13872,7 @@ mod tests {
     mod local_contained_tests;
     mod minimax_continuation_tests;
     mod module_tests;
+    mod parallel_read_tests;
     mod review_tests;
     mod steering_tests;
     mod text_tests;
@@ -15266,6 +15496,7 @@ mod tests {
                 Some(&expected),
                 None,
                 None,
+                false,
             )
             .await;
 

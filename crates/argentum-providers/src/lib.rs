@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 pub use chatgpt::ChatGptAssistantState;
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_ENCODING, CONTENT_TYPE, RETRY_AFTER};
 use reqwest_eventsource::Event;
 use serde::{Deserialize, Serialize};
 use sse::EventStream;
@@ -58,6 +58,7 @@ mod local_speed;
 pub use local_speed::{LocalSpeedMeasurement, SPEED_OUTPUT_TOKENS, SPEED_PROMPT};
 mod minimax_continuation;
 pub use minimax_continuation::{ContinuationScope, MinimaxAssistantState};
+mod request_compression;
 mod sidecar_protocol;
 mod sse;
 pub use sidecar_protocol::{
@@ -2361,17 +2362,46 @@ impl OpenAiCompatibleProvider {
                 HeaderValue::from_str(&session).map_err(|_| ProviderError::StreamSetup)?,
             );
         }
-        let mut request_builder = self
-            .client
-            .post(self.completion_url()?)
-            .headers(headers)
-            .body(body);
-        if let Some(api_key) = &self.api_key {
-            request_builder = request_builder.bearer_auth(api_key.expose());
-        }
+        let build_request = |payload: Bytes, gzipped: bool| {
+            let mut headers = headers.clone();
+            if gzipped {
+                headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            }
+            let mut request_builder = self
+                .client
+                .post(self.completion_url()?)
+                .headers(headers)
+                .body(payload);
+            if let Some(api_key) = &self.api_key {
+                request_builder = request_builder.bearer_auth(api_key.expose());
+            }
+            Ok::<_, ProviderError>(request_builder)
+        };
+        // Only allowlisted hosts get gzip. Accounting already counted the plain
+        // body, so this changes bytes on the wire and nothing else.
+        let gzipped = if request_compression::may_gzip_request(&self.endpoint, body.len()) {
+            request_compression::gzip(&body)
+        } else {
+            None
+        };
+        let gzipped_sent = gzipped.is_some();
+        let payload = gzipped.map_or_else(|| body.clone(), Bytes::from);
         // The stream never reconnects. Retry ownership belongs to the runtime,
         // where accounting and cancellation are visible.
-        let mut source = EventStream::open(request_builder, self.endpoint.clone());
+        let mut source =
+            EventStream::open(build_request(payload, gzipped_sent)?, self.endpoint.clone());
+        let mut pending_event = None;
+        if gzipped_sent {
+            // A host that refuses the encoding gets one plain send, and this
+            // endpoint stays plain for the rest of the process.
+            let first = source.next().await;
+            if request_compression::is_encoding_refusal(first.as_ref()) {
+                request_compression::remember_refusal(&self.endpoint);
+                source = EventStream::open(build_request(body, false)?, self.endpoint.clone());
+            } else {
+                pending_event = first;
+            }
+        }
         let mut response_opened = false;
         let mut saw_terminal_chunk = false;
         let mut response_truncated = false;
@@ -2397,7 +2427,9 @@ impl OpenAiCompatibleProvider {
         } else {
             None
         };
-        while let Some(event) = source.next().await {
+        while let Some(event) =
+            request_compression::next_event(&mut pending_event, &mut source).await
+        {
             match event.map_err(|error| *error) {
                 Ok(Event::Open) => {
                     response_opened = true;
@@ -6079,6 +6111,156 @@ mod tests {
             }),
         });
         (profile, budget, request)
+    }
+
+    fn compression_sse_done() -> &'static str {
+        concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+    }
+
+    fn large_compression_request() -> ModelRequest {
+        // Well above the compression threshold once encoded as JSON.
+        ModelRequest {
+            prompt: "fallback prompt ".repeat(4_000),
+            ..empty_model_request()
+        }
+    }
+
+    /// A provider whose endpoint is allowlisted and whose traffic goes to a
+    /// local mock. `path` gives each test its own refusal memory.
+    fn allowlisted_test_provider(completion: &str, path: &str) -> OpenAiCompatibleProvider {
+        let mut provider = test_provider(completion, None);
+        provider.endpoint = Url::parse(&format!("https://api.cerebras.ai/{path}")).unwrap();
+        provider.test_completion_endpoint = Some(Url::parse(completion).unwrap());
+        provider
+    }
+
+    #[tokio::test]
+    async fn large_allowlisted_request_is_sent_gzipped_once() {
+        let (endpoint, requests, worker) =
+            spawn_mock_server_sequence(vec![event_stream_response(compression_sse_done())]);
+        let provider = allowlisted_test_provider(&endpoint, "v1/gzip-test/");
+        let (sender, _receiver) = mpsc::channel(8);
+        provider
+            .stream(large_compression_request(), sender)
+            .await
+            .expect("gzipped stream succeeds");
+        worker.join().expect("mock server");
+        let requests = requests
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recorded requests");
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0]
+            .to_ascii_lowercase()
+            .contains("content-encoding: gzip"));
+    }
+
+    #[tokio::test]
+    async fn small_and_unlisted_requests_are_sent_plain() {
+        let (endpoint, requests, worker) = spawn_mock_server_sequence(vec![
+            event_stream_response(compression_sse_done()),
+            event_stream_response(compression_sse_done()),
+        ]);
+        let small = allowlisted_test_provider(&endpoint, "v1/small-test/");
+        let (sender, _receiver) = mpsc::channel(8);
+        small
+            .stream(empty_model_request(), sender)
+            .await
+            .expect("small stream succeeds");
+
+        let mut unlisted = test_provider(&endpoint, None);
+        unlisted.endpoint = Url::parse("https://api.openai.com/v1/").unwrap();
+        unlisted.test_completion_endpoint = Some(Url::parse(&endpoint).unwrap());
+        let (sender, _receiver) = mpsc::channel(8);
+        unlisted
+            .stream(large_compression_request(), sender)
+            .await
+            .expect("unlisted stream succeeds");
+
+        worker.join().expect("mock server");
+        let requests = requests
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recorded requests");
+        assert_eq!(requests.len(), 2);
+        for request in &requests {
+            assert!(!request.to_ascii_lowercase().contains("content-encoding"));
+        }
+    }
+
+    #[tokio::test]
+    async fn gzip_400_refusal_is_resent_plain_once_then_the_endpoint_stays_plain() {
+        let refused = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned();
+        let (endpoint, requests, worker) = spawn_mock_server_sequence(vec![
+            refused,
+            event_stream_response(compression_sse_done()),
+            event_stream_response(compression_sse_done()),
+        ]);
+        let provider = allowlisted_test_provider(&endpoint, "v1/bad-request-test/");
+        for _ in 0..2 {
+            let (sender, _receiver) = mpsc::channel(8);
+            provider
+                .stream(large_compression_request(), sender)
+                .await
+                .expect("stream succeeds after a 400 refusal");
+        }
+        worker.join().expect("mock server");
+        let requests = requests
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recorded requests");
+        assert_eq!(
+            requests.len(),
+            3,
+            "one gzip attempt, one plain resend, one plain call"
+        );
+        assert!(requests[0]
+            .to_ascii_lowercase()
+            .contains("content-encoding: gzip"));
+        assert!(!requests[1]
+            .to_ascii_lowercase()
+            .contains("content-encoding"));
+        assert!(requests[1].contains("fallback prompt"));
+        assert!(!requests[2]
+            .to_ascii_lowercase()
+            .contains("content-encoding"));
+    }
+
+    #[tokio::test]
+    async fn gzip_refusal_is_resent_plain_once_then_the_endpoint_stays_plain() {
+        let refused = "HTTP/1.1 415 Unsupported Media Type\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned();
+        let (endpoint, requests, worker) = spawn_mock_server_sequence(vec![
+            refused,
+            event_stream_response(compression_sse_done()),
+            event_stream_response(compression_sse_done()),
+        ]);
+        let provider = allowlisted_test_provider(&endpoint, "v1/refusal-test/");
+        for _ in 0..2 {
+            let (sender, _receiver) = mpsc::channel(8);
+            provider
+                .stream(large_compression_request(), sender)
+                .await
+                .expect("stream succeeds after refusal");
+        }
+        worker.join().expect("mock server");
+        let requests = requests
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recorded requests");
+        assert_eq!(
+            requests.len(),
+            3,
+            "one gzip attempt, one plain resend, one plain call"
+        );
+        assert!(requests[0]
+            .to_ascii_lowercase()
+            .contains("content-encoding: gzip"));
+        assert!(!requests[1]
+            .to_ascii_lowercase()
+            .contains("content-encoding"));
+        assert!(requests[1].contains("fallback prompt"));
+        assert!(!requests[2]
+            .to_ascii_lowercase()
+            .contains("content-encoding"));
     }
 
     #[tokio::test]

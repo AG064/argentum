@@ -248,7 +248,7 @@ impl ModelProvider for FeedbackProvider {
     }
 }
 
-fn call(id: &str, tool: &str, arguments: Value) -> ModelToolCall {
+pub(super) fn call(id: &str, tool: &str, arguments: Value) -> ModelToolCall {
     ModelToolCall {
         id: id.into(),
         name: tool.into(),

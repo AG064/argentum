@@ -880,6 +880,7 @@ impl RuntimeService {
                         &capability_identity,
                         runtime_capability_evidence.as_deref(),
                     )),
+                    false,
                 ))
                 .await?;
                 match step {
@@ -899,6 +900,9 @@ impl RuntimeService {
                         results.push(result);
                     }
                     ModelToolStep::Cancelled => return Ok(ChildOutcome::Cancelled),
+                    ModelToolStep::Read(_) => {
+                        unreachable!("delegated reads run one at a time")
+                    }
                     ModelToolStep::Failed(_) => {
                         return Ok(child_failed_with_counts(
                             "child_tool_failed",

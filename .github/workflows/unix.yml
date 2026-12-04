@@ -73,10 +73,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          # The app and the CLI both build a binary named argentum, so build the
-          # app last and copy it aside.
           cargo build --locked --offline -p argentum-app
-          cp target/debug/argentum "$RUNNER_TEMP/argentum-desktop"
+          cp target/debug/argentum-harness "$RUNNER_TEMP/argentum-desktop"
           export ARGENTUM_DATA_DIR="$RUNNER_TEMP/argentum-data"
           mkdir -p "$ARGENTUM_DATA_DIR" "$RUNNER_TEMP/desktop-start"
           log="$RUNNER_TEMP/desktop-start/app.log"
