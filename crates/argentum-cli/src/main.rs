@@ -1702,6 +1702,7 @@ async fn run_benchmark_task(args: Vec<String>) -> Result<(), Box<dyn std::error:
                 thinking = Some(match value()?.as_str() {
                     "off" => argentum_domain::ThinkingMode::Off,
                     "low" => argentum_domain::ThinkingMode::Low,
+                    "medium" => argentum_domain::ThinkingMode::Medium,
                     "high" => argentum_domain::ThinkingMode::High,
                     "max" => argentum_domain::ThinkingMode::Max,
                     other => return Err(format!("unknown thinking mode: {other}").into()),

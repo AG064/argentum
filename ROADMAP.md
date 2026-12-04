@@ -277,6 +277,9 @@ are used, including ideas from Claude Code and Codex.
 - **Checks on the phone:** a way for the agent to run and verify its work on
   Android, as it can on Windows.
 - **Undo for tools:** step back an action the agent took, beyond restoring files.
+- **Anthropic extended thinking:** thinking levels for Claude models, which need
+  the signed thinking blocks sent back with tool calls. Until then the picker
+  shows no thinking levels for Anthropic.
 
 Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 
