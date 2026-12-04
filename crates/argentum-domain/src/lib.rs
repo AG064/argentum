@@ -412,6 +412,10 @@ pub enum ToolInput {
         timeout_ms: u64,
         #[serde(default)]
         environment: BTreeMap<String, String>,
+        /// Same rule as `ExecuteShell`: a process still running at its time
+        /// limit keeps running as an owned job, under the same approval.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        background: bool,
     },
     ExecuteShell {
         command: String,
@@ -3314,6 +3318,13 @@ pub enum AppEvent {
         to_model: String,
         reason: String,
     },
+    /// A model-written session title was not used, so the title from the
+    /// first prompt stays. `reason` is fixed text and names no content.
+    SessionTitleKept {
+        session_id: SessionId,
+        run_id: RunId,
+        reason: String,
+    },
     /// Timing for one completed local model response.
     LocalResponseTiming {
         session_id: SessionId,
@@ -3692,6 +3703,7 @@ impl AppEvent {
             Self::ProviderLimitWarning { .. } => "provider_limit_warning",
             Self::ProviderLimitReached { .. } => "provider_limit_reached",
             Self::ModelFallback { .. } => "model_fallback",
+            Self::SessionTitleKept { .. } => "session_title_kept",
             Self::LocalResponseTiming { .. } => "local_response_timing",
             Self::ModelStepChosen { .. } => "model_step_chosen",
             Self::SteeringChanged(_) => "steering_changed",

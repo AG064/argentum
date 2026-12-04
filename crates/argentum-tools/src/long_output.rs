@@ -31,6 +31,8 @@ pub const SPILL_THRESHOLD_BYTES: usize = 32 * 1024;
 pub const HEAD_BYTES: usize = 8 * 1024;
 /// Bytes of the end of the output shown to the model.
 pub const TAIL_BYTES: usize = 4 * 1024;
+/// Bytes of the start of a kept file read shown to the model.
+pub const READ_HEAD_BYTES: usize = 32 * 1024;
 /// Most bytes one `read_output` call returns.
 pub const PAGE_BYTES: usize = 16 * 1024;
 /// Most turn-only outputs held in memory at once; the oldest is dropped first.
@@ -118,7 +120,21 @@ impl LongOutputStore {
         if text.len() <= SPILL_THRESHOLD_BYTES {
             return SpillOutcome::Inline;
         }
-        let head = head_of(text).to_owned();
+        self.keep(text, retention, run_id, session, HEAD_BYTES)
+    }
+
+    /// Keeps `text` whatever its length. The model sees the first `head_bytes`
+    /// of it, the tail, and the handle. File reads show a larger head than
+    /// command output, since the read is the content the model asked for.
+    pub fn keep(
+        &self,
+        text: &str,
+        retention: OutputRetention,
+        run_id: RunId,
+        session: Option<SessionId>,
+        head_bytes: usize,
+    ) -> SpillOutcome {
+        let head = head_of(text, head_bytes).to_owned();
         let tail = tail_of(text).to_owned();
         let total_bytes = text.len();
         if looks_like_credential(text) {
@@ -245,8 +261,8 @@ fn ceil_boundary(text: &str, mut index: usize) -> usize {
     index
 }
 
-fn head_of(text: &str) -> &str {
-    &text[..floor_boundary(text, HEAD_BYTES)]
+fn head_of(text: &str, head_bytes: usize) -> &str {
+    &text[..floor_boundary(text, head_bytes)]
 }
 
 fn tail_of(text: &str) -> &str {

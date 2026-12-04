@@ -409,7 +409,7 @@ impl RuntimeService {
                     .any(|claim| claim.current_run == Some(operation) && claim.delivery.is_some()),
         )
     }
-    fn summary_deadlines(
+    pub(super) fn summary_deadlines(
         &self,
         operation: RunId,
         profile: &ProviderProfile,
@@ -1807,16 +1807,16 @@ fn ensure_compaction_runtime_evidence(
     }
 }
 
-struct SummaryAttempt {
-    result: Result<String, RuntimeError>,
-    usage: Option<ModelUsage>,
-    invalid_usage: bool,
-    response_started: bool,
-    observation: argentum_domain::context_summary::SummaryTransportObservation,
+pub(super) struct SummaryAttempt {
+    pub(super) result: Result<String, RuntimeError>,
+    pub(super) usage: Option<ModelUsage>,
+    pub(super) invalid_usage: bool,
+    pub(super) response_started: bool,
+    pub(super) observation: argentum_domain::context_summary::SummaryTransportObservation,
 }
 
 #[derive(Clone, Copy)]
-struct SummaryDeadlines {
+pub(super) struct SummaryDeadlines {
     admitted: tokio::time::Instant,
     execution: tokio::time::Instant,
     envelope: tokio::time::Instant,
@@ -1932,7 +1932,7 @@ fn summary_attempt(
     }
 }
 
-async fn collect_summary(
+pub(super) async fn collect_summary(
     provider: Arc<dyn ModelProvider>,
     prepared: Arc<argentum_providers::PreparedProviderRequest>,
     validation: argentum_providers::ProviderRequestValidation,

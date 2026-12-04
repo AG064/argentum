@@ -194,6 +194,17 @@ export struct SkillCatalogView {
 }
 
 // One option of a small choice, such as a thinking level or a local preset.
+// One step of a run on the Providers page and the model it uses. `model` is ""
+// when the step uses the selected model; `current` is what to call the choice.
+export struct TierStepView {
+    id: string,
+    title: string,
+    detail: string,
+    current: string,
+    model: string,
+    note: string,
+}
+
 export struct ChoiceView {
     id: string,
     label: string,

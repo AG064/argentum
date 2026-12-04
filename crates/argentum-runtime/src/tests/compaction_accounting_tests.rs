@@ -656,6 +656,7 @@ async fn side_summary_tier(fixture: &Fixture) {
                     argentum_domain::model_tiers::ModelStep::Summaries,
                     "cheap".into(),
                 )]),
+                session_titles: false,
             },
         })
         .await

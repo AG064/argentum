@@ -193,6 +193,8 @@ export component Btn inherits Rectangle {
     in property <bool> busy: false;
     in property <bool> full: false;
     in property <bool> small: false;
+    // What a screen reader says, when the label alone does not say enough.
+    in property <string> spoken;
     callback clicked();
     public function take-focus() { key.focus(); }
 
@@ -219,7 +221,7 @@ export component Btn inherits Rectangle {
     transform-scale: App.touch_device && touch.pressed && live ? Theme.press-scale : 1;
     animate transform-scale { duration: Theme.quick; easing: ease-out; }
     accessible-role: button;
-    accessible-label: label;
+    accessible-label: spoken != "" ? spoken : label;
     accessible-enabled: live;
     accessible-action-default => { if live { clicked(); } }
 

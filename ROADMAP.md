@@ -54,10 +54,20 @@ separate 0.1.1 or 0.1.2 release.
 - **Tool limits sized to the model:** the write limit (up to 1 MB) and the
   workspace search file limit grow with the active model's context window, and
   workspace search returns pages with a `next_file_offset` so a large search can
-  be read in order. Reads still use the fixed limits.
+  be read in order. Line reads grow the same way (see below).
 - **Long commands:** a shell command can keep running past its time limit in
   the background, under the same approval, and the agent checks on it or stops
   it later.
+- **Larger reads:** a read of up to about 2,000 lines grows with the active
+  model's context window (200 lines for a window of unknown size), and
+  `tool-limits.json` can set the limit within those bounds. A line range too
+  long for one result is kept, and `read_output` with its handle returns the
+  rest, as it does for command output. The file's sha256 is shown, so an edit
+  can still use it. Reads that fit one result, and explicit byte ranges, are
+  returned as before.
+- **Long argument-vector commands:** `execute_argv` takes the same `background`
+  flag as shell commands, under the same approval, for up to 30 minutes, and
+  the poll and cancel job tools apply to it.
 - **Parallel reads:** when one model turn asks for several read-only calls (file
   reads, searches, listings and kept-output pages), they run at the same time,
   up to four at once, and their results go back in call order. Writes, commands,
@@ -256,21 +266,6 @@ separate 0.1.1 or 0.1.2 release.
 Larger tool limits, faster long sessions, and clearer control over how models
 are used, including ideas from Claude Code and Codex.
 
-### Tools and limits
-
-- **Larger limits:** limits that grow with the model's context window, such as
-  reading about 2,000 lines at a time, writing files up to 1 MB, and searching
-  the whole workspace page by page instead of stopping at a fixed number of
-  files. Writes and search paging are done. Long output is kept (see above);
-  reading about 2,000 lines at a time is not wired yet.
-- **Long output kept:** done for command, Git and folder-listing output; file
-  reads are not yet moved to the kept-output path.
-- **Long commands:** a command that runs past its time limit keeps running in
-  the background, under the same approval, for up to 30 minutes, and the agent
-  checks on it or stops it with the poll and cancel job tools. Commands without
-  that flag are still stopped at their limit. Argument-vector commands are not
-  covered yet.
-
 ### Model use
 
 - **A model for side work:** a cheaper model of your choice writes compaction
@@ -278,9 +273,18 @@ are used, including ideas from Claude Code and Codex.
   `argentum chat`. The tier must be on the run's own provider, so a conversation
   never goes to another provider. If the side model's summary fails, the
   selected model summarizes instead, and the event log says why without the
-  content. Usage is counted under the model that made the request. Not in this
-  build: model-written session titles (titles stay derived from the first
-  prompt), and a desktop settings control for tiers.
+  content. Usage is counted under the model that made the request. In the app,
+  Settings, Providers, Models by task sets the model for the summaries, editing
+  and planning steps from the provider in use, saved as the same tiers `/tiers`
+  edits. Model-written session titles are opt-in: `/tier titles on` in
+  `argentum chat` (off by default, and titles stay derived from the first
+  prompt). After the first reply, a model writes the title from the first
+  prompt and the first reply only, with no tools. It uses the Titles step
+  (`/tier use titles NAME`) on the run's own provider, or the selected model
+  when no tier is set. A failure keeps the prompt's title, and the event log
+  says why without the content. A title the owner set by hand, or one changed
+  while the request ran, is never replaced. Not in this build: a desktop
+  control for session titles.
 - **Smaller requests:** done for providers whose API documents gzip request
   bodies (Cerebras and DeepInfra today). A request body of 32 KB or more is
   gzipped for those hosts only. If a host refuses it with HTTP 415 or 400, the

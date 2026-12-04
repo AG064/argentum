@@ -127,14 +127,39 @@ impl WorkspaceManager {
         expected_sha256: Option<&Sha256Digest>,
         scope: SandboxScope,
     ) -> Result<TextReadResult, WorkspaceError> {
+        self.read_text_lines_with_limits(
+            path,
+            start_line,
+            line_count,
+            expected_sha256,
+            scope,
+            MAX_TEXT_LINE_COUNT,
+            MAX_TEXT_RESULT_BYTES,
+        )
+    }
+
+    /// Reads a line range with the caller's own limits: `max_lines` lines at
+    /// most, and `output_limit` bytes of encoded result. Lines that do not fit
+    /// the output limit are left out and `range_complete` is false.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_text_lines_with_limits(
+        &self,
+        path: &str,
+        start_line: u64,
+        line_count: u16,
+        expected_sha256: Option<&Sha256Digest>,
+        scope: SandboxScope,
+        max_lines: u16,
+        output_limit: usize,
+    ) -> Result<TextReadResult, WorkspaceError> {
         if start_line == 0 {
             return Err(WorkspaceError::InvalidText(
                 "start_line is one-based and must be positive",
             ));
         }
-        if line_count == 0 || line_count > MAX_TEXT_LINE_COUNT {
+        if line_count == 0 || line_count > max_lines {
             return Err(WorkspaceError::InvalidText(
-                "line_count must be between 1 and 200",
+                "line_count is outside the read limit",
             ));
         }
         if expected_sha256.is_some_and(|digest| !valid_digest(digest)) {
@@ -167,7 +192,13 @@ impl WorkspaceManager {
             .get(requested_end_index)
             .copied()
             .unwrap_or(text.len());
-        let mut result = bounded_text_read(&text, sha256, start as u64, requested_end as u64)?;
+        let mut result = bounded_text_read_with_output_limit(
+            &text,
+            sha256,
+            start as u64,
+            requested_end as u64,
+            output_limit,
+        )?;
         let returned_end = result.returned_end_byte as usize;
         let returned_line_count = line_starts[start_index..requested_end_index]
             .iter()
@@ -182,6 +213,7 @@ impl WorkspaceManager {
         result.line_range_complete = Some(result.range_complete);
         if result.range_complete
             && returned_line_count > 0
+            && returned_line_count <= MAX_TEXT_LINE_COUNT
             && result.content.len() <= MAX_TARGETED_EDIT_BYTES
             && matches!(
                 result.line_ending_style,
@@ -643,21 +675,6 @@ fn line_start_offsets(text: &str) -> Vec<usize> {
     starts
 }
 
-fn bounded_text_read(
-    text: &str,
-    sha256: Sha256Digest,
-    requested_start_byte: u64,
-    requested_end_byte: u64,
-) -> Result<TextReadResult, WorkspaceError> {
-    bounded_text_read_with_output_limit(
-        text,
-        sha256,
-        requested_start_byte,
-        requested_end_byte,
-        MAX_TEXT_RESULT_BYTES,
-    )
-}
-
 fn bounded_text_read_with_output_limit(
     text: &str,
     sha256: Sha256Digest,
@@ -859,6 +876,30 @@ mod tests {
             manager.read_text_range_with_scope("source.txt", 0, None, None, SCOPE),
             Err(WorkspaceError::FileTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn line_reads_follow_the_caller_limit_and_edit_selection_stays_at_200_lines() {
+        let source: String = (1..=600).map(|number| format!("row {number}\n")).collect();
+        let (_directory, manager) = fixture(source.as_bytes());
+        assert!(
+            manager
+                .read_text_lines_with_limits("source.txt", 1, 300, None, SCOPE, 200, 64 * 1024)
+                .is_err(),
+            "300 lines are refused under a 200 line limit"
+        );
+        let wide = manager
+            .read_text_lines_with_limits("source.txt", 1, 300, None, SCOPE, 2_000, 64 * 1024)
+            .expect("300 lines under a 2,000 line limit");
+        assert_eq!(wide.returned_line_count, Some(300));
+        assert_eq!(
+            wide.edit_selection, None,
+            "an edit selection is only offered for 200 lines or fewer"
+        );
+        let narrow = manager
+            .read_text_lines_with_limits("source.txt", 1, 150, None, SCOPE, 2_000, 64 * 1024)
+            .expect("150 lines");
+        assert!(narrow.edit_selection.is_some());
     }
 
     #[test]
