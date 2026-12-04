@@ -61,6 +61,12 @@ separate 0.1.1 or 0.1.2 release.
 - **Tool limits from a file and the command line:** `tool-limits.json` in the
   data folder and `--tool-limit name=value` set the read, write and search
   limits. Values outside their range are refused, not clamped.
+- **Limits page:** Settings > Limits shows the read, write and search limits
+  and the project's run budget, and saves them. Tool limits go to
+  `tool-limits.json` in the data folder, never the workspace, checked against
+  the same ranges as the command line. Values given with `--tool-limit` are
+  shown and win until the app closes. Monthly token limits stay in the Usage
+  panel. No limit grants a permission.
 - **Long output kept:** command, Git and folder-listing output past 32 KB is
   kept instead of cut. Folder listings are kept in the session's data area;
   command and Git output is kept in memory for the run only. Output that looks
@@ -254,10 +260,6 @@ are used, including ideas from Claude Code and Codex.
   checks on it or stops it with the poll and cancel job tools. Commands without
   that flag are still stopped at their limit. Argument-vector commands are not
   covered yet.
-- **Limits page:** Settings shows every limit and lets you change it. The file
-  and the command line are done: `tool-limits.json` in the data folder, and
-  `--tool-limit name=value` on any `argentum` command. The Settings page is
-  not started. The agent cannot change the file; it lives outside the project.
 
 ### Model use
 

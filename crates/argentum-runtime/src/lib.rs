@@ -99,6 +99,7 @@ mod diagnostics;
 mod extensions;
 mod hooks;
 mod imports;
+mod limits_settings;
 pub mod memory;
 mod model_tiers;
 mod modules;
@@ -571,7 +572,7 @@ pub struct RuntimeService {
     run_tool_limits:
         Arc<Mutex<std::collections::VecDeque<(RunId, argentum_domain::tool_limits::ToolLimits)>>>,
     /// Owner overrides for tool limits, from the settings file and the command line.
-    tool_limit_overrides: Arc<Mutex<argentum_domain::tool_limits::ToolLimitOverrides>>,
+    tool_limit_overrides: Arc<Mutex<limits_settings::ToolLimitSources>>,
     /// Long tool output kept in full and read back in pages.
     long_output: Arc<argentum_tools::long_output::LongOutputStore>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
@@ -3206,6 +3207,11 @@ impl RuntimeService {
                 self.store.set_run_budget(self.project_id, &budget)?;
                 Ok(())
             }
+            AppCommand::LoadLimits => self.publish_limits(),
+            AppCommand::SaveLimits {
+                tool_limits,
+                run_budget,
+            } => self.save_limits(tool_limits, run_budget),
             AppCommand::LoadUsageSettings => self.publish_usage_settings(),
             AppCommand::SaveUsageSettings { settings } => {
                 self.store.save_usage_settings(&settings)?;
@@ -4270,19 +4276,30 @@ impl RuntimeService {
         Ok(())
     }
 
-    /// Sets the tool limit overrides for runs that start from now on. The
-    /// values are checked here, so a bad value is refused before any run uses it.
+    /// Sets the tool limit overrides for runs that start from now on, as if
+    /// they came from the settings file. The values are checked here, so a bad
+    /// value is refused before any run uses it.
     pub fn set_tool_limit_overrides(
         &self,
         overrides: argentum_domain::tool_limits::ToolLimitOverrides,
     ) -> Result<(), RuntimeError> {
-        argentum_domain::tool_limits::ToolLimits::for_context_window(None)
-            .with_overrides(overrides)
-            .map_err(|error| RuntimeError::ToolLimits(error.to_string()))?;
+        self.set_tool_limit_sources(overrides, Default::default())
+    }
+
+    /// Sets the tool limits from the settings file and from the command line.
+    /// Command line values replace the file's for as long as this runtime
+    /// runs; the Limits page saves only the file's.
+    pub fn set_tool_limit_sources(
+        &self,
+        file: argentum_domain::tool_limits::ToolLimitOverrides,
+        command_line: argentum_domain::tool_limits::ToolLimitOverrides,
+    ) -> Result<(), RuntimeError> {
+        let sources = limits_settings::ToolLimitSources { file, command_line };
+        sources.check()?;
         *self
             .tool_limit_overrides
             .lock()
-            .map_err(|_| RuntimeError::StateLockPoisoned)? = overrides;
+            .map_err(|_| RuntimeError::StateLockPoisoned)? = sources;
         Ok(())
     }
 
@@ -5061,10 +5078,11 @@ impl RuntimeService {
             run_id,
             self.model_tool_definitions_for_policy(&catalog_policy, Some(&profile)),
         )?;
-        let overrides = *self
+        let overrides = self
             .tool_limit_overrides
             .lock()
-            .map_err(|_| RuntimeError::StateLockPoisoned)?;
+            .map_err(|_| RuntimeError::StateLockPoisoned)?
+            .in_effect();
         let tool_limits = argentum_domain::tool_limits::ToolLimits::for_context_window(
             self.model_context_window(&profile_id, &model)?,
         )
@@ -13433,6 +13451,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
         | AppEvent::UsageSettingsLoaded { .. }
+        | AppEvent::LimitsLoaded { .. }
         | AppEvent::SessionModelChanged { .. }
         | AppEvent::LocalPresetsLoaded { .. }
         | AppEvent::DraftsLoaded { .. }
@@ -13600,6 +13619,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
         | AppEvent::UsageSettingsLoaded { .. }
+        | AppEvent::LimitsLoaded { .. }
         | AppEvent::SessionModelChanged { .. }
         | AppEvent::LocalPresetsLoaded { .. }
         | AppEvent::DraftsLoaded { .. }
@@ -18616,6 +18636,164 @@ mod tests {
             .expect("drafts published");
         assert_eq!(loaded.recent, ["Why does the import take so long?"]);
         assert!(loaded.sessions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_limits_page_saves_tool_limits_in_the_data_folder_only() {
+        use argentum_domain::run_budget::RunBudget;
+        use argentum_domain::tool_limits::{ToolLimitOverrides, TOOL_LIMITS_FILE_NAME};
+        let directory = tempfile::tempdir().expect("directory");
+        let workspace_root = directory.path().join("workspace");
+        std::fs::create_dir(&workspace_root).expect("workspace");
+        let data_folder = directory.path().join("data");
+        std::fs::create_dir(&data_folder).expect("data folder");
+        let broker =
+            CapabilityBroker::new(&workspace_root, ApprovalPolicy::default()).expect("broker");
+        let workspace = WorkspaceManager::new(broker);
+        let tools = ToolRegistry::with_builtins(workspace.clone());
+        let (store, _owner) = Store::open_for_host(data_folder.join("argentum.db")).expect("store");
+        let runtime = test_runtime(store, ProviderRegistry::default(), tools, workspace);
+        let command_line = ToolLimitOverrides {
+            search_files: Some(4_096),
+            ..ToolLimitOverrides::default()
+        };
+        runtime
+            .set_tool_limit_sources(ToolLimitOverrides::default(), command_line)
+            .expect("sources");
+        let mut events = runtime.subscribe();
+        let limits_loaded = |events: Vec<AppEvent>| {
+            events.into_iter().find_map(|event| match event {
+                AppEvent::LimitsLoaded {
+                    tool_limits,
+                    command_line,
+                    run_budget,
+                    can_save_tool_limits,
+                } => Some((tool_limits, command_line, run_budget, can_save_tool_limits)),
+                _ => None,
+            })
+        };
+
+        runtime
+            .dispatch(AppCommand::LoadLimits)
+            .await
+            .expect("load");
+        assert_eq!(
+            limits_loaded(drain_events(&mut events)),
+            Some((
+                ToolLimitOverrides::default(),
+                command_line,
+                RunBudget::default(),
+                true
+            ))
+        );
+
+        // A value outside its range saves nothing, not even the valid budget.
+        let budget = RunBudget {
+            max_tokens: 200_000,
+            max_seconds: 1_800,
+        };
+        assert!(runtime
+            .dispatch(AppCommand::SaveLimits {
+                tool_limits: ToolLimitOverrides {
+                    read_lines: Some(9_000),
+                    ..ToolLimitOverrides::default()
+                },
+                run_budget: budget,
+            })
+            .await
+            .is_err());
+        assert!(!data_folder.join(TOOL_LIMITS_FILE_NAME).exists());
+        assert!(runtime
+            .dispatch(AppCommand::SaveLimits {
+                tool_limits: ToolLimitOverrides::default(),
+                run_budget: RunBudget {
+                    max_seconds: 10,
+                    ..budget
+                },
+            })
+            .await
+            .is_err());
+        assert_eq!(
+            runtime.run_budget_for_project().expect("budget"),
+            RunBudget::default()
+        );
+
+        let saved = ToolLimitOverrides {
+            read_lines: Some(1_200),
+            write_bytes: Some(131_072),
+            search_files: None,
+        };
+        drain_events(&mut events);
+        runtime
+            .dispatch(AppCommand::SaveLimits {
+                tool_limits: saved,
+                run_budget: budget,
+            })
+            .await
+            .expect("save");
+        assert_eq!(
+            limits_loaded(drain_events(&mut events)),
+            Some((saved, command_line, budget, true))
+        );
+        let text =
+            std::fs::read_to_string(data_folder.join(TOOL_LIMITS_FILE_NAME)).expect("saved file");
+        assert_eq!(
+            ToolLimitOverrides::from_settings_json(&text).expect("the CLI reads it"),
+            saved
+        );
+        assert!(!workspace_root.join(TOOL_LIMITS_FILE_NAME).exists());
+        assert_eq!(runtime.run_budget_for_project().expect("budget"), budget);
+        // The command line still wins for the value it set.
+        assert_eq!(
+            runtime
+                .tool_limit_overrides
+                .lock()
+                .expect("limits")
+                .in_effect(),
+            ToolLimitOverrides {
+                search_files: Some(4_096),
+                ..saved
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_data_folder_tool_limits_are_not_saved() {
+        use argentum_domain::run_budget::RunBudget;
+        use argentum_domain::tool_limits::ToolLimitOverrides;
+        let workspace = tempfile::tempdir().expect("workspace");
+        let runtime = scripted_runtime(Vec::new(), &workspace);
+        let mut events = runtime.subscribe();
+        assert!(runtime
+            .dispatch(AppCommand::SaveLimits {
+                tool_limits: ToolLimitOverrides {
+                    read_lines: Some(1_000),
+                    ..ToolLimitOverrides::default()
+                },
+                run_budget: RunBudget::default(),
+            })
+            .await
+            .is_err());
+        // The run budget alone is kept in the store.
+        let budget = RunBudget {
+            max_tokens: 50_000,
+            max_seconds: 600,
+        };
+        runtime
+            .dispatch(AppCommand::SaveLimits {
+                tool_limits: ToolLimitOverrides::default(),
+                run_budget: budget,
+            })
+            .await
+            .expect("budget only");
+        assert!(drain_events(&mut events).iter().any(|event| matches!(
+            event,
+            AppEvent::LimitsLoaded {
+                can_save_tool_limits: false,
+                run_budget,
+                ..
+            } if *run_budget == budget
+        )));
     }
 
     #[tokio::test]

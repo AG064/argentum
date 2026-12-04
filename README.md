@@ -257,6 +257,17 @@ Change these in Settings > Providers, or with `argentum provider budget`:
 
 A request that would not fit is refused before it is sent.
 
+### Limits
+
+Settings > Limits sets how much one tool call or one run may do:
+
+- **Tool limits:** lines per read, bytes per write, and files per search. Empty means sized from the model's context window. They are saved in `tool-limits.json` in Argentum's data folder, and `argentum --tool-limit name=value` sets them for one start.
+- **Run budget:** the tokens and minutes one run may use, for each project.
+
+Values outside their ranges are refused. A limit never grants a permission.
+
+![The Limits page in Settings](docs/screenshots/desktop-limits.png)
+
 ### Control and safety
 
 - **Permission profiles:** Observe, Guided, Automatic, Verification, Developer, and Full Access. Guided is the default.

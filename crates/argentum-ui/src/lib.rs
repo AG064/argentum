@@ -29,6 +29,7 @@ slint::include_modules!();
 
 mod activity;
 mod drafts;
+mod limits;
 mod markdown;
 mod paged;
 mod requests;
@@ -1209,6 +1210,7 @@ impl UiHandle {
             AppEvent::Error { message, .. } => {
                 self.window.set_submission_pending(false);
                 self.window.set_approval_response_pending(false);
+                let limits_failed = limits::failed(&self.window, &present_error(message));
                 if self.window.get_session_action_pending() {
                     self.window.set_session_action_pending(false);
                     self.window
@@ -1340,6 +1342,7 @@ impl UiHandle {
                     || !provider_models_pending.is_empty()
                     || budget_failed
                     || context_failed
+                    || limits_failed
                 {
                     // The command-specific failure callback owns provider presentation. Profile
                     // and model requests can overlap, so a global error cannot safely identify
@@ -2309,6 +2312,18 @@ impl UiHandle {
                 self.refresh_model_name();
             }
             AppEvent::DraftsLoaded { drafts } => drafts::loaded(&self.window, drafts),
+            AppEvent::LimitsLoaded {
+                tool_limits,
+                command_line,
+                run_budget,
+                can_save_tool_limits,
+            } => limits::loaded(
+                &self.window,
+                *tool_limits,
+                *command_line,
+                *run_budget,
+                *can_save_tool_limits,
+            ),
             AppEvent::LocalPresetsLoaded {
                 presets,
                 chosen,
@@ -6647,6 +6662,24 @@ where
             drafts::forget_recent(&window);
         }
     });
+    let load_limits_window = window.as_weak();
+    window.global::<App>().on_load_limits(move || {
+        if let Some(window) = load_limits_window.upgrade() {
+            limits::load(&window);
+        }
+    });
+    let save_limits_window = window.as_weak();
+    window.global::<App>().on_save_limits(move || {
+        if let Some(window) = save_limits_window.upgrade() {
+            limits::save(&window);
+        }
+    });
+    let default_limits_window = window.as_weak();
+    window.global::<App>().on_limits_use_defaults(move || {
+        if let Some(window) = default_limits_window.upgrade() {
+            limits::use_defaults(&window);
+        }
+    });
     let local_preset_dispatch = dispatch.clone();
     window.global::<App>().on_set_local_preset(move |preset| {
         let preset = preset.trim();
@@ -9473,6 +9506,105 @@ mod tests {
         );
         ui.window().set_active_session_id(SharedString::default());
     }
+    fn the_limits_page_checks_and_saves_the_owner_limits(ui: &UiHandle) {
+        use argentum_domain::run_budget::RunBudget;
+        use argentum_domain::tool_limits::ToolLimitOverrides;
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let app = ui.window().global::<App>();
+
+        app.invoke_load_limits();
+        assert!(matches!(
+            commands.borrow().last(),
+            Some(AppCommand::LoadLimits)
+        ));
+        ui.apply_event(&AppEvent::LimitsLoaded {
+            tool_limits: ToolLimitOverrides {
+                read_lines: Some(1_000),
+                ..ToolLimitOverrides::default()
+            },
+            command_line: ToolLimitOverrides {
+                search_files: Some(8_192),
+                ..ToolLimitOverrides::default()
+            },
+            run_budget: RunBudget::default(),
+            can_save_tool_limits: true,
+        });
+        assert_eq!(app.get_limits_read_lines(), "1000");
+        assert_eq!(app.get_limits_write_bytes(), "");
+        assert_eq!(app.get_limits_search_files(), "");
+        assert_eq!(app.get_limits_budget_tokens(), "10000000");
+        assert_eq!(app.get_limits_budget_minutes(), "120");
+        assert!(app
+            .get_limits_command_line()
+            .contains("files per search 8192"));
+
+        // A value out of range is refused here and nothing is sent.
+        commands.borrow_mut().clear();
+        app.set_limits_read_lines("9000".into());
+        app.invoke_save_limits();
+        assert!(commands.borrow().is_empty());
+        assert!(app.get_limits_error().contains("Lines per read"));
+        assert!(!app.get_limits_pending());
+
+        app.set_limits_read_lines("1500".into());
+        app.set_limits_budget_minutes("30".into());
+        app.invoke_save_limits();
+        let sent = commands.borrow().last().cloned();
+        let Some(AppCommand::SaveLimits {
+            tool_limits,
+            run_budget,
+        }) = sent
+        else {
+            panic!("save sends the limits, got {sent:?}");
+        };
+        assert_eq!(tool_limits.read_lines, Some(1_500));
+        assert_eq!(tool_limits.search_files, None);
+        assert_eq!(run_budget.max_seconds, 1_800);
+        assert!(app.get_limits_pending() && app.get_limits_error().is_empty());
+        // A second press while saving sends nothing more.
+        app.invoke_save_limits();
+        assert_eq!(commands.borrow().len(), 1);
+
+        // A refused save says so on the page.
+        ui.apply_event(&AppEvent::Error {
+            message: "tool limits are not valid: the disk is full".into(),
+            recoverable: true,
+        });
+        assert!(!app.get_limits_pending());
+        assert!(app.get_limits_error().starts_with("Not saved"));
+
+        app.invoke_save_limits();
+        ui.apply_event(&AppEvent::LimitsLoaded {
+            tool_limits,
+            command_line: ToolLimitOverrides::default(),
+            run_budget,
+            can_save_tool_limits: true,
+        });
+        assert!(!app.get_limits_pending());
+        assert_eq!(app.get_limits_notice(), "Saved. New runs use these limits.");
+        assert_eq!(app.get_limits_command_line(), "");
+
+        // Defaults are filled in, not saved.
+        commands.borrow_mut().clear();
+        app.invoke_limits_use_defaults();
+        assert_eq!(app.get_limits_read_lines(), "");
+        assert_eq!(app.get_limits_budget_minutes(), "120");
+        assert!(commands.borrow().is_empty());
+
+        // Without a data folder the tool limits stay as they are.
+        ui.apply_event(&AppEvent::LimitsLoaded {
+            tool_limits: ToolLimitOverrides::default(),
+            command_line: ToolLimitOverrides::default(),
+            run_budget,
+            can_save_tool_limits: false,
+        });
+        assert!(!app.get_limits_can_save_tool_limits());
+        app.set_limits_notice(SharedString::default());
+    }
     fn cleared_and_unsent_drafts_come_back(ui: &UiHandle) {
         use argentum_domain::drafts::ComposerDrafts;
         let commands = Rc::new(RefCell::new(Vec::new()));
@@ -10333,6 +10465,7 @@ Second grows
         model_picker_and_thinking_chip_follow_the_selected_model(&ui);
         a_session_model_and_local_presets_show_in_the_picker(&ui);
         cleared_and_unsent_drafts_come_back(&ui);
+        the_limits_page_checks_and_saves_the_owner_limits(&ui);
         workbench_callbacks_send_the_expected_commands(&ui);
         failed_commands_report_their_error_in_the_right_place(&ui);
         steering_and_the_queue_follow_the_run(&ui);
