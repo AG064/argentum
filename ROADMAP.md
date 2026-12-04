@@ -269,8 +269,14 @@ are used, including ideas from Claude Code and Codex.
 
 ### Model use
 
-- **A model for side work:** a cheaper model of your choice writes titles and
-  compaction summaries.
+- **A model for side work:** a cheaper model of your choice writes compaction
+  summaries. Done for summaries: set the summaries step with `/tiers` in
+  `argentum chat`. The tier must be on the run's own provider, so a conversation
+  never goes to another provider. If the side model's summary fails, the
+  selected model summarizes instead, and the event log says why without the
+  content. Usage is counted under the model that made the request. Not in this
+  build: model-written session titles (titles stay derived from the first
+  prompt), and a desktop settings control for tiers.
 - **Smaller requests:** done for providers whose API documents gzip request
   bodies (Cerebras and DeepInfra today). A request body of 32 KB or more is
   gzipped for those hosts only. If a host refuses it with HTTP 415 or 400, the

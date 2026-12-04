@@ -3237,6 +3237,10 @@ pub enum AppEvent {
         session_id: SessionId,
         run_id: RunId,
         profile_id: String,
+        /// The model that made the summary request, so side-work usage is
+        /// attributed to its own model. Empty in events written before this.
+        #[serde(default)]
+        model: String,
         usage: goal_accounting::ObservedUsage,
     },
     ContextCompactionProgress {
