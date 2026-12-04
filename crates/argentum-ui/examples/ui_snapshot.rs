@@ -927,6 +927,42 @@ fn record_lines(lines: &[(&str, &str)]) -> ModelRc<argentum_ui::RecordLineView> 
     ))
 }
 
+/// The model list and stored tiers as they arrive once the page is up, with a
+/// summaries model chosen.
+fn tiers_reply(ui: &UiHandle) {
+    use argentum_domain::model_tiers::{ModelStep, ModelTier, ModelTierSettings};
+    use argentum_domain::{AppEvent, ProviderModel};
+    let model = |id: &str| ProviderModel {
+        accepts_images: None,
+        id: id.into(),
+        label: id.into(),
+        context_window_tokens: Some(128_000),
+        thinking_levels: Vec::new(),
+    };
+    ui.window()
+        .set_provider_models_provider_id("lm-studio".into());
+    ui.apply_event(&AppEvent::ProviderModelsSnapshot {
+        provider_id: "lm-studio".into(),
+        models: vec![model("qwen3-coder-next"), model("qwen3-8b")],
+        selected_model: "qwen3-coder-next".into(),
+        source: argentum_domain::ProviderCatalogSource::Live,
+    });
+    ui.apply_event(&AppEvent::ModelTiersLoaded {
+        settings: ModelTierSettings {
+            tiers: vec![ModelTier {
+                name: "app-summaries".into(),
+                profile_id: "lm-studio".into(),
+                model: "qwen3-8b".into(),
+            }],
+            steps: [(ModelStep::Summaries, "app-summaries".to_owned())].into(),
+        },
+        profiles: vec![("lm-studio".into(), "LM Studio".into())],
+        selected_profile_id: Some("lm-studio".into()),
+        notice: None,
+        refused: false,
+    });
+}
+
 struct Scene {
     name: &'static str,
     size: (u32, u32),
@@ -957,6 +993,11 @@ fn scenes() -> Vec<Scene> {
             },
             can_save_tool_limits: true,
         });
+    }
+    /// The Providers page, which holds Models by task.
+    fn tiers_page(ui: &UiHandle) {
+        ui.window().set_settings_open(true);
+        ui.window().set_settings_section("providers".into());
     }
     fn s(name: &'static str, size: (u32, u32), setup: fn(&UiHandle)) -> Scene {
         Scene { name, size, setup }
@@ -1316,6 +1357,19 @@ If you choose to share it, this is the whole report:
             capabilities(ui);
             ui.window().set_settings_open(true);
             ui.window().set_settings_section("permissions".into());
+        }),
+        s("13e-settings-tiers", D, |ui| {
+            modules(ui, "standard");
+            tiers_page(ui);
+        }),
+        s("13f-settings-tiers-light", D, |ui| {
+            modules(ui, "standard");
+            tiers_page(ui);
+            silver(ui);
+        }),
+        s("13g-settings-tiers-open", D, |ui| {
+            modules(ui, "standard");
+            tiers_page(ui);
         }),
         s("13b-settings-limits", D, |ui| {
             modules(ui, "standard");
@@ -1817,9 +1871,19 @@ fn main() {
             slint::platform::update_timers_and_animations();
             let _ = ui.window().window().take_snapshot();
         }
+        // Models by task is below the provider form: it loads once it is up,
+        // then these scenes scroll the same way.
+        if scene.name.contains("tiers") {
+            tiers_reply(&ui);
+            if scene.name.contains("open") {
+                ui.window()
+                    .global::<App>()
+                    .set_tiers_open_step("summaries".into());
+            }
+        }
         // The marketplace sits at the bottom of Settings > Providers, so these
         // scenes scroll the page with the mouse wheel before capturing.
-        if scene.name.contains("marketplace") {
+        if scene.name.contains("marketplace") || scene.name.contains("tiers") {
             let (width, height) = (scene.size.0 as f32, scene.size.1 as f32);
             for _ in 0..12 {
                 ui.window().window().dispatch_event(
