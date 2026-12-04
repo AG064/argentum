@@ -17,6 +17,10 @@ enum Mode {
     InstructionsChanged,
     Cancelled,
     InvalidJson,
+    /// A valid side-model summary that reports usage.
+    SideValid,
+    /// The side model returns an unusable summary; the selected model is valid.
+    SideFails,
 }
 
 #[derive(Debug)]
@@ -138,7 +142,23 @@ impl ModelProvider for ExactCompactionProvider {
         }
         let text = if summarizing(&request) {
             assert!(request.tools.is_empty() && request.tool_exchanges.is_empty());
-            if self.mode == Mode::InvalidJson {
+            if matches!(self.mode, Mode::SideValid | Mode::SideFails) {
+                sender
+                    .send(ProviderEvent::UsageObservation(
+                        argentum_domain::goal_accounting::ObservedUsage {
+                            input_tokens: Some(1800),
+                            output_tokens: Some(50),
+                            total_tokens: 1850,
+                            cached_input_tokens: None,
+                            reasoning_tokens: None,
+                        },
+                    ))
+                    .await
+                    .map_err(|_| ProviderError::ConsumerClosed)?;
+            }
+            if self.mode == Mode::InvalidJson
+                || (self.mode == Mode::SideFails && request.model == "side-model")
+            {
                 "not a JSON summary".into()
             } else {
                 let supplied: Value = serde_json::from_str(&request.prompt).unwrap();
@@ -586,6 +606,161 @@ async fn unusable_model_summary_falls_back_to_a_host_summary_and_the_run_continu
     let history = serde_json::to_string(&main.history).unwrap();
     assert!(history.contains("compacted without a model summary"));
     let events = drain_events(&mut events);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, AppEvent::RunError { .. })));
+}
+
+fn summary_models(requests: &[ModelRequest]) -> Vec<String> {
+    requests
+        .iter()
+        .filter(|request| summarizing(request))
+        .map(|request| request.model.clone())
+        .collect()
+}
+
+/// Sets the Summaries tier to a cheaper model on the run's own profile, with
+/// a known context window large enough for the fixture's budget.
+async fn side_summary_tier(fixture: &Fixture) {
+    let profile = fixture
+        .runtime
+        .store
+        .provider_profiles(fixture.runtime.project_id)
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.id == "exact-compaction")
+        .unwrap();
+    fixture
+        .runtime
+        .model_context_windows
+        .lock()
+        .unwrap()
+        .insert(
+            (
+                profile.id.clone(),
+                profile_context_binding(&profile),
+                "side-model".into(),
+            ),
+            2_000_000,
+        );
+    fixture
+        .runtime
+        .dispatch(AppCommand::SaveModelTiers {
+            settings: argentum_domain::model_tiers::ModelTierSettings {
+                tiers: vec![argentum_domain::model_tiers::ModelTier {
+                    name: "cheap".into(),
+                    profile_id: "exact-compaction".into(),
+                    model: "side-model".into(),
+                }],
+                steps: std::collections::BTreeMap::from([(
+                    argentum_domain::model_tiers::ModelStep::Summaries,
+                    "cheap".into(),
+                )]),
+            },
+        })
+        .await
+        .expect("saved side tier");
+}
+
+#[tokio::test]
+async fn without_a_side_tier_summaries_use_the_selected_model() {
+    // Default: no setting, so the session's own model writes the summary and
+    // no side-work event is written.
+    let fixture = Fixture::new(Mode::Valid).await;
+    fixture
+        .runtime
+        .declare_model_budget("exact-compaction", [7000, 7000, 2048, 512, 128])
+        .unwrap();
+    let mut events = fixture.runtime.subscribe();
+    fixture
+        .runtime
+        .dispatch(AppCommand::SubmitTask {
+            prompt: "Continue the task".into(),
+        })
+        .await
+        .expect("run");
+    let models = summary_models(&fixture.requests.lock().unwrap());
+    assert!(!models.is_empty());
+    assert!(models.iter().all(|model| model == "test-model"));
+    let events = drain_events(&mut events);
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        AppEvent::ModelFallback { .. } | AppEvent::ModelStepChosen { .. }
+    )));
+}
+
+#[tokio::test]
+async fn a_side_tier_writes_the_summary_and_its_usage_is_attributed_to_its_model() {
+    let fixture = Fixture::new(Mode::SideValid).await;
+    fixture
+        .runtime
+        .declare_model_budget("exact-compaction", [7000, 7000, 2048, 512, 128])
+        .unwrap();
+    side_summary_tier(&fixture).await;
+    let mut events = fixture.runtime.subscribe();
+    fixture
+        .runtime
+        .dispatch(AppCommand::SubmitTask {
+            prompt: "Continue the task".into(),
+        })
+        .await
+        .expect("run");
+    let models = summary_models(&fixture.requests.lock().unwrap());
+    assert!(!models.is_empty());
+    assert!(models.iter().all(|model| model == "side-model"));
+    let events = drain_events(&mut events);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AppEvent::ModelStepChosen { choice, .. }
+            if choice.tier.as_deref() == Some("cheap") && choice.model == "side-model"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AppEvent::CompactionUsageRecorded { model, .. } if model == "side-model"
+    )));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, AppEvent::ModelFallback { .. })));
+}
+
+#[tokio::test]
+async fn a_failed_side_summary_falls_back_to_the_selected_model_and_logs_why() {
+    let fixture = Fixture::new(Mode::SideFails).await;
+    fixture
+        .runtime
+        .declare_model_budget("exact-compaction", [7000, 7000, 2048, 512, 128])
+        .unwrap();
+    side_summary_tier(&fixture).await;
+    let mut events = fixture.runtime.subscribe();
+    fixture
+        .runtime
+        .dispatch(AppCommand::SubmitTask {
+            prompt: "Continue the task".into(),
+        })
+        .await
+        .expect("the run continues");
+    let models = summary_models(&fixture.requests.lock().unwrap());
+    assert_eq!(models.first().map(String::as_str), Some("side-model"));
+    assert!(models.iter().any(|model| model == "test-model"));
+    let events = drain_events(&mut events);
+    let fallback = events.iter().find_map(|e| match e {
+        AppEvent::ModelFallback {
+            from_model,
+            to_model,
+            reason,
+            ..
+        } => Some((from_model.clone(), to_model.clone(), reason.clone())),
+        _ => None,
+    });
+    let (from, to, reason) = fallback.expect("the fallback is logged");
+    assert_eq!((from.as_str(), to.as_str()), ("side-model", "test-model"));
+    // The reason names no model output.
+    assert!(!reason.contains("not a JSON"));
+    // Usage of the failed side request is still counted under its model.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AppEvent::CompactionUsageRecorded { model, .. } if model == "side-model"
+    )));
     assert!(!events
         .iter()
         .any(|e| matches!(e, AppEvent::RunError { .. })));

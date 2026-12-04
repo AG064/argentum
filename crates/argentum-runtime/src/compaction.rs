@@ -726,34 +726,88 @@ impl RuntimeService {
         cancellation: &CancellationToken,
         host_fallback: bool,
     ) -> Result<CompactionResult, RuntimeError> {
-        let result = Box::pin(self.compact_projection_once(
+        // The side model (the Summaries tier) goes first. When it fails, the
+        // selected model summarizes instead, and the event log says why.
+        let side_model =
+            self.step_model(argentum_domain::model_tiers::ModelStep::Summaries, profile)?;
+        let mut attempt = Box::pin(self.compact_projection_once(
             session,
             operation,
             exclude_run,
             profile,
             budget,
-            provider,
+            provider.clone(),
             base,
             instruction_run,
             cancellation,
             host_fallback,
+            true,
         ))
-        .await?;
-        if let (Some(usage), Some(accounting)) = (
-            result.observed_usage.as_ref(),
-            result.summarizer_accounting.as_ref(),
+        .await;
+        if matches!(
+            &attempt,
+            Err(RuntimeError::ContextCompaction(SIDE_SUMMARY_FAILED))
         ) {
+            self.emit_for_run(
+                AppEvent::ModelFallback {
+                    session_id: session,
+                    run_id: operation,
+                    from_model: side_model.model.clone(),
+                    to_model: profile.model.clone(),
+                    reason: "the side model for summaries failed, so the selected model was used"
+                        .into(),
+                },
+                operation,
+            )?;
+            attempt = Box::pin(self.compact_projection_once(
+                session,
+                operation,
+                exclude_run,
+                profile,
+                budget,
+                provider,
+                base,
+                instruction_run,
+                cancellation,
+                host_fallback,
+                false,
+            ))
+            .await;
+        }
+        let result = attempt?;
+        if let Some(accounting) = result.summarizer_accounting.as_ref() {
+            self.emit_summary_usage(
+                session,
+                operation,
+                result.observed_usage.as_ref(),
+                accounting,
+            )?;
+        }
+        Ok(result)
+    }
+
+    /// Records one summary request's observed usage under the model that made
+    /// it, so side-work usage is counted and attributed to its own model.
+    fn emit_summary_usage(
+        &self,
+        session: SessionId,
+        operation: RunId,
+        usage: Option<&argentum_domain::goal_accounting::ObservedUsage>,
+        accounting: &argentum_domain::context_budget::RequestAccounting,
+    ) -> Result<(), RuntimeError> {
+        if let Some(usage) = usage {
             self.emit_for_run(
                 AppEvent::CompactionUsageRecorded {
                     session_id: session,
                     run_id: operation,
                     profile_id: accounting.profile_id.clone(),
+                    model: accounting.model.clone(),
                     usage: usage.clone(),
                 },
                 operation,
             )?;
         }
-        Ok(result)
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -772,6 +826,7 @@ impl RuntimeService {
         // the model summary is unusable, so the session can continue. Manual
         // compaction reports the failure and changes nothing.
         host_fallback: bool,
+        use_side: bool,
     ) -> Result<CompactionResult, RuntimeError> {
         let _activity = self
             .context_activity
@@ -824,6 +879,8 @@ impl RuntimeService {
         let mut coverage = Vec::new();
         let mut anchors = Vec::new();
         let mut summary_prepared = None;
+        // True when the summary request uses the side model (a tier).
+        let mut summary_side = false;
         let alias_references = self.native_summary_owned(operation, profile)?;
         for group in projected
             .groups
@@ -860,11 +917,25 @@ impl RuntimeService {
             if prompt.len() > MAX_SUMMARIZER_PROMPT_BYTES {
                 break;
             }
-            let (summary_profile, step_budget, summary_choice) = self.step_route(
-                argentum_domain::model_tiers::ModelStep::Summaries,
-                profile,
-                &summary_budget,
-            )?;
+            let (summary_profile, step_budget, summary_choice) = if use_side {
+                self.step_route(
+                    argentum_domain::model_tiers::ModelStep::Summaries,
+                    profile,
+                    &summary_budget,
+                )?
+            } else {
+                (
+                    profile.clone(),
+                    summary_budget.clone(),
+                    argentum_domain::model_tiers::StepModelChoice {
+                        step: argentum_domain::model_tiers::ModelStep::Summaries,
+                        model: profile.model.clone(),
+                        tier: None,
+                        reason: "the side model failed, so the selected model was used".into(),
+                    },
+                )
+            };
+            summary_side |= summary_choice.tier.is_some();
             self.record_step_model(session, operation, summary_choice)?;
             let request = ModelRequest {
                 prompt_images: Vec::new(),
@@ -1241,6 +1312,10 @@ impl RuntimeService {
         let mut candidates: Vec<(String, bool)> = Vec::new();
         match text_result {
             Ok(text) => candidates.push((text, false)),
+            Err(error) if summary_side && fallback_allowed(&error) => {
+                self.emit_summary_usage(session, operation, usage.as_ref(), &accounting)?;
+                return Err(RuntimeError::ContextCompaction(SIDE_SUMMARY_FAILED));
+            }
             Err(error) if host_fallback && fallback_allowed(&error) => {
                 model_failure_reason = Some(public_failure_reason(&error));
             }
@@ -1429,6 +1504,10 @@ impl RuntimeService {
                     break;
                 }
                 Err(error) => {
+                    if summary_side && !fallback && fallback_allowed(&error) {
+                        self.emit_summary_usage(session, operation, usage.as_ref(), &accounting)?;
+                        return Err(RuntimeError::ContextCompaction(SIDE_SUMMARY_FAILED));
+                    }
                     let try_fallback = host_fallback && !fallback && fallback_allowed(&error);
                     if !fallback {
                         model_failure_reason = Some(public_failure_reason(&error));
@@ -1491,6 +1570,10 @@ impl RuntimeService {
 /// Whether a failed or rejected model summary may be replaced by the host
 /// summary. Never after cancellation, or when the profile, policy, files or
 /// stored state changed underneath the compaction.
+/// Returned when the side model's summary fails. The caller then summarizes
+/// with the selected model. Usage the side request reported is already kept.
+pub(super) const SIDE_SUMMARY_FAILED: &str = "side summary model failed";
+
 fn fallback_allowed(error: &RuntimeError) -> bool {
     match error {
         RuntimeError::ContextCompaction(reason) => !matches!(

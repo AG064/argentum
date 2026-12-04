@@ -263,8 +263,14 @@ are used, including ideas from Claude Code and Codex.
 
 ### Model use
 
-- **A model for side work:** a cheaper model of your choice writes titles and
-  compaction summaries.
+- **A model for side work:** a cheaper model of your choice writes compaction
+  summaries. Done for summaries: set the summaries step with `/tiers` in
+  `argentum chat`. The tier must be on the run's own provider, so a conversation
+  never goes to another provider. If the side model's summary fails, the
+  selected model summarizes instead, and the event log says why without the
+  content. Usage is counted under the model that made the request. Not in this
+  build: model-written session titles (titles stay derived from the first
+  prompt), and a desktop settings control for tiers.
 - **Parallel reads:** the agent reads and searches several files at once.
 - **Smaller requests:** request bodies are compressed for providers that accept
   it.
