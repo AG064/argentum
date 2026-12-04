@@ -60,7 +60,8 @@ if ($TestDataRemoval -and $dataExisted) { throw 'Refusing to test data removal: 
 $pathBefore = Get-UserPath
 
 Invoke-Msiexec @('/i', $msi) 'install.log'
-Assert (Test-Path -LiteralPath (Join-Path $installFolder 'Argentum.exe') -PathType Leaf) 'desktop app installed'
+Assert (Test-Path -LiteralPath (Join-Path $installFolder 'argentum-harness.exe') -PathType Leaf) 'desktop app installed'
+Assert (-not (Test-Path -LiteralPath (Join-Path $installFolder 'Argentum.exe'))) 'desktop app has no legacy Argentum.exe'
 Assert (Test-Path -LiteralPath (Join-Path $cliFolder 'argentum.exe') -PathType Leaf) 'CLI installed'
 Assert (Test-Path -LiteralPath (Join-Path $installFolder 'LICENSE') -PathType Leaf) 'license installed'
 Assert (Test-Path -LiteralPath (Join-Path $menuFolder 'Argentum.lnk') -PathType Leaf) 'Start menu entry for the app'
@@ -68,7 +69,7 @@ Assert (Test-Path -LiteralPath (Join-Path $menuFolder 'Argentum Genesis CLI.lnk'
 Assert ((Get-UserPath) -contains $cliFolder) 'CLI folder on the user PATH'
 Assert (@(Get-ArgentumMsiEntry).Count -eq 1) 'listed in installed apps'
 $shell = New-Object -ComObject WScript.Shell
-Assert ($shell.CreateShortcut((Join-Path $menuFolder 'Argentum.lnk')).TargetPath -eq (Join-Path $installFolder 'Argentum.exe')) 'app shortcut target'
+Assert ($shell.CreateShortcut((Join-Path $menuFolder 'Argentum.lnk')).TargetPath -eq (Join-Path $installFolder 'argentum-harness.exe')) 'app shortcut target'
 $llama = @(Get-ChildItem -LiteralPath $installFolder -Recurse -File | Where-Object { $_.Name -match '(?i)llama|ggml|\.gguf$' })
 Assert ($llama.Count -eq 0) 'no llama.cpp runtime or models installed'
 $versionText = (& (Join-Path $cliFolder 'argentum.exe') --version | Out-String).Trim()

@@ -271,8 +271,12 @@ are used, including ideas from Claude Code and Codex.
 
 - **A model for side work:** a cheaper model of your choice writes titles and
   compaction summaries.
-- **Smaller requests:** request bodies are compressed for providers that accept
-  it.
+- **Smaller requests:** done for providers whose API documents gzip request
+  bodies (Cerebras and DeepInfra today). A request body of 32 KB or more is
+  gzipped for those hosts only. If a host refuses it with HTTP 415 or 400, the
+  request is sent again once, uncompressed, and that endpoint stays uncompressed
+  for the rest of the process. Replies may be compressed too. Every other provider is
+  sent as before.
 
 ### Speed
 

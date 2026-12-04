@@ -62,7 +62,7 @@ function Expand-Flat([string]$Zip, [string]$Destination) {
 $payload = Join-Path $work 'payload'
 Expand-Flat $DesktopZip $payload
 Expand-Flat $CliZip (Join-Path $payload 'cli')
-foreach ($required in @('Argentum.exe', 'cli/argentum.exe')) {
+foreach ($required in @('argentum-harness.exe', 'cli/argentum.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload $required) -PathType Leaf)) { throw "Payload is missing $required." }
 }
 $forbidden = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {

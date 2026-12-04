@@ -220,9 +220,9 @@ jobs:
         run: |
           set -euo pipefail
           release="target/$TARGET/release"
-          # Both packages name their binary argentum, so each is copied aside.
+          # The CLI binary is also named argentum, so it is copied aside.
           cargo build --locked --release -p argentum-app --target "$TARGET"
-          cp "$release/argentum" "$release/argentum-app-desktop"
+          cp "$release/argentum-harness" "$release/argentum-app-desktop"
           cargo build --locked --release -p argentum-cli --bin argentum --target "$TARGET"
           cp "$release/argentum" "$release/argentum-cli-bin"
           "$release/argentum-cli-bin" --version
