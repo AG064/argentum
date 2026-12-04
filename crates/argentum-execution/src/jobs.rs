@@ -927,10 +927,16 @@ impl ProcessJobManager {
             notification.as_mut().enable();
             let current = snapshot(&record, stdout_cursor, stderr_cursor)?;
             if current.stdout.available || current.stderr.available || current.state.is_terminal() {
-                return Ok(current);
+                // The cursor comes from a tool argument and may be stale. Let
+                // other tasks run before returning, so a caller that polls in
+                // a tight loop cannot starve the job's own waiter on a
+                // current-thread runtime.
+                tokio::task::yield_now().await;
+                return snapshot(&record, stdout_cursor, stderr_cursor);
             }
             if wait.is_zero() {
-                return Ok(current);
+                tokio::task::yield_now().await;
+                return snapshot(&record, stdout_cursor, stderr_cursor);
             }
             tokio::select! {
                 _ = &mut notification => {}

@@ -2899,6 +2899,64 @@ mod tests {
         .await;
     }
 
+    /// A model can poll with a stale cursor in a tight loop. On a
+    /// current-thread runtime, that loop must not starve the job's waiter.
+    #[tokio::test]
+    async fn background_shell_job_reaches_success_when_polled_with_cursor_zero_in_a_tight_loop() {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let command = if cfg!(windows) {
+            "Start-Sleep -Milliseconds 1500; echo shell-stale-cursor-done"
+        } else {
+            "sleep 1.5; echo shell-stale-cursor-done"
+        };
+        let result = registry
+            .execute(shell_request(run_id, command, 500, true), context.clone())
+            .await
+            .expect("background command");
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Running);
+        let job_id = result
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut output = String::new();
+        let final_result = loop {
+            // Always cursor 0, as a stale or hostile caller would send.
+            let poll = registry
+                .execute(
+                    ToolRequest {
+                        call_id: Uuid::new_v4(),
+                        run_id,
+                        input: ToolInput::PollProcessJob {
+                            job_id: job_id.clone(),
+                            stdout_cursor: 0,
+                            stderr_cursor: 0,
+                            wait_ms: 1_000,
+                        },
+                    },
+                    context.clone(),
+                )
+                .await
+                .expect("poll background command");
+            output.push_str(&poll.output);
+            if poll.evidence.outcome != ExecutionOutcome::Running {
+                break poll;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "job stayed Running for 30 seconds under a tight poll loop"
+            );
+        };
+        assert_eq!(final_result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(final_result.evidence.exit_code, Some(0));
+        assert!(output.contains("shell-stale-cursor-done"));
+    }
+
     #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn background_shell_delayed_exit_is_recorded_on_multi_thread_runtime() {
