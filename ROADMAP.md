@@ -58,6 +58,12 @@ separate 0.1.1 or 0.1.2 release.
 - **Long commands:** a shell command can keep running past its time limit in
   the background, under the same approval, and the agent checks on it or stops
   it later.
+- **Parallel reads:** when one model turn asks for several read-only calls (file
+  reads, searches, listings and kept-output pages), they run at the same time,
+  up to four at once, and their results go back in call order. Writes, commands,
+  network calls and anything that needs approval still run one at a time, in
+  order, and every policy check runs before a read is queued. A cancelled run
+  does not start the reads that are still waiting.
 - **Tool limits from a file and the command line:** `tool-limits.json` in the
   data folder and `--tool-limit name=value` set the read, write and search
   limits. Values outside their range are refused, not clamped.
@@ -265,7 +271,6 @@ are used, including ideas from Claude Code and Codex.
 
 - **A model for side work:** a cheaper model of your choice writes titles and
   compaction summaries.
-- **Parallel reads:** the agent reads and searches several files at once.
 - **Smaller requests:** done for providers whose API documents gzip request
   bodies (Cerebras and DeepInfra today). A request body of 32 KB or more is
   gzipped for those hosts only. If a host refuses it with HTTP 415 or 400, the
