@@ -7200,12 +7200,34 @@ impl RuntimeService {
         Ok(self.model_tool_definitions_for_policy(&policy, profile.as_ref()))
     }
 
+    /// The largest `line_count` a read may ask for in a run on this profile.
+    /// It is the same limit the run enforces, so the schema never advertises
+    /// more than a read will accept.
+    fn read_line_maximum(&self, profile: Option<&ProviderProfile>) -> u16 {
+        let window = profile.and_then(|profile| {
+            self.model_context_window(&profile.id, &profile.model)
+                .ok()
+                .flatten()
+        });
+        let overrides = self
+            .tool_limit_overrides
+            .lock()
+            .map(|sources| sources.in_effect())
+            .unwrap_or_default();
+        argentum_domain::tool_limits::ToolLimits::for_context_window(window)
+            .with_overrides(overrides)
+            .map_or(argentum_domain::tool_limits::READ_LINES_MIN, |limits| {
+                limits.read_lines
+            })
+    }
+
     fn model_tool_definitions_for_policy(
         &self,
         policy: &HarnessExecutionPolicy,
         profile: Option<&ProviderProfile>,
     ) -> Vec<ModelToolDefinition> {
         let needs = WorkspaceNeeds::of(self.workspace.root());
+        let read_lines = self.read_line_maximum(profile);
         self.with_harness(|harness| {
             let mut definitions = self
                 .tools
@@ -7228,6 +7250,12 @@ impl RuntimeService {
                     !(fixed_verification_scope && descriptor.id == "execute_argv")
                 })
                 .filter_map(|descriptor| model_tool_definition(&descriptor))
+                .map(|mut definition| {
+                    if definition.name == "read_text" {
+                        set_read_text_line_maximum(&mut definition.parameters, read_lines);
+                    }
+                    definition
+                })
                 .collect::<Vec<_>>();
             if profile.is_some_and(|profile| profile.kind == ProviderKind::OpenAiCompatible)
                 && harness.capability_is_enabled(policy, delegation::CAPABILITY_ID)
@@ -11358,6 +11386,14 @@ fn extension_parameters() -> serde_json::Value {
         variant("discover_resources",json!({"namespace":namespace,"cursor":{"type":["string","null"],"maxLength":1024}}),vec!["namespace"]),
         variant("read_resource",json!({"namespace":namespace,"handle":{"type":"object","description":"Copy the exact current discovered resource handle."}}),vec!["namespace","handle"])
     ]}},"required":["operation"],"additionalProperties":false})
+}
+
+/// Sets the largest `line_count` that `read_text` advertises. The run's
+/// read limit decides it, so a small window is not offered 2,000 lines.
+pub(crate) fn set_read_text_line_maximum(parameters: &mut serde_json::Value, maximum: u16) {
+    if let Some(line_count) = parameters.pointer_mut("/properties/line_count") {
+        line_count["maximum"] = serde_json::json!(maximum);
+    }
 }
 
 fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinition> {
