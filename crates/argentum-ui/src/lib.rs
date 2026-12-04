@@ -186,6 +186,9 @@ struct ProjectionState {
     session_activity: HashMap<SessionId, SessionActivity>,
     /// The last search result from the store, shown while a search is typed.
     listed_sessions: Option<argentum_domain::SessionListSnapshot>,
+    /// The model each session uses instead of the selected one, as the
+    /// runtime last published it.
+    session_models: HashMap<SessionId, String>,
     /// The latest main request's accounting, for the distance to compaction.
     meter_accounting: Option<argentum_domain::context_budget::RequestAccounting>,
     /// Tokens by model for the stored replies of the shown session.
@@ -601,6 +604,7 @@ impl UiHandle {
                 self.window
                     .set_active_session_id(active_session_id.clone().into());
                 self.projection().workspace = Some(snapshot.clone());
+                self.refresh_model_name();
                 self.refresh_session_items();
                 if let Some(active_session_uuid) = snapshot.active_session_id {
                     if let Some(session) = snapshot
@@ -1008,6 +1012,7 @@ impl UiHandle {
                     .set_active_session_id(session.id.to_string().into());
                 self.window.set_session_title(session.title.clone().into());
                 self.reset_session_view();
+                self.refresh_model_name();
                 self.push_activity("Session created", session.title.clone(), "neutral");
             }
             AppEvent::SessionForked(fork) => {
@@ -2283,6 +2288,41 @@ impl UiHandle {
                 apply_usage_settings(&self.window.global::<App>(), settings);
                 self.refresh_usage_views();
             }
+            // A session's own model: shown on the model chip and in the picker.
+            AppEvent::SessionModelChanged {
+                session_id, model, ..
+            } => {
+                {
+                    let mut projection = self.projection();
+                    match model {
+                        Some(model) => {
+                            projection.session_models.insert(*session_id, model.clone());
+                        }
+                        None => {
+                            projection.session_models.remove(session_id);
+                        }
+                    }
+                }
+                self.refresh_model_name();
+            }
+            AppEvent::LocalPresetsLoaded {
+                presets,
+                chosen,
+                suggested,
+            } => {
+                let app = self.window.global::<App>();
+                app.set_local_presets(ModelRc::new(VecModel::from(
+                    presets
+                        .iter()
+                        .map(|(id, label)| ChoiceView {
+                            id: id.as_str().into(),
+                            label: label.as_str().into(),
+                        })
+                        .collect::<Vec<_>>(),
+                )));
+                app.set_local_preset_chosen(chosen.clone().unwrap_or_default().into());
+                app.set_local_preset_suggested(suggested.as_str().into());
+            }
             AppEvent::GitStatusLoaded(snapshot) => {
                 workbench::apply_git_status(&self.window, snapshot);
             }
@@ -2838,11 +2878,17 @@ impl UiHandle {
     /// The name on screen: what the server said it ran, or what is configured.
     fn refresh_model_name(&self) {
         let app = self.window.global::<App>();
+        let session_model = self
+            .active_session_id()
+            .and_then(|session_id| self.projection().session_models.get(&session_id).cloned())
+            .unwrap_or_default();
+        app.set_session_model(session_model.as_str().into());
+        app.set_session_model_label(self.model_label(&session_model).into());
         let served = app.get_served_model();
-        let model = if served.is_empty() {
-            self.window.get_provider_model()
-        } else {
+        let model = if !served.is_empty() {
             served
+        } else {
+            self.window.get_provider_model()
         };
         let mut name =
             argentum_domain::model_display_name(&self.window.get_provider_endpoint(), &model);
@@ -2858,7 +2904,39 @@ impl UiHandle {
             }
         }
         app.set_provider_model_name(name.into());
-        app.set_thinking_available(!thinking_levels(&self.window).is_empty());
+        let levels = thinking_levels(&self.window);
+        app.set_thinking_available(!levels.is_empty());
+        let choices = if levels.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(argentum_domain::ThinkingMode::Off)
+                .chain(levels)
+                .map(|level| ChoiceView {
+                    id: level.id().into(),
+                    label: level.label().into(),
+                })
+                .collect()
+        };
+        app.set_thinking_choices(ModelRc::new(VecModel::from(choices)));
+    }
+
+    /// What to call a model of the selected provider on screen: the published
+    /// name, or the label its model list gives, or its ID.
+    fn model_label(&self, model: &str) -> String {
+        if model.is_empty() {
+            return String::new();
+        }
+        let name = argentum_domain::model_display_name(&self.window.get_provider_endpoint(), model);
+        if name != model
+            || self.window.get_provider_models_provider_id() != self.window.get_provider_id()
+        {
+            return name;
+        }
+        let rows = self.window.get_provider_models();
+        (0..rows.row_count())
+            .filter_map(|index| rows.row_data(index))
+            .find(|row| row.id == model)
+            .map_or(name, |row| row.label.to_string())
     }
 
     /// First run shows the provider chooser and nothing else. A workspace already
@@ -4759,7 +4837,12 @@ fn open_limit_stop(
     app.set_limit_reset_known(reset.is_some());
     app.set_limit_waiting(false);
     app.set_limit_stop_profile(profile_id.into());
-    app.set_limit_stop_model(window.get_provider_model());
+    let session_model = app.get_session_model();
+    app.set_limit_stop_model(if session_model.is_empty() {
+        window.get_provider_model()
+    } else {
+        session_model
+    });
     app.set_run_notice(SharedString::default());
     app.set_limit_stop_open(true);
 }
@@ -5673,7 +5756,12 @@ fn provider_model_view_model(
 /// The effort levels the configured model supports: what the provider's list
 /// reported for it, or Argentum's known table before a list has loaded.
 fn thinking_levels(window: &MainWindow) -> Vec<argentum_domain::ThinkingMode> {
-    let model = window.get_provider_model();
+    let session_model = window.global::<App>().get_session_model();
+    let model = if session_model.is_empty() {
+        window.get_provider_model()
+    } else {
+        session_model
+    };
     if window.get_provider_models_provider_id() == window.get_provider_id() {
         let rows = window.get_provider_models();
         if let Some(row) = (0..rows.row_count())
@@ -6522,6 +6610,34 @@ where
         if let Some(mode) = argentum_domain::ThinkingMode::from_id(&mode) {
             thinking_dispatch(AppCommand::SetThinkingMode { mode });
         }
+    });
+    // A model for the open session only. The runtime checks the model against
+    // the selected provider and its limits; permissions never change.
+    let session_model_dispatch = dispatch.clone();
+    let session_model_window = window.as_weak();
+    window.global::<App>().on_set_session_model(move |model| {
+        let Some(window) = session_model_window.upgrade() else {
+            return;
+        };
+        if window.get_running() {
+            warn!("session model change ignored while a run is active");
+            return;
+        }
+        let Ok(session_id) = window.get_active_session_id().as_str().parse() else {
+            return;
+        };
+        let model = model.trim();
+        session_model_dispatch(AppCommand::SetSessionModel {
+            session_id,
+            model: (!model.is_empty()).then(|| model.to_owned()),
+        });
+    });
+    let local_preset_dispatch = dispatch.clone();
+    window.global::<App>().on_set_local_preset(move |preset| {
+        let preset = preset.trim();
+        local_preset_dispatch(AppCommand::SetLocalPreset {
+            preset: (!preset.is_empty()).then(|| preset.to_owned()),
+        });
     });
     let cycle_thinking_window = window.as_weak();
     window.global::<App>().on_cycle_thinking_mode(move || {
@@ -9325,6 +9441,128 @@ mod tests {
         );
         ui.window().set_active_session_id(SharedString::default());
     }
+    fn a_session_model_and_local_presets_show_in_the_picker(ui: &UiHandle) {
+        use argentum_domain::ThinkingMode::{High, Low, Max, Medium};
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let app = ui.window().global::<App>();
+        let session_id = SessionId::new_v4();
+        ui.window().set_running(false);
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        ui.window().set_provider_id("openai".into());
+        ui.window()
+            .set_provider_endpoint("https://api.openai.com/v1/".into());
+        ui.window().set_provider_model("gpt-5.6".into());
+        let model =
+            |id: &str, label: &str, levels: Vec<argentum_domain::ThinkingMode>| ProviderModel {
+                accepts_images: None,
+                id: id.into(),
+                label: label.into(),
+                context_window_tokens: Some(400_000),
+                thinking_levels: levels,
+            };
+        app.invoke_refresh_provider_models("openai".into());
+        ui.apply_event(&AppEvent::ProviderModelsSnapshot {
+            provider_id: "openai".into(),
+            models: vec![
+                model("gpt-5.6", "GPT-5.6", vec![Low, Medium, High, Max]),
+                model("gpt-5.6-luna", "GPT-5.6 Luna", vec![Low, High]),
+            ],
+            selected_model: "gpt-5.6".into(),
+            source: argentum_domain::ProviderCatalogSource::Live,
+        });
+        ui.refresh_model_name();
+        let ids = |choices: ModelRc<ChoiceView>| {
+            (0..choices.row_count())
+                .filter_map(|index| choices.row_data(index))
+                .map(|choice| choice.id.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(app.get_thinking_choices()),
+            ["off", "low", "medium", "high", "max"]
+        );
+
+        // A choice for this session only sends the session command.
+        commands.borrow_mut().clear();
+        app.invoke_set_session_model("gpt-5.6-luna".into());
+        assert!(matches!(
+            commands.borrow().as_slice(),
+            [AppCommand::SetSessionModel { session_id: id, model: Some(model) }]
+                if *id == session_id && model == "gpt-5.6-luna"
+        ));
+        ui.apply_event(&AppEvent::SessionModelChanged {
+            session_id,
+            profile_id: "openai".into(),
+            model: Some("gpt-5.6-luna".into()),
+        });
+        assert_eq!(app.get_session_model(), "gpt-5.6-luna");
+        assert_eq!(app.get_session_model_label(), "GPT-5.6 Luna");
+        // The default stays, and the picker offers the session model's levels.
+        assert_eq!(ui.window().get_provider_model(), "gpt-5.6");
+        assert_eq!(ids(app.get_thinking_choices()), ["off", "low", "high"]);
+
+        // Another session does not show it; coming back does.
+        ui.window()
+            .set_active_session_id(SessionId::new_v4().to_string().into());
+        ui.refresh_model_name();
+        assert_eq!(app.get_session_model(), "");
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        ui.refresh_model_name();
+        assert_eq!(app.get_session_model(), "gpt-5.6-luna");
+
+        // Going back to the default clears it.
+        commands.borrow_mut().clear();
+        app.invoke_set_session_model("".into());
+        assert!(matches!(
+            commands.borrow().as_slice(),
+            [AppCommand::SetSessionModel { model: None, .. }]
+        ));
+        ui.apply_event(&AppEvent::SessionModelChanged {
+            session_id,
+            profile_id: "openai".into(),
+            model: None,
+        });
+        assert_eq!(app.get_session_model(), "");
+
+        // Nothing is sent while a run is working.
+        ui.window().set_running(true);
+        commands.borrow_mut().clear();
+        app.invoke_set_session_model("gpt-5.6-luna".into());
+        assert!(commands.borrow().is_empty());
+        ui.window().set_running(false);
+
+        // Local presets: the suggested one applies until another is chosen.
+        ui.apply_event(&AppEvent::LocalPresetsLoaded {
+            presets: vec![
+                ("cpu-only".into(), "CPU only".into()),
+                ("gpu-8gb".into(), "GPU with 8 GB".into()),
+            ],
+            chosen: None,
+            suggested: "gpu-8gb".into(),
+        });
+        assert_eq!(ids(app.get_local_presets()), ["cpu-only", "gpu-8gb"]);
+        assert_eq!(app.get_local_preset_chosen(), "");
+        assert_eq!(app.get_local_preset_suggested(), "gpu-8gb");
+        commands.borrow_mut().clear();
+        app.invoke_set_local_preset("cpu-only".into());
+        app.invoke_set_local_preset("".into());
+        assert!(matches!(
+            commands.borrow().as_slice(),
+            [
+                AppCommand::SetLocalPreset { preset: Some(preset) },
+                AppCommand::SetLocalPreset { preset: None },
+            ] if preset == "cpu-only"
+        ));
+        ui.window().set_active_session_id(SharedString::default());
+        ui.refresh_model_name();
+    }
+
     fn model_picker_and_thinking_chip_follow_the_selected_model(ui: &UiHandle) {
         use argentum_domain::ProviderCatalogSource;
         use argentum_domain::ThinkingMode::{High, Low, Max};
@@ -9964,6 +10202,7 @@ Second grows
         back_closes_the_top_layer_before_it_leaves(&ui);
         interface_changes_can_be_undone_one_at_a_time(&ui);
         model_picker_and_thinking_chip_follow_the_selected_model(&ui);
+        a_session_model_and_local_presets_show_in_the_picker(&ui);
         workbench_callbacks_send_the_expected_commands(&ui);
         failed_commands_report_their_error_in_the_right_place(&ui);
         steering_and_the_queue_follow_the_run(&ui);

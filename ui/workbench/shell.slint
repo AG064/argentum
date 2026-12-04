@@ -321,7 +321,7 @@ component StatusBar inherits Rectangle {
         if App.changed_files > 0: Label { text: App.changed_files + " changed"; tone: "muted"; size: "xs"; }
         // What the owner chose to see, in Settings > Appearance.
         if App.status_model: Label {
-            text: App.provider_label + (App.provider_model == "" ? "" : "  ·  " + (App.provider_model_name != "" ? App.provider_model_name : App.provider_model));
+            text: App.provider_label + (App.provider_model == "" ? "" : "  ·  " + (App.session_model != "" ? App.session_model_label : App.provider_model_name != "" ? App.provider_model_name : App.provider_model));
             tone: "muted";
             size: "xs";
             overflow: elide;
@@ -329,7 +329,8 @@ component StatusBar inherits Rectangle {
         }
         if !App.status_model: Label { text: App.provider_label; tone: "muted"; size: "xs"; }
         if App.status_thinking && App.thinking_available: Label {
-            text: "Thinking " + (App.thinking_mode == "off" ? "off" : App.thinking_mode == "low" ? "low" : App.thinking_mode == "max" ? "max" : "high");
+            // The mode id is the word: off, low, medium, high or max.
+            text: "Thinking " + App.thinking_mode;
             tone: "muted";
             size: "xs";
         }

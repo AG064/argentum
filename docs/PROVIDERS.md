@@ -139,6 +139,15 @@ The thinking level you choose is sent only where the provider documents an effor
 
 Other providers get no effort field. A compaction summary always asks for no thinking where the provider has a switch for it.
 
+In the desktop app, the model menu above the composer shows the thinking levels of the model in use. It also asks whether a model choice applies to **This session** or becomes the **New default**. A session's own model:
+
+- is another model of the same provider, and only one whose known context window holds the run's limits;
+- changes only the model a request names, as a fallback does. The run keeps its provider, budget, spend limit, goal budgets, approvals and permissions;
+- is named in run details for each step that used it;
+- is kept in memory only. It ends when the session is archived, when you choose a new default model or provider, or when the app closes.
+
+For the local runtime, the menu also lists the hardware presets. The one that suits this computer applies until you choose another.
+
 ## Retries
 
 A request that fails with a transient answer (HTTP 429, 503, or 529 where the
