@@ -412,6 +412,10 @@ pub enum ToolInput {
         timeout_ms: u64,
         #[serde(default)]
         environment: BTreeMap<String, String>,
+        /// Same rule as `ExecuteShell`: a process still running at its time
+        /// limit keeps running as an owned job, under the same approval.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        background: bool,
     },
     ExecuteShell {
         command: String,

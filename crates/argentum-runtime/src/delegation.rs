@@ -938,6 +938,14 @@ impl RuntimeService {
                 })
                 .filter_map(|descriptor| model_tool_definition(&descriptor))
                 .map(|mut definition| {
+                    if definition.name == "read_text" {
+                        // Child runs keep the floor read limit (they have no
+                        // run limit of their own), so advertise that.
+                        set_read_text_line_maximum(
+                            &mut definition.parameters,
+                            argentum_domain::tool_limits::READ_LINES_MIN,
+                        );
+                    }
                     definition.description = match definition.name.as_str() {
                         "read_text" => "Read UTF-8. Lines are one-based. Use read_selection.",
                         "search_text" => {

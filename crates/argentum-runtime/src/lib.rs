@@ -7222,12 +7222,34 @@ impl RuntimeService {
         Ok(self.model_tool_definitions_for_policy(&policy, profile.as_ref()))
     }
 
+    /// The largest `line_count` a read may ask for in a run on this profile.
+    /// It is the same limit the run enforces, so the schema never advertises
+    /// more than a read will accept.
+    fn read_line_maximum(&self, profile: Option<&ProviderProfile>) -> u16 {
+        let window = profile.and_then(|profile| {
+            self.model_context_window(&profile.id, &profile.model)
+                .ok()
+                .flatten()
+        });
+        let overrides = self
+            .tool_limit_overrides
+            .lock()
+            .map(|sources| sources.in_effect())
+            .unwrap_or_default();
+        argentum_domain::tool_limits::ToolLimits::for_context_window(window)
+            .with_overrides(overrides)
+            .map_or(argentum_domain::tool_limits::READ_LINES_MIN, |limits| {
+                limits.read_lines
+            })
+    }
+
     fn model_tool_definitions_for_policy(
         &self,
         policy: &HarnessExecutionPolicy,
         profile: Option<&ProviderProfile>,
     ) -> Vec<ModelToolDefinition> {
         let needs = WorkspaceNeeds::of(self.workspace.root());
+        let read_lines = self.read_line_maximum(profile);
         self.with_harness(|harness| {
             let mut definitions = self
                 .tools
@@ -7250,6 +7272,12 @@ impl RuntimeService {
                     !(fixed_verification_scope && descriptor.id == "execute_argv")
                 })
                 .filter_map(|descriptor| model_tool_definition(&descriptor))
+                .map(|mut definition| {
+                    if definition.name == "read_text" {
+                        set_read_text_line_maximum(&mut definition.parameters, read_lines);
+                    }
+                    definition
+                })
                 .collect::<Vec<_>>();
             if profile.is_some_and(|profile| profile.kind == ProviderKind::OpenAiCompatible)
                 && harness.capability_is_enabled(policy, delegation::CAPABILITY_ID)
@@ -11383,6 +11411,14 @@ fn extension_parameters() -> serde_json::Value {
     ]}},"required":["operation"],"additionalProperties":false})
 }
 
+/// Sets the largest `line_count` that `read_text` advertises. The run's
+/// read limit decides it, so a small window is not offered 2,000 lines.
+pub(crate) fn set_read_text_line_maximum(parameters: &mut serde_json::Value, maximum: u16) {
+    if let Some(line_count) = parameters.pointer_mut("/properties/line_count") {
+        line_count["maximum"] = serde_json::json!(maximum);
+    }
+}
+
 fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinition> {
     if let Some(tool) = argentum_modules::module_tool(&descriptor.id) {
         return Some(ModelToolDefinition {
@@ -11500,7 +11536,7 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                 "start_byte": { "type": "integer", "minimum": 0, "maximum": argentum_domain::text_contract::MAX_TEXT_SNAPSHOT_BYTES },
                 "end_byte": { "type": "integer", "minimum": 0, "maximum": argentum_domain::text_contract::MAX_TEXT_SNAPSHOT_BYTES },
                 "start_line": { "type": "integer", "minimum": 1, "maximum": argentum_domain::text_contract::MAX_TEXT_SNAPSHOT_BYTES + 1 },
-                "line_count": { "type": "integer", "minimum": 1, "maximum": argentum_domain::text_contract::MAX_TEXT_LINE_COUNT },
+                "line_count": { "type": "integer", "minimum": 1, "maximum": argentum_domain::tool_limits::READ_LINES_MAX },
                 "expected_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
             },
             "required": ["path"],
@@ -11584,7 +11620,8 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                 "program": { "type": "string", "maxLength": 4096 },
                 "args": { "type": "array", "maxItems": 256, "items": { "type": "string", "maxLength": 16384 } },
                 "cwd": path, "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 300000 },
-                "environment": { "type": "object", "maxProperties": 64, "additionalProperties": { "type": "string", "maxLength": 16384 } }
+                "environment": { "type": "object", "maxProperties": 64, "additionalProperties": { "type": "string", "maxLength": 16384 } },
+                "background": { "type": "boolean" }
             }, "required": ["program", "args", "timeout_ms"], "additionalProperties": false
         }),
         "execute_shell" => serde_json::json!({
@@ -11867,8 +11904,9 @@ fn tool_target(input: &ToolInput) -> String {
             cwd,
             timeout_ms,
             environment,
+            background,
         } => format!(
-            "{}\ncwd {}; timeout {} ms; environment {}",
+            "{}\ncwd {}; timeout {} ms{}; environment {}",
             approval_command_text(
                 &std::iter::once(program.as_str())
                     .chain(args.iter().map(String::as_str))
@@ -11878,6 +11916,11 @@ fn tool_target(input: &ToolInput) -> String {
             ),
             cwd.as_deref().unwrap_or("workspace root"),
             timeout_ms,
+            if *background {
+                "; keeps running in the background past the timeout, up to 30 minutes"
+            } else {
+                ""
+            },
             environment_names(environment)
         ),
         ToolInput::ExecuteShell {
@@ -12113,7 +12156,14 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
         "delete_file" => ("delete_file", &["path"]),
         "execute_argv" => (
             "execute_argv",
-            &["program", "args", "cwd", "timeout_ms", "environment"],
+            &[
+                "program",
+                "args",
+                "cwd",
+                "timeout_ms",
+                "environment",
+                "background",
+            ],
         ),
         "execute_shell" => (
             "execute_shell",
@@ -12277,6 +12327,7 @@ fn validate_model_tool_object(
             ("cwd", "string"),
             ("timeout_ms", "integer"),
             ("environment", "object"),
+            ("background", "boolean"),
         ],
         "execute_shell" => &[
             ("command", "string"),
@@ -21599,6 +21650,7 @@ mod tests {
                         cwd: None,
                         timeout_ms: 1_000,
                         environment: BTreeMap::new(),
+                        background: false,
                     },
                 })
                 .await
@@ -21623,6 +21675,7 @@ mod tests {
             cwd: Some("workspace-a".into()),
             timeout_ms: 1_000,
             environment: BTreeMap::from([("NO_COLOR".into(), "1".into())]),
+            background: false,
         };
         let base_binding = tool_binding(&base).expect("base binding");
         for changed in [
@@ -21632,6 +21685,7 @@ mod tests {
                 cwd: Some("workspace-a".into()),
                 timeout_ms: 1_000,
                 environment: BTreeMap::from([("NO_COLOR".into(), "1".into())]),
+                background: false,
             },
             ToolInput::ExecuteArgv {
                 program: "cargo".into(),
@@ -21639,6 +21693,7 @@ mod tests {
                 cwd: Some("workspace-a".into()),
                 timeout_ms: 1_000,
                 environment: BTreeMap::from([("NO_COLOR".into(), "1".into())]),
+                background: false,
             },
             ToolInput::ExecuteArgv {
                 program: "cargo".into(),
@@ -21646,6 +21701,7 @@ mod tests {
                 cwd: Some("workspace-b".into()),
                 timeout_ms: 1_000,
                 environment: BTreeMap::from([("NO_COLOR".into(), "1".into())]),
+                background: false,
             },
             ToolInput::ExecuteArgv {
                 program: "cargo".into(),
@@ -21653,6 +21709,7 @@ mod tests {
                 cwd: Some("workspace-a".into()),
                 timeout_ms: 2_000,
                 environment: BTreeMap::from([("NO_COLOR".into(), "1".into())]),
+                background: false,
             },
             ToolInput::ExecuteArgv {
                 program: "cargo".into(),
@@ -21660,6 +21717,15 @@ mod tests {
                 cwd: Some("workspace-a".into()),
                 timeout_ms: 1_000,
                 environment: BTreeMap::from([("NO_COLOR".into(), "0".into())]),
+                background: false,
+            },
+            ToolInput::ExecuteArgv {
+                program: "cargo".into(),
+                args: vec!["test".into()],
+                cwd: Some("workspace-a".into()),
+                timeout_ms: 1_000,
+                environment: BTreeMap::from([("NO_COLOR".into(), "1".into())]),
+                background: true,
             },
         ] {
             assert_ne!(
@@ -22010,6 +22076,7 @@ mod tests {
                     cwd: Some(ambient_dir.path().to_string_lossy().into_owned()),
                     timeout_ms: 10_000,
                     environment: BTreeMap::new(),
+                    background: false,
                 },
             })
             .await
@@ -22057,6 +22124,7 @@ mod tests {
                     cwd: None,
                     timeout_ms: 1_000,
                     environment: BTreeMap::new(),
+                    background: false,
                 },
             })
             .await
