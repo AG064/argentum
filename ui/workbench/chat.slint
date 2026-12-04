@@ -929,6 +929,7 @@ export component Composer inherits Rectangle {
                 // The icon already says what this is; the label is the setting alone.
                 label: App.thinking_mode == "off" ? "Off"
                     : App.thinking_mode == "low" ? "Low"
+                    : App.thinking_mode == "medium" ? "Medium"
                     : App.thinking_mode == "max" ? "Max" : "High";
                 trailing-chevron: false;
                 max-label: 120px;

@@ -377,12 +377,15 @@ pub struct UiPreferences {
 ///
 /// `Off` turns thinking off. The others are effort levels a model may report as
 /// supported. DeepSeek documents `low`, `high` and `max` at
-/// <https://api-docs.deepseek.com/api/create-chat-completion>.
+/// <https://api-docs.deepseek.com/api/create-chat-completion>. OpenAI documents
+/// `none`, `low`, `medium`, `high`, `xhigh` and `max` for the GPT-5.6 models at
+/// <https://developers.openai.com/api/docs/models/gpt-5.6>.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThinkingMode {
     Off,
     Low,
+    Medium,
     #[default]
     High,
     Max,
@@ -393,6 +396,7 @@ impl ThinkingMode {
         match self {
             Self::Off => "off",
             Self::Low => "low",
+            Self::Medium => "medium",
             Self::High => "high",
             Self::Max => "max",
         }
@@ -403,6 +407,7 @@ impl ThinkingMode {
         match self {
             Self::Off => "Off",
             Self::Low => "Low",
+            Self::Medium => "Medium",
             Self::High => "High",
             Self::Max => "Max",
         }
@@ -412,6 +417,7 @@ impl ThinkingMode {
         match id {
             "off" => Some(Self::Off),
             "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
             "max" => Some(Self::Max),
             _ => None,
@@ -423,6 +429,7 @@ impl ThinkingMode {
     pub fn from_effort_level(level: &str) -> Option<Self> {
         match level {
             "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
             "max" => Some(Self::Max),
             _ => None,
@@ -1072,7 +1079,10 @@ mod tests {
         assert_eq!(Low.next_for(&narrow), High);
         assert_eq!(Max.next_for(&narrow), Off);
         assert_eq!(High.next_for(&[]), Off);
-        for mode in [Off, Low, High, Max] {
+        let openai = [Low, ThinkingMode::Medium, High, Max];
+        assert_eq!(Low.next_for(&openai), ThinkingMode::Medium);
+        assert_eq!(ThinkingMode::Medium.next_for(&deepseek), High);
+        for mode in [Off, Low, ThinkingMode::Medium, High, Max] {
             assert_eq!(ThinkingMode::from_id(mode.id()), Some(mode));
             assert_eq!(
                 serde_json::to_value(mode).unwrap(),
@@ -1080,6 +1090,11 @@ mod tests {
             );
         }
         assert_eq!(ThinkingMode::from_effort_level("low"), Some(Low));
+        assert_eq!(
+            ThinkingMode::from_effort_level("medium"),
+            Some(ThinkingMode::Medium)
+        );
+        assert_eq!(ThinkingMode::from_effort_level("xhigh"), None);
         assert_eq!(ThinkingMode::from_effort_level("none"), None);
         assert_eq!(ThinkingMode::from_effort_level("off"), None);
         assert_eq!(High.label(), "High");
