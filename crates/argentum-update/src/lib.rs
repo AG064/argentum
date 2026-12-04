@@ -517,15 +517,15 @@ mod tests {
     #[test]
     fn each_running_name_takes_its_own_asset() {
         assert_eq!(
-            executable_asset_for(Path::new(r"C:\Apps\argentum-harness.exe")),
+            executable_asset_for(Path::new(r"argentum-harness.exe")),
             EXECUTABLE_ASSET
         );
         assert_eq!(
-            executable_asset_for(Path::new(r"C:\Apps\ARGENTUM-HARNESS.EXE")),
+            executable_asset_for(Path::new(r"ARGENTUM-HARNESS.EXE")),
             EXECUTABLE_ASSET
         );
         assert_eq!(
-            executable_asset_for(Path::new(r"C:\Apps\Argentum.exe")),
+            executable_asset_for(Path::new(r"Argentum.exe")),
             LEGACY_EXECUTABLE_ASSET
         );
         let release = Release {
@@ -537,14 +537,11 @@ mod tests {
             checksum_url: None,
         };
         assert_eq!(
-            release.executable_for(Path::new(r"C:\Apps\argentum-harness.exe")),
+            release.executable_for(Path::new(r"argentum-harness.exe")),
             Some((EXECUTABLE_ASSET, "https://github.com/AG064/argentum/a"))
         );
         // A release that only publishes the new name cannot update a legacy install.
-        assert_eq!(
-            release.executable_for(Path::new(r"C:\Apps\Argentum.exe")),
-            None
-        );
+        assert_eq!(release.executable_for(Path::new(r"Argentum.exe")), None);
     }
 
     #[test]
@@ -597,7 +594,7 @@ mod tests {
             std::env::temp_dir().join(format!("argentum-update-{}", std::process::id()));
         let result = download_verified(
             &release,
-            Path::new(r"C:\Apps\argentum-harness.exe"),
+            Path::new(r"argentum-harness.exe"),
             &directory,
             |_, _| {},
         )
