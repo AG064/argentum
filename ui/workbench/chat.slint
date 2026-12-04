@@ -508,10 +508,11 @@ component AssistantMessage inherits Rectangle {
 component LiveTurn inherits VerticalLayout {
     private property <float> shown: 0;
     // When the current run started, for the time shown beside its state.
-    private property <duration> started: 0ms;
-    private property <bool> running: App.running;
-    changed running => { if root.running { root.started = animation-tick(); } }
-    init => { root.shown = 1; root.started = animation-tick(); }
+    in-out property <duration> started;
+    init => {
+        root.shown = 1;
+        if !App.running || root.started == 0ms { root.started = animation-tick(); }
+    }
     animate shown { duration: Theme.calm; easing: ease-out; }
     opacity: root.shown;
     spacing: Theme.sp8;
@@ -667,18 +668,54 @@ export component Conversation inherits Rectangle {
                 y: root.pull;
                 width: root.width;
                 height: root.height;
-                follow-tail: true;
+                // Rows after the shown ones are not new content to follow.
+                follow-tail: !App.has_later_messages;
+                private property <bool> wants-later: self.near-end && App.has_later_messages;
+                // Rows go at the far end before the view is pinned, so the
+                // pin measures only what stays on the reader's side.
+                function load-later() {
+                    if self.wants-later {
+                        self.release-tail();
+                        App.load_later_messages();
+                        self.hold-from-end();
+                        App.drop_oldest_messages();
+                    }
+                }
+                changed wants-later => { self.load-later(); }
+                public function show-latest() {
+                    App.show_latest_messages();
+                    self.to-tail();
+                }
+                // A prompt or steer just sent is shown where it lands.
+                private property <bool> sent: App.submission_pending;
+                private property <int> steers: App.live_steers.length;
+                changed sent => { if self.sent && App.has_later_messages { self.show-latest(); } }
+                changed steers => { if self.steers > 0 && App.has_later_messages { self.show-latest(); } }
+                // Held here: the live turn is not built while the newest rows
+                // are away, and its time must not start again.
+                private property <duration> run-started: 0ms;
+                private property <bool> running: App.running;
+                changed running => { if self.running { self.run-started = animation-tick(); } }
                 private property <bool> wants-earlier: self.near-top && App.has_earlier_messages;
-                private property <int> shown-rows: App.conversation_messages.length;
                 function load-earlier() {
                     if self.wants-earlier {
+                        App.drop_newest_messages();
                         self.hold-from-end();
                         App.load_earlier_messages();
                     }
                 }
                 changed wants-earlier => { self.load-earlier(); }
-                // Still near the start after a page arrived: add another.
-                changed shown-rows => { self.load-earlier(); }
+                // Still near an end after a page arrived: add another, once
+                // the view has been placed. Asking at once would read the
+                // position from before the page and load every page in turn.
+                Timer {
+                    interval: 250ms;
+                    running: scroller.wants-earlier || scroller.wants-later;
+                    triggered => {
+                        scroller.load-earlier();
+                        scroller.load-later();
+                    }
+                }
                 // Measured from where the last block ends. Slint 1.18 measures the
                 // column's preferred height differently from how it lays the blocks out,
                 // so wrapped replies ran past that height and their end was cut off.
@@ -693,12 +730,16 @@ export component Conversation inherits Rectangle {
                         if message.role == "user": UserMessage { text: message.text; note: message.note; }
                         if message.role != "user": AssistantMessage { message: message; }
                     }
-                    if App.user_prompt != "": UserMessage { text: App.user_prompt; enter: true; }
-                    for steer in App.live_steers: UserMessage { text: steer.text; note: steer.note; enter: true; }
-                    if App.running || App.submission_pending || App.live_blocks.length > 0: LiveTurn { }
+                    if !App.has_later_messages && App.user_prompt != "": UserMessage { text: App.user_prompt; enter: true; }
+                    for steer in App.live_steers: VerticalLayout {
+                        if !App.has_later_messages: UserMessage { text: steer.text; note: steer.note; enter: true; }
+                    }
+                    if !App.has_later_messages && (App.running || App.submission_pending || App.live_blocks.length > 0): LiveTurn {
+                        started <=> scroller.run-started;
+                    }
                     // Placed by hand: a wrapped Text inside a HorizontalLayout is measured
                     // as one line, which cut long errors off on narrow screens.
-                    if App.error_message != "": Rectangle {
+                    if !App.has_later_messages && App.error_message != "": Rectangle {
                         border-radius: Theme.r-md;
                         background: Theme.diff-del-bg;
                         border-width: Theme.hair;
@@ -727,7 +768,7 @@ export component Conversation inherits Rectangle {
             }
         }
     }
-    if !scroller.at-tail: Rectangle {
+    if !scroller.at-tail || App.has_later_messages: Rectangle {
         private property <float> shown: 0;
         init => { self.shown = 1; }
         animate shown { duration: Theme.calm; easing: ease-out; }
@@ -745,13 +786,13 @@ export component Conversation inherits Rectangle {
         drop-shadow-color: Theme.shadow;
         accessible-role: button;
         accessible-label: "Scroll to latest";
-        accessible-action-default => { scroller.to-tail(); }
+        accessible-action-default => { scroller.show-latest(); }
         Icon { name: "chevron-down"; size: Theme.icon-md; tint: Theme.text-2; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
         Focus {
             radius: 15px;
-            activated => { scroller.to-tail(); }
+            activated => { scroller.show-latest(); }
         }
-        TouchArea { mouse-cursor: pointer; clicked => { scroller.to-tail(); } }
+        TouchArea { mouse-cursor: pointer; clicked => { scroller.show-latest(); } }
     }
 }
 

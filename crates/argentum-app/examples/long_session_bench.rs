@@ -526,6 +526,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "px",
     );
 
+    // Back down again: newer pages return and older ones are dropped.
+    let app = ui.window().global::<argentum_ui::App>();
+    let mut worst_jump = 0i64;
+    for _ in 0..12000 {
+        let frame = screen.pixels.clone();
+        let page_before = app.get_has_later_messages();
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: at,
+            delta_x: 0.0,
+            delta_y: -100.0,
+        });
+        for _ in 0..3 {
+            advance(100);
+            screen.draw();
+        }
+        if !page_before {
+            break;
+        }
+        worst_jump = worst_jump.max((shift(&frame, &screen.pixels) + 100).abs());
+    }
+    report(
+        "disk paging: rows after scrolling back down",
+        ui.window().get_conversation_messages().row_count() as f64,
+        "rows",
+    );
+    report(
+        "disk paging: largest unexpected jump going down",
+        worst_jump as f64,
+        "px",
+    );
+
     host.request_shutdown()?;
     runtime.block_on(host.shutdown())?;
     drop(ui);

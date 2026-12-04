@@ -261,12 +261,29 @@ impl UiHandle {
             window: Rc::new(window),
             projection: Arc::default(),
         };
-        let weak = ui.weak_handle();
-        ui.window.global::<App>().on_load_earlier_messages(move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.show_earlier_messages();
+        let app = ui.window.global::<App>();
+        let page = |change: fn(&Self, &paged::PagedMessages)| {
+            let weak = ui.weak_handle();
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.change_window(change);
+                }
             }
-        });
+        };
+        app.on_load_earlier_messages(page(Self::show_earlier_messages));
+        app.on_load_later_messages(page(|_, paged| paged.show_later()));
+        app.on_drop_newest_messages(page(|ui, paged| {
+            // Room for the page about to be added, if there is one.
+            if ui.has_earlier(paged) {
+                paged.make_room();
+            }
+        }));
+        app.on_drop_oldest_messages(page(|_, paged| paged.drop_oldest(paged::WINDOW_ROWS)));
+        app.on_show_latest_messages(page(|_, paged| {
+            if paged.has_later() {
+                paged.show_latest();
+            }
+        }));
         ui
     }
 
@@ -285,20 +302,29 @@ impl UiHandle {
         self.projection().history_loader = Some(Arc::new(loader));
     }
 
-    /// Shows the page before the first shown row, reading it from the store
-    /// once the rows held are all shown.
-    fn show_earlier_messages(&self) {
+    /// Changes which rows of the conversation are shown.
+    fn change_window(&self, change: fn(&Self, &paged::PagedMessages)) {
         let model = self.window.get_conversation_messages();
         let Some(paged) = model.as_any().downcast_ref::<paged::PagedMessages>() else {
             return;
         };
+        change(self, paged);
+        self.publish_window(paged);
+    }
+
+    fn publish_window(&self, paged: &paged::PagedMessages) {
+        let app = self.window.global::<App>();
+        app.set_has_earlier_messages(self.has_earlier(paged));
+        app.set_has_later_messages(paged.has_later());
+    }
+
+    /// Shows the page before the first shown row, reading it from the store
+    /// once the rows held are all shown.
+    fn show_earlier_messages(&self, paged: &paged::PagedMessages) {
         if !paged.has_earlier() && self.read_older_page() {
             paged.extend_back(self.history_rows());
         }
         paged.show_earlier();
-        self.window
-            .global::<App>()
-            .set_has_earlier_messages(self.has_earlier(paged));
     }
 
     fn has_earlier(&self, paged: &paged::PagedMessages) -> bool {
@@ -392,26 +418,31 @@ impl UiHandle {
     }
 
     /// Shows a conversation from its newest page. A refresh of the same
-    /// session keeps the pages the reader had already loaded.
+    /// session keeps the rows the reader was on.
     fn show_conversation(&self, snapshot: &argentum_domain::ConversationSnapshot) {
         let session = snapshot.session_id;
         self.hold_history(snapshot);
         let rows = self.history_rows();
-        let kept = if self.projection().conversation_session.replace(session) == Some(session) {
-            let current = self.window.get_conversation_messages();
-            current
-                .as_any()
-                .downcast_ref::<paged::PagedMessages>()
-                .map_or(0, |shown| {
-                    shown.row_count() + rows.len().saturating_sub(shown.total())
-                })
-        } else {
-            0
+        let same = self.projection().conversation_session.replace(session) == Some(session);
+        let current = self.window.get_conversation_messages();
+        let shown = current
+            .as_any()
+            .downcast_ref::<paged::PagedMessages>()
+            .filter(|_| same);
+        let model = match shown {
+            // The reader is away from the newest rows: stay there.
+            Some(shown) if shown.has_later() => paged::PagedMessages::from_key(
+                rows,
+                &shown.first_key().unwrap_or_default(),
+                shown.row_count(),
+            ),
+            Some(shown) => {
+                let kept = shown.row_count() + rows.len().saturating_sub(shown.total());
+                paged::PagedMessages::new(rows, kept)
+            }
+            None => paged::PagedMessages::new(rows, 0),
         };
-        let model = paged::PagedMessages::new(rows, kept);
-        self.window
-            .global::<App>()
-            .set_has_earlier_messages(self.has_earlier(&model));
+        self.publish_window(&model);
         self.window.set_conversation_messages(ModelRc::new(model));
     }
 
@@ -3416,6 +3447,7 @@ impl UiHandle {
         self.window
             .set_conversation_messages(empty_conversation_model());
         self.window.global::<App>().set_has_earlier_messages(false);
+        self.window.global::<App>().set_has_later_messages(false);
         {
             let mut projection = self.projection();
             projection.conversation_session = None;
@@ -9773,6 +9805,61 @@ mod tests {
             app.invoke_load_earlier_messages();
         }
         assert_eq!(shown(), (100, "0".into(), false));
+
+        // A long history: the rows shown stay bounded in both directions.
+        let ids = (0..600)
+            .map(|_| argentum_domain::MessageId::new_v4())
+            .collect::<Vec<_>>();
+        let session_id_long = SessionId::new_v4();
+        let long = |ids: &[argentum_domain::MessageId], range| {
+            let mut snapshot = page(ids, range);
+            snapshot.session_id = session_id_long;
+            snapshot
+        };
+        let stored = ids.clone();
+        ui.set_history_loader(move |_, before| {
+            let at = stored.iter().position(|id| *id == before)?;
+            let mut snapshot = page(&stored, at.saturating_sub(40)..at);
+            snapshot.session_id = session_id_long;
+            Some(snapshot)
+        });
+        ui.window()
+            .set_active_session_id(session_id_long.to_string().into());
+        ui.apply_event(&AppEvent::ConversationSnapshotLoaded(long(&ids, 400..600)));
+        ui.window().set_draft("unsent words".into());
+        let last = || {
+            let rows = ui.window().get_conversation_messages();
+            let row = rows.row_count() - 1;
+            rows.row_data(row).expect("last row").text.to_string()
+        };
+        for _ in 0..40 {
+            app.invoke_drop_newest_messages();
+            app.invoke_load_earlier_messages();
+            assert!(shown().0 <= paged::WINDOW_ROWS);
+        }
+        assert_eq!(shown(), (paged::WINDOW_ROWS, "0".into(), false));
+        assert_eq!(last(), "199");
+        assert!(app.get_has_later_messages());
+        // A refresh while far up keeps the reader there.
+        ui.apply_event(&AppEvent::ConversationSnapshotLoaded(long(&ids, 400..600)));
+        assert_eq!((shown().1, last()), ("0".into(), "199".into()));
+        assert!(app.get_has_later_messages());
+        for _ in 0..40 {
+            app.invoke_load_later_messages();
+            app.invoke_drop_oldest_messages();
+            assert!(shown().0 <= paged::WINDOW_ROWS);
+        }
+        assert_eq!((shown().1, last()), ("400".into(), "599".into()));
+        assert!(!app.get_has_later_messages());
+        for _ in 0..40 {
+            app.invoke_drop_newest_messages();
+            app.invoke_load_earlier_messages();
+        }
+        app.invoke_show_latest_messages();
+        assert_eq!(last(), "599");
+        assert!(!app.get_has_later_messages());
+        assert_eq!(ui.window().get_draft(), "unsent words");
+        ui.window().set_draft(SharedString::default());
         ui.projection().history_loader = None;
     }
 

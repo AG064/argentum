@@ -484,6 +484,12 @@ fn measure(screen: &Screen, ui: &WeakUiHandle, started: Instant, turns: usize) {
     // Back down over what is loaded.
     spread("scroll down: frame", scroll_to_end(screen, -SCROLL_STEP));
     screen.run_for(Duration::from_secs(1));
+    report(
+        "scroll down: rows in the model at the end",
+        rows() as f64,
+        "rows",
+    );
+    memory("after scrolling back down");
 
     // A long reply with code, streamed: each frame is the redraw that follows
     // the chunks of the last 50 ms.
