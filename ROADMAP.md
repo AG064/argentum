@@ -251,7 +251,6 @@ are used, including ideas from Claude Code and Codex.
 - **Smaller requests:** request bodies are compressed for providers that accept
   it.
 
-
 ### Seeing and controlling usage
 
 - **Drafts kept:** an unsent or cleared draft can be brought back.
