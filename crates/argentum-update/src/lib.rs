@@ -73,7 +73,10 @@ impl Release {
     pub fn executable_for(&self, running: &Path) -> Option<(&'static str, &str)> {
         let (asset, url) = match executable_asset_for(running) {
             EXECUTABLE_ASSET => (EXECUTABLE_ASSET, self.executable_url.as_deref()),
-            _ => (LEGACY_EXECUTABLE_ASSET, self.legacy_executable_url.as_deref()),
+            _ => (
+                LEGACY_EXECUTABLE_ASSET,
+                self.legacy_executable_url.as_deref(),
+            ),
         };
         url.map(|url| (asset, url))
     }
@@ -538,7 +541,10 @@ mod tests {
             Some((EXECUTABLE_ASSET, "https://github.com/AG064/argentum/a"))
         );
         // A release that only publishes the new name cannot update a legacy install.
-        assert_eq!(release.executable_for(Path::new(r"C:\Apps\Argentum.exe")), None);
+        assert_eq!(
+            release.executable_for(Path::new(r"C:\Apps\Argentum.exe")),
+            None
+        );
     }
 
     #[test]

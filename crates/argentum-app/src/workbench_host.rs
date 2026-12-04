@@ -289,8 +289,11 @@ fn connect_updates(ui: &UiHandle, app_paths: &AppPaths, runtime: &tokio::runtime
             handle.spawn(async move {
                 let progress_ui = weak.clone();
                 let mut last_percent = 0u64;
-                let result =
-                    argentum_update::download_verified(&found, &running, &directory, |received, total| {
+                let result = argentum_update::download_verified(
+                    &found,
+                    &running,
+                    &directory,
+                    |received, total| {
                         let Some(total) = total.filter(|total| *total > 0) else {
                             return;
                         };
@@ -303,8 +306,9 @@ fn connect_updates(ui: &UiHandle, app_paths: &AppPaths, runtime: &tokio::runtime
                                     .set_update_message(format!("Downloading, {percent}%.").into());
                             });
                         }
-                    })
-                    .await;
+                    },
+                )
+                .await;
                 let _ = weak.upgrade_in_event_loop(move |window| match result {
                     Ok(path) => {
                         if let Ok(mut slot) = verified.lock() {
