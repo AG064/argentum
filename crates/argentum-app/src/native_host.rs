@@ -902,6 +902,12 @@ fn wire_host_to_ui(
         .map_err(|error| host_failure("set-android-foreground-stop", &error))?;
     }
     connect_native_commands(host, ui, &session.command_tasks, inference_foreground);
+    // Older history is read as the reader scrolls to it. A page is a few
+    // dozen rows on a read connection, so it is read where it is shown.
+    let history = host.local_handle();
+    ui.set_history_loader(move |session, before| {
+        history.conversation_page_before(session, before).ok()
+    });
     host.lifecycle_observer()
         .publish_ui_state()
         .map_err(|error| host_failure("publish-ui-state", &error))?;

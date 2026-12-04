@@ -1762,6 +1762,10 @@ pub struct ConversationSnapshot {
     /// the source session.
     #[serde(default)]
     pub usage_totals: Vec<SessionModelUsage>,
+    /// Whether the session has messages older than the first one here, which
+    /// a reader asks for a page at a time.
+    #[serde(default)]
+    pub has_older: bool,
 }
 
 /// One model's tokens over every stored reply of a session.

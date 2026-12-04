@@ -187,6 +187,44 @@ struct ListState {
     next: Option<u64>,
 }
 
+/// How far into a growing reply the blocks are final: the end of the last
+/// blank line, outside a code fence, that is followed by a line which starts a
+/// block of its own. Parsing the two sides apart then gives the same blocks as
+/// parsing the whole. Returns 0 when there is no such place.
+pub(crate) fn settled_prefix(source: &str) -> usize {
+    let mut fence: Option<(char, usize)> = None;
+    let mut blank = false;
+    let mut settled = 0;
+    let mut at = 0;
+    for line in source.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let body = line.trim_start_matches(' ');
+        let indent = line.len() - body.len();
+        let first = body.chars().next().unwrap_or('\n');
+        let run = body.chars().take_while(|c| *c == first).count();
+        if let Some((mark, length)) = fence {
+            if indent < 4 && first == mark && run >= length && body[run..].trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if line.trim().is_empty() {
+            blank = true;
+            continue;
+        }
+        // A list, quote or indented line may continue what came before.
+        if blank && indent == 0 && (first.is_alphabetic() || matches!(first, '#' | '`' | '~')) {
+            settled = start;
+        }
+        blank = false;
+        if indent < 4 && matches!(first, '`' | '~') && run >= 3 {
+            fence = Some((first, run));
+        }
+    }
+    settled
+}
+
 pub fn parse(source: &str) -> Vec<RichBlockView> {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);

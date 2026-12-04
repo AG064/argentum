@@ -468,6 +468,7 @@ fn session_usage(ui: &UiHandle) {
             tool_traces: Vec::new(),
             steering: Vec::new(),
             usage_totals: usage_totals.into_values().collect(),
+            has_older: false,
             messages,
         },
     ));

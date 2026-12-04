@@ -236,6 +236,10 @@ separate 0.1.1 or 0.1.2 release.
 - **Faster long sessions:** the conversation shows its newest messages first and
   adds earlier ones as you scroll up, and streamed text is gathered between
   redraws instead of being copied for every chunk.
+- **History pages from disk:** scrolling up reaches the first message of a
+  session, including messages older than the newest 200, read a page at a time.
+- **Cheaper long replies:** while a reply is streamed, only its newest part is
+  parsed and rebuilt, and a message's row is built when it is first shown.
 - **Storage:** reads use their own database connections beside the one that
   writes, and exporting a session reads it away from the interface thread.
 - **Usage while you work:** the context meter shows how much context is left
@@ -286,13 +290,14 @@ are used, including ideas from Claude Code and Codex.
 
 ### Speed
 
-- **Only what is on screen:** the conversation draws the messages in view,
-  not every message loaded so far.
-- **Long replies:** a reply being streamed redraws only its newest part.
-- **History pages from disk:** a session is read a page at a time, including
-  messages older than the newest 200.
-- **Startup and idle:** less work when the app starts. Opening the database
-  and starting the host still run before the first session is shown.
+- **Only what is on screen:** not done. The conversation still lays out every
+  row loaded so far, so frames get slower as more history is scrolled in, now
+  that all of it can be reached. Skipping only the drawing of rows out of view
+  gained little and took their controls out of keyboard focus.
+- **Long replies:** a streamed reply still lays out and draws all of itself on
+  each redraw.
+- **Startup and idle:** opening the database and starting the host still run
+  before the first session is shown. Idle work is unchanged.
 
 ## Planned for 0.2.0
 
