@@ -44,6 +44,8 @@ use tokio_util::sync::CancellationToken;
 // A path-only read is an orientation preview. Explicit ranges and line
 // selections retain the existing larger bound; no full provider state is lost.
 const DEFAULT_MODEL_READ_RESULT_BYTES: usize = 8 * 1024;
+/// Most bytes of one file range read whole before it is kept.
+const KEPT_READ_SNAPSHOT_BYTES: usize = argentum_domain::text_contract::MAX_TEXT_SNAPSHOT_BYTES;
 
 pub mod long_output;
 #[cfg(test)]
@@ -1279,14 +1281,26 @@ async fn execute_builtin(
                         .into(),
                 ));
             }
+            let read_lines = context.tool_limits.read_lines;
+            // A line range may be longer than one result. It is read whole, and
+            // kept when it does not fit. Explicit byte ranges keep their bounded
+            // result and continue by offset, as before.
+            let longer_read = start_line.is_some();
+            if line_count.is_some_and(|count| count > read_lines) {
+                return Err(ToolError::InvalidInput(format!(
+                    "read_text line_count must be at most {read_lines} for this run"
+                )));
+            }
             let read = match (start_line, line_count) {
                 (Some(start_line), Some(line_count)) => {
-                    context.workspace.read_text_lines_with_scope(
+                    context.workspace.read_text_lines_with_limits(
                         &path,
                         start_line,
                         line_count,
                         expected_sha256.as_ref(),
                         context.policy.sandbox_scope,
+                        read_lines,
+                        KEPT_READ_SNAPSHOT_BYTES,
                     )
                 }
                 (None, None) => context
@@ -1317,12 +1331,15 @@ async fn execute_builtin(
             let output = serde_json::to_string(&read).map_err(|_| {
                 ToolError::Execution("could not encode truthful text result".into())
             })?;
-            if output.len() > argentum_domain::text_contract::MAX_TEXT_RESULT_BYTES {
+            if output.len() <= argentum_domain::text_contract::MAX_TEXT_RESULT_BYTES {
+                return Ok(success("Read file range (text protocol v1)", output));
+            }
+            if !longer_read {
                 return Err(ToolError::Execution(
                     "truthful text result exceeded output budget; no content returned".into(),
                 ));
             }
-            Ok(success("Read file range (text protocol v1)", output))
+            Ok(keep_long_read(&outputs, owner_session, run_id, &read))
         }
         ToolInput::ReadBinaryMetadata { path } => {
             let metadata = context.workspace.binary_metadata_bounded_with_scope(
@@ -1545,11 +1562,49 @@ async fn execute_builtin(
             cwd,
             timeout_ms,
             environment,
+            background,
         } => {
             let cwd = resolve_cwd(&context.workspace, context.policy.sandbox_scope, cwd)?;
+            let timeout = Duration::from_millis(timeout_ms);
             let spec = ProcessSpec::argv(program, args, cwd)?
-                .with_timeout(Duration::from_millis(timeout_ms))?
+                .with_timeout(timeout)?
                 .with_environment(environment)?;
+            if background {
+                // Same rule as an explicit shell command: the approved process
+                // keeps running past its limit as an owned job.
+                let jobs = context.process_jobs.ok_or_else(|| {
+                    ToolError::InvalidInput("process jobs are unavailable".into())
+                })?;
+                let (project_id, session_id, workspace_key) =
+                    context.process_job_owner.ok_or_else(|| {
+                        ToolError::InvalidInput("process job owner is unavailable".into())
+                    })?;
+                let owner = ProcessJobOwner {
+                    host_generation: jobs.host_generation(),
+                    project_id,
+                    workspace_key,
+                    session_id,
+                    run_id: request.run_id,
+                };
+                let job_id = jobs.start_shell(owner.clone(), spec, context.cancellation)?;
+                let snapshot = jobs.wait_for_terminal(&owner, &job_id, timeout).await?;
+                let outcome = shell_job_outcome(&snapshot);
+                let summary = if snapshot.state.is_terminal() {
+                    "Executed argument vector"
+                } else {
+                    "Argument vector command is still running in the background"
+                };
+                return Ok(ToolResult {
+                    summary: summary.into(),
+                    output: process_job_output(&snapshot)?,
+                    evidence: ToolExecutionEvidence {
+                        outcome,
+                        exit_code: snapshot.exit_code,
+                        process_job: Some(snapshot),
+                        ..ToolExecutionEvidence::default()
+                    },
+                });
+            }
             let result = ProcessRunner.run(spec, context.cancellation).await?;
             Ok(keep_long_output(
                 &outputs,
@@ -2549,6 +2604,62 @@ fn bounded_search_output_with_limit<T, C: FnMut() -> bool>(
     Ok((output, work))
 }
 
+/// Keeps a file read that is too long for one result. The model sees the start
+/// of the read and its tail, plus the file digest that `edit_text` needs and a
+/// handle that `read_output` pages through. The read is kept for this turn only.
+fn keep_long_read(
+    outputs: &long_output::LongOutputStore,
+    session: Option<argentum_domain::SessionId>,
+    run_id: argentum_domain::RunId,
+    read: &argentum_domain::text_contract::TextReadResult,
+) -> ToolResult {
+    let location = match read.requested_start_line {
+        Some(line) => format!("from line {line}"),
+        None => format!("from byte {}", read.returned_start_byte),
+    };
+    let digest = &read.sha256.0;
+    let facts = format!(
+        "sha256 {digest}; file size {} bytes; read {location}",
+        read.file_size_bytes
+    );
+    let outcome = outputs.keep(
+        &read.content,
+        OutputRetention::TurnOnly,
+        run_id,
+        session,
+        long_output::READ_HEAD_BYTES,
+    );
+    let output = match outcome {
+        SpillOutcome::Inline => read.content.clone(),
+        SpillOutcome::Kept {
+            handle,
+            head,
+            tail,
+            total_bytes,
+            ..
+        } => long_output::model_view(
+            &head,
+            &tail,
+            total_bytes,
+            &format!(
+                "read_output with handle {handle} shows the rest of this read; {facts}; readable only during this turn"
+            ),
+        ),
+        SpillOutcome::Withheld {
+            head,
+            tail,
+            total_bytes,
+            reason,
+        } => long_output::model_view(
+            &head,
+            &tail,
+            total_bytes,
+            &format!("the rest was not kept ({reason}); {facts}"),
+        ),
+    };
+    success("Read file range (kept output)", output)
+}
+
 /// Keeps long output and replaces it with a head, a tail and a note that
 /// says how to read the rest. Short output is returned unchanged.
 fn keep_long_output(
@@ -3142,6 +3253,83 @@ mod tests {
             .expect("stopped command settles");
     }
 
+    fn argv_request(run_id: Uuid, timeout_ms: u64, background: bool) -> ToolRequest {
+        let (program, args) = if cfg!(windows) {
+            (
+                "powershell",
+                vec![
+                    "-NoProfile".to_owned(),
+                    "-Command".to_owned(),
+                    "Start-Sleep -Seconds 30".to_owned(),
+                ],
+            )
+        } else {
+            ("sleep", vec!["30".to_owned()])
+        };
+        ToolRequest {
+            call_id: Uuid::new_v4(),
+            run_id,
+            input: ToolInput::ExecuteArgv {
+                program: program.into(),
+                args,
+                cwd: None,
+                timeout_ms,
+                environment: BTreeMap::new(),
+                background,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn background_argv_command_past_its_limit_keeps_running_until_stopped() {
+        let (_root, workspace, jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let started = registry
+            .execute(argv_request(run_id, 500, true), context.clone())
+            .await
+            .expect("background argv command starts");
+        assert_eq!(started.evidence.outcome, ExecutionOutcome::Running);
+        assert!(started.summary.contains("still running in the background"));
+        let job_id = started
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+
+        let stopped = registry
+            .execute(
+                ToolRequest {
+                    call_id: Uuid::new_v4(),
+                    run_id,
+                    input: ToolInput::CancelProcessJob { job_id },
+                },
+                context,
+            )
+            .await
+            .expect("stop background argv command");
+        assert_eq!(stopped.evidence.outcome, ExecutionOutcome::Cancelled);
+        jobs.settle_run(run_id)
+            .await
+            .expect("stopped argv command settles");
+    }
+
+    #[tokio::test]
+    async fn foreground_argv_command_without_the_flag_is_stopped_at_its_limit() {
+        let (_root, workspace, jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let result = registry
+            .execute(argv_request(run_id, 500, false), context)
+            .await
+            .expect("foreground argv command returns");
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::TimedOut);
+        assert!(result.evidence.process_job.is_none());
+        jobs.settle_run(run_id).await.expect("no job was started");
+    }
+
     #[tokio::test]
     async fn foreground_shell_command_is_still_stopped_at_its_limit() {
         let (_root, workspace, _jobs, context) = shell_background_fixture();
@@ -3424,6 +3612,122 @@ mod tests {
                 WorkspaceError::ExpectedDigestMismatch(_)
             ))
         ));
+    }
+
+    fn read_lines_request(
+        run_id: Uuid,
+        start_line: u64,
+        line_count: u16,
+        end_byte: Option<u64>,
+    ) -> ToolRequest {
+        ToolRequest {
+            call_id: Uuid::new_v4(),
+            run_id,
+            input: ToolInput::ReadText {
+                path: "long.txt".into(),
+                start_byte: None,
+                end_byte,
+                start_line: Some(start_line),
+                line_count: Some(line_count),
+                expected_sha256: None,
+            },
+        }
+    }
+
+    /// Lines of about 100 bytes each, so 2,000 of them are well past one
+    /// text result.
+    fn long_source(lines: usize) -> String {
+        (1..=lines)
+            .map(|number| format!("line {number:05} {}\n", "x".repeat(90)))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn read_text_line_count_follows_the_run_read_limit() {
+        let (directory, workspace) = workspace();
+        fs::write(directory.path().join("long.txt"), long_source(2_500)).expect("fixture");
+        let registry = ToolRegistry::with_builtins(workspace.clone());
+        let small_window = context(workspace.clone())
+            .with_tool_limits(argentum_domain::tool_limits::ToolLimits::for_context_window(None));
+        let refused = registry
+            .execute(
+                read_lines_request(Uuid::new_v4(), 1, 500, None),
+                small_window,
+            )
+            .await;
+        assert!(
+            matches!(refused, Err(ToolError::InvalidInput(_))),
+            "a window of unknown size gets the 200 line floor"
+        );
+
+        let large_window = context(workspace).with_tool_limits(
+            argentum_domain::tool_limits::ToolLimits::for_context_window(Some(128_000)),
+        );
+        let read = registry
+            .execute(
+                read_lines_request(Uuid::new_v4(), 1, 500, None),
+                large_window,
+            )
+            .await
+            .expect("a full window reads 500 lines");
+        assert!(
+            read.output.contains("\"returned_line_count\":500"),
+            "a 500 line read that fits one result is returned as before"
+        );
+    }
+
+    #[tokio::test]
+    async fn long_line_read_is_kept_and_continued_with_read_output() {
+        let (directory, workspace) = workspace();
+        let source = long_source(2_000);
+        fs::write(directory.path().join("long.txt"), &source).expect("fixture");
+        let registry = ToolRegistry::with_builtins(workspace.clone());
+        let run_id = Uuid::new_v4();
+        let full = context(workspace).with_tool_limits(
+            argentum_domain::tool_limits::ToolLimits::for_context_window(Some(128_000)),
+        );
+        let read = registry
+            .execute(read_lines_request(run_id, 1, 2_000, None), full.clone())
+            .await
+            .expect("long read");
+        assert!(
+            read.output.contains("[... "),
+            "the model sees a head and tail"
+        );
+        assert!(
+            read.output.contains("readable only during this turn"),
+            "the read names its retention"
+        );
+        let digest = Sha256::digest(source.as_bytes());
+        let digest_hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert!(
+            read.output.contains(&digest_hex),
+            "the file digest is shown for edit_text"
+        );
+
+        let handle = read
+            .output
+            .split("read_output with handle ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .expect("handle is named")
+            .to_owned();
+        let page = registry
+            .execute(
+                ToolRequest {
+                    call_id: Uuid::new_v4(),
+                    run_id,
+                    input: ToolInput::ReadOutput {
+                        handle,
+                        offset: 0,
+                        length: 16 * 1024,
+                    },
+                },
+                full,
+            )
+            .await
+            .expect("read_output pages the kept read");
+        assert!(page.output.contains("line 00001"));
     }
 
     #[tokio::test]
@@ -4016,6 +4320,7 @@ mod tests {
                         cwd: None,
                         timeout_ms: 5_000,
                         environment: BTreeMap::new(),
+                        background: false,
                     },
                 },
                 context(workspace.clone()),
