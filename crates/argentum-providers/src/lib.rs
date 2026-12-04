@@ -6190,6 +6190,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gzip_400_refusal_is_resent_plain_once_then_the_endpoint_stays_plain() {
+        let refused = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned();
+        let (endpoint, requests, worker) = spawn_mock_server_sequence(vec![
+            refused,
+            event_stream_response(compression_sse_done()),
+            event_stream_response(compression_sse_done()),
+        ]);
+        let provider = allowlisted_test_provider(&endpoint, "v1/bad-request-test/");
+        for _ in 0..2 {
+            let (sender, _receiver) = mpsc::channel(8);
+            provider
+                .stream(large_compression_request(), sender)
+                .await
+                .expect("stream succeeds after a 400 refusal");
+        }
+        worker.join().expect("mock server");
+        let requests = requests
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recorded requests");
+        assert_eq!(
+            requests.len(),
+            3,
+            "one gzip attempt, one plain resend, one plain call"
+        );
+        assert!(requests[0]
+            .to_ascii_lowercase()
+            .contains("content-encoding: gzip"));
+        assert!(!requests[1]
+            .to_ascii_lowercase()
+            .contains("content-encoding"));
+        assert!(requests[1].contains("fallback prompt"));
+        assert!(!requests[2]
+            .to_ascii_lowercase()
+            .contains("content-encoding"));
+    }
+
+    #[tokio::test]
     async fn gzip_refusal_is_resent_plain_once_then_the_endpoint_stays_plain() {
         let refused = "HTTP/1.1 415 Unsupported Media Type\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned();
         let (endpoint, requests, worker) = spawn_mock_server_sequence(vec![

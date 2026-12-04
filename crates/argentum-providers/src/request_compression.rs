@@ -59,8 +59,10 @@ pub(crate) fn gzip(body: &[u8]) -> Option<Vec<u8>> {
     encoder.finish().ok()
 }
 
-/// Whether the first event of a reply refuses the compressed body. Only a
-/// 415 status counts; the response body is not read or logged.
+/// Whether the first event of a reply refuses the compressed body. A 415 is
+/// a refusal of the encoding. A 400 is how a host that ignores
+/// `Content-Encoding` usually answers, because it reads gzip bytes as broken
+/// JSON. The response body is not read or logged.
 pub(crate) fn is_encoding_refusal(first: Option<&EventItem>) -> bool {
     matches!(
         first,
@@ -69,6 +71,7 @@ pub(crate) fn is_encoding_refusal(first: Option<&EventItem>) -> bool {
                 error.as_ref(),
                 reqwest_eventsource::Error::InvalidStatusCode(status, _)
                     if *status == StatusCode::UNSUPPORTED_MEDIA_TYPE
+                        || *status == StatusCode::BAD_REQUEST
             )
     )
 }
