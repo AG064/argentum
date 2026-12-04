@@ -425,18 +425,52 @@ fn session_usage(ui: &UiHandle) {
             output_tokens: output,
         }),
     };
-    ui.apply_event(&AppEvent::ConversationSnapshotLoaded(ConversationSnapshot {
-        project_id,
-        session_id,
-        tool_traces: Vec::new(),
-        steering: Vec::new(),
-        messages: vec![
-            message(ConversationRole::User, "Imports of large session files take over a minute. Can you find out why and fix it?", "", None),
-            message(ConversationRole::Assistant, REPLY, "deepseek-v4-pro", Some(usage(612_000, 498_000, 9_800, 14))),
-            message(ConversationRole::User, "Now run the tests.", "", None),
-            message(ConversationRole::Assistant, "All 412 tests pass.", "deepseek-flash", Some(usage(96_000, 71_000, 1_200, 3))),
-        ],
-    }));
+    let messages = vec![
+        message(
+            ConversationRole::User,
+            "Imports of large session files take over a minute. Can you find out why and fix it?",
+            "",
+            None,
+        ),
+        message(
+            ConversationRole::Assistant,
+            REPLY,
+            "deepseek-v4-pro",
+            Some(usage(612_000, 498_000, 9_800, 14)),
+        ),
+        message(ConversationRole::User, "Now run the tests.", "", None),
+        message(
+            ConversationRole::Assistant,
+            "All 412 tests pass.",
+            "deepseek-flash",
+            Some(usage(96_000, 71_000, 1_200, 3)),
+        ),
+    ];
+    // The store counts these over the whole session. Here the session is
+    // just these replies.
+    let mut usage_totals =
+        std::collections::BTreeMap::<String, argentum_domain::SessionModelUsage>::new();
+    for reply in &messages {
+        if let Some(reply_usage) = &reply.usage {
+            usage_totals
+                .entry(reply.model.clone())
+                .or_insert_with(|| argentum_domain::SessionModelUsage {
+                    model: reply.model.clone(),
+                    ..Default::default()
+                })
+                .add_reply(reply_usage);
+        }
+    }
+    ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
+        ConversationSnapshot {
+            project_id,
+            session_id,
+            tool_traces: Vec::new(),
+            steering: Vec::new(),
+            usage_totals: usage_totals.into_values().collect(),
+            messages,
+        },
+    ));
     let mut settings = UsageSettings {
         status_bar: StatusBarItem::ALL.to_vec(),
         ..UsageSettings::default()

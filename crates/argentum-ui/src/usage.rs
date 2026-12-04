@@ -11,7 +11,7 @@ use argentum_domain::context_budget::RequestAccounting;
 use argentum_domain::usage_settings::{
     cost_text, estimated_cost, price_text, TokenCounts, UsageSettings,
 };
-use argentum_domain::{ConversationMessage, ConversationRole, ModelUsage, ProviderRateLimits};
+use argentum_domain::{ModelUsage, ProviderRateLimits, SessionModelUsage};
 
 use crate::workbench::compact_count;
 
@@ -120,24 +120,34 @@ pub(crate) fn add_counts(into: &mut TokenCounts, more: TokenCounts) {
     into.output = into.output.saturating_add(more.output);
 }
 
-/// Tokens by model ID for the stored replies of a session.
-pub(crate) fn session_usage(messages: &[ConversationMessage]) -> BTreeMap<String, TokenCounts> {
+/// Tokens by model ID for every stored reply of a session, as the store
+/// counted them for the whole session rather than the loaded page.
+pub(crate) fn session_usage(totals: &[SessionModelUsage]) -> BTreeMap<String, TokenCounts> {
     let mut by_model = BTreeMap::<String, TokenCounts>::new();
-    for message in messages {
-        if message.role != ConversationRole::Assistant {
-            continue;
-        }
-        let Some(usage) = message.usage.as_ref() else {
-            continue;
-        };
-        let model = if message.model.is_empty() {
+    for total in totals {
+        let model = if total.model.is_empty() {
             "Unknown model".to_owned()
         } else {
-            message.model.clone()
+            total.model.clone()
         };
-        add_counts(by_model.entry(model).or_default(), turn_counts(usage));
+        add_counts(
+            by_model.entry(model).or_default(),
+            TokenCounts {
+                input: total.input_tokens,
+                cached_input: total.cached_input_tokens,
+                output: total.output_tokens,
+            },
+        );
     }
     by_model
+}
+
+/// Every token the session's stored replies used.
+pub(crate) fn session_tokens(totals: &[SessionModelUsage]) -> u64 {
+    totals
+        .iter()
+        .map(|total| total.total_tokens)
+        .fold(0, u64::saturating_add)
 }
 
 /// One row of the session's usage, ready for the panel.
