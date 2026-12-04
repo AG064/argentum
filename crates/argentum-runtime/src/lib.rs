@@ -2806,6 +2806,8 @@ impl RuntimeService {
                 result
             }
             AppCommand::LoadLocalPresets => self.publish_local_presets(),
+            AppCommand::LoadDrafts => self.publish_composer_drafts(),
+            AppCommand::SaveDrafts { drafts } => self.save_composer_drafts(drafts),
             AppCommand::SetLocalPreset { preset } => self.set_local_preset(preset),
             AppCommand::SaveProviderBudget { profile_id, limits } => {
                 self.declare_model_budget(&profile_id, limits)?;
@@ -13397,6 +13399,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::UsageSettingsLoaded { .. }
         | AppEvent::SessionModelChanged { .. }
         | AppEvent::LocalPresetsLoaded { .. }
+        | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
@@ -13563,6 +13566,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::UsageSettingsLoaded { .. }
         | AppEvent::SessionModelChanged { .. }
         | AppEvent::LocalPresetsLoaded { .. }
+        | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
@@ -18545,6 +18549,37 @@ mod tests {
                     && to_model == "deepseek-flash"
                     && reason == "model_retired"
         )));
+    }
+
+    #[tokio::test]
+    async fn drafts_with_a_key_shaped_string_are_never_saved() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let runtime = scripted_runtime(Vec::new(), &workspace);
+        let mut drafts = argentum_domain::drafts::ComposerDrafts::default();
+        drafts.remember_cleared("Why does the import take so long?");
+        drafts.remember_cleared("set the key to sk-SYNTHETICabcdefghijklmnop please");
+        drafts.keep_for_session(
+            runtime.session_id(),
+            "token ghp_SYNTHETICabcdefghijklmnop in the config",
+        );
+        let mut events = runtime.subscribe();
+        runtime
+            .dispatch(AppCommand::SaveDrafts { drafts })
+            .await
+            .expect("save");
+        runtime
+            .dispatch(AppCommand::LoadDrafts)
+            .await
+            .expect("load");
+        let loaded = drain_events(&mut events)
+            .into_iter()
+            .find_map(|event| match event {
+                AppEvent::DraftsLoaded { drafts } => Some(drafts),
+                _ => None,
+            })
+            .expect("drafts published");
+        assert_eq!(loaded.recent, ["Why does the import take so long?"]);
+        assert!(loaded.sessions.is_empty());
     }
 
     #[tokio::test]

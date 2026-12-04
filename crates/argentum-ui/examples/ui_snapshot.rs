@@ -598,6 +598,17 @@ fn model_picker(ui: &UiHandle, local: bool) {
     }
     window.set_provider_menu_open(true);
 }
+/// Cleared drafts listed above the composer, ready to bring back.
+fn cleared_drafts(ui: &UiHandle) {
+    let mut drafts = argentum_domain::drafts::ComposerDrafts::default();
+    drafts.remember_cleared("Check whether the import still holds the write lock while it parses");
+    drafts.remember_cleared("Write a test for the busy_timeout path\nand run it on Windows");
+    drafts.remember_cleared("Explain why clippy flags the borrow in insert_session");
+    ui.apply_event(&argentum_domain::AppEvent::DraftsLoaded { drafts });
+    ui.window()
+        .set_draft("Also update the release notes for the import change".into());
+    ui.window().global::<App>().set_drafts_open(true);
+}
 /// A run at work: the line under it shows its time and its tokens so far.
 fn running_with_tokens(ui: &UiHandle) {
     ui.window().set_running(true);
@@ -992,6 +1003,23 @@ fn scenes() -> Vec<Scene> {
             modules(ui, "full");
             conversation(ui);
             model_picker(ui, false);
+        }),
+        s("08-drafts", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            cleared_drafts(ui);
+        }),
+        s("08-drafts-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            cleared_drafts(ui);
+            silver(ui);
+        }),
+        s("08-drafts-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "full");
+            conversation(ui);
+            cleared_drafts(ui);
         }),
         s("08-limit-stop", (1440, 900), |ui| {
             modules(ui, "full");

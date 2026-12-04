@@ -4,7 +4,7 @@
 // through their Mods flags.
 import { Theme } from "theme.slint";
 import { App, Mods } from "state.slint";
-import { Btn, CopyBtn, Chip, Focus, Icon, IconBtn, Label, LiveDot, Ring, Ripple, Scroller, Spinner, Tooltip } from "kit.slint";
+import { Btn, CopyBtn, Chip, Focus, Icon, IconBtn, Label, LiveDot, Ring, Ripple, Row, Scroller, SectionLabel, Spinner, Tooltip } from "kit.slint";
 import { BrandMark } from "../components/brand.slint";
 import { DiffView, RichBlocks } from "rich.slint";
 import { ConversationMessageView, MessageChangeView, ReplyStepView } from "../view-models.slint";
@@ -868,6 +868,24 @@ export component Composer inherits Rectangle {
             }
         }
         if App.run_notice != "" && !App.limit_stop_open: Label { text: App.run_notice; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        // Text cleared without being sent, newest first. Picking one puts it
+        // back in the composer; what the composer held stays in the list.
+        if App.drafts_open && App.recent_drafts.length > 0: VerticalLayout {
+            spacing: Theme.sp2;
+            accessible-role: list;
+            accessible-label: "Cleared drafts";
+            HorizontalLayout {
+                height: 26px;
+                SectionLabel { text: "CLEARED DRAFTS"; horizontal-stretch: 1; y: (parent.height - self.height) / 2; }
+                Btn { small: true; kind: "ghost"; label: "Forget all"; clicked => { App.forget_drafts(); } }
+                Btn { small: true; kind: "ghost"; label: "Close"; clicked => { App.drafts_open = false; } }
+            }
+            for item in App.recent_drafts: Row {
+                title: item.label;
+                icon: "edit-3";
+                clicked => { App.restore_draft(item.id.to-float()); }
+            }
+        }
         Rectangle {
             height: root.shown-height;
             clip: true;
@@ -897,6 +915,9 @@ export component Composer inherits Rectangle {
                 selection-foreground-color: Theme.text;
                 accessible-label: "Message Argentum";
                 accessible-placeholder-text: "Ask Argentum anything about this workspace";
+                // Only the owner's own edits arrive here, so text cleared by
+                // sending is never kept as a draft.
+                edited => { App.draft_edited(self.text); }
                 key-pressed(event) => {
                     // On a phone Enter adds a line: a touch keyboard has no Shift
                     // for a newline, and the send button sends. A hardware keyboard
@@ -935,6 +956,14 @@ export component Composer inherits Rectangle {
                 trailing-chevron: false;
                 max-label: 120px;
                 clicked => { App.cycle_thinking_mode(); }
+            }
+            if App.recent_drafts.length > 0: Chip {
+                y: (parent.height - self.height) / 2;
+                icon: "edit-3";
+                label: "Drafts";
+                active: App.drafts_open;
+                max-label: 80px;
+                clicked => { App.drafts_open = !App.drafts_open; }
             }
             if !root.narrow: Chip {
                 y: (parent.height - self.height) / 2;

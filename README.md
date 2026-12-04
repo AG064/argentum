@@ -270,6 +270,7 @@ A request that would not fit is refused before it is sent.
 
 - **Modules:** turn on only what you want: Sessions, Context meter, Reasoning, Goal, Command palette, Status bar, Changes, Git diff, Usage, Activity, and Trajectory. Browser and Plan are listed as coming soon.
 - **Sessions:** search, rename, pin, archive, and fork.
+- **Drafts:** each session keeps its unsent text, and text you clear without sending can be brought back from the Drafts chip. Drafts stay on this computer, and one holding a key-shaped string is never saved.
 - **Themes:** Argentum, Obsidian, Graphite, Ember, and Silver, plus density, text size, corners, colors, and fonts.
 - **Interface tools:** the agent can adjust the interface when you approve it, and can never touch permissions or the approval prompt.
 - **Updates:** contacts GitHub only when you click, checks the SHA-256 sum, and rolls back if installing fails.

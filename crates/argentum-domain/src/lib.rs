@@ -22,6 +22,7 @@ pub mod final_result;
 pub mod goal_accounting;
 pub mod reply_steps;
 pub use reply_steps::{REASONING_STEP_BREAK, REASONING_STEP_MARK};
+pub mod drafts;
 pub mod goal_supervision;
 pub mod hooks;
 pub mod imports;
@@ -2822,6 +2823,13 @@ pub enum AppCommand {
     },
     /// Publishes the local runtime's hardware presets and the chosen one.
     LoadLocalPresets,
+    /// Publishes the composer drafts kept for this project.
+    LoadDrafts,
+    /// Saves the composer drafts. Text that holds a key-shaped string is
+    /// dropped before it is saved.
+    SaveDrafts {
+        drafts: drafts::ComposerDrafts,
+    },
     /// Chooses a local runtime hardware preset. `None` uses the one this
     /// computer suits.
     SetLocalPreset {
@@ -3539,6 +3547,9 @@ pub enum AppEvent {
     UsageSettingsLoaded {
         settings: usage_settings::UsageSettings,
     },
+    DraftsLoaded {
+        drafts: drafts::ComposerDrafts,
+    },
     /// The model a session uses instead of the selected one, or `None` when it
     /// uses the selected model.
     SessionModelChanged {
@@ -3639,6 +3650,7 @@ impl AppEvent {
             Self::ModelTiersLoaded { .. } => "model_tiers_loaded",
             Self::UsageSettingsLoaded { .. } => "usage_settings_loaded",
             Self::SessionModelChanged { .. } => "session_model_changed",
+            Self::DraftsLoaded { .. } => "drafts_loaded",
             Self::LocalPresetsLoaded { .. } => "local_presets_loaded",
             Self::ProviderBalanceLoaded { .. } => "provider_balance_loaded",
             Self::GitStatusLoaded(_) => "git_status_loaded",

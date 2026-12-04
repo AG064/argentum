@@ -46,6 +46,13 @@ export global App {
     in-out property <string> local_preset_chosen: "";
     in-out property <string> local_preset_suggested: "";
     callback set_local_preset(string);
+    // Text cleared from the composer without being sent, newest first, as
+    // `(index, preview)`. Each session's unsent text comes back on its own.
+    in-out property <[ChoiceView]> recent_drafts: [];
+    in-out property <bool> drafts_open: false;
+    callback draft_edited(string);
+    callback restore_draft(int);
+    callback forget_drafts();
     in-out property <bool> usage_reported: false;
     in-out property <int> usage_input_tokens: 0;
     in-out property <int> usage_output_tokens: 0;
