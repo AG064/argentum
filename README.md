@@ -239,7 +239,7 @@ The catalog covers hosted services, aggregators, your own server, and local mode
 Every preset, with its address, default model, and key variable, is listed in
 [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
-- **Thinking:** choose Off, Low, High, or Max from the composer, or with `/thinking`. Only the levels the model supports are offered.
+- **Thinking:** choose Off, Low, Medium, High, or Max from the composer, or with `/thinking`. Only the levels the model supports are offered. DeepSeek, OpenAI GPT-5.6 models and ChatGPT models whose catalogue lists effort levels support them.
 - **While it works:** type a follow-up and press Enter to queue it for when the run finishes, or press Steer to add a note the model reads at its next request. A steering note shows in the chat with its state: waiting, added to the run, or not added because the run ended first. The terminal has the same with `/queue` and `/steer`. On a phone, Enter starts a new line and the send button sends.
 - **Secure keys:** API keys go in the operating system's credential store, and each is only sent to its provider's own address.
 - **Tested and Testing tabs:** Settings > Providers lists tested providers first, and the rest on a Testing tab, so you know which have not been run against Argentum. First run shows only tested providers until you choose Show all.
@@ -270,6 +270,7 @@ A request that would not fit is refused before it is sent.
 
 - **Modules:** turn on only what you want: Sessions, Context meter, Reasoning, Goal, Command palette, Status bar, Changes, Git diff, Usage, Activity, and Trajectory. Browser and Plan are listed as coming soon.
 - **Sessions:** search, rename, pin, archive, and fork.
+- **Drafts:** each session keeps its unsent text, and text you clear without sending can be brought back from the Drafts chip. Drafts stay on this computer, and one holding a key-shaped string is never saved.
 - **Themes:** Argentum, Obsidian, Graphite, Ember, and Silver, plus density, text size, corners, colors, and fonts.
 - **Interface tools:** the agent can adjust the interface when you approve it, and can never touch permissions or the approval prompt.
 - **Updates:** contacts GitHub only when you click, checks the SHA-256 sum, and rolls back if installing fails.

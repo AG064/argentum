@@ -313,6 +313,31 @@ impl RuntimeService {
         }))
     }
 
+    pub(super) fn publish_usage_settings(&self) -> Result<(), RuntimeError> {
+        self.publish_transient(AppEvent::UsageSettingsLoaded {
+            settings: self.store.usage_settings()?,
+        });
+        Ok(())
+    }
+
+    pub(super) fn publish_composer_drafts(&self) -> Result<(), RuntimeError> {
+        self.publish_transient(AppEvent::DraftsLoaded {
+            drafts: self.store.composer_drafts(self.project_id)?,
+        });
+        Ok(())
+    }
+
+    /// Saves the composer drafts. Text holding a key-shaped string, such as
+    /// a pasted API key, is dropped first and never reaches the store.
+    pub(super) fn save_composer_drafts(
+        &self,
+        mut drafts: argentum_domain::drafts::ComposerDrafts,
+    ) -> Result<(), RuntimeError> {
+        drafts.retain_allowed(argentum_security::credentials::has_key_shaped_string);
+        self.store.save_composer_drafts(self.project_id, &drafts)?;
+        Ok(())
+    }
+
     pub(super) fn publish_provider_usage(&self) -> Result<(), RuntimeError> {
         let profiles = self.store.provider_profiles(self.project_id)?;
         let mut rows = self.store.provider_usage(self.project_id)?;

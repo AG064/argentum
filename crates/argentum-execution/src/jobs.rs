@@ -28,6 +28,32 @@ pub const MAX_RETAINED_OUTPUT_PER_STREAM: usize = 64 * 1024;
 pub const MAX_POLL_WAIT: Duration = Duration::from_millis(POLL_WAIT_MS);
 /// How long a shell command may keep running after its time limit passes.
 pub const MAX_BACKGROUND_SHELL_LIFETIME: Duration = Duration::from_secs(30 * 60);
+/// How long a finished shell job may take to drain its output pipes.
+const OUTPUT_DRAIN_LIMIT: Duration = Duration::from_secs(10);
+/// How often a running shell job checks its child directly for an exit.
+const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Waits for a shell child to exit. Besides the child's own wait, it checks
+/// the child directly on an interval, so an exit whose notification is
+/// missed is still recorded.
+async fn wait_for_exit(
+    detached: &mut crate::DetachedProcess,
+) -> Result<Option<i32>, crate::ProcessError> {
+    loop {
+        let waited = tokio::select! {
+            result = detached.wait_exit() => Some(result),
+            _ = tokio::time::sleep(EXIT_CHECK_INTERVAL) => None,
+        };
+        match waited {
+            Some(result) => return result,
+            None => {
+                if let Some(code) = detached.try_exit_code()? {
+                    return Ok(code);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ProcessJobError {
@@ -234,6 +260,7 @@ struct JobRecord {
     stderr: Mutex<StreamBuffer>,
     verification: Mutex<Option<VerificationEvidence>>,
     detail: Mutex<Option<String>>,
+    process_id: Mutex<Option<u32>>,
     cancellation: CancellationToken,
     changed: Notify,
 }
@@ -566,6 +593,7 @@ impl ProcessJobManager {
             stderr: Mutex::new(StreamBuffer::default()),
             verification: Mutex::new(None),
             detail: Mutex::new(None),
+            process_id: Mutex::new(None),
             cancellation: capture_cancellation,
             changed: Notify::new(),
         });
@@ -707,6 +735,7 @@ impl ProcessJobManager {
             stderr: Mutex::new(StreamBuffer::default()),
             verification: Mutex::new(None),
             detail: Mutex::new(None),
+            process_id: Mutex::new(None),
             cancellation: parent_cancellation.child_token(),
             changed: Notify::new(),
         });
@@ -727,13 +756,16 @@ impl ProcessJobManager {
                     return;
                 }
             };
+            if let Ok(mut process_id) = record_for_task.process_id.lock() {
+                *process_id = detached.id();
+            }
             set_state(&record_for_task, ProcessJobState::Running);
             enum Settled {
                 Exited(Result<Option<i32>, ProcessError>),
                 Stopped(ProcessJobState),
             }
             let settled = tokio::select! {
-                result = detached.wait_exit() => Settled::Exited(result),
+                result = wait_for_exit(&mut detached) => Settled::Exited(result),
                 _ = cancellation.cancelled() => Settled::Stopped(ProcessJobState::Cancelled),
                 _ = tokio::time::sleep(MAX_BACKGROUND_SHELL_LIFETIME) => {
                     Settled::Stopped(ProcessJobState::TimedOut)
@@ -744,19 +776,32 @@ impl ProcessJobManager {
                 Settled::Exited(Err(_)) => (ProcessJobState::Unresolved, None),
                 Settled::Stopped(state) => (state, None),
             };
-            let finished = detached
-                .finish(!matches!(state, ProcessJobState::Exited))
-                .await;
-            let _ = output_task.await;
+            // The exit status is known now. Record it before draining, so a
+            // stuck pipe cannot hide it.
             if let Ok(mut code) = record_for_task.exit_code.lock() {
                 *code = exit_code;
             }
-            match finished {
-                Ok(()) => set_state(&record_for_task, state),
-                Err(error) => set_failed(
+            // Draining the pipes has a hard bound. A grandchild that keeps a
+            // pipe open must not leave the job Running for good.
+            let drained = tokio::time::timeout(OUTPUT_DRAIN_LIMIT, async {
+                let finished = detached
+                    .finish(!matches!(state, ProcessJobState::Exited))
+                    .await;
+                let _ = output_task.await;
+                finished
+            })
+            .await;
+            match drained {
+                Ok(Ok(())) => set_state(&record_for_task, state),
+                Ok(Err(error)) => set_failed(
                     &record_for_task,
                     ProcessJobState::Unresolved,
                     error.to_string(),
+                ),
+                Err(_) => set_failed(
+                    &record_for_task,
+                    ProcessJobState::Unresolved,
+                    "process output did not finish within the drain limit".into(),
                 ),
             }
             manager.reap_completed_tasks();
@@ -766,6 +811,21 @@ impl ProcessJobManager {
             .map_err(|_| ProcessJobError::State)?
             .push(task);
         Ok(id.as_str())
+    }
+
+    /// The operating system process ID of a shell job's child, once it has
+    /// started. For diagnostics.
+    pub fn process_id(
+        &self,
+        owner: &ProcessJobOwner,
+        job_id: &str,
+    ) -> Result<Option<u32>, ProcessJobError> {
+        let record = self.lookup(owner, job_id)?;
+        let process_id = *record
+            .process_id
+            .lock()
+            .map_err(|_| ProcessJobError::State)?;
+        Ok(process_id)
     }
 
     /// Waits until the job ends or `wait` passes, then returns it with the
@@ -860,16 +920,26 @@ impl ProcessJobManager {
         let deadline = tokio::time::sleep(wait);
         tokio::pin!(deadline);
         loop {
+            // Register for the next change before reading the state, so a
+            // change between the read and the wait is not missed.
+            let notification = record.changed.notified();
+            tokio::pin!(notification);
+            notification.as_mut().enable();
             let current = snapshot(&record, stdout_cursor, stderr_cursor)?;
             if current.stdout.available || current.stderr.available || current.state.is_terminal() {
-                return Ok(current);
+                // The cursor comes from a tool argument and may be stale. Let
+                // other tasks run before returning, so a caller that polls in
+                // a tight loop cannot starve the job's own waiter on a
+                // current-thread runtime.
+                tokio::task::yield_now().await;
+                return snapshot(&record, stdout_cursor, stderr_cursor);
             }
             if wait.is_zero() {
-                return Ok(current);
+                tokio::task::yield_now().await;
+                return snapshot(&record, stdout_cursor, stderr_cursor);
             }
-            let notification = record.changed.notified();
             tokio::select! {
-                _ = notification => {}
+                _ = &mut notification => {}
                 _ = &mut deadline => return snapshot(&record, stdout_cursor, stderr_cursor),
             }
         }

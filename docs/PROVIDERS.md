@@ -117,10 +117,36 @@ A run uses the same values before each request:
   says so and offers three ways on: send your message again after the reset,
   switch model with `/tiers`, or stop. Waiting still keeps to the goal budgets,
   the spend limit and approvals.
+  The desktop app shows the same choices above the composer: Wait and continue,
+  Switch model, or Stop. Wait and continue counts down to the reset and then
+  sends "Continue." as a new turn, the same way the composer sends one, so goal
+  budgets, the spend limit and approvals apply to it. It waits only after you
+  choose it, and anything you send first replaces it. Switch model opens the
+  model menu; a switch changes no permission. Stop closes the choices and sends
+  nothing.
 - A 429 whose Retry-After asks for more than 2 minutes stops the run the same
   way, with the reset time from that header.
 
 Argentum never waits for longer than 2 minutes on a provider's Retry-After.
+
+## Thinking levels
+
+The thinking level you choose is sent only where the provider documents an effort setting for the model:
+
+- **DeepSeek**, and DeepSeek models through OpenCode Go: `reasoning_effort` of `low`, `high` or `max`, with thinking turned on or off. DeepSeek has no medium level, so Medium sends `high`.
+- **OpenAI API**, for the GPT-5.6 models: `reasoning_effort` of `none` (Off), `low`, `medium`, `high` or `max`, as each model's page lists them. OpenAI's `xhigh` level is not offered.
+- **ChatGPT plan**: `reasoning.effort`, only with a level the model's catalogue entry lists. When the catalogue does not list the level you chose, or the model list has not loaded yet, no effort is sent and ChatGPT uses its default.
+
+Other providers get no effort field. A compaction summary always asks for no thinking where the provider has a switch for it.
+
+In the desktop app, the model menu above the composer shows the thinking levels of the model in use. It also asks whether a model choice applies to **This session** or becomes the **New default**. A session's own model:
+
+- is another model of the same provider, and only one whose known context window holds the run's limits;
+- changes only the model a request names, as a fallback does. The run keeps its provider, budget, spend limit, goal budgets, approvals and permissions;
+- is named in run details for each step that used it;
+- is kept in memory only. It ends when the session is archived, when you choose a new default model or provider, or when the app closes.
+
+For the local runtime, the menu also lists the hardware presets. The one that suits this computer applies until you choose another.
 
 ## Retries
 
@@ -157,6 +183,23 @@ request, and the run says which budget it was. The number of requests in a run
 stays bounded by the run's stored context, so no budget raises it beyond that.
 Cost budgets are not offered yet, because Argentum has no price table it can
 rely on.
+
+## Session usage and estimated cost
+
+The desktop app's Usage panel shows the open session's tokens by model, how
+much input the provider read from its prompt cache, and a cost estimated from
+prices you type for each model, per million tokens of input, cached input and
+output. Prices are saved on this computer only. Argentum never fetches them and
+never sends them anywhere, and a model without a price is left out of the
+estimate, which then says so. Providers bill by their own rules, so the
+estimate can differ from your bill. A price changes no limit and grants
+nothing.
+
+The context meter shows how much of the model's context the session uses, how
+much is left, and how many tokens remain before the run compacts its context.
+The compaction point is the same rule the run uses to admit a request: the
+request, its uncertainty allowance and the output reserve must fit the usable
+context. It is known after the session's first request in this launch.
 
 ## Token counts
 

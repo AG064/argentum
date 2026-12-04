@@ -418,6 +418,44 @@ component AppearancePage inherits VerticalLayout {
         }
         Divider { }
     }
+    // The status bar at the foot of a wide window. Shown when the Status bar
+    // module is on; these choose what it holds.
+    VerticalLayout {
+        SectionLabel { text: "STATUS BAR"; }
+        SettingRow {
+            title: "Model";
+            Switch { y: (parent.height - self.height) / 2; label: "Show the model"; on: App.status_model; toggled(v) => { App.set_status_item("model", v); } }
+        }
+        Divider { }
+        SettingRow {
+            title: "Thinking level";
+            detail: "Only for a model that has levels.";
+            Switch { y: (parent.height - self.height) / 2; label: "Show the thinking level"; on: App.status_thinking; toggled(v) => { App.set_status_item("thinking", v); } }
+        }
+        Divider { }
+        SettingRow {
+            title: "Context left";
+            Switch { y: (parent.height - self.height) / 2; label: "Show the context left"; on: App.status_context; toggled(v) => { App.set_status_item("context_left", v); } }
+        }
+        Divider { }
+        SettingRow {
+            title: "Session cost";
+            detail: "Estimated from prices you set in the Usage panel.";
+            Switch { y: (parent.height - self.height) / 2; label: "Show the session cost"; on: App.status_cost; toggled(v) => { App.set_status_item("cost", v); } }
+        }
+        Divider { }
+        SettingRow {
+            title: "Provider limits";
+            detail: "From the provider's latest reply, when it reports them.";
+            Switch { y: (parent.height - self.height) / 2; label: "Show the provider limits"; on: App.status_limits; toggled(v) => { App.set_status_item("limits", v); } }
+        }
+        Divider { }
+        SettingRow {
+            title: "Cache hits";
+            Switch { y: (parent.height - self.height) / 2; label: "Show the cache hits"; on: App.status_cache; toggled(v) => { App.set_status_item("cache_hits", v); } }
+        }
+        Divider { }
+    }
     HorizontalLayout {
         alignment: start;
         Btn { label: "Reset appearance"; clicked => { App.ui_reset(); } }

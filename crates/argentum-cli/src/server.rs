@@ -875,6 +875,17 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::SetProviderSpendLimit { .. }
         // The run budget is the owner's setting too: no prompt or client raises it.
         | AppCommand::SetRunBudget { .. }
+        // Prices and the status bar are the owner's settings in the app.
+        | AppCommand::LoadUsageSettings
+        | AppCommand::SaveUsageSettings { .. }
+        // A session's model and the local preset are the owner's choice in the
+        // app, like the selected model.
+        | AppCommand::SetSessionModel { .. }
+        | AppCommand::LoadLocalPresets
+        | AppCommand::SetLocalPreset { .. }
+        // Drafts are the owner's own unsent text, kept for the app only.
+        | AppCommand::LoadDrafts
+        | AppCommand::SaveDrafts { .. }
         // Model tiers are the owner's setting, like the selected model.
         | AppCommand::LoadModelTiers
         | AppCommand::SaveModelTiers { .. }

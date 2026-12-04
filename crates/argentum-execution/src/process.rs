@@ -988,10 +988,22 @@ impl ProcessRunner {
 }
 
 impl DetachedProcess {
+    /// The operating system process ID of the started process.
+    pub fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
     /// Waits until the process exits on its own and returns its exit code.
     pub async fn wait_exit(&mut self) -> Result<Option<i32>, ProcessError> {
         let status = self.child.wait().await.map_err(ProcessError::Wait)?;
         Ok(status.code())
+    }
+
+    /// Returns the exit code if the process has already exited, without
+    /// waiting. `None` means it is still running.
+    pub fn try_exit_code(&mut self) -> Result<Option<Option<i32>>, ProcessError> {
+        let status = self.child.try_wait().map_err(ProcessError::Wait)?;
+        Ok(status.map(|status| status.code()))
     }
 
     /// Ends the process and settles its output. A process still running is

@@ -909,6 +909,14 @@ fn wire_host_to_ui(
         .block_on(host.client().dispatch(AppCommand::LoadUiPreferences))
         .map_err(|error| host_failure("load-ui-preferences", &error))?;
     runtime
+        .block_on(host.client().dispatch(AppCommand::LoadUsageSettings))
+        .map_err(|error| host_failure("load-usage-settings", &error))?;
+    // The model picker shows these only for the local runtime. Settings that
+    // cannot be read leave the picker without presets; the app still starts.
+    let _ = runtime.block_on(host.client().dispatch(AppCommand::LoadLocalPresets));
+    // Kept composer drafts. Without them the composer simply starts empty.
+    let _ = runtime.block_on(host.client().dispatch(AppCommand::LoadDrafts));
+    runtime
         .block_on(host.client().dispatch(AppCommand::ListProviderPresets))
         .map_err(|error| host_failure("list-provider-presets", &error))?;
     Ok(())

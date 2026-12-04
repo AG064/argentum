@@ -319,7 +319,25 @@ component StatusBar inherits Rectangle {
         if App.running: LiveDot { y: (parent.height - self.height) / 2; size: 6px; }
         Label { text: App.run_state; tone: "muted"; size: "xs"; }
         if App.changed_files > 0: Label { text: App.changed_files + " changed"; tone: "muted"; size: "xs"; }
-        Label { text: App.provider_label; tone: "muted"; size: "xs"; }
+        // What the owner chose to see, in Settings > Appearance.
+        if App.status_model: Label {
+            text: App.provider_label + (App.provider_model == "" ? "" : "  ·  " + (App.session_model != "" ? App.session_model_label : App.provider_model_name != "" ? App.provider_model_name : App.provider_model));
+            tone: "muted";
+            size: "xs";
+            overflow: elide;
+            max-width: 260px;
+        }
+        if !App.status_model: Label { text: App.provider_label; tone: "muted"; size: "xs"; }
+        if App.status_thinking && App.thinking_available: Label {
+            // The mode id is the word: off, low, medium, high or max.
+            text: "Thinking " + App.thinking_mode;
+            tone: "muted";
+            size: "xs";
+        }
+        if App.status_context && App.context_left_label != "": Label { text: App.context_left_label; tone: "muted"; size: "xs"; }
+        if App.status_cost && App.status_cost_label != "": Label { text: App.status_cost_label + " est."; tone: "muted"; size: "xs"; }
+        if App.status_limits && App.status_limits_label != "": Label { text: App.status_limits_label; tone: "muted"; size: "xs"; }
+        if App.status_cache && App.status_cache_label != "": Label { text: App.status_cache_label; tone: "muted"; size: "xs"; }
     }
 }
 

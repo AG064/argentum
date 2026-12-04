@@ -56,10 +56,12 @@ mod message_search;
 mod module_settings;
 pub use local_runtime_settings::LocalRuntimeSettings;
 pub use module_settings::ModuleSettings;
+mod composer_drafts;
 mod model_tiers;
 mod read_pool;
 mod run_budget;
 mod spend_limits;
+mod usage_settings;
 pub use spend_limits::{month_start, SPEND_WARNING_PERCENT};
 mod review;
 mod run_diagnostics;
@@ -2154,12 +2156,14 @@ impl Store {
                 }
             }
         }
+        let usage_totals = session_usage_totals_on(&connection, project_id, session_id)?;
         Ok(ConversationSnapshot {
             project_id,
             session_id,
             messages: selected,
             tool_traces,
             steering,
+            usage_totals,
         })
     }
 
@@ -4141,6 +4145,8 @@ impl Store {
         message_search::migrate(&connection)?;
         spend_limits::migrate(&connection)?;
         run_budget::migrate(&connection)?;
+        usage_settings::migrate(&connection)?;
+        composer_drafts::migrate(&connection)?;
         imports::migrate(&connection)?;
         memory::migrate(&connection)?;
         model_tiers::migrate(&connection)?;
@@ -4991,6 +4997,40 @@ fn parse_conversation_status(status: &str) -> Result<ConversationMessageStatus, 
             "conversation message status is invalid".into(),
         )),
     }
+}
+
+/// Tokens by model over every stored reply of one session, whatever the
+/// snapshot page holds. Ordered by model ID.
+fn session_usage_totals_on(
+    connection: &Connection,
+    project_id: ProjectId,
+    session_id: SessionId,
+) -> Result<Vec<argentum_domain::SessionModelUsage>, StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT model, usage FROM conversation_messages
+         WHERE project_id = ?1 AND session_id = ?2
+           AND role = 'assistant' AND usage IS NOT NULL",
+    )?;
+    let rows = statement.query_map(
+        params![project_id.to_string(), session_id.to_string()],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    let mut by_model =
+        std::collections::BTreeMap::<String, argentum_domain::SessionModelUsage>::new();
+    for row in rows {
+        let (model, raw) = row?;
+        let Some(usage) = parse_stored_usage(Some(&raw))? else {
+            continue;
+        };
+        by_model
+            .entry(model.clone())
+            .or_insert_with(|| argentum_domain::SessionModelUsage {
+                model,
+                ..Default::default()
+            })
+            .add_reply(&usage);
+    }
+    Ok(by_model.into_values().collect())
 }
 
 fn parse_stored_usage(raw: Option<&str>) -> Result<Option<ModelUsage>, StoreError> {
@@ -6354,10 +6394,10 @@ mod tests {
         // The message search index is one FTS5 table with four shadow tables,
         // file changes have an index by session, spend limits a table, and
         // imported MCP server drafts, memory notes, agent module settings, owner
-        // hooks, model tiers and run budgets a table each, with an index for the
+        // hooks, model tiers, run budgets, usage settings and composer drafts a table each, with an index for the
         // notes. Local runtime settings, the owner's preset and sampler choices,
         // are one table.
-        assert_eq!((tables, indexes), (46, 31));
+        assert_eq!((tables, indexes), (48, 31));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection
@@ -7001,6 +7041,75 @@ mod tests {
         assert_eq!(snapshot.messages.len(), MAX_CONVERSATION_SNAPSHOT_MESSAGES);
         assert_eq!(snapshot.messages.first().expect("first").text, "turn-005");
         assert_eq!(snapshot.messages.last().expect("last").text, "turn-204");
+    }
+
+    #[test]
+    fn usage_totals_cover_every_reply_of_the_session_not_only_the_page() {
+        let directory = tempfile::tempdir().expect("directory");
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).expect("workspace");
+        let store = Store::open_in_memory().expect("store");
+        let resolution = store.resolve_workspace(&workspace).expect("resolution");
+        let project_id = resolution.snapshot.project.id;
+        let session_id = resolution.snapshot.active_session_id.expect("session");
+        let other_session = store
+            .create_session(project_id, "Other")
+            .expect("other session")
+            .id;
+
+        let replies = MAX_CONVERSATION_SNAPSHOT_MESSAGES + 5;
+        for _ in 0..replies {
+            store
+                .append_conversation_message(&assistant_message(project_id, session_id))
+                .expect("reply");
+        }
+        let mut whole_turn = assistant_message(project_id, session_id);
+        whole_turn.model = "second-model".into();
+        whole_turn.usage = whole_turn.usage.map(|usage| ModelUsage {
+            turn_total: Some(argentum_domain::UsageTotal {
+                requests: 3,
+                input_tokens: 100,
+                cached_input_tokens: 40,
+                output_tokens: 20,
+            }),
+            ..usage
+        });
+        store
+            .append_conversation_message(&whole_turn)
+            .expect("whole turn");
+        let mut no_usage = assistant_message(project_id, session_id);
+        no_usage.usage = None;
+        store
+            .append_conversation_message(&no_usage)
+            .expect("no usage");
+        store
+            .append_conversation_message(&assistant_message(project_id, other_session))
+            .expect("other session reply");
+
+        let snapshot = store
+            .conversation_snapshot(project_id, session_id)
+            .expect("conversation");
+        assert_eq!(snapshot.messages.len(), MAX_CONVERSATION_SNAPSHOT_MESSAGES);
+        let count = replies as u64;
+        assert_eq!(
+            snapshot.usage_totals,
+            vec![
+                argentum_domain::SessionModelUsage {
+                    model: "hosted-model".into(),
+                    input_tokens: 10 * count,
+                    cached_input_tokens: 3 * count,
+                    output_tokens: 5 * count,
+                    total_tokens: 15 * count,
+                },
+                argentum_domain::SessionModelUsage {
+                    model: "second-model".into(),
+                    input_tokens: 100,
+                    cached_input_tokens: 40,
+                    output_tokens: 20,
+                    total_tokens: 120,
+                },
+            ]
+        );
     }
 
     #[test]

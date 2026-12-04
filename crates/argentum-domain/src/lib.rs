@@ -22,6 +22,7 @@ pub mod final_result;
 pub mod goal_accounting;
 pub mod reply_steps;
 pub use reply_steps::{REASONING_STEP_BREAK, REASONING_STEP_MARK};
+pub mod drafts;
 pub mod goal_supervision;
 pub mod hooks;
 pub mod imports;
@@ -34,6 +35,7 @@ pub mod run_budget;
 pub mod supplemental;
 pub mod text_contract;
 pub mod tool_limits;
+pub mod usage_settings;
 pub mod verification_inputs;
 pub mod working_context;
 
@@ -1755,6 +1757,50 @@ pub struct ConversationSnapshot {
     /// reached the model, oldest first, so the chat shows where steering went.
     #[serde(default)]
     pub steering: Vec<SteeringNote>,
+    /// Tokens by model over every stored reply of this session, not only the
+    /// loaded page. History a fork inherited is not counted: it was used in
+    /// the source session.
+    #[serde(default)]
+    pub usage_totals: Vec<SessionModelUsage>,
+}
+
+/// One model's tokens over every stored reply of a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionModelUsage {
+    /// The model ID, or empty when the reply did not record one.
+    pub model: String,
+    pub input_tokens: u64,
+    /// The part of `input_tokens` read from the prompt cache.
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+    /// Input and output of every request, or the provider's own total when a
+    /// reply recorded only its latest request.
+    pub total_tokens: u64,
+}
+
+impl SessionModelUsage {
+    /// Adds one reply: every request of its turn when recorded, else the
+    /// latest request.
+    pub fn add_reply(&mut self, usage: &ModelUsage) {
+        let (input, cached, output, total) = match usage.turn_total {
+            Some(turn) => (
+                turn.input_tokens,
+                turn.cached_input_tokens,
+                turn.output_tokens,
+                turn.input_tokens.saturating_add(turn.output_tokens),
+            ),
+            None => (
+                usage.input_tokens,
+                usage.cached_input_tokens.unwrap_or(0),
+                usage.output_tokens,
+                usage.total_tokens,
+            ),
+        };
+        self.input_tokens = self.input_tokens.saturating_add(input);
+        self.cached_input_tokens = self.cached_input_tokens.saturating_add(cached);
+        self.output_tokens = self.output_tokens.saturating_add(output);
+        self.total_tokens = self.total_tokens.saturating_add(total);
+    }
 }
 
 /// A steering note that was added to a run's request.
@@ -2509,6 +2555,12 @@ const DEEPSEEK_EFFORT_LEVELS: [ThinkingMode; 3] =
     [ThinkingMode::Low, ThinkingMode::High, ThinkingMode::Max];
 const OPENCODE_GO_DEEPSEEK_EFFORT_LEVELS: [ThinkingMode; 2] =
     [ThinkingMode::High, ThinkingMode::Max];
+const OPENAI_EFFORT_LEVELS: [ThinkingMode; 4] = [
+    ThinkingMode::Low,
+    ThinkingMode::Medium,
+    ThinkingMode::High,
+    ThinkingMode::Max,
+];
 
 /// The thinking effort levels a model is known to accept when its provider's model
 /// list does not report them. A live list that reports levels wins over this table.
@@ -2519,7 +2571,11 @@ const OPENCODE_GO_DEEPSEEK_EFFORT_LEVELS: [ThinkingMode; 2] =
 /// `deepseek-v4-flash` names are served by the same model
 /// (<https://api-docs.deepseek.com/quick_start/pricing>). OpenCode Go keeps the
 /// two levels Argentum offered before, because its documentation for DeepSeek
-/// effort levels has not been checked. The endpoint must match exactly.
+/// effort levels has not been checked. OpenAI's `GET /models` reports no
+/// levels; each GPT-5.6 model page lists `none`, `low`, `medium`, `high`,
+/// `xhigh` and `max` (<https://developers.openai.com/api/docs/models/gpt-5.6>).
+/// `none` is the Off mode, and `xhigh` is not offered. The endpoint must match
+/// exactly.
 #[must_use]
 pub fn known_thinking_levels(endpoint: &str, model: &str) -> &'static [ThinkingMode] {
     let Some(rest) = endpoint.strip_prefix("https://") else {
@@ -2538,6 +2594,9 @@ pub fn known_thinking_levels(endpoint: &str, model: &str) -> &'static [ThinkingM
         ) => &DEEPSEEK_EFFORT_LEVELS,
         ("opencode.ai", "inference/go/openai/v1", "deepseek-v4.1-flash" | "deepseek-v4-pro") => {
             &OPENCODE_GO_DEEPSEEK_EFFORT_LEVELS
+        }
+        ("api.openai.com", "v1", "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna") => {
+            &OPENAI_EFFORT_LEVELS
         }
         _ => &[],
     }
@@ -2803,6 +2862,28 @@ pub enum AppCommand {
         provider_id: String,
         model: String,
     },
+    /// Uses another model of the selected provider for one session only.
+    /// `None` goes back to the selected model. Held in memory and dropped when
+    /// the session is archived, the provider or default model changes, or the
+    /// app closes. It never changes permissions or the workspace policy.
+    SetSessionModel {
+        session_id: SessionId,
+        model: Option<String>,
+    },
+    /// Publishes the local runtime's hardware presets and the chosen one.
+    LoadLocalPresets,
+    /// Publishes the composer drafts kept for this project.
+    LoadDrafts,
+    /// Saves the composer drafts. Text that holds a key-shaped string is
+    /// dropped before it is saved.
+    SaveDrafts {
+        drafts: drafts::ComposerDrafts,
+    },
+    /// Chooses a local runtime hardware preset. `None` uses the one this
+    /// computer suits.
+    SetLocalPreset {
+        preset: Option<String>,
+    },
     SaveProviderBudget {
         profile_id: String,
         limits: [u64; 5],
@@ -3038,6 +3119,13 @@ pub enum AppCommand {
     /// The owner's setting; prompts, model output and JSONL clients cannot set it.
     SetRunBudget {
         budget: run_budget::RunBudget,
+    },
+    /// Reads the owner's usage settings: prices and the status bar.
+    LoadUsageSettings,
+    /// Saves the owner's usage settings. Prices are typed by the owner, never
+    /// fetched. The owner's setting; prompts and JSONL clients cannot set it.
+    SaveUsageSettings {
+        settings: usage_settings::UsageSettings,
     },
     /// Model per task: reads the project's tiers.
     LoadModelTiers,
@@ -3505,6 +3593,26 @@ pub enum AppEvent {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         error: String,
     },
+    UsageSettingsLoaded {
+        settings: usage_settings::UsageSettings,
+    },
+    DraftsLoaded {
+        drafts: drafts::ComposerDrafts,
+    },
+    /// The model a session uses instead of the selected one, or `None` when it
+    /// uses the selected model.
+    SessionModelChanged {
+        session_id: SessionId,
+        profile_id: String,
+        model: Option<String>,
+    },
+    /// The local runtime's hardware presets as `(id, label)`, the one the
+    /// owner chose, and the one this computer suits.
+    LocalPresetsLoaded {
+        presets: Vec<(String, String)>,
+        chosen: Option<String>,
+        suggested: String,
+    },
     ModelTiersLoaded {
         settings: model_tiers::ModelTierSettings,
         /// Profiles a tier can use, as `(id, label)`.
@@ -3589,6 +3697,10 @@ impl AppEvent {
             Self::UiPreferencesLoaded { .. } => "ui_preferences_loaded",
             Self::ProviderUsageLoaded { .. } => "provider_usage_loaded",
             Self::ModelTiersLoaded { .. } => "model_tiers_loaded",
+            Self::UsageSettingsLoaded { .. } => "usage_settings_loaded",
+            Self::SessionModelChanged { .. } => "session_model_changed",
+            Self::DraftsLoaded { .. } => "drafts_loaded",
+            Self::LocalPresetsLoaded { .. } => "local_presets_loaded",
             Self::ProviderBalanceLoaded { .. } => "provider_balance_loaded",
             Self::GitStatusLoaded(_) => "git_status_loaded",
             Self::GitDiffLoaded(_) => "git_diff_loaded",
@@ -4315,6 +4427,12 @@ mod model_name_tests {
                 [High, Max]
             );
         }
+        for model in ["gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] {
+            assert_eq!(
+                known_thinking_levels("https://api.openai.com/v1/", model),
+                [Low, ThinkingMode::Medium, High, Max]
+            );
+        }
         for (endpoint, model) in [
             ("https://api.deepseek.com/", "future-model"),
             ("http://api.deepseek.com/", "deepseek-flash"),
@@ -4323,7 +4441,10 @@ mod model_name_tests {
             ("https://proxy.example/deepseek/", "deepseek-flash"),
             ("https://opencode.ai/inference/go/openai/v1/", "glm-5.3"),
             ("https://opencode.ai/other/", "deepseek-v4-pro"),
-            ("https://api.openai.com/v1/", "gpt-5.6"),
+            ("https://api.openai.com/v1/", "gpt-4.1"),
+            ("https://api.openai.com/v2/", "gpt-5.6"),
+            ("http://api.openai.com/v1/", "gpt-5.6"),
+            ("https://proxy.example/v1/", "gpt-5.6"),
         ] {
             assert!(
                 known_thinking_levels(endpoint, model).is_empty(),

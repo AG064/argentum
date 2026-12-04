@@ -467,28 +467,84 @@ pub enum ModelMessageRole {
 
 // The owner's thinking mode. One process serves one owner, and the wire builder and
 // its accounting must read the same value.
-static DEEPSEEK_THINKING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static THINKING_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-pub fn set_deepseek_thinking(mode: argentum_domain::ThinkingMode) {
+/// Sets the thinking mode every provider with effort levels reads when it
+/// builds a request.
+pub fn set_thinking_mode(mode: argentum_domain::ThinkingMode) {
     let value = match mode {
         argentum_domain::ThinkingMode::Off => 0,
         argentum_domain::ThinkingMode::High => 1,
         argentum_domain::ThinkingMode::Max => 2,
         argentum_domain::ThinkingMode::Low => 3,
+        argentum_domain::ThinkingMode::Medium => 4,
     };
-    DEEPSEEK_THINKING.store(value, std::sync::atomic::Ordering::Relaxed);
+    THINKING_MODE.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn thinking_mode() -> argentum_domain::ThinkingMode {
+    match THINKING_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => argentum_domain::ThinkingMode::High,
+        2 => argentum_domain::ThinkingMode::Max,
+        3 => argentum_domain::ThinkingMode::Low,
+        4 => argentum_domain::ThinkingMode::Medium,
+        _ => argentum_domain::ThinkingMode::Off,
+    }
 }
 
 /// The `reasoning_effort` value DeepSeek takes for a mode: `low`, `high` or `max`.
+/// DeepSeek has no medium level, so Medium sends `high`.
 /// Off sends `thinking: {"type": "disabled"}` and no effort.
 /// See <https://api-docs.deepseek.com/api/create-chat-completion>.
 fn deepseek_reasoning_effort() -> Option<&'static str> {
-    match DEEPSEEK_THINKING.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => Some("high"),
-        2 => Some("max"),
-        3 => Some("low"),
-        _ => None,
+    match thinking_mode() {
+        argentum_domain::ThinkingMode::Off => None,
+        argentum_domain::ThinkingMode::Low => Some("low"),
+        argentum_domain::ThinkingMode::Medium | argentum_domain::ThinkingMode::High => Some("high"),
+        argentum_domain::ThinkingMode::Max => Some("max"),
     }
+}
+
+/// The effort word OpenAI takes for a mode, in Chat Completions'
+/// `reasoning_effort` and in the Responses API's `reasoning.effort`. Off is
+/// `none`. See <https://developers.openai.com/api/reference/resources/chat>.
+const fn openai_effort(mode: argentum_domain::ThinkingMode) -> &'static str {
+    match mode {
+        argentum_domain::ThinkingMode::Off => "none",
+        argentum_domain::ThinkingMode::Low => "low",
+        argentum_domain::ThinkingMode::Medium => "medium",
+        argentum_domain::ThinkingMode::High => "high",
+        argentum_domain::ThinkingMode::Max => "max",
+    }
+}
+
+/// The `reasoning_effort` for a request on OpenAI's own API, or `None` when the
+/// route or model has no documented effort levels. A request that asks for no
+/// thinking, such as a compaction summary, sends `none`.
+fn openai_chat_reasoning_effort(
+    endpoint: &Url,
+    model: &str,
+    disable_thinking: bool,
+) -> Option<&'static str> {
+    openai_chat_effort_for(
+        endpoint,
+        model,
+        if disable_thinking {
+            argentum_domain::ThinkingMode::Off
+        } else {
+            thinking_mode()
+        },
+    )
+}
+
+fn openai_chat_effort_for(
+    endpoint: &Url,
+    model: &str,
+    mode: argentum_domain::ThinkingMode,
+) -> Option<&'static str> {
+    (is_openai_route(endpoint)
+        && !argentum_domain::known_thinking_levels(endpoint.as_str(), model).is_empty())
+    .then(|| openai_effort(mode))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2068,7 +2124,9 @@ impl OpenAiCompatibleProvider {
         } else {
             request.model.clone()
         };
-        let body = build_chat_request_inner(
+        let openai_effort =
+            openai_chat_reasoning_effort(&self.endpoint, &selected_model, request.disable_thinking);
+        let mut body = build_chat_request_inner(
             ModelRequest {
                 model: selected_model,
                 ..request
@@ -2077,6 +2135,7 @@ impl OpenAiCompatibleProvider {
             self.supports_deepseek_protocol(),
             self.sidecar_protocol,
         )?;
+        body.reasoning_effort = body.reasoning_effort.or(openai_effort);
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         let built = self
@@ -2265,7 +2324,9 @@ impl OpenAiCompatibleProvider {
         let context_window_tokens = profile_id_for_endpoint(&self.endpoint)
             .and_then(|profile_id| canonical_context_window(profile_id, &selected_model));
         let session_id = request.continuation_scope.map(|scope| scope.session_id);
-        let body = build_chat_request_inner(
+        let openai_effort =
+            openai_chat_reasoning_effort(&self.endpoint, &selected_model, request.disable_thinking);
+        let mut body = build_chat_request_inner(
             ModelRequest {
                 model: selected_model,
                 ..request
@@ -2274,6 +2335,7 @@ impl OpenAiCompatibleProvider {
             self.supports_deepseek_protocol(),
             self.sidecar_protocol,
         )?;
+        body.reasoning_effort = body.reasoning_effort.or(openai_effort);
         let body = Bytes::from(
             serde_json::to_vec(&body)
                 .map_err(|_| ProviderError::InvalidRequest("wire encoding failed"))?,
@@ -2612,6 +2674,14 @@ fn is_deepseek_route(endpoint: &Url, model: &str) -> bool {
         && endpoint.host_str() == Some("api.deepseek.com")
         && endpoint.port_or_known_default() == Some(443);
     direct || (is_opencode_go_route(endpoint) && model.starts_with("deepseek-"))
+}
+
+/// OpenAI's own API, where Chat Completions takes `reasoning_effort`.
+fn is_openai_route(endpoint: &Url) -> bool {
+    endpoint.scheme() == "https"
+        && endpoint.host_str() == Some("api.openai.com")
+        && endpoint.port_or_known_default() == Some(443)
+        && endpoint.path().trim_end_matches('/') == "/v1"
 }
 
 fn is_minimax_continuation_origin(endpoint: &Url) -> bool {
@@ -3453,8 +3523,12 @@ impl ProviderRegistry {
         for model in &mut models {
             model.context_window_tokens =
                 canonical_context_window(&profile.id, &model.id).or(model.context_window_tokens);
-            model.thinking_levels =
-                sendable_thinking_levels(endpoint.as_ref(), &profile.endpoint, model);
+            // ChatGPT's levels come from its own catalogue, and its request
+            // builder sends only the effort words that catalogue lists.
+            if profile.id != "chatgpt" {
+                model.thinking_levels =
+                    sendable_thinking_levels(endpoint.as_ref(), &profile.endpoint, model);
+            }
         }
         Ok(models)
     }
@@ -4230,7 +4304,12 @@ fn prepare_compatible_wire(
             "completed assistant continuation is unavailable",
         ));
     }
-    let body = build_chat_request_inner(request.clone(), minimax, deepseek, false)?;
+    let mut body = build_chat_request_inner(request.clone(), minimax, deepseek, false)?;
+    body.reasoning_effort = body.reasoning_effort.or(openai_chat_reasoning_effort(
+        &endpoint,
+        &profile.model,
+        request.disable_thinking,
+    ));
     let messages = serde_json::to_vec(&body.messages)
         .map_err(|_| ProviderError::InvalidRequest("message accounting failed"))?
         .len() as u64;
@@ -5342,15 +5421,18 @@ fn sanitize_provider_models(
     Ok(normalized.into_values().collect())
 }
 
-/// The levels Argentum can send for a model. Only DeepSeek routes carry the
-/// `reasoning_effort` field, so levels reported by any other route are dropped.
-/// A route that reports no levels falls back to the known table.
+/// The levels Argentum can send for a model. Only DeepSeek routes and OpenAI's
+/// own API carry the `reasoning_effort` field, so levels reported by any other
+/// route are dropped. A route that reports no levels falls back to the known
+/// table.
 fn sendable_thinking_levels(
     endpoint: Option<&Url>,
     endpoint_text: &str,
     model: &ProviderModel,
 ) -> Vec<argentum_domain::ThinkingMode> {
-    if !endpoint.is_some_and(|endpoint| is_deepseek_route(endpoint, &model.id)) {
+    if !endpoint
+        .is_some_and(|endpoint| is_deepseek_route(endpoint, &model.id) || is_openai_route(endpoint))
+    {
         return Vec::new();
     }
     if model.thinking_levels.is_empty() {
@@ -7808,7 +7890,15 @@ mod tests {
         ));
         assert_eq!(custom.len(), 5);
         assert_eq!(custom.last().unwrap().id, "my-fine-tune");
-        assert!(custom.iter().all(|model| model.thinking_levels.is_empty()));
+        for model in &custom[..4] {
+            assert_eq!(
+                model.thinking_levels,
+                [Low, argentum_domain::ThinkingMode::Medium, High, Max],
+                "{}",
+                model.id
+            );
+        }
+        assert!(custom.last().unwrap().thinking_levels.is_empty());
         let unknown = known_provider_models(&profile(
             "openai-compatible",
             "http://127.0.0.1:8080/v1/",
@@ -7821,6 +7911,55 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["local"]
         );
+    }
+
+    #[test]
+    fn openai_reasoning_effort_reaches_the_chat_request_body() {
+        use argentum_domain::ThinkingMode::{High, Low, Max, Medium, Off};
+        let openai = Url::parse("https://api.openai.com/v1/").unwrap();
+        for (mode, effort) in [
+            (Off, "none"),
+            (Low, "low"),
+            (Medium, "medium"),
+            (High, "high"),
+            (Max, "max"),
+        ] {
+            for model in ["gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] {
+                assert_eq!(openai_chat_effort_for(&openai, model, mode), Some(effort));
+            }
+            // The same composition the request builders use.
+            let mut body =
+                build_chat_request_inner(tool_catalog_request(1), false, false, false).unwrap();
+            body.reasoning_effort = body
+                .reasoning_effort
+                .or(openai_chat_effort_for(&openai, "gpt-5.6", mode));
+            let body = serde_json::to_value(body).unwrap();
+            assert_eq!(body["reasoning_effort"], effort);
+            assert!(body.get("thinking").is_none());
+        }
+        // A request that asks for no thinking sends none, whatever the mode.
+        assert_eq!(
+            openai_chat_reasoning_effort(&openai, "gpt-5.6", true),
+            Some("none")
+        );
+        // Other routes and models without documented levels send nothing.
+        for (endpoint, model) in [
+            ("https://api.openai.com/v1/", "my-fine-tune"),
+            ("https://api.openai.com/v2/", "gpt-5.6"),
+            ("http://api.openai.com/v1/", "gpt-5.6"),
+            ("https://api.openai.com:8443/v1/", "gpt-5.6"),
+            ("https://openrouter.ai/api/v1/", "gpt-5.6"),
+            ("https://example.openai.azure.com/openai/v1/", "gpt-5.6"),
+        ] {
+            let endpoint = Url::parse(endpoint).unwrap();
+            assert_eq!(openai_chat_effort_for(&endpoint, model, High), None);
+            assert_eq!(openai_chat_reasoning_effort(&endpoint, model, true), None);
+        }
+        let plain = serde_json::to_value(
+            build_chat_request_inner(tool_catalog_request(1), false, false, false).unwrap(),
+        )
+        .unwrap();
+        assert!(plain.get("reasoning_effort").is_none());
     }
 
     #[test]

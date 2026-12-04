@@ -5,7 +5,7 @@
 // no saved project asks for the project folder before the provider.
 import { Theme } from "theme.slint";
 import { App, Mods } from "state.slint";
-import { Badge, Btn, Divider, EmptyState, Field, Focus, Icon, IconBtn, Label, LiveDot, Meter, Row, Scroller, SectionLabel, Sheet, Spinner, Switch } from "kit.slint";
+import { Badge, Btn, Chip, Divider, EmptyState, Field, Focus, Icon, IconBtn, Label, LiveDot, Meter, Row, Scroller, SectionLabel, Sheet, Spinner, Switch } from "kit.slint";
 import { BrandMark } from "../components/brand.slint";
 import { ProviderPresetView } from "../view-models.slint";
 import { CredentialSection, PresetChips } from "ops.slint";
@@ -432,7 +432,10 @@ export component ProviderMenu inherits Sheet {
     // Rows from another provider's list are never shown as this one's.
     private property <bool> models-shown: App.provider_models.length > 0
         && App.provider_models_provider_id == App.provider_id;
-    height: min(lay.preferred-height, 520px);
+    // Without an open session a choice can only become the default.
+    private property <bool> session-scope: App.model_scope_session && App.active_session_id != "";
+    // Room for the model list, the scope choice and the thinking levels.
+    height: min(lay.preferred-height, 640px);
     clip: true;
 
     lay := VerticalLayout {
@@ -519,15 +522,86 @@ export component ProviderMenu inherits Sheet {
                     title: model.label;
                     detail: (model.label != model.id ? model.id : "")
                         + (model.label != model.id && model.context_window_reported ? "  ·  " : "")
-                        + (model.context_window_reported ? model.context_window_label + " token context" : "");
-                    selected: model.selected;
+                        + (model.context_window_reported ? model.context_window_label + " token context" : "")
+                        + (App.session_model != "" && model.selected ? "  ·  default" : "");
+                    selected: App.session_model != "" ? model.id == App.session_model : model.selected;
                     enabled: !App.provider_model_selecting && !App.running;
                     clicked => {
-                        App.select_provider_model(App.provider_id, model.id);
+                        if root.session-scope {
+                            App.set_session_model(model.id == App.provider_model ? "" : model.id);
+                        } else {
+                            App.select_provider_model(App.provider_id, model.id);
+                        }
                         root.close();
                     }
                 }
                 }
+            }
+        }
+        // Whether a model choice is for this session only or becomes the new
+        // default. Neither changes permissions or the workspace policy.
+        if root.models-shown && App.active_session_id != "": HorizontalLayout {
+            height: 32px;
+            padding-left: Theme.sp10;
+            padding-right: Theme.sp6;
+            spacing: Theme.sp2;
+            Label { text: "A model choice applies to"; tone: "secondary"; size: "sm"; horizontal-stretch: 1; y: (parent.height - self.height) / 2; }
+            Chip {
+                y: (parent.height - self.height) / 2;
+                label: "This session";
+                active: root.session-scope;
+                clicked => { App.model_scope_session = true; }
+            }
+            Chip {
+                y: (parent.height - self.height) / 2;
+                label: "New default";
+                active: !root.session-scope;
+                clicked => { App.model_scope_session = false; }
+            }
+        }
+        if App.session_model != "" && App.active_session_id != "": Row {
+            title: "Use the default model again";
+            detail: "This session uses " + App.session_model_label + ". The default is " + (App.provider_model_name != "" ? App.provider_model_name : App.provider_model) + ".";
+            icon: "refresh";
+            enabled: !App.running;
+            clicked => { App.set_session_model(""); }
+        }
+        if App.thinking_available: VerticalLayout {
+            spacing: Theme.sp2;
+            Divider { }
+            HorizontalLayout {
+                height: 26px;
+                padding-left: Theme.sp10;
+                SectionLabel { text: "THINKING"; }
+            }
+            HorizontalLayout {
+                padding-left: Theme.sp6;
+                padding-right: Theme.sp6;
+                spacing: Theme.sp2;
+                alignment: start;
+                for choice in App.thinking_choices: Chip {
+                    label: choice.label;
+                    active: choice.id == App.thinking_mode;
+                    clicked => { App.set_thinking_mode(choice.id); }
+                }
+            }
+        }
+        // The local runtime's hardware preset: context size, KV cache and
+        // flash attention for this computer.
+        if App.provider_id == "llama-cpp" && App.local_presets.length > 0: VerticalLayout {
+            spacing: Theme.sp2;
+            Divider { }
+            HorizontalLayout {
+                height: 26px;
+                padding-left: Theme.sp10;
+                SectionLabel { text: "LOCAL PRESET"; }
+            }
+            for preset in App.local_presets: Row {
+                title: preset.label;
+                detail: preset.id == App.local_preset_suggested ? "Suits this computer" : "";
+                selected: App.local_preset_chosen != "" ? preset.id == App.local_preset_chosen : preset.id == App.local_preset_suggested;
+                enabled: !App.running;
+                clicked => { App.set_local_preset(preset.id == App.local_preset_suggested ? "" : preset.id); }
             }
         }
     }

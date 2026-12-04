@@ -2700,6 +2700,36 @@ mod tests {
         )
     }
 
+    /// What a shell job's failure message needs: the program the job runs,
+    /// its arguments, the child's process ID and the job state.
+    fn shell_job_diagnostics(
+        jobs: &ProcessJobManager,
+        context: &ToolContext,
+        run_id: Uuid,
+        job_id: &str,
+        command: &str,
+    ) -> String {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let spec = argentum_execution::ProcessSpec::shell(command, &cwd);
+        let program = spec
+            .as_ref()
+            .map(|spec| format!("{} {:?}", spec.program(), spec.args()))
+            .unwrap_or_else(|error| format!("unresolved: {error}"));
+        let (project_id, session_id, workspace_key) = context
+            .process_job_owner
+            .clone()
+            .expect("job owner in test context");
+        let owner = argentum_execution::ProcessJobOwner {
+            host_generation: jobs.host_generation(),
+            project_id,
+            workspace_key,
+            session_id,
+            run_id,
+        };
+        let process_id = jobs.process_id(&owner, job_id);
+        format!("program: {program}; process id: {process_id:?}")
+    }
+
     fn shell_background_fixture() -> (
         tempfile::TempDir,
         WorkspaceManager,
@@ -2718,6 +2748,17 @@ mod tests {
             "workspace".into(),
         );
         (root, workspace, jobs, context)
+    }
+
+    /// The cursors after the output a job has already returned, so a poll
+    /// waits for new output instead of returning at once.
+    fn poll_cursors(result: &ToolResult) -> (u64, u64) {
+        result
+            .evidence
+            .process_job
+            .as_ref()
+            .map(|job| (job.stdout.next_cursor, job.stderr.next_cursor))
+            .unwrap_or((0, 0))
     }
 
     fn shell_request(
@@ -2741,18 +2782,305 @@ mod tests {
 
     #[tokio::test]
     async fn background_shell_command_that_finishes_in_time_reports_its_exit() {
-        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let (_root, workspace, jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
         let run_id = Uuid::new_v4();
-        let result = ToolRegistry::with_builtins(workspace)
+        let mut result = registry
             .execute(
                 shell_request(run_id, "echo shell-background-done", 10_000, true),
-                context,
+                context.clone(),
             )
             .await
             .expect("background command");
+        let mut output = result.output.clone();
+        // A slow runner can still have the command running when the first
+        // wait ends. Poll the job until it leaves Running, for up to 30 seconds.
+        if result.evidence.outcome == ExecutionOutcome::Running {
+            let job_id = result
+                .evidence
+                .process_job
+                .as_ref()
+                .expect("job handle")
+                .job_id
+                .clone();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while result.evidence.outcome == ExecutionOutcome::Running {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "background command did not finish within 30 seconds; state {:?}; output bytes {}; {}; output: {}",
+                    result.evidence.process_job.as_ref().map(|job| job.state),
+                    result.output.len(),
+                    shell_job_diagnostics(&jobs, &context, run_id, &job_id, "echo shell-background-done"),
+                    result.output
+                );
+                result = registry
+                    .execute(
+                        ToolRequest {
+                            call_id: Uuid::new_v4(),
+                            run_id,
+                            input: ToolInput::PollProcessJob {
+                                job_id: job_id.clone(),
+                                stdout_cursor: poll_cursors(&result).0,
+                                stderr_cursor: poll_cursors(&result).1,
+                                wait_ms: 1_000,
+                            },
+                        },
+                        context.clone(),
+                    )
+                    .await
+                    .expect("poll background command");
+                output.push_str(&result.output);
+            }
+        }
         assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
         assert_eq!(result.evidence.exit_code, Some(0));
-        assert!(result.output.contains("shell-background-done"));
+        assert!(output.contains("shell-background-done"));
+    }
+
+    /// Runs a background command that writes its output and exits after a
+    /// delay, then polls until it leaves Running. Used to check that the
+    /// exit is recorded while the test thread is only polling.
+    #[cfg(windows)]
+    async fn background_shell_delayed_exit_is_recorded(command: &str, marker: &str) {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let mut result = registry
+            .execute(shell_request(run_id, command, 500, true), context.clone())
+            .await
+            .expect("background command");
+        let mut output = result.output.clone();
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Running);
+        let job_id = result
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while result.evidence.outcome == ExecutionOutcome::Running {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "delayed background command did not finish within 30 seconds; state {:?}; output: {}",
+                result.evidence.process_job.as_ref().map(|job| job.state),
+                result.output
+            );
+            result = registry
+                .execute(
+                    ToolRequest {
+                        call_id: Uuid::new_v4(),
+                        run_id,
+                        input: ToolInput::PollProcessJob {
+                            job_id: job_id.clone(),
+                            stdout_cursor: poll_cursors(&result).0,
+                            stderr_cursor: poll_cursors(&result).1,
+                            wait_ms: 1_000,
+                        },
+                    },
+                    context.clone(),
+                )
+                .await
+                .expect("poll background command");
+            output.push_str(&result.output);
+        }
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(result.evidence.exit_code, Some(0));
+        assert!(output.contains(marker));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn background_shell_delayed_exit_is_recorded_on_current_thread_runtime() {
+        background_shell_delayed_exit_is_recorded(
+            "Start-Sleep -Milliseconds 1500; echo shell-delayed-done",
+            "shell-delayed-done",
+        )
+        .await;
+    }
+
+    /// A model can poll with a stale cursor in a tight loop. On a
+    /// current-thread runtime, that loop must not starve the job's waiter.
+    #[tokio::test]
+    async fn background_shell_job_reaches_success_when_polled_with_cursor_zero_in_a_tight_loop() {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let command = if cfg!(windows) {
+            "Start-Sleep -Milliseconds 1500; echo shell-stale-cursor-done"
+        } else {
+            "sleep 1.5; echo shell-stale-cursor-done"
+        };
+        let result = registry
+            .execute(shell_request(run_id, command, 500, true), context.clone())
+            .await
+            .expect("background command");
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Running);
+        let job_id = result
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut output = String::new();
+        let final_result = loop {
+            // Always cursor 0, as a stale or hostile caller would send.
+            let poll = registry
+                .execute(
+                    ToolRequest {
+                        call_id: Uuid::new_v4(),
+                        run_id,
+                        input: ToolInput::PollProcessJob {
+                            job_id: job_id.clone(),
+                            stdout_cursor: 0,
+                            stderr_cursor: 0,
+                            wait_ms: 1_000,
+                        },
+                    },
+                    context.clone(),
+                )
+                .await
+                .expect("poll background command");
+            output.push_str(&poll.output);
+            if poll.evidence.outcome != ExecutionOutcome::Running {
+                break poll;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "job stayed Running for 30 seconds under a tight poll loop"
+            );
+        };
+        assert_eq!(final_result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(final_result.evidence.exit_code, Some(0));
+        assert!(output.contains("shell-stale-cursor-done"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn background_shell_delayed_exit_is_recorded_on_multi_thread_runtime() {
+        background_shell_delayed_exit_is_recorded(
+            "Start-Sleep -Milliseconds 1500; echo shell-delayed-done",
+            "shell-delayed-done",
+        )
+        .await;
+    }
+
+    /// Manual reproduction for the exit-observation race: many background
+    /// commands that exit at once, each of which must report Succeeded.
+    /// Run with `--ignored`.
+    #[tokio::test]
+    #[ignore = "manual reproduction; takes minutes"]
+    async fn background_shell_exits_are_recorded_in_a_tight_loop() {
+        let mut stuck = Vec::new();
+        for iteration in 0..200 {
+            // A fresh job manager each time: finished jobs stay retained, and
+            // the manager refuses new jobs after 64 of them.
+            let (_root, workspace, _jobs, context) = shell_background_fixture();
+            let registry = ToolRegistry::with_builtins(workspace);
+            let run_id = Uuid::new_v4();
+            let mut result = registry
+                .execute(
+                    shell_request(run_id, "exit 0", 10_000, true),
+                    context.clone(),
+                )
+                .await
+                .expect("background command");
+            let job_id = result
+                .evidence
+                .process_job
+                .as_ref()
+                .expect("job handle")
+                .job_id
+                .clone();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while result.evidence.outcome == ExecutionOutcome::Running
+                && std::time::Instant::now() < deadline
+            {
+                result = registry
+                    .execute(
+                        ToolRequest {
+                            call_id: Uuid::new_v4(),
+                            run_id,
+                            input: ToolInput::PollProcessJob {
+                                job_id: job_id.clone(),
+                                stdout_cursor: 0,
+                                stderr_cursor: 0,
+                                wait_ms: 1_000,
+                            },
+                        },
+                        context.clone(),
+                    )
+                    .await
+                    .expect("poll background command");
+            }
+            if result.evidence.outcome != ExecutionOutcome::Succeeded {
+                stuck.push(format!(
+                    "iteration {iteration}: outcome {:?}, state {:?}, exit {:?}",
+                    result.evidence.outcome,
+                    result.evidence.process_job.as_ref().map(|job| job.state),
+                    result.evidence.exit_code
+                ));
+            }
+        }
+        assert!(stuck.is_empty(), "exits not recorded: {stuck:#?}");
+    }
+
+    #[tokio::test]
+    async fn background_shell_job_finishes_when_a_grandchild_keeps_the_output_pipe_open() {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        // The grandchild inherits the shell's output pipes and outlives the
+        // shell by about 20 seconds.
+        let command = if cfg!(windows) {
+            "Start-Process -NoNewWindow -FilePath powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 20'; echo parent-done"
+        } else {
+            "(sleep 20 &); echo parent-done"
+        };
+        let mut result = registry
+            .execute(
+                shell_request(run_id, command, 10_000, true),
+                context.clone(),
+            )
+            .await
+            .expect("background command starts");
+        let job_id = result
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while result.evidence.outcome == ExecutionOutcome::Running {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "job still Running after 30 seconds; state {:?}; output: {}",
+                result.evidence.process_job.as_ref().map(|job| job.state),
+                result.output
+            );
+            result = registry
+                .execute(
+                    ToolRequest {
+                        call_id: Uuid::new_v4(),
+                        run_id,
+                        input: ToolInput::PollProcessJob {
+                            job_id: job_id.clone(),
+                            stdout_cursor: 0,
+                            stderr_cursor: 0,
+                            wait_ms: 1_000,
+                        },
+                    },
+                    context.clone(),
+                )
+                .await
+                .expect("poll background command");
+        }
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(result.evidence.exit_code, Some(0));
+        assert!(result.output.contains("parent-done"));
     }
 
     #[tokio::test]

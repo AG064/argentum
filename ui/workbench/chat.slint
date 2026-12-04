@@ -4,7 +4,7 @@
 // through their Mods flags.
 import { Theme } from "theme.slint";
 import { App, Mods } from "state.slint";
-import { Btn, CopyBtn, Chip, Focus, Icon, IconBtn, Label, LiveDot, Ring, Ripple, Scroller, Spinner, Tooltip } from "kit.slint";
+import { Btn, CopyBtn, Chip, Focus, Icon, IconBtn, Label, LiveDot, Ring, Ripple, Row, Scroller, SectionLabel, Spinner, Tooltip } from "kit.slint";
 import { BrandMark } from "../components/brand.slint";
 import { DiffView, RichBlocks } from "rich.slint";
 import { ConversationMessageView, MessageChangeView, ReplyStepView } from "../view-models.slint";
@@ -557,7 +557,8 @@ component LiveTurn inherits VerticalLayout {
         Label {
             private property <int> seconds: floor(max(0ms, animation-tick() - root.started) / 1s);
             text: (App.run_state == "Running" && App.live_status != "" ? App.live_status : App.run_state)
-                + "  " + (self.seconds >= 60 ? floor(self.seconds / 60) + "m " + mod(self.seconds, 60) + "s" : self.seconds + "s");
+                + "  " + (self.seconds >= 60 ? floor(self.seconds / 60) + "m " + mod(self.seconds, 60) + "s" : self.seconds + "s")
+                + (App.run_tokens_label != "" ? "  ·  " + App.run_tokens_label : "");
             tone: "muted";
             size: "sm";
             opacity: Theme.reduced-motion ? 1 : 0.72 + 0.28 * (1 + sin(360deg * mod(animation-tick() / 1ms, 2200) / 2200)) / 2;
@@ -847,6 +848,44 @@ export component Composer inherits Rectangle {
                 }
             }
         }
+        // A provider's usage limit stopped the run. Waiting sends a normal turn
+        // after the reset, so goal budgets, the spend limit and approvals still
+        // apply. Switching model opens the model menu and changes no permission.
+        if App.limit_stop_open: limit-stop := VerticalLayout {
+            property <bool> switched: App.provider_id != App.limit_stop_profile || (App.session_model != "" ? App.session_model : App.provider_model) != App.limit_stop_model;
+            spacing: Theme.sp6;
+            accessible-role: groupbox;
+            accessible-label: "Usage limit reached";
+            Label { text: App.limit_stop_title; size: "sm"; wrap: word-wrap; }
+            Label { text: App.limit_stop_detail; tone: "secondary"; size: "xs"; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: Theme.sp4;
+                alignment: start;
+                if limit-stop.switched: Btn { small: true; label: "Continue with this model"; clicked => { App.limit_continue(); } }
+                if !limit-stop.switched && !App.limit_waiting && App.limit_reset_known: Btn { small: true; label: "Wait and continue"; clicked => { App.limit_wait(); } }
+                if !limit-stop.switched: Btn { small: true; kind: "ghost"; label: "Switch model"; clicked => { root.open-providers(); } }
+                Btn { small: true; kind: "ghost"; label: App.limit_waiting ? "Stop waiting" : "Stop"; clicked => { App.limit_dismiss(); } }
+            }
+        }
+        if App.run_notice != "" && !App.limit_stop_open: Label { text: App.run_notice; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        // Text cleared without being sent, newest first. Picking one puts it
+        // back in the composer; what the composer held stays in the list.
+        if App.drafts_open && App.recent_drafts.length > 0: VerticalLayout {
+            spacing: Theme.sp2;
+            accessible-role: list;
+            accessible-label: "Cleared drafts";
+            HorizontalLayout {
+                height: 26px;
+                SectionLabel { text: "CLEARED DRAFTS"; horizontal-stretch: 1; y: (parent.height - self.height) / 2; }
+                Btn { small: true; kind: "ghost"; label: "Forget all"; clicked => { App.forget_drafts(); } }
+                Btn { small: true; kind: "ghost"; label: "Close"; clicked => { App.drafts_open = false; } }
+            }
+            for item in App.recent_drafts: Row {
+                title: item.label;
+                icon: "edit-3";
+                clicked => { App.restore_draft(item.id.to-float()); }
+            }
+        }
         Rectangle {
             height: root.shown-height;
             clip: true;
@@ -876,6 +915,9 @@ export component Composer inherits Rectangle {
                 selection-foreground-color: Theme.text;
                 accessible-label: "Message Argentum";
                 accessible-placeholder-text: "Ask Argentum anything about this workspace";
+                // Only the owner's own edits arrive here, so text cleared by
+                // sending is never kept as a draft.
+                edited => { App.draft_edited(self.text); }
                 key-pressed(event) => {
                     // On a phone Enter adds a line: a touch keyboard has no Shift
                     // for a newline, and the send button sends. A hardware keyboard
@@ -896,7 +938,8 @@ export component Composer inherits Rectangle {
                 icon: "provider";
                 label: App.provider_model == "" ? "Choose a model"
                     : (root.narrow ? "" : App.provider_label + "  ·  ")
-                        + (App.provider_model_name != "" ? App.provider_model_name : App.provider_model);
+                        + (App.session_model != "" ? App.session_model_label
+                            : App.provider_model_name != "" ? App.provider_model_name : App.provider_model);
                 trailing-chevron: true;
                 active: App.provider_menu_open;
                 max-label: root.narrow ? 110px : 360px;
@@ -908,10 +951,19 @@ export component Composer inherits Rectangle {
                 // The icon already says what this is; the label is the setting alone.
                 label: App.thinking_mode == "off" ? "Off"
                     : App.thinking_mode == "low" ? "Low"
+                    : App.thinking_mode == "medium" ? "Medium"
                     : App.thinking_mode == "max" ? "Max" : "High";
                 trailing-chevron: false;
                 max-label: 120px;
                 clicked => { App.cycle_thinking_mode(); }
+            }
+            if App.recent_drafts.length > 0: Chip {
+                y: (parent.height - self.height) / 2;
+                icon: "edit-3";
+                label: "Drafts";
+                active: App.drafts_open;
+                max-label: 80px;
+                clicked => { App.drafts_open = !App.drafts_open; }
             }
             if !root.narrow: Chip {
                 y: (parent.height - self.height) / 2;
@@ -985,11 +1037,9 @@ export component Composer inherits Rectangle {
                     width: 0;
                     height: 0;
                     // The latest request carries the whole session's history, so its
-                    // size is the session's context use.
-                    text: (!App.usage_reported ? "Session context: not reported yet"
-                        : !App.context_window_reported ? "Session context: " + App.usage_total_label + " tokens, limit not reported"
-                        : "Session context: " + App.usage_total_label + " of " + App.context_window_label + " tokens (" + round(root.context-fraction * 100) + "%)")
-                        + (App.session_tokens_used > 0 ? "\nUsed this session: " + App.session_tokens_label + " tokens" : "");
+                    // size is the session's context use. The host adds what is left
+                    // and how far it is to compaction.
+                    text: App.context_detail != "" ? App.context_detail : "Session context: not reported yet";
                 }
             }
             Rectangle {

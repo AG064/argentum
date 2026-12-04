@@ -173,7 +173,19 @@ separate 0.1.1 or 0.1.2 release.
   left, and a stop before the next request when it is used up until a known
   reset, with the choices in `argentum chat`. The run does not wait on its own,
   and waiting keeps to the goal budgets, the spend limit and approvals. The
-  desktop app shows the state; choosing from its interface is still to do.
+  desktop app offers the same choices above the composer: wait for the reset
+  and continue, switch model, or stop.
+- **One picker for model and thinking:** the model menu sets the thinking level
+  for every model whose list reports levels: DeepSeek, OpenAI's GPT-5.6 models
+  and ChatGPT models whose catalogue lists them. It asks whether a model choice
+  is for this session or the new default, and shows the local runtime's
+  hardware presets. A session's model is kept in memory until the session is
+  archived, the default model or provider changes, or the app closes. It never
+  changes permissions, and run details name the model each step used.
+- **Drafts kept:** each session keeps its unsent text when you switch away and
+  back, and text you clear without sending stays in a list of up to 20 that
+  the Drafts chip brings back. Drafts are saved for the project on this
+  computer, and any draft holding a key-shaped string is never saved.
 - **Fallback model:** when a model is overloaded or retired, the run moves once
   to another model configured on the same provider, and run details say so.
   Switching model never changes permissions. Falling back to another provider
@@ -214,6 +226,14 @@ separate 0.1.1 or 0.1.2 release.
   redraws instead of being copied for every chunk.
 - **Storage:** reads use their own database connections beside the one that
   writes, and exporting a session reads it away from the interface thread.
+- **Usage while you work:** the context meter shows how much context is left
+  and how many tokens remain before compaction, and the line under a working
+  run shows its time and tokens so far.
+- **Session cost:** the Usage panel shows the session's tokens by model, cache
+  hits, and a cost estimated from prices you type per model. Prices stay on
+  this computer and are never fetched. See docs/PROVIDERS.md.
+- **Status bar:** choose in Settings > Appearance what it shows: model,
+  thinking level, context left, cost, provider limits and cache hits.
 
 ## Still planned for 0.1.5
 
@@ -229,11 +249,11 @@ are used, including ideas from Claude Code and Codex.
   reading about 2,000 lines at a time is not wired yet.
 - **Long output kept:** done for command, Git and folder-listing output; file
   reads are not yet moved to the kept-output path.
-- **Long commands:** done for shell commands that ask for it. A command that
-  runs past its time limit keeps running in the background, under the same
-  approval, for up to 30 minutes, and the agent checks on it or stops it with
-  the poll and cancel job tools. Commands without that flag are still stopped at
-  their limit, as before. Argument-vector commands are not covered yet.
+- **Long commands:** a command that runs past its time limit keeps running in
+  the background, under the same approval, for up to 30 minutes, and the agent
+  checks on it or stops it with the poll and cancel job tools. Commands without
+  that flag are still stopped at their limit. Argument-vector commands are not
+  covered yet.
 - **Limits page:** Settings shows every limit and lets you change it. The file
   and the command line are done: `tool-limits.json` in the data folder, and
   `--tool-limit name=value` on any `argentum` command. The Settings page is
@@ -246,20 +266,6 @@ are used, including ideas from Claude Code and Codex.
 - **Parallel reads:** the agent reads and searches several files at once.
 - **Smaller requests:** request bodies are compressed for providers that accept
   it.
-- **One picker for model and thinking:** the model chooser sets the thinking
-  level for every provider that has levels, not only DeepSeek, and asks whether
-  a switch is for this session or the new default.
-
-### Seeing and controlling usage
-
-- **Usage while you work:** the context meter shows how much is left and how far
-  it is until compaction, and the line under a working run shows its time and
-  tokens so far.
-- **Session cost:** a session's usage shows tokens by model, cache hits, and an
-  estimated cost from prices you can edit.
-- **Status bar:** you choose what it shows, such as model, thinking level,
-  context left, cost, limits and cache hits.
-- **Drafts kept:** an unsent or cleared draft can be brought back.
 
 ### Speed
 
@@ -287,6 +293,9 @@ are used, including ideas from Claude Code and Codex.
 - **Checks on the phone:** a way for the agent to run and verify its work on
   Android, as it can on Windows.
 - **Undo for tools:** step back an action the agent took, beyond restoring files.
+- **Anthropic extended thinking:** thinking levels for Claude models, which need
+  the signed thinking blocks sent back with tool calls. Until then the picker
+  shows no thinking levels for Anthropic.
 
 Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 

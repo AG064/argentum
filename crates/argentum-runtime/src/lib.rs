@@ -103,6 +103,7 @@ pub mod memory;
 mod model_tiers;
 mod modules;
 mod run_limits;
+mod session_model;
 pub use authority::RuntimeHostAuthority;
 
 const TRAJECTORY_ENTRY_LIMIT: usize = 200;
@@ -574,6 +575,9 @@ pub struct RuntimeService {
     /// Long tool output kept in full and read back in pages.
     long_output: Arc<argentum_tools::long_output::LongOutputStore>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
+    /// The model a session uses instead of the selected one, as
+    /// `(profile id, model)`. In memory only; see `session_model`.
+    session_models: Arc<Mutex<BTreeMap<SessionId, (String, String)>>>,
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
     prompt_images: Arc<Mutex<BTreeMap<RunId, Vec<argentum_providers::ModelImage>>>>,
@@ -988,6 +992,7 @@ impl RuntimeService {
             )),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
+            session_models: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
             approval_responder: Arc::new(Mutex::new(None)),
@@ -1058,6 +1063,7 @@ impl RuntimeService {
             )),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
+            session_models: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
             approval_responder: Arc::new(Mutex::new(None)),
@@ -2609,7 +2615,13 @@ impl RuntimeService {
             AppCommand::SetSessionArchived {
                 session_id,
                 archived,
-            } => self.organize_session(session_id, None, None, Some(archived)),
+            } => {
+                self.organize_session(session_id, None, None, Some(archived))?;
+                if archived {
+                    self.clear_session_model(session_id)?;
+                }
+                Ok(())
+            }
             AppCommand::SetGoal {
                 objective,
                 token_budget,
@@ -2781,6 +2793,8 @@ impl RuntimeService {
             }
             AppCommand::SelectProviderProfile { provider_id } => {
                 self.select_provider_profile(provider_id)?;
+                // Session models belong to the provider that was selected.
+                self.clear_session_models()?;
                 self.publish_harness_snapshot()?;
                 Ok(())
             }
@@ -2788,8 +2802,19 @@ impl RuntimeService {
                 self.list_provider_models(provider_id).await
             }
             AppCommand::SelectProviderModel { provider_id, model } => {
-                self.select_provider_model(provider_id, model)
+                self.select_provider_model(provider_id, model)?;
+                // A new default model ends every session's own choice.
+                self.clear_session_models()
             }
+            AppCommand::SetSessionModel { session_id, model } => {
+                let result = self.set_session_model(session_id, model);
+                self.publish_profile_command_error(&result);
+                result
+            }
+            AppCommand::LoadLocalPresets => self.publish_local_presets(),
+            AppCommand::LoadDrafts => self.publish_composer_drafts(),
+            AppCommand::SaveDrafts { drafts } => self.save_composer_drafts(drafts),
+            AppCommand::SetLocalPreset { preset } => self.set_local_preset(preset),
             AppCommand::SaveProviderBudget { profile_id, limits } => {
                 self.declare_model_budget(&profile_id, limits)?;
                 // Publish the saved values in the same command turn. No polling
@@ -3180,6 +3205,11 @@ impl RuntimeService {
             AppCommand::SetRunBudget { budget } => {
                 self.store.set_run_budget(self.project_id, &budget)?;
                 Ok(())
+            }
+            AppCommand::LoadUsageSettings => self.publish_usage_settings(),
+            AppCommand::SaveUsageSettings { settings } => {
+                self.store.save_usage_settings(&settings)?;
+                self.publish_usage_settings()
             }
             AppCommand::SetProviderSpendLimit {
                 profile_id,
@@ -5395,7 +5425,7 @@ impl RuntimeService {
                 .ok_or(RuntimeError::ContextBudget(
                     "usable model limits are unknown",
                 ))?;
-                argentum_providers::set_deepseek_thinking(
+                argentum_providers::set_thinking_mode(
                     self.store.load_ui_preferences()?.thinking,
                 );
                 // The first request of a run plans; later ones read and edit.
@@ -5408,18 +5438,35 @@ impl RuntimeService {
                 // only within the run's own provider profile.
                 let selected_profile = profile.clone();
                 let selected_budget = budget.clone();
-                let (profile, budget, step_choice) = match fallback.as_ref() {
-                    Some(choice) => {
+                // A session's own model, like a fallback, changes only the
+                // model; the run keeps its profile, budget and permissions.
+                let session_model = self.session_model(context.session_id, &profile)?;
+                let (profile, budget, step_choice) = match (fallback.as_ref(), &session_model) {
+                    (Some(choice), _) => {
                         self.fallback_route(step, &selected_profile, &selected_budget, choice)?
                     }
-                    None => self.step_route(step, &profile, &budget)?,
+                    (None, Some(model)) => self.session_model_route(
+                        step,
+                        &selected_profile,
+                        &selected_budget,
+                        model,
+                    )?,
+                    (None, None) => self.step_route(step, &profile, &budget)?,
                 };
                 if stream.step_choice.as_ref() != Some(&step_choice) {
-                    self.record_step_model(
-                        context.session_id,
-                        context.run_id,
-                        step_choice.clone(),
-                    )?;
+                    if fallback.is_none() && session_model.is_some() {
+                        self.record_session_model(
+                            context.session_id,
+                            context.run_id,
+                            step_choice.clone(),
+                        )?;
+                    } else {
+                        self.record_step_model(
+                            context.session_id,
+                            context.run_id,
+                            step_choice.clone(),
+                        )?;
+                    }
                     stream.step_choice = Some(step_choice.clone());
                 }
                 stream.round_model = Some(step_choice.model.clone());
@@ -13385,6 +13432,10 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::UiPreferencesLoaded { .. }
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
+        | AppEvent::UsageSettingsLoaded { .. }
+        | AppEvent::SessionModelChanged { .. }
+        | AppEvent::LocalPresetsLoaded { .. }
+        | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
@@ -13548,6 +13599,10 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::UiPreferencesLoaded { .. }
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
+        | AppEvent::UsageSettingsLoaded { .. }
+        | AppEvent::SessionModelChanged { .. }
+        | AppEvent::LocalPresetsLoaded { .. }
+        | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
@@ -18530,6 +18585,167 @@ mod tests {
                     && to_model == "deepseek-flash"
                     && reason == "model_retired"
         )));
+    }
+
+    #[tokio::test]
+    async fn drafts_with_a_key_shaped_string_are_never_saved() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let runtime = scripted_runtime(Vec::new(), &workspace);
+        let mut drafts = argentum_domain::drafts::ComposerDrafts::default();
+        drafts.remember_cleared("Why does the import take so long?");
+        drafts.remember_cleared("set the key to sk-SYNTHETICabcdefghijklmnop please");
+        drafts.keep_for_session(
+            runtime.session_id(),
+            "token ghp_SYNTHETICabcdefghijklmnop in the config",
+        );
+        let mut events = runtime.subscribe();
+        runtime
+            .dispatch(AppCommand::SaveDrafts { drafts })
+            .await
+            .expect("save");
+        runtime
+            .dispatch(AppCommand::LoadDrafts)
+            .await
+            .expect("load");
+        let loaded = drain_events(&mut events)
+            .into_iter()
+            .find_map(|event| match event {
+                AppEvent::DraftsLoaded { drafts } => Some(drafts),
+                _ => None,
+            })
+            .expect("drafts published");
+        assert_eq!(loaded.recent, ["Why does the import take so long?"]);
+        assert!(loaded.sessions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_model_changes_only_the_model_and_ends_with_a_new_default() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "deepseek",
+                mode: ScriptedMode::Answers,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        runtime
+            .dispatch(AppCommand::SaveProviderProfile {
+                profile: ProviderProfile {
+                    id: "deepseek".into(),
+                    label: "DeepSeek".into(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: "https://api.deepseek.com/".into(),
+                    model: "deepseek-v4-pro".into(),
+                    selected: true,
+                },
+            })
+            .await
+            .expect("profile");
+        runtime
+            .declare_model_budget("deepseek", [100_000, 90_000, 8192, 4096, 1024])
+            .expect("budget");
+        let policy = runtime.execution_policy().expect("policy");
+        let session_id = runtime.session_id();
+        let mut events = runtime.subscribe();
+
+        // A model with no known context window cannot hold the run's limits.
+        assert!(runtime
+            .dispatch(AppCommand::SetSessionModel {
+                session_id,
+                model: Some("unknown-model".into()),
+            })
+            .await
+            .is_err());
+        runtime
+            .dispatch(AppCommand::SetSessionModel {
+                session_id,
+                model: Some("deepseek-flash".into()),
+            })
+            .await
+            .expect("session model");
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("the run completes on the session model");
+
+        let emitted = drain_events(&mut events);
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::SessionModelChanged { session_id: id, profile_id, model: Some(model) }
+                if *id == session_id && profile_id == "deepseek" && model == "deepseek-flash"
+        )));
+        // Run details name the model the run used.
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::ModelStepChosen { choice, .. }
+                if choice.model == "deepseek-flash" && choice.tier.is_none()
+        )));
+        assert!(requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .all(|request| request.model == "deepseek-flash"));
+        // Nothing else changed: the stored default and the permissions.
+        let profile = runtime
+            .store
+            .selected_provider_profile(runtime.project_id)
+            .expect("store")
+            .expect("profile");
+        assert_eq!(profile.model, "deepseek-v4-pro");
+        assert_eq!(runtime.execution_policy().expect("policy"), policy);
+
+        // Choosing a new default ends the session's own model.
+        runtime
+            .dispatch(AppCommand::SelectProviderModel {
+                provider_id: "deepseek".into(),
+                model: "deepseek-v4-pro".into(),
+            })
+            .await
+            .expect("default model");
+        assert!(drain_events(&mut events)
+            .iter()
+            .any(|event| matches!(event, AppEvent::SessionModelChanged { model: None, .. })));
+        requests.lock().expect("requests").clear();
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Again".into(),
+            })
+            .await
+            .expect("the run completes on the default model");
+        assert!(requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .all(|request| request.model == "deepseek-v4-pro"));
+
+        // Archiving the session ends its model too.
+        runtime
+            .dispatch(AppCommand::SetSessionModel {
+                session_id,
+                model: Some("deepseek-flash".into()),
+            })
+            .await
+            .expect("session model");
+        let _ = drain_events(&mut events);
+        runtime
+            .dispatch(AppCommand::NewSession)
+            .await
+            .expect("another session");
+        runtime
+            .dispatch(AppCommand::SetSessionArchived {
+                session_id,
+                archived: true,
+            })
+            .await
+            .expect("archive");
+        assert!(runtime
+            .session_model(session_id, &profile)
+            .expect("session model")
+            .is_none());
     }
 
     #[tokio::test]

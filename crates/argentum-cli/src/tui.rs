@@ -1704,7 +1704,7 @@ impl TuiState {
                         TuiAction::Dispatch(AppCommand::SetThinkingMode { mode })
                     }
                     None => {
-                        self.append_system("Usage: /thinking off, low, high, or max.");
+                        self.append_system("Usage: /thinking off, low, medium, high, or max.");
                         TuiAction::Redraw
                     }
                 }
