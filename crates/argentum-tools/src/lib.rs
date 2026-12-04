@@ -2750,6 +2750,17 @@ mod tests {
         (root, workspace, jobs, context)
     }
 
+    /// The cursors after the output a job has already returned, so a poll
+    /// waits for new output instead of returning at once.
+    fn poll_cursors(result: &ToolResult) -> (u64, u64) {
+        result
+            .evidence
+            .process_job
+            .as_ref()
+            .map(|job| (job.stdout.next_cursor, job.stderr.next_cursor))
+            .unwrap_or((0, 0))
+    }
+
     fn shell_request(
         run_id: Uuid,
         command: &str,
@@ -2781,6 +2792,7 @@ mod tests {
             )
             .await
             .expect("background command");
+        let mut output = result.output.clone();
         // A slow runner can still have the command running when the first
         // wait ends. Poll the job until it leaves Running, for up to 30 seconds.
         if result.evidence.outcome == ExecutionOutcome::Running {
@@ -2808,8 +2820,8 @@ mod tests {
                             run_id,
                             input: ToolInput::PollProcessJob {
                                 job_id: job_id.clone(),
-                                stdout_cursor: 0,
-                                stderr_cursor: 0,
+                                stdout_cursor: poll_cursors(&result).0,
+                                stderr_cursor: poll_cursors(&result).1,
                                 wait_ms: 1_000,
                             },
                         },
@@ -2817,11 +2829,84 @@ mod tests {
                     )
                     .await
                     .expect("poll background command");
+                output.push_str(&result.output);
             }
         }
         assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
         assert_eq!(result.evidence.exit_code, Some(0));
-        assert!(result.output.contains("shell-background-done"));
+        assert!(output.contains("shell-background-done"));
+    }
+
+    /// Runs a background command that writes its output and exits after a
+    /// delay, then polls until it leaves Running. Used to check that the
+    /// exit is recorded while the test thread is only polling.
+    #[cfg(windows)]
+    async fn background_shell_delayed_exit_is_recorded(command: &str, marker: &str) {
+        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let registry = ToolRegistry::with_builtins(workspace);
+        let run_id = Uuid::new_v4();
+        let mut result = registry
+            .execute(shell_request(run_id, command, 500, true), context.clone())
+            .await
+            .expect("background command");
+        let mut output = result.output.clone();
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Running);
+        let job_id = result
+            .evidence
+            .process_job
+            .as_ref()
+            .expect("job handle")
+            .job_id
+            .clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while result.evidence.outcome == ExecutionOutcome::Running {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "delayed background command did not finish within 30 seconds; state {:?}; output: {}",
+                result.evidence.process_job.as_ref().map(|job| job.state),
+                result.output
+            );
+            result = registry
+                .execute(
+                    ToolRequest {
+                        call_id: Uuid::new_v4(),
+                        run_id,
+                        input: ToolInput::PollProcessJob {
+                            job_id: job_id.clone(),
+                            stdout_cursor: poll_cursors(&result).0,
+                            stderr_cursor: poll_cursors(&result).1,
+                            wait_ms: 1_000,
+                        },
+                    },
+                    context.clone(),
+                )
+                .await
+                .expect("poll background command");
+            output.push_str(&result.output);
+        }
+        assert_eq!(result.evidence.outcome, ExecutionOutcome::Succeeded);
+        assert_eq!(result.evidence.exit_code, Some(0));
+        assert!(output.contains(marker));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn background_shell_delayed_exit_is_recorded_on_current_thread_runtime() {
+        background_shell_delayed_exit_is_recorded(
+            "Start-Sleep -Milliseconds 1500; echo shell-delayed-done",
+            "shell-delayed-done",
+        )
+        .await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn background_shell_delayed_exit_is_recorded_on_multi_thread_runtime() {
+        background_shell_delayed_exit_is_recorded(
+            "Start-Sleep -Milliseconds 1500; echo shell-delayed-done",
+            "shell-delayed-done",
+        )
+        .await;
     }
 
     /// Manual reproduction for the exit-observation race: many background
