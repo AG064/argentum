@@ -30,7 +30,8 @@ futures-util.workspace = true
 # Keep the previous Rust DEFLATE backend explicit after zip's feature migration.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom.workspace = true
-reqwest.workspace = true
+# gzip lets reqwest decode compressed replies. It also sends Accept-Encoding.
+reqwest = { workspace = true, features = ["gzip"] }
 reqwest-eventsource.workspace = true
 eventsource-stream = "0.2"
 rustix.workspace = true
