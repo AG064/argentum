@@ -30,6 +30,30 @@ pub const MAX_POLL_WAIT: Duration = Duration::from_millis(POLL_WAIT_MS);
 pub const MAX_BACKGROUND_SHELL_LIFETIME: Duration = Duration::from_secs(30 * 60);
 /// How long a finished shell job may take to drain its output pipes.
 const OUTPUT_DRAIN_LIMIT: Duration = Duration::from_secs(10);
+/// How often a running shell job checks its child directly for an exit.
+const EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Waits for a shell child to exit. Besides the child's own wait, it checks
+/// the child directly on an interval, so an exit whose notification is
+/// missed is still recorded.
+async fn wait_for_exit(
+    detached: &mut crate::DetachedProcess,
+) -> Result<Option<i32>, crate::ProcessError> {
+    loop {
+        let waited = tokio::select! {
+            result = detached.wait_exit() => Some(result),
+            _ = tokio::time::sleep(EXIT_CHECK_INTERVAL) => None,
+        };
+        match waited {
+            Some(result) => return result,
+            None => {
+                if let Some(code) = detached.try_exit_code()? {
+                    return Ok(code);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ProcessJobError {
@@ -735,7 +759,7 @@ impl ProcessJobManager {
                 Stopped(ProcessJobState),
             }
             let settled = tokio::select! {
-                result = detached.wait_exit() => Settled::Exited(result),
+                result = wait_for_exit(&mut detached) => Settled::Exited(result),
                 _ = cancellation.cancelled() => Settled::Stopped(ProcessJobState::Cancelled),
                 _ = tokio::time::sleep(MAX_BACKGROUND_SHELL_LIFETIME) => {
                     Settled::Stopped(ProcessJobState::TimedOut)

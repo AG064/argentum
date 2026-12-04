@@ -2793,6 +2793,66 @@ mod tests {
         assert!(result.output.contains("shell-background-done"));
     }
 
+    /// Manual reproduction for the exit-observation race: many background
+    /// commands that exit at once, each of which must report Succeeded.
+    /// Run with `--ignored`.
+    #[tokio::test]
+    #[ignore = "manual reproduction; takes minutes"]
+    async fn background_shell_exits_are_recorded_in_a_tight_loop() {
+        let mut stuck = Vec::new();
+        for iteration in 0..200 {
+            // A fresh job manager each time: finished jobs stay retained, and
+            // the manager refuses new jobs after 64 of them.
+            let (_root, workspace, _jobs, context) = shell_background_fixture();
+            let registry = ToolRegistry::with_builtins(workspace);
+            let run_id = Uuid::new_v4();
+            let mut result = registry
+                .execute(
+                    shell_request(run_id, "exit 0", 10_000, true),
+                    context.clone(),
+                )
+                .await
+                .expect("background command");
+            let job_id = result
+                .evidence
+                .process_job
+                .as_ref()
+                .expect("job handle")
+                .job_id
+                .clone();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while result.evidence.outcome == ExecutionOutcome::Running
+                && std::time::Instant::now() < deadline
+            {
+                result = registry
+                    .execute(
+                        ToolRequest {
+                            call_id: Uuid::new_v4(),
+                            run_id,
+                            input: ToolInput::PollProcessJob {
+                                job_id: job_id.clone(),
+                                stdout_cursor: 0,
+                                stderr_cursor: 0,
+                                wait_ms: 1_000,
+                            },
+                        },
+                        context.clone(),
+                    )
+                    .await
+                    .expect("poll background command");
+            }
+            if result.evidence.outcome != ExecutionOutcome::Succeeded {
+                stuck.push(format!(
+                    "iteration {iteration}: outcome {:?}, state {:?}, exit {:?}",
+                    result.evidence.outcome,
+                    result.evidence.process_job.as_ref().map(|job| job.state),
+                    result.evidence.exit_code
+                ));
+            }
+        }
+        assert!(stuck.is_empty(), "exits not recorded: {stuck:#?}");
+    }
+
     #[tokio::test]
     async fn background_shell_job_finishes_when_a_grandchild_keeps_the_output_pipe_open() {
         let (_root, workspace, _jobs, context) = shell_background_fixture();

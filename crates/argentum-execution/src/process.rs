@@ -994,6 +994,13 @@ impl DetachedProcess {
         Ok(status.code())
     }
 
+    /// Returns the exit code if the process has already exited, without
+    /// waiting. `None` means it is still running.
+    pub fn try_exit_code(&mut self) -> Result<Option<Option<i32>>, ProcessError> {
+        let status = self.child.try_wait().map_err(ProcessError::Wait)?;
+        Ok(status.map(|status| status.code()))
+    }
+
     /// Ends the process and settles its output. A process still running is
     /// killed first, as a timed-out or cancelled command is.
     pub async fn finish(mut self, kill: bool) -> Result<(), ProcessError> {
