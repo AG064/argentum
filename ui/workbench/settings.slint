@@ -83,6 +83,85 @@ component Segmented inherits Rectangle {
     }
 }
 
+// The tiers `/tiers` edits in `argentum chat`. Only models of the provider in
+// use are offered. A row for a switch, such as session titles, fits below.
+component ModelsByTask inherits VerticalLayout {
+    private property <bool> models-shown: App.provider_models.length > 0
+        && App.provider_models_provider_id == App.provider_id;
+    private property <bool> live: App.tiers_loaded && !App.tiers_pending && !App.running && App.provider_id != "";
+    spacing: Theme.sp4;
+    init => {
+        App.tiers_open_step = "";
+        App.load_model_tiers();
+    }
+    Divider { }
+    Heading {
+        title: "Models by task";
+        detail: "Use another model of " + App.provider_label + " for part of a run, such as a cheaper one for summaries. A model with a smaller context window than the selected one is not used. Permissions stay the same.";
+    }
+    for step in App.tier_steps: VerticalLayout {
+        spacing: Theme.sp2;
+        SettingRow {
+            title: step.title;
+            detail: step.note != "" ? step.note : step.detail;
+            Btn {
+                y: (parent.height - self.height) / 2;
+                width: min(self.min-width, 220px);
+                label: step.current;
+                spoken: step.title + " model: " + step.current;
+                icon: "chevron-down";
+                small: true;
+                enabled: root.live;
+                clicked => {
+                    if App.tiers_open_step == step.id {
+                        App.tiers_open_step = "";
+                    } else {
+                        App.tiers_open_step = step.id;
+                        if !root.models-shown && !App.provider_models_loading {
+                            App.refresh_provider_models(App.provider_id);
+                        }
+                    }
+                }
+            }
+        }
+        if App.tiers_open_step == step.id: VerticalLayout {
+            spacing: Theme.sp1;
+            Row {
+                title: "Same as selected model";
+                selected: step.model == "";
+                enabled: root.live;
+                clicked => {
+                    App.set_step_model(step.id, "");
+                    App.tiers_open_step = "";
+                }
+            }
+            if App.provider_models_loading: Label { text: "Loading models..."; tone: "muted"; size: "sm"; }
+            if !root.models-shown && App.provider_models_error != "": Label { text: App.provider_models_error; tone: "danger"; size: "sm"; wrap: word-wrap; }
+            if root.models-shown: Scroller {
+                height: min(list.preferred-height, 200px);
+                content-height: list.preferred-height;
+                list := VerticalLayout {
+                    y: 0px;
+                    height: self.preferred-height;
+                    width: parent.width;
+                    spacing: Theme.sp1;
+                    for model in App.provider_models: Row {
+                        title: model.label;
+                        selected: step.model == model.id;
+                        enabled: root.live;
+                        clicked => {
+                            App.set_step_model(step.id, model.id);
+                            App.tiers_open_step = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if App.tiers_error != "": Label { text: App.tiers_error; tone: "danger"; size: "sm"; wrap: word-wrap; overflow: clip; }
+    if App.tiers_notice != "": Label { text: App.tiers_notice; tone: "ok"; size: "sm"; wrap: word-wrap; overflow: clip; }
+}
+
 component ProvidersPage inherits VerticalLayout {
     spacing: Theme.sp16;
     Heading { title: "Providers"; detail: "Choose where Argentum sends this workspace's conversations."; }
@@ -206,6 +285,7 @@ component ProvidersPage inherits VerticalLayout {
     }
     CredentialSection { }
     BudgetSection { }
+    ModelsByTask { }
     LocalModelSection { }
 }
 

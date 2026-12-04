@@ -274,8 +274,10 @@ are used, including ideas from Claude Code and Codex.
   `argentum chat`. The tier must be on the run's own provider, so a conversation
   never goes to another provider. If the side model's summary fails, the
   selected model summarizes instead, and the event log says why without the
-  content. Usage is counted under the model that made the request.
-  Model-written session titles are opt-in: `/tier titles on` in
+  content. Usage is counted under the model that made the request. In the app,
+  Settings, Providers, Models by task sets the model for the summaries, editing
+  and planning steps from the provider in use, saved as the same tiers `/tiers`
+  edits. Model-written session titles are opt-in: `/tier titles on` in
   `argentum chat` (off by default, and titles stay derived from the first
   prompt). After the first reply, a model writes the title from the first
   prompt and the first reply only, with no tools. It uses the Titles step
@@ -283,7 +285,7 @@ are used, including ideas from Claude Code and Codex.
   when no tier is set. A failure keeps the prompt's title, and the event log
   says why without the content. A title the owner set by hand, or one changed
   while the request ran, is never replaced. Not in this build: a desktop
-  settings control for tiers and for titles.
+  control for session titles.
 - **Smaller requests:** done for providers whose API documents gzip request
   bodies (Cerebras and DeepInfra today). A request body of 32 KB or more is
   gzipped for those hosts only. If a host refuses it with HTTP 415 or 400, the

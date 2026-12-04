@@ -203,17 +203,40 @@ pub(super) fn valid_profile(profile: &ProviderProfile) -> Result<(), ProviderErr
     }
     Ok(())
 }
+/// Turns a ChatGPT sign-in failure into an error that says what went wrong
+/// and what to do. The reason is fixed text and never holds a token or an
+/// account detail.
+fn sign_in_error(error: chatgpt_auth::AuthError) -> ProviderError {
+    use chatgpt_auth::AuthError;
+    let reason = match error {
+        AuthError::Permission => {
+            "no signed-in account with plan usage permission is selected, or its sign-in has \
+             expired. Sign in again with 'argentum provider login chatgpt' or in Settings"
+        }
+        AuthError::Identity => {
+            "the account could not be verified or another account is selected. Sign in again"
+        }
+        AuthError::Transport => {
+            "the sign-in service did not renew the sign-in. Check the connection and retry, \
+             or sign in again"
+        }
+        AuthError::Expired => {
+            "the saved sign-in has expired or was revoked. Sign in again with \
+             'argentum provider login chatgpt' or in Settings"
+        }
+        AuthError::Storage => "secure credential storage is unavailable on this computer",
+        AuthError::Cancelled | AuthError::Callback => "sign-in did not complete. Sign in again",
+    };
+    ProviderError::ChatGptSignIn { reason }
+}
+
 impl ChatGptProvider {
     pub fn new(
         profile: &ProviderProfile,
         auth: chatgpt_auth::ChatGptAuth,
     ) -> Result<Self, ProviderError> {
         valid_profile(profile)?;
-        let account = auth
-            .selected_account()
-            .map_err(|_| ProviderError::CredentialsRequired {
-                provider_id: "chatgpt".into(),
-            })?;
+        let account = auth.selected_account().map_err(sign_in_error)?;
         Ok(Self {
             auth,
             account,
@@ -415,11 +438,11 @@ impl ChatGptProvider {
         sender: mpsc::Sender<ProviderEvent>,
     ) -> Result<(), ProviderError> {
         let image_observations = serialized_image_observations(&body)?;
-        let token = self.auth.bearer_for(&self.account).await.map_err(|_| {
-            ProviderError::CredentialsRequired {
-                provider_id: "chatgpt".into(),
-            }
-        })?;
+        let token = self
+            .auth
+            .bearer_for(&self.account)
+            .await
+            .map_err(sign_in_error)?;
         let endpoint = Url::parse("https://api.openai.com/v1/responses")?;
         #[cfg(test)]
         let endpoint = self.test_endpoint.clone().unwrap_or(endpoint);
@@ -959,11 +982,11 @@ impl ModelProvider for ChatGptProvider {
         }
     }
     async fn list_models(&self) -> Result<Vec<ProviderModel>, ProviderError> {
-        let token = self.auth.bearer_for(&self.account).await.map_err(|_| {
-            ProviderError::CredentialsRequired {
-                provider_id: "chatgpt".into(),
-            }
-        })?;
+        let token = self
+            .auth
+            .bearer_for(&self.account)
+            .await
+            .map_err(sign_in_error)?;
         let response = self
             .client
             .get("https://api.openai.com/v1/models")
@@ -1052,9 +1075,7 @@ impl ModelProvider for ChatGptProvider {
     ) -> Result<ProviderRequestValidation, ProviderError> {
         let _ = self.prepared_body(prepared)?;
         if self.auth.selected_account().ok().as_deref() != Some(&self.account) {
-            return Err(ProviderError::CredentialsRequired {
-                provider_id: "chatgpt".into(),
-            });
+            return Err(sign_in_error(chatgpt_auth::AuthError::Identity));
         }
         Ok(ProviderRequestValidation {
             exact_input_tokens: None,
@@ -1096,6 +1117,28 @@ impl ModelProvider for ChatGptProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn each_sign_in_failure_says_what_went_wrong_and_what_to_do() {
+        use chatgpt_auth::AuthError;
+        let cases = [
+            (AuthError::Permission, "sign in again"),
+            (AuthError::Identity, "another account is selected"),
+            (AuthError::Transport, "did not renew the sign-in"),
+            (AuthError::Expired, "expired or was revoked"),
+            (AuthError::Storage, "credential storage is unavailable"),
+            (AuthError::Cancelled, "did not complete"),
+            (AuthError::Callback, "did not complete"),
+        ];
+        for (error, expected) in cases {
+            let message = sign_in_error(error).to_string();
+            assert!(message.starts_with("ChatGPT sign-in needs attention: "));
+            assert!(
+                message.to_ascii_lowercase().contains(expected),
+                "{message} should mention {expected}"
+            );
+            assert!(!message.contains("credentials are required"));
+        }
+    }
     #[test]
     fn terminal_failure_categories_never_disclose_arbitrary_provider_text() {
         for code in [

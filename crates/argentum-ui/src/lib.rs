@@ -33,6 +33,7 @@ mod limits;
 mod markdown;
 mod paged;
 mod requests;
+mod tiers;
 mod usage;
 pub mod workbench;
 
@@ -513,12 +514,25 @@ impl UiHandle {
             AppEvent::SummaryTransportObserved { .. }
             | AppEvent::ExtensionOperationRecorded { .. }
             | AppEvent::GoalRequestAccounting { .. } => {}
-            // Model tiers are set in `argentum chat` for now; which model each
-            // step used shows in run details.
-            AppEvent::ModelStepChosen { .. }
-            | AppEvent::ModelTiersLoaded { .. }
+            // Which model each step used shows in run details.
+            AppEvent::ModelStepChosen { .. } => {}
             // The desktop does not show a kept title yet; the event log has it.
-            | AppEvent::SessionTitleKept { .. } => {}
+            AppEvent::SessionTitleKept { .. } => {}
+            // Which model each step used shows in run details.
+            AppEvent::ModelStepChosen { .. } => {}
+            AppEvent::ModelTiersLoaded {
+                settings,
+                profiles,
+                notice,
+                refused,
+                ..
+            } => tiers::loaded(
+                &self.window,
+                settings,
+                profiles,
+                notice.as_deref(),
+                *refused,
+            ),
             // A provider's limit is close: a note above the composer, once per run.
             AppEvent::ProviderLimitWarning {
                 session_id,
@@ -2388,6 +2402,9 @@ impl UiHandle {
 
     pub fn apply_command_failure(&self, command: &AppCommand, message: &str) {
         match command {
+            AppCommand::LoadModelTiers | AppCommand::SaveModelTiers { .. } => {
+                tiers::failed(&self.window, &present_error(message));
+            }
             AppCommand::SteerRun { run_id, .. } => {
                 // The runtime refused the note, so it never reached the run.
                 let app = self.window.global::<App>();
@@ -2940,6 +2957,7 @@ impl UiHandle {
                 .collect()
         };
         app.set_thinking_choices(ModelRc::new(VecModel::from(choices)));
+        tiers::refresh(&self.window);
     }
 
     /// What to call a model of the selected provider on screen: the published
@@ -6410,6 +6428,7 @@ where
     window
         .global::<App>()
         .set_execution_environment(argentum_domain::environment::execution_environment().into());
+    tiers::connect(window, dispatch.clone());
     {
         let files_dispatch = dispatch.clone();
         let files_window = window.as_weak();
@@ -9705,6 +9724,114 @@ mod tests {
         drafts::reset_for_test();
     }
 
+    fn models_by_task_show_change_and_reset(ui: &UiHandle) {
+        use argentum_domain::model_tiers::{ModelStep, ModelTier, ModelTierSettings};
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        let app = ui.window().global::<App>();
+        ui.window().set_running(false);
+        ui.window().set_provider_id("deepseek".into());
+        app.invoke_refresh_provider_models("deepseek".into());
+        let model = |id: &str, label: &str| ProviderModel {
+            accepts_images: None,
+            id: id.into(),
+            label: label.into(),
+            context_window_tokens: Some(128_000),
+            thinking_levels: Vec::new(),
+        };
+        ui.apply_event(&AppEvent::ProviderModelsSnapshot {
+            provider_id: "deepseek".into(),
+            models: vec![model("big", "Big"), model("small", "Small")],
+            selected_model: "big".into(),
+            source: argentum_domain::ProviderCatalogSource::Live,
+        });
+        let row = |step: &str| {
+            let rows = app.get_tier_steps();
+            (0..rows.row_count())
+                .filter_map(|index| rows.row_data(index))
+                .find(|row| row.id == step)
+                .expect("step row")
+        };
+        let loaded = |settings: ModelTierSettings| AppEvent::ModelTiersLoaded {
+            settings,
+            profiles: vec![
+                ("deepseek".into(), "DeepSeek".into()),
+                ("local".into(), "LM Studio".into()),
+            ],
+            selected_profile_id: Some("deepseek".into()),
+            notice: None,
+            refused: false,
+        };
+
+        // Nothing can be saved before the stored tiers arrive.
+        commands.borrow_mut().clear();
+        app.invoke_load_model_tiers();
+        app.invoke_set_step_model("summaries".into(), "small".into());
+        assert!(matches!(
+            commands.borrow().as_slice(),
+            [AppCommand::LoadModelTiers]
+        ));
+
+        // A tier set in `argentum chat` on another provider is kept and named.
+        let other = ModelTier {
+            name: "local".into(),
+            profile_id: "local".into(),
+            model: "qwen".into(),
+        };
+        ui.apply_event(&loaded(ModelTierSettings {
+            tiers: vec![other.clone()],
+            steps: [(ModelStep::Planning, "local".to_owned())].into(),
+            session_titles: false,
+        }));
+        assert_eq!(app.get_tier_steps().row_count(), 4);
+        assert_eq!(row("summaries").current, "Same as selected model");
+        assert_eq!(row("planning").model, "");
+        assert!(row("planning").note.contains("LM Studio"));
+
+        // Choosing a model saves a tier on the provider in use.
+        commands.borrow_mut().clear();
+        app.invoke_set_step_model("summaries".into(), "small".into());
+        let saved = match commands.borrow().as_slice() {
+            [AppCommand::SaveModelTiers { settings }] => settings.clone(),
+            other => panic!("unexpected {other:?}"),
+        };
+        let tier = saved.tier_for(ModelStep::Summaries).expect("summaries");
+        assert_eq!(
+            (tier.profile_id.as_str(), tier.model.as_str()),
+            ("deepseek", "small")
+        );
+        assert_eq!(saved.tier("local"), Some(&other));
+        assert!(app.get_tiers_pending());
+        ui.apply_event(&loaded(saved));
+        assert!(!app.get_tiers_pending());
+        assert_eq!(row("summaries").current, "Small");
+        assert_eq!(row("summaries").model, "small");
+
+        // Back to the selected model: the page's own tier goes, others stay.
+        commands.borrow_mut().clear();
+        app.invoke_set_step_model("summaries".into(), "".into());
+        let reset = match commands.borrow().as_slice() {
+            [AppCommand::SaveModelTiers { settings }] => settings.clone(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(reset.tier_for(ModelStep::Summaries).is_none());
+        assert_eq!(reset.tiers, [other]);
+        ui.apply_command_failure(
+            &AppCommand::SaveModelTiers {
+                settings: reset.clone(),
+            },
+            "disk full",
+        );
+        assert!(!app.get_tiers_pending());
+        assert!(!app.get_tiers_error().is_empty());
+        ui.apply_event(&loaded(reset));
+        assert_eq!(row("summaries").current, "Same as selected model");
+        assert!(app.get_tiers_error().is_empty());
+    }
+
     fn a_session_model_and_local_presets_show_in_the_picker(ui: &UiHandle) {
         use argentum_domain::ThinkingMode::{High, Low, Max, Medium};
         let commands = Rc::new(RefCell::new(Vec::new()));
@@ -10467,6 +10594,7 @@ Second grows
         interface_changes_can_be_undone_one_at_a_time(&ui);
         model_picker_and_thinking_chip_follow_the_selected_model(&ui);
         a_session_model_and_local_presets_show_in_the_picker(&ui);
+        models_by_task_show_change_and_reset(&ui);
         cleared_and_unsent_drafts_come_back(&ui);
         the_limits_page_checks_and_saves_the_owner_limits(&ui);
         workbench_callbacks_send_the_expected_commands(&ui);
