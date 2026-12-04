@@ -105,6 +105,7 @@ mod model_tiers;
 mod modules;
 mod run_limits;
 mod session_model;
+mod session_titles;
 pub use authority::RuntimeHostAuthority;
 
 const TRAJECTORY_ENTRY_LIMIT: usize = 200;
@@ -5160,6 +5161,8 @@ impl RuntimeService {
         .with_overrides(overrides)
         .map_err(|error| RuntimeError::ToolLimits(error.to_string()))?;
         self.remember_run_tool_limits(run_id, tool_limits)?;
+        let first_prompt = prompt.clone();
+        let title_provider = provider.clone();
         let model_run = ModelRunContext {
             continuation_scope: argentum_providers::ContinuationScope { session_id, run_id },
             profile: profile.clone(),
@@ -5254,6 +5257,7 @@ impl RuntimeService {
         };
         match result {
             Ok(RunCompletion::Complete) => {
+                let first_reply = output.text.clone();
                 self.persist_assistant_message(
                     session_id,
                     run_id,
@@ -5263,6 +5267,24 @@ impl RuntimeService {
                     ConversationMessageStatus::Complete,
                 )?;
                 self.publish_conversation_snapshot(session_id)?;
+                // Off by default. Only the first reply of a session can set
+                // its title, and a failure keeps the prompt's title.
+                if !first_reply.trim().is_empty()
+                    && self
+                        .title_session_from_first_reply(
+                            session_id,
+                            run_id,
+                            &profile,
+                            title_provider,
+                            &cancellation,
+                            &first_prompt,
+                            &first_reply,
+                        )
+                        .await
+                        .is_err()
+                {
+                    warn!(run_id = %run_id, "session title was not updated");
+                }
                 if defer_success_terminal {
                     Ok(())
                 } else {
@@ -8174,6 +8196,7 @@ impl RuntimeService {
             &event,
             AppEvent::ModelRequestAttempt { .. }
                 | AppEvent::ModelStepChosen { .. }
+                | AppEvent::SessionTitleKept { .. }
                 | AppEvent::SteeringChanged(_)
                 | AppEvent::SummaryTransportObserved { .. }
                 | AppEvent::ExtensionOperationRecorded { .. }
@@ -13372,6 +13395,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
     let (kind, state, title, detail) = match record.event {
         AppEvent::ProviderLimitWarning { .. }
         | AppEvent::ProviderLimitReached { .. }
+        | AppEvent::SessionTitleKept { .. }
         | AppEvent::ModelFallback { .. } => return None,
         AppEvent::TaskAccepted(_) => (
             TrajectoryKind::Task,
@@ -13763,6 +13787,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ModelRequestAttempt { run_id, .. }
         | AppEvent::LocalResponseTiming { run_id, .. }
         | AppEvent::ModelStepChosen { run_id, .. }
+        | AppEvent::SessionTitleKept { run_id, .. }
         | AppEvent::SummaryTransportObserved { run_id, .. }
         | AppEvent::ExtensionOperationRecorded { run_id, .. }
         | AppEvent::GoalRequestAccounting { run_id, .. }
@@ -13874,6 +13899,7 @@ mod tests {
     mod module_tests;
     mod parallel_read_tests;
     mod review_tests;
+    mod session_title_tests;
     mod steering_tests;
     mod text_tests;
     mod tool_feedback_tests;
@@ -16807,6 +16833,7 @@ mod tests {
                         ModelStep::Planning,
                         "strong".into(),
                     )]),
+                    session_titles: false,
                 },
             })
             .await
@@ -18808,6 +18835,7 @@ mod tests {
                         model: "deepseek-flash".into(),
                     }],
                     steps: BTreeMap::new(),
+                    session_titles: false,
                 },
             })
             .await

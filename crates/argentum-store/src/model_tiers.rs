@@ -91,6 +91,7 @@ mod tests {
                 model: "deepseek-chat".into(),
             }],
             steps: BTreeMap::from([(ModelStep::Summaries, "cheap".into())]),
+            session_titles: false,
         };
         store.save_model_tiers(project, &settings).unwrap();
         assert_eq!(store.model_tiers(project).unwrap(), settings);

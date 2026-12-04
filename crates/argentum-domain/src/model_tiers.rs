@@ -27,16 +27,20 @@ pub enum ModelStep {
     Editing,
     /// Compaction summaries.
     Summaries,
+    /// The session title, written once after the first reply when the owner
+    /// turns on model-written titles.
+    Titles,
 }
 
 impl ModelStep {
-    pub const ALL: [Self; 3] = [Self::Planning, Self::Editing, Self::Summaries];
+    pub const ALL: [Self; 4] = [Self::Planning, Self::Editing, Self::Summaries, Self::Titles];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Planning => "planning",
             Self::Editing => "editing",
             Self::Summaries => "summaries",
+            Self::Titles => "titles",
         }
     }
 
@@ -63,6 +67,10 @@ pub struct ModelTierSettings {
     pub tiers: Vec<ModelTier>,
     #[serde(default)]
     pub steps: BTreeMap<ModelStep, String>,
+    /// Off by default. When on, a session's title is written by a model once
+    /// its first reply is done, from the first prompt and first reply only.
+    #[serde(default)]
+    pub session_titles: bool,
 }
 
 pub fn valid_tier_name(name: &str) -> bool {
@@ -150,6 +158,7 @@ mod tests {
                 (ModelStep::Planning, "strong".into()),
                 (ModelStep::Summaries, "cheap".into()),
             ]),
+            session_titles: false,
         };
         assert!(settings.validate().is_ok());
         assert_eq!(
@@ -172,9 +181,11 @@ mod tests {
         let settings = ModelTierSettings {
             tiers: vec![tier("cheap", "m")],
             steps: BTreeMap::from([(ModelStep::Summaries, "cheap".into())]),
+            session_titles: true,
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert!(json.contains("\"summaries\":\"cheap\""));
+        assert!(json.contains("\"session_titles\":true"));
         assert_eq!(
             serde_json::from_str::<ModelTierSettings>(&json).unwrap(),
             settings

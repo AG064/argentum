@@ -515,7 +515,10 @@ impl UiHandle {
             | AppEvent::GoalRequestAccounting { .. } => {}
             // Model tiers are set in `argentum chat` for now; which model each
             // step used shows in run details.
-            AppEvent::ModelStepChosen { .. } | AppEvent::ModelTiersLoaded { .. } => {}
+            AppEvent::ModelStepChosen { .. }
+            | AppEvent::ModelTiersLoaded { .. }
+            // The desktop does not show a kept title yet; the event log has it.
+            | AppEvent::SessionTitleKept { .. } => {}
             // A provider's limit is close: a note above the composer, once per run.
             AppEvent::ProviderLimitWarning {
                 session_id,

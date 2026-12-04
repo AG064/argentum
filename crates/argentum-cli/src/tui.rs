@@ -1479,13 +1479,13 @@ impl TuiState {
         }
     }
     /// `/tiers`, `/tier add NAME MODEL [PROFILE]`, `/tier remove NAME`,
-    /// `/tier use STEP NAME|selected`. Changes go to the runtime, which checks
-    /// them and refuses a profile that is not set up.
+    /// `/tier use STEP NAME|selected`, `/tier titles on|off`. Changes go to
+    /// the runtime, which checks them and refuses a profile that is not set up.
     fn tier_command(&mut self, prompt: &str) -> TuiAction {
         use argentum_domain::model_tiers::{ModelStep, ModelTier};
         let words: Vec<&str> = prompt.split_whitespace().skip(1).collect();
         let mut settings = self.model_tiers.clone();
-        let usage = "Usage: /tiers, /tier add NAME MODEL [PROFILE], /tier remove NAME, /tier use planning|editing|summaries NAME|selected";
+        let usage = "Usage: /tiers, /tier add NAME MODEL [PROFILE], /tier remove NAME, /tier use planning|editing|summaries|titles NAME|selected, /tier titles on|off";
         match words.as_slice() {
             [] | ["list"] => {
                 self.tiers_listing = true;
@@ -1510,6 +1510,9 @@ impl TuiState {
             ["remove", name] => {
                 settings.tiers.retain(|tier| tier.name != *name);
                 settings.steps.retain(|_, tier| tier != name);
+            }
+            ["titles", switch @ ("on" | "off")] => {
+                settings.session_titles = *switch == "on";
             }
             ["use", step, name] => {
                 let Some(step) = ModelStep::parse(step) else {
@@ -3425,6 +3428,13 @@ fn tiers_listing(settings: &argentum_domain::model_tiers::ModelTierSettings) -> 
                 .map_or("selected model", String::as_str)
         ));
     }
+    text.push_str(if settings.session_titles {
+        "
+session titles: written by a model after the first reply (/tier titles off to stop)"
+    } else {
+        "
+session titles: from the first prompt (/tier titles on to let a model write them)"
+    });
     text
 }
 
@@ -3452,6 +3462,25 @@ mod tests {
             model: model.into(),
             selected: true,
         }
+    }
+
+    #[test]
+    fn tier_titles_switch_turns_model_written_titles_on_and_off() {
+        let mut state = TuiState::new(PathBuf::from("workspace"), false);
+        assert!(!state.model_tiers.session_titles);
+        let on = state.tier_command("/tier titles on");
+        let TuiAction::Dispatch(AppCommand::SaveModelTiers { settings }) = on else {
+            panic!("titles on saves the tiers");
+        };
+        assert!(settings.session_titles);
+        state.model_tiers = settings;
+        let off = state.tier_command("/tier titles off");
+        let TuiAction::Dispatch(AppCommand::SaveModelTiers { settings }) = off else {
+            panic!("titles off saves the tiers");
+        };
+        assert!(!settings.session_titles);
+        assert!(tiers_listing(&settings).contains("session titles: from the first prompt"));
+        assert!(tiers_listing(&settings).contains("titles: selected model"));
     }
 
     #[test]

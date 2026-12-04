@@ -3310,6 +3310,13 @@ pub enum AppEvent {
         to_model: String,
         reason: String,
     },
+    /// A model-written session title was not used, so the title from the
+    /// first prompt stays. `reason` is fixed text and names no content.
+    SessionTitleKept {
+        session_id: SessionId,
+        run_id: RunId,
+        reason: String,
+    },
     /// Timing for one completed local model response.
     LocalResponseTiming {
         session_id: SessionId,
@@ -3688,6 +3695,7 @@ impl AppEvent {
             Self::ProviderLimitWarning { .. } => "provider_limit_warning",
             Self::ProviderLimitReached { .. } => "provider_limit_reached",
             Self::ModelFallback { .. } => "model_fallback",
+            Self::SessionTitleKept { .. } => "session_title_kept",
             Self::LocalResponseTiming { .. } => "local_response_timing",
             Self::ModelStepChosen { .. } => "model_step_chosen",
             Self::SteeringChanged(_) => "steering_changed",
