@@ -516,6 +516,8 @@ impl UiHandle {
             | AppEvent::GoalRequestAccounting { .. } => {}
             // Which model each step used shows in run details.
             AppEvent::ModelStepChosen { .. } => {}
+            // The desktop does not show a kept title yet; the event log has it.
+            AppEvent::SessionTitleKept { .. } => {}
             AppEvent::ModelTiersLoaded {
                 settings,
                 profiles,
@@ -9780,8 +9782,9 @@ mod tests {
         ui.apply_event(&loaded(ModelTierSettings {
             tiers: vec![other.clone()],
             steps: [(ModelStep::Planning, "local".to_owned())].into(),
+            session_titles: false,
         }));
-        assert_eq!(app.get_tier_steps().row_count(), 3);
+        assert_eq!(app.get_tier_steps().row_count(), 4);
         assert_eq!(row("summaries").current, "Same as selected model");
         assert_eq!(row("planning").model, "");
         assert!(row("planning").note.contains("LM Studio"));

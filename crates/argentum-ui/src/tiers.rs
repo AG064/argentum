@@ -170,6 +170,10 @@ pub(crate) fn refresh(window: &MainWindow) {
                     "Every request after the first, where the agent reads and edits.",
                 ),
                 ModelStep::Planning => ("Planning", "The first request of a run."),
+                ModelStep::Titles => (
+                    "Session titles",
+                    "Titles a session after its first reply, once turned on with /tier titles on in argentum chat.",
+                ),
             };
             let mut model = String::new();
             let mut note = String::new();
@@ -232,6 +236,7 @@ mod tests {
         let settings = ModelTierSettings {
             tiers: vec![chat.clone()],
             steps: [(ModelStep::Summaries, "cheap".to_owned())].into(),
+            session_titles: false,
         };
         // The same model for another step uses the same tier.
         let both =
@@ -260,6 +265,7 @@ mod tests {
                 })
                 .collect(),
             steps: Default::default(),
+            session_titles: false,
         };
         assert!(with_choice(&settings, ModelStep::Summaries, "deepseek", Some("new")).is_err());
     }

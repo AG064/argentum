@@ -2209,6 +2209,97 @@ impl Store {
         Ok(Some(self.workspace_snapshot(project_id)?))
     }
 
+    /// True when a model title may be written for this session: the title is
+    /// still the one the first prompt gave and the session has exactly one
+    /// assistant reply. Read-only, so a run after its first reply sends no
+    /// title request. `title_session_from_first_reply` checks it again at write.
+    pub fn session_awaits_first_reply_title(
+        &self,
+        project_id: ProjectId,
+        session_id: SessionId,
+        prompt: &str,
+    ) -> Result<bool, StoreError> {
+        let connection = self.reader()?;
+        let payload = connection
+            .query_row(
+                "SELECT payload FROM sessions WHERE id = ?1 AND project_id = ?2",
+                params![session_id.to_string(), project_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                StoreError::InvalidRecord("session does not belong to the current project".into())
+            })?;
+        let session = serde_json::from_str::<Session>(&payload)?;
+        if session.title != session_title_from_prompt(prompt) {
+            return Ok(false);
+        }
+        let assistant_replies: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM conversation_messages
+             WHERE project_id = ?1 AND session_id = ?2 AND role = 'assistant'",
+            params![project_id.to_string(), session_id.to_string()],
+            |row| row.get(0),
+        )?;
+        Ok(assistant_replies == 1)
+    }
+
+    /// Replaces a session's prompt-derived title with a model-written one.
+    /// It changes nothing unless the title is still the one the first prompt
+    /// gave and the session has exactly one assistant reply, so a title the
+    /// owner set by hand, or one changed while the request ran, is kept.
+    pub fn title_session_from_first_reply(
+        &self,
+        project_id: ProjectId,
+        session_id: SessionId,
+        prompt: &str,
+        title: &str,
+    ) -> Result<Option<WorkspaceSnapshot>, StoreError> {
+        validate_session_title(title)?;
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| StoreError::LockPoisoned)?;
+        let payload = connection
+            .query_row(
+                "SELECT payload FROM sessions WHERE id = ?1 AND project_id = ?2",
+                params![session_id.to_string(), project_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                StoreError::InvalidRecord("session does not belong to the current project".into())
+            })?;
+        let mut session = serde_json::from_str::<Session>(&payload)?;
+        if session.title != session_title_from_prompt(prompt) {
+            return Ok(None);
+        }
+        let assistant_replies: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM conversation_messages
+             WHERE project_id = ?1 AND session_id = ?2 AND role = 'assistant'",
+            params![project_id.to_string(), session_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if assistant_replies != 1 {
+            return Ok(None);
+        }
+        session.title = title.to_owned();
+        session.updated_at = now();
+        connection.execute(
+            "UPDATE sessions
+             SET updated_at = ?1, title = ?2, payload = ?3
+             WHERE id = ?4 AND project_id = ?5",
+            params![
+                session.updated_at.unix_timestamp(),
+                session.title,
+                serde_json::to_string(&session)?,
+                session.id.to_string(),
+                project_id.to_string(),
+            ],
+        )?;
+        drop(connection);
+        Ok(Some(self.workspace_snapshot(project_id)?))
+    }
+
     pub fn provider_profiles(
         &self,
         project_id: ProjectId,
@@ -7941,6 +8032,117 @@ mod tests {
         assert!(!title.contains('\t'));
         assert!(!title.contains("  "));
         assert_eq!(updated.active_session_id, Some(session_id));
+    }
+
+    #[test]
+    fn model_title_replaces_only_the_prompt_title_after_one_reply() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let store = Store::open_in_memory().expect("store");
+        let resolution = store
+            .resolve_workspace(workspace.path())
+            .expect("resolution");
+        let project = resolution.snapshot.project.id;
+        let prompt = "Why does the parser crash on empty input?";
+        let session = store
+            .create_session(project, "New session")
+            .expect("session");
+        store
+            .title_default_session_from_prompt(project, session.id, prompt)
+            .expect("prompt title");
+        let reply = |store: &Store, text: &str| {
+            store
+                .append_conversation_message(&ConversationMessage {
+                    id: Uuid::new_v4(),
+                    project_id: project,
+                    session_id: session.id,
+                    run_id: Uuid::new_v4(),
+                    role: ConversationRole::Assistant,
+                    text: text.into(),
+                    reasoning: String::new(),
+                    usage: None,
+                    profile_id: String::new(),
+                    model: String::new(),
+                    status: ConversationMessageStatus::Complete,
+                    created_at: now(),
+                })
+                .expect("reply");
+        };
+        let title_of = |store: &Store| {
+            store
+                .workspace_snapshot(project)
+                .expect("snapshot")
+                .sessions
+                .iter()
+                .find(|row| row.id == session.id)
+                .expect("session")
+                .title
+                .clone()
+        };
+
+        // No reply yet: a title needs the first reply.
+        assert!(store
+            .title_session_from_first_reply(project, session.id, prompt, "Parser crash")
+            .expect("no reply")
+            .is_none());
+        reply(&store, "The parser reads past the end.");
+        assert!(store
+            .title_session_from_first_reply(project, session.id, prompt, "Parser crash")
+            .expect("first reply")
+            .is_some());
+        assert_eq!(title_of(&store), "Parser crash");
+
+        // A second reply means the first-reply window has passed.
+        reply(&store, "Second answer.");
+        assert!(store
+            .title_session_from_first_reply(project, session.id, prompt, "Other")
+            .expect("second reply")
+            .is_none());
+        assert_eq!(title_of(&store), "Parser crash");
+    }
+
+    #[test]
+    fn a_title_set_by_hand_is_never_replaced_by_a_model_title() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let store = Store::open_in_memory().expect("store");
+        let resolution = store
+            .resolve_workspace(workspace.path())
+            .expect("resolution");
+        let project = resolution.snapshot.project.id;
+        let prompt = "Why does the parser crash on empty input?";
+        let session = store
+            .create_session(project, "Pinned title")
+            .expect("session");
+        store
+            .append_conversation_message(&ConversationMessage {
+                id: Uuid::new_v4(),
+                project_id: project,
+                session_id: session.id,
+                run_id: Uuid::new_v4(),
+                role: ConversationRole::Assistant,
+                text: "Reply.".into(),
+                reasoning: String::new(),
+                usage: None,
+                profile_id: String::new(),
+                model: String::new(),
+                status: ConversationMessageStatus::Complete,
+                created_at: now(),
+            })
+            .expect("reply");
+
+        let updated = store
+            .title_session_from_first_reply(project, session.id, prompt, "Model title")
+            .expect("check");
+        assert!(updated.is_none());
+        let snapshot = store.workspace_snapshot(project).expect("snapshot");
+        assert_eq!(
+            snapshot
+                .sessions
+                .iter()
+                .find(|row| row.id == session.id)
+                .expect("session")
+                .title,
+            "Pinned title"
+        );
     }
 
     #[test]

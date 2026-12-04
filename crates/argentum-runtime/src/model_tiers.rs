@@ -242,6 +242,7 @@ mod tests {
                 model: model.into(),
             }],
             steps: BTreeMap::from([(ModelStep::Summaries, "cheap".into())]),
+            session_titles: false,
         }
     }
 

@@ -955,6 +955,7 @@ fn tiers_reply(ui: &UiHandle) {
                 model: "qwen3-8b".into(),
             }],
             steps: [(ModelStep::Summaries, "app-summaries".to_owned())].into(),
+            session_titles: false,
         },
         profiles: vec![("lm-studio".into(), "LM Studio".into())],
         selected_profile_id: Some("lm-studio".into()),
