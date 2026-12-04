@@ -260,6 +260,7 @@ struct JobRecord {
     stderr: Mutex<StreamBuffer>,
     verification: Mutex<Option<VerificationEvidence>>,
     detail: Mutex<Option<String>>,
+    process_id: Mutex<Option<u32>>,
     cancellation: CancellationToken,
     changed: Notify,
 }
@@ -592,6 +593,7 @@ impl ProcessJobManager {
             stderr: Mutex::new(StreamBuffer::default()),
             verification: Mutex::new(None),
             detail: Mutex::new(None),
+            process_id: Mutex::new(None),
             cancellation: capture_cancellation,
             changed: Notify::new(),
         });
@@ -733,6 +735,7 @@ impl ProcessJobManager {
             stderr: Mutex::new(StreamBuffer::default()),
             verification: Mutex::new(None),
             detail: Mutex::new(None),
+            process_id: Mutex::new(None),
             cancellation: parent_cancellation.child_token(),
             changed: Notify::new(),
         });
@@ -753,6 +756,9 @@ impl ProcessJobManager {
                     return;
                 }
             };
+            if let Ok(mut process_id) = record_for_task.process_id.lock() {
+                *process_id = detached.id();
+            }
             set_state(&record_for_task, ProcessJobState::Running);
             enum Settled {
                 Exited(Result<Option<i32>, ProcessError>),
@@ -805,6 +811,21 @@ impl ProcessJobManager {
             .map_err(|_| ProcessJobError::State)?
             .push(task);
         Ok(id.as_str())
+    }
+
+    /// The operating system process ID of a shell job's child, once it has
+    /// started. For diagnostics.
+    pub fn process_id(
+        &self,
+        owner: &ProcessJobOwner,
+        job_id: &str,
+    ) -> Result<Option<u32>, ProcessJobError> {
+        let record = self.lookup(owner, job_id)?;
+        let process_id = *record
+            .process_id
+            .lock()
+            .map_err(|_| ProcessJobError::State)?;
+        Ok(process_id)
     }
 
     /// Waits until the job ends or `wait` passes, then returns it with the

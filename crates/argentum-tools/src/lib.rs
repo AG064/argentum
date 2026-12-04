@@ -2700,6 +2700,36 @@ mod tests {
         )
     }
 
+    /// What a shell job's failure message needs: the program the job runs,
+    /// its arguments, the child's process ID and the job state.
+    fn shell_job_diagnostics(
+        jobs: &ProcessJobManager,
+        context: &ToolContext,
+        run_id: Uuid,
+        job_id: &str,
+        command: &str,
+    ) -> String {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let spec = argentum_execution::ProcessSpec::shell(command, &cwd);
+        let program = spec
+            .as_ref()
+            .map(|spec| format!("{} {:?}", spec.program(), spec.args()))
+            .unwrap_or_else(|error| format!("unresolved: {error}"));
+        let (project_id, session_id, workspace_key) = context
+            .process_job_owner
+            .clone()
+            .expect("job owner in test context");
+        let owner = argentum_execution::ProcessJobOwner {
+            host_generation: jobs.host_generation(),
+            project_id,
+            workspace_key,
+            session_id,
+            run_id,
+        };
+        let process_id = jobs.process_id(&owner, job_id);
+        format!("program: {program}; process id: {process_id:?}")
+    }
+
     fn shell_background_fixture() -> (
         tempfile::TempDir,
         WorkspaceManager,
@@ -2741,7 +2771,7 @@ mod tests {
 
     #[tokio::test]
     async fn background_shell_command_that_finishes_in_time_reports_its_exit() {
-        let (_root, workspace, _jobs, context) = shell_background_fixture();
+        let (_root, workspace, jobs, context) = shell_background_fixture();
         let registry = ToolRegistry::with_builtins(workspace);
         let run_id = Uuid::new_v4();
         let mut result = registry
@@ -2765,9 +2795,10 @@ mod tests {
             while result.evidence.outcome == ExecutionOutcome::Running {
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "background command did not finish within 30 seconds; state {:?}; output bytes {}; output: {}",
+                    "background command did not finish within 30 seconds; state {:?}; output bytes {}; {}; output: {}",
                     result.evidence.process_job.as_ref().map(|job| job.state),
                     result.output.len(),
+                    shell_job_diagnostics(&jobs, &context, run_id, &job_id, "echo shell-background-done"),
                     result.output
                 );
                 result = registry
