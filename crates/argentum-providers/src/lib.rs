@@ -150,6 +150,10 @@ pub enum ProviderError {
     },
     #[error("provider credentials are required for {provider_id}")]
     CredentialsRequired { provider_id: String },
+    /// A ChatGPT plan sign-in exists but cannot be used. `reason` is fixed
+    /// text that says what to do and never holds a token.
+    #[error("ChatGPT sign-in needs attention: {reason}")]
+    ChatGptSignIn { reason: &'static str },
     #[error("hosted provider endpoint is not approved for {provider_id}")]
     UnsafeHostedEndpoint { provider_id: String },
     #[error("provider kind is not usable for {provider_id}")]
