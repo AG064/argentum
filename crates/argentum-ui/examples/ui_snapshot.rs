@@ -510,6 +510,94 @@ fn limit_stop(ui: &UiHandle, waiting: bool) {
         ui.window().global::<App>().invoke_limit_wait();
     }
 }
+type PickerFixture = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Vec<(
+        &'static str,
+        &'static str,
+        Vec<argentum_domain::ThinkingMode>,
+    )>,
+);
+
+/// The model picker open in a session: this session uses another model, and
+/// the thinking levels are those of the model in use. `local` shows the local
+/// runtime with its hardware presets instead.
+fn model_picker(ui: &UiHandle, local: bool) {
+    use argentum_domain::{AppEvent, ProviderCatalogSource, ProviderModel, ThinkingMode};
+    let session_id = uuid::Uuid::new_v4();
+    let window = ui.window();
+    window.set_active_session_id(session_id.to_string().into());
+    let (provider, label, endpoint, models): PickerFixture = if local {
+        (
+            "llama-cpp",
+            "Local model",
+            "http://127.0.0.1:8080/v1/",
+            vec![("qwen3-coder-30b", "Qwen3 Coder 30B", Vec::new())],
+        )
+    } else {
+        use ThinkingMode::{High, Low, Max, Medium};
+        (
+            "openai",
+            "OpenAI",
+            "https://api.openai.com/v1/",
+            vec![
+                ("gpt-5.6", "GPT-5.6", vec![Low, Medium, High, Max]),
+                (
+                    "gpt-5.6-terra",
+                    "GPT-5.6 Terra",
+                    vec![Low, Medium, High, Max],
+                ),
+                ("gpt-5.6-luna", "GPT-5.6 Luna", vec![Low, Medium, High, Max]),
+            ],
+        )
+    };
+    window.set_provider_id(provider.into());
+    window.set_provider_label(label.into());
+    window.set_provider_endpoint(endpoint.into());
+    window.set_provider_model(models[0].0.into());
+    window.set_provider_models_pending("list".into());
+    window.set_provider_models_provider_id(provider.into());
+    ui.apply_event(&AppEvent::ProviderModelsSnapshot {
+        provider_id: provider.into(),
+        models: models
+            .iter()
+            .map(|(id, label, levels)| ProviderModel {
+                accepts_images: None,
+                id: (*id).into(),
+                label: (*label).into(),
+                context_window_tokens: Some(if local { 32_768 } else { 400_000 }),
+                thinking_levels: levels.clone(),
+            })
+            .collect(),
+        selected_model: models[0].0.into(),
+        source: ProviderCatalogSource::Live,
+    });
+    let app = window.global::<App>();
+    if local {
+        ui.apply_event(&AppEvent::LocalPresetsLoaded {
+            presets: vec![
+                ("cpu-only".into(), "CPU only".into()),
+                ("gpu-8gb".into(), "GPU with 8 GB".into()),
+                ("gpu-12-16gb".into(), "GPU with 12 to 16 GB".into()),
+                ("gpu-24gb".into(), "GPU with 24 GB or more".into()),
+                ("apple-silicon".into(), "Apple silicon".into()),
+            ],
+            chosen: None,
+            suggested: "gpu-12-16gb".into(),
+        });
+    } else {
+        app.set_model_scope_session(true);
+        app.set_thinking_mode("medium".into());
+        ui.apply_event(&AppEvent::SessionModelChanged {
+            session_id,
+            profile_id: provider.into(),
+            model: Some("gpt-5.6-luna".into()),
+        });
+    }
+    window.set_provider_menu_open(true);
+}
 /// A run at work: the line under it shows its time and its tokens so far.
 fn running_with_tokens(ui: &UiHandle) {
     ui.window().set_running(true);
@@ -882,6 +970,28 @@ fn scenes() -> Vec<Scene> {
             modules(ui, "full");
             session_usage(ui);
             running_with_tokens(ui);
+        }),
+        s("08-model-picker", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            model_picker(ui, false);
+        }),
+        s("08-model-picker-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            model_picker(ui, false);
+            silver(ui);
+        }),
+        s("08-model-picker-local", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            model_picker(ui, true);
+        }),
+        s("08-model-picker-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "full");
+            conversation(ui);
+            model_picker(ui, false);
         }),
         s("08-limit-stop", (1440, 900), |ui| {
             modules(ui, "full");

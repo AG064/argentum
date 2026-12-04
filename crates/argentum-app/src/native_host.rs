@@ -911,6 +911,9 @@ fn wire_host_to_ui(
     runtime
         .block_on(host.client().dispatch(AppCommand::LoadUsageSettings))
         .map_err(|error| host_failure("load-usage-settings", &error))?;
+    // The model picker shows these only for the local runtime. Settings that
+    // cannot be read leave the picker without presets; the app still starts.
+    let _ = runtime.block_on(host.client().dispatch(AppCommand::LoadLocalPresets));
     runtime
         .block_on(host.client().dispatch(AppCommand::ListProviderPresets))
         .map_err(|error| host_failure("list-provider-presets", &error))?;

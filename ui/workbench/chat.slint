@@ -852,7 +852,7 @@ export component Composer inherits Rectangle {
         // after the reset, so goal budgets, the spend limit and approvals still
         // apply. Switching model opens the model menu and changes no permission.
         if App.limit_stop_open: limit-stop := VerticalLayout {
-            property <bool> switched: App.provider_id != App.limit_stop_profile || App.provider_model != App.limit_stop_model;
+            property <bool> switched: App.provider_id != App.limit_stop_profile || (App.session_model != "" ? App.session_model : App.provider_model) != App.limit_stop_model;
             spacing: Theme.sp6;
             accessible-role: groupbox;
             accessible-label: "Usage limit reached";
@@ -917,7 +917,8 @@ export component Composer inherits Rectangle {
                 icon: "provider";
                 label: App.provider_model == "" ? "Choose a model"
                     : (root.narrow ? "" : App.provider_label + "  ·  ")
-                        + (App.provider_model_name != "" ? App.provider_model_name : App.provider_model);
+                        + (App.session_model != "" ? App.session_model_label
+                            : App.provider_model_name != "" ? App.provider_model_name : App.provider_model);
                 trailing-chevron: true;
                 active: App.provider_menu_open;
                 max-label: root.narrow ? 110px : 360px;

@@ -2812,6 +2812,21 @@ pub enum AppCommand {
         provider_id: String,
         model: String,
     },
+    /// Uses another model of the selected provider for one session only.
+    /// `None` goes back to the selected model. Held in memory and dropped when
+    /// the session is archived, the provider or default model changes, or the
+    /// app closes. It never changes permissions or the workspace policy.
+    SetSessionModel {
+        session_id: SessionId,
+        model: Option<String>,
+    },
+    /// Publishes the local runtime's hardware presets and the chosen one.
+    LoadLocalPresets,
+    /// Chooses a local runtime hardware preset. `None` uses the one this
+    /// computer suits.
+    SetLocalPreset {
+        preset: Option<String>,
+    },
     SaveProviderBudget {
         profile_id: String,
         limits: [u64; 5],
@@ -3524,6 +3539,20 @@ pub enum AppEvent {
     UsageSettingsLoaded {
         settings: usage_settings::UsageSettings,
     },
+    /// The model a session uses instead of the selected one, or `None` when it
+    /// uses the selected model.
+    SessionModelChanged {
+        session_id: SessionId,
+        profile_id: String,
+        model: Option<String>,
+    },
+    /// The local runtime's hardware presets as `(id, label)`, the one the
+    /// owner chose, and the one this computer suits.
+    LocalPresetsLoaded {
+        presets: Vec<(String, String)>,
+        chosen: Option<String>,
+        suggested: String,
+    },
     ModelTiersLoaded {
         settings: model_tiers::ModelTierSettings,
         /// Profiles a tier can use, as `(id, label)`.
@@ -3609,6 +3638,8 @@ impl AppEvent {
             Self::ProviderUsageLoaded { .. } => "provider_usage_loaded",
             Self::ModelTiersLoaded { .. } => "model_tiers_loaded",
             Self::UsageSettingsLoaded { .. } => "usage_settings_loaded",
+            Self::SessionModelChanged { .. } => "session_model_changed",
+            Self::LocalPresetsLoaded { .. } => "local_presets_loaded",
             Self::ProviderBalanceLoaded { .. } => "provider_balance_loaded",
             Self::GitStatusLoaded(_) => "git_status_loaded",
             Self::GitDiffLoaded(_) => "git_diff_loaded",

@@ -190,7 +190,7 @@ impl RuntimeService {
 
     /// The profile and budget for a fallback model. The model must have a known
     /// context window that holds the run's limits, as a tier's model must.
-    fn fallback_profile_budget(
+    pub(super) fn fallback_profile_budget(
         &self,
         profile: &ProviderProfile,
         budget: &ModelBudget,

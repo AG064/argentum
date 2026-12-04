@@ -169,6 +169,13 @@ separate 0.1.1 or 0.1.2 release.
   and waiting keeps to the goal budgets, the spend limit and approvals. The
   desktop app offers the same choices above the composer: wait for the reset
   and continue, switch model, or stop.
+- **One picker for model and thinking:** the model menu sets the thinking level
+  for every model whose list reports levels: DeepSeek, OpenAI's GPT-5.6 models
+  and ChatGPT models whose catalogue lists them. It asks whether a model choice
+  is for this session or the new default, and shows the local runtime's
+  hardware presets. A session's model is kept in memory until the session is
+  archived, the default model or provider changes, or the app closes. It never
+  changes permissions, and run details name the model each step used.
 - **Fallback model:** when a model is overloaded or retired, the run moves once
   to another model configured on the same provider, and run details say so.
   Switching model never changes permissions. Falling back to another provider
@@ -243,9 +250,7 @@ are used, including ideas from Claude Code and Codex.
 - **Parallel reads:** the agent reads and searches several files at once.
 - **Smaller requests:** request bodies are compressed for providers that accept
   it.
-- **One picker for model and thinking:** the model chooser sets the thinking
-  level for every provider that has levels, not only DeepSeek, and asks whether
-  a switch is for this session or the new default.
+
 
 ### Seeing and controlling usage
 
