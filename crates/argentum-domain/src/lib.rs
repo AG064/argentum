@@ -2504,6 +2504,12 @@ const DEEPSEEK_EFFORT_LEVELS: [ThinkingMode; 3] =
     [ThinkingMode::Low, ThinkingMode::High, ThinkingMode::Max];
 const OPENCODE_GO_DEEPSEEK_EFFORT_LEVELS: [ThinkingMode; 2] =
     [ThinkingMode::High, ThinkingMode::Max];
+const OPENAI_EFFORT_LEVELS: [ThinkingMode; 4] = [
+    ThinkingMode::Low,
+    ThinkingMode::Medium,
+    ThinkingMode::High,
+    ThinkingMode::Max,
+];
 
 /// The thinking effort levels a model is known to accept when its provider's model
 /// list does not report them. A live list that reports levels wins over this table.
@@ -2514,7 +2520,11 @@ const OPENCODE_GO_DEEPSEEK_EFFORT_LEVELS: [ThinkingMode; 2] =
 /// `deepseek-v4-flash` names are served by the same model
 /// (<https://api-docs.deepseek.com/quick_start/pricing>). OpenCode Go keeps the
 /// two levels Argentum offered before, because its documentation for DeepSeek
-/// effort levels has not been checked. The endpoint must match exactly.
+/// effort levels has not been checked. OpenAI's `GET /models` reports no
+/// levels; each GPT-5.6 model page lists `none`, `low`, `medium`, `high`,
+/// `xhigh` and `max` (<https://developers.openai.com/api/docs/models/gpt-5.6>).
+/// `none` is the Off mode, and `xhigh` is not offered. The endpoint must match
+/// exactly.
 #[must_use]
 pub fn known_thinking_levels(endpoint: &str, model: &str) -> &'static [ThinkingMode] {
     let Some(rest) = endpoint.strip_prefix("https://") else {
@@ -2533,6 +2543,9 @@ pub fn known_thinking_levels(endpoint: &str, model: &str) -> &'static [ThinkingM
         ) => &DEEPSEEK_EFFORT_LEVELS,
         ("opencode.ai", "inference/go/openai/v1", "deepseek-v4.1-flash" | "deepseek-v4-pro") => {
             &OPENCODE_GO_DEEPSEEK_EFFORT_LEVELS
+        }
+        ("api.openai.com", "v1", "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna") => {
+            &OPENAI_EFFORT_LEVELS
         }
         _ => &[],
     }
@@ -4310,6 +4323,12 @@ mod model_name_tests {
                 [High, Max]
             );
         }
+        for model in ["gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] {
+            assert_eq!(
+                known_thinking_levels("https://api.openai.com/v1/", model),
+                [Low, ThinkingMode::Medium, High, Max]
+            );
+        }
         for (endpoint, model) in [
             ("https://api.deepseek.com/", "future-model"),
             ("http://api.deepseek.com/", "deepseek-flash"),
@@ -4318,7 +4337,10 @@ mod model_name_tests {
             ("https://proxy.example/deepseek/", "deepseek-flash"),
             ("https://opencode.ai/inference/go/openai/v1/", "glm-5.3"),
             ("https://opencode.ai/other/", "deepseek-v4-pro"),
-            ("https://api.openai.com/v1/", "gpt-5.6"),
+            ("https://api.openai.com/v1/", "gpt-4.1"),
+            ("https://api.openai.com/v2/", "gpt-5.6"),
+            ("http://api.openai.com/v1/", "gpt-5.6"),
+            ("https://proxy.example/v1/", "gpt-5.6"),
         ] {
             assert!(
                 known_thinking_levels(endpoint, model).is_empty(),

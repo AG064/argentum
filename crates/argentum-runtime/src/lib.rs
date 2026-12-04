@@ -5367,7 +5367,7 @@ impl RuntimeService {
                 .ok_or(RuntimeError::ContextBudget(
                     "usable model limits are unknown",
                 ))?;
-                argentum_providers::set_deepseek_thinking(
+                argentum_providers::set_thinking_mode(
                     self.store.load_ui_preferences()?.thinking,
                 );
                 // The first request of a run plans; later ones read and edit.

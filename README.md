@@ -239,7 +239,7 @@ The catalog covers hosted services, aggregators, your own server, and local mode
 Every preset, with its address, default model, and key variable, is listed in
 [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
-- **Thinking:** choose Off, Low, High, or Max from the composer, or with `/thinking`. Only the levels the model supports are offered.
+- **Thinking:** choose Off, Low, Medium, High, or Max from the composer, or with `/thinking`. Only the levels the model supports are offered. DeepSeek, OpenAI GPT-5.6 models and ChatGPT models whose catalogue lists effort levels support them.
 - **While it works:** type a follow-up and press Enter to queue it for when the run finishes, or press Steer to add a note the model reads at its next request. A steering note shows in the chat with its state: waiting, added to the run, or not added because the run ended first. The terminal has the same with `/queue` and `/steer`. On a phone, Enter starts a new line and the send button sends.
 - **Secure keys:** API keys go in the operating system's credential store, and each is only sent to its provider's own address.
 - **Tested and Testing tabs:** Settings > Providers lists tested providers first, and the rest on a Testing tab, so you know which have not been run against Argentum. First run shows only tested providers until you choose Show all.

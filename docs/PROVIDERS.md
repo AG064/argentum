@@ -122,6 +122,16 @@ A run uses the same values before each request:
 
 Argentum never waits for longer than 2 minutes on a provider's Retry-After.
 
+## Thinking levels
+
+The thinking level you choose is sent only where the provider documents an effort setting for the model:
+
+- **DeepSeek**, and DeepSeek models through OpenCode Go: `reasoning_effort` of `low`, `high` or `max`, with thinking turned on or off. DeepSeek has no medium level, so Medium sends `high`.
+- **OpenAI API**, for the GPT-5.6 models: `reasoning_effort` of `none` (Off), `low`, `medium`, `high` or `max`, as each model's page lists them. OpenAI's `xhigh` level is not offered.
+- **ChatGPT plan**: `reasoning.effort`, only with a level the model's catalogue entry lists. When the catalogue does not list the level you chose, or the model list has not loaded yet, no effort is sent and ChatGPT uses its default.
+
+Other providers get no effort field. A compaction summary always asks for no thinking where the provider has a switch for it.
+
 ## Retries
 
 A request that fails with a transient answer (HTTP 429, 503, or 529 where the
