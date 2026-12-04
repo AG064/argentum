@@ -31,6 +31,8 @@ pub enum AuthError {
     Storage,
     #[error("ChatGPT authentication endpoint failed; retry sign-in")]
     Transport,
+    #[error("ChatGPT sign-in has expired or was revoked; sign in again")]
+    Expired,
 }
 
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -225,6 +227,14 @@ async fn bounded_response(
     response: reqwest::Response,
 ) -> Result<zeroize::Zeroizing<Vec<u8>>, AuthError> {
     use futures_util::StreamExt;
+    // The token service answers 400 or 401 when a saved sign-in can no longer
+    // be renewed. That needs a new sign-in, not a retry.
+    if matches!(
+        response.status(),
+        reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::UNAUTHORIZED
+    ) {
+        return Err(AuthError::Expired);
+    }
     if !response.status().is_success() || response.content_length().is_some_and(|n| n > 64 * 1024) {
         return Err(AuthError::Transport);
     }

@@ -13171,6 +13171,7 @@ fn provider_probe_failure_detail(label: &str, error_value: &ProviderError) -> St
         ProviderError::CredentialsRequired { .. } => {
             format!("{label} requires credentials before it can be used or tested.")
         }
+        ProviderError::ChatGptSignIn { reason } => format!("{label}: {reason}."),
         ProviderError::UnsupportedProviderKind { .. } => {
             format!("{label} uses a provider kind that is not available in this build.")
         }
@@ -13300,6 +13301,7 @@ fn provider_catalog_failure_detail(label: &str, error_value: &ProviderError) -> 
         ProviderError::CredentialsRequired { .. } => {
             format!("{label} requires credentials before its models can be listed.")
         }
+        ProviderError::ChatGptSignIn { reason } => format!("{label}: {reason}."),
         ProviderError::ProviderNotConfigured { .. } => {
             format!("{label} is not configured. Check its provider settings.")
         }

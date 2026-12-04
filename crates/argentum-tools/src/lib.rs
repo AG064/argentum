@@ -2794,7 +2794,8 @@ mod tests {
             .expect("background command");
         let mut output = result.output.clone();
         // A slow runner can still have the command running when the first
-        // wait ends. Poll the job until it leaves Running, for up to 30 seconds.
+        // wait ends, and a busy Windows runner can take over 30 seconds just to
+        // start PowerShell. Poll the job until it leaves Running, for up to 120 seconds.
         if result.evidence.outcome == ExecutionOutcome::Running {
             let job_id = result
                 .evidence
@@ -2803,11 +2804,11 @@ mod tests {
                 .expect("job handle")
                 .job_id
                 .clone();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
             while result.evidence.outcome == ExecutionOutcome::Running {
                 assert!(
                     std::time::Instant::now() < deadline,
-                    "background command did not finish within 30 seconds; state {:?}; output bytes {}; {}; output: {}",
+                    "background command did not finish within 120 seconds; state {:?}; output bytes {}; {}; output: {}",
                     result.evidence.process_job.as_ref().map(|job| job.state),
                     result.output.len(),
                     shell_job_diagnostics(&jobs, &context, run_id, &job_id, "echo shell-background-done"),
