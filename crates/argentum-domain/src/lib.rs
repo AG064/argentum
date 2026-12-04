@@ -1752,6 +1752,50 @@ pub struct ConversationSnapshot {
     /// reached the model, oldest first, so the chat shows where steering went.
     #[serde(default)]
     pub steering: Vec<SteeringNote>,
+    /// Tokens by model over every stored reply of this session, not only the
+    /// loaded page. History a fork inherited is not counted: it was used in
+    /// the source session.
+    #[serde(default)]
+    pub usage_totals: Vec<SessionModelUsage>,
+}
+
+/// One model's tokens over every stored reply of a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionModelUsage {
+    /// The model ID, or empty when the reply did not record one.
+    pub model: String,
+    pub input_tokens: u64,
+    /// The part of `input_tokens` read from the prompt cache.
+    pub cached_input_tokens: u64,
+    pub output_tokens: u64,
+    /// Input and output of every request, or the provider's own total when a
+    /// reply recorded only its latest request.
+    pub total_tokens: u64,
+}
+
+impl SessionModelUsage {
+    /// Adds one reply: every request of its turn when recorded, else the
+    /// latest request.
+    pub fn add_reply(&mut self, usage: &ModelUsage) {
+        let (input, cached, output, total) = match usage.turn_total {
+            Some(turn) => (
+                turn.input_tokens,
+                turn.cached_input_tokens,
+                turn.output_tokens,
+                turn.input_tokens.saturating_add(turn.output_tokens),
+            ),
+            None => (
+                usage.input_tokens,
+                usage.cached_input_tokens.unwrap_or(0),
+                usage.output_tokens,
+                usage.total_tokens,
+            ),
+        };
+        self.input_tokens = self.input_tokens.saturating_add(input);
+        self.cached_input_tokens = self.cached_input_tokens.saturating_add(cached);
+        self.output_tokens = self.output_tokens.saturating_add(output);
+        self.total_tokens = self.total_tokens.saturating_add(total);
+    }
 }
 
 /// A steering note that was added to a run's request.

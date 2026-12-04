@@ -723,11 +723,12 @@ impl UiHandle {
                     }
                     self.window
                         .global::<App>()
-                        .set_session_tokens_used(saturating_i32_u64(session_tokens_used(
-                            &snapshot.messages,
+                        .set_session_tokens_used(saturating_i32_u64(usage::session_tokens(
+                            &snapshot.usage_totals,
                         )));
                     self.window.global::<App>().set_session_tokens_label(
-                        workbench::compact_count(session_tokens_used(&snapshot.messages)).into(),
+                        workbench::compact_count(usage::session_tokens(&snapshot.usage_totals))
+                            .into(),
                     );
                 }
                 self.apply_live_activity(&activity::RunActivity::default());
@@ -763,8 +764,8 @@ impl UiHandle {
                 // is used, which also holds after the app restarts.
                 {
                     let mut projection = self.projection();
-                    projection.session_usage = usage::session_usage(&snapshot.messages);
-                    projection.session_tokens = session_tokens_used(&snapshot.messages);
+                    projection.session_usage = usage::session_usage(&snapshot.usage_totals);
+                    projection.session_tokens = usage::session_tokens(&snapshot.usage_totals);
                     projection.live_run_usage = None;
                     projection.meter_usage = latest_reported_usage(&snapshot.messages);
                 }
@@ -4966,14 +4967,6 @@ fn latest_reported_usage(
     Some(usage)
 }
 
-fn session_tokens_used(messages: &[argentum_domain::ConversationMessage]) -> u64 {
-    messages
-        .iter()
-        .filter_map(|message| message.usage.as_ref())
-        .map(turn_tokens)
-        .fold(0, u64::saturating_add)
-}
-
 /// "14:32 - 12.4k tokens" in local time. An older day also shows its date.
 fn reply_meta(
     received: time::OffsetDateTime,
@@ -8822,6 +8815,7 @@ mod tests {
                 session_id,
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
+                usage_totals: Vec::new(),
                 messages,
             })
         };
@@ -9401,13 +9395,29 @@ mod tests {
                 session_id,
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
-                messages: vec![
-                    reply("deepseek-flash", 20_000, 10_000, 1_000),
-                    reply("deepseek-v4-pro", 40_000, 0, 2_000),
+                // The loaded page holds only the latest reply. The totals
+                // the store counted cover the whole session.
+                usage_totals: vec![
+                    argentum_domain::SessionModelUsage {
+                        model: "deepseek-flash".into(),
+                        input_tokens: 20_000,
+                        cached_input_tokens: 10_000,
+                        output_tokens: 1_000,
+                        total_tokens: 21_000,
+                    },
+                    argentum_domain::SessionModelUsage {
+                        model: "deepseek-v4-pro".into(),
+                        input_tokens: 40_000,
+                        cached_input_tokens: 0,
+                        output_tokens: 2_000,
+                        total_tokens: 42_000,
+                    },
                 ],
+                messages: vec![reply("deepseek-v4-pro", 40_000, 0, 2_000)],
             },
         ));
         assert_eq!(app.get_session_usage_rows().row_count(), 2);
+        assert_eq!(app.get_session_tokens_label(), "63k");
         assert_eq!(
             app.get_session_cache_label(),
             "Cache hits: 10k cached (16%)"
@@ -11232,6 +11242,7 @@ Second grows
                 session_id,
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
+                usage_totals: Vec::new(),
                 messages: vec![
                     ConversationMessage {
                         id: "00000000-0000-0000-0000-0000000000b4"
