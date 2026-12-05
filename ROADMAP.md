@@ -298,8 +298,8 @@ are used, including ideas from Claude Code and Codex.
 ### Speed
 
 - **Only what is on screen:** the 200 loaded rows are all laid out, including
-  those out of view. A row that is dropped and brought back starts closed: an
-  opened step list or a text selection in it is not kept.
+  those out of view. Known: a row that is dropped and brought back keeps what
+  was opened in it, but not a text selection or keyboard focus.
 - **Long replies:** a streamed reply still lays out and draws all of itself on
   each redraw.
 - **Startup and idle:** opening the database and starting the host still run

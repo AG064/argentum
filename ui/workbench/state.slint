@@ -212,6 +212,9 @@ export global App {
     callback drop_newest_messages();
     callback drop_oldest_messages();
     callback show_latest_messages();
+    // What the reader opened in a row, kept while the row is not built.
+    pure callback row_open(string) -> bool;
+    callback set_row_open(string, bool);
     // Files panel: the folder shown, its entries, and an open file.
     in-out property <string> files_path: "";
     in-out property <[WorkspaceEntryView]> files_entries: [];

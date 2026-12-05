@@ -9,6 +9,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::VecDeque;
 
 use slint::{Model, ModelNotify, ModelTracker};
 
@@ -41,6 +42,30 @@ impl LazyRow {
 
     pub(crate) fn view(&self) -> ConversationMessageView {
         self.view.get_or_init(|| (self.make)()).clone()
+    }
+}
+
+/// The most opened parts of rows that are remembered.
+const OPEN_ROWS: usize = 1000;
+
+/// What the reader opened in rows, oldest first, so a row built again looks as
+/// it was left. Closed is how rows start, so only opened parts are held.
+#[derive(Default)]
+pub(crate) struct OpenRows(VecDeque<String>);
+
+impl OpenRows {
+    pub(crate) fn is_open(&self, key: &str) -> bool {
+        self.0.iter().any(|held| held == key)
+    }
+
+    pub(crate) fn set(&mut self, key: &str, open: bool) {
+        self.0.retain(|held| held != key);
+        if open {
+            if self.0.len() == OPEN_ROWS {
+                self.0.pop_front();
+            }
+            self.0.push_back(key.to_owned());
+        }
     }
 }
 
@@ -308,6 +333,18 @@ mod tests {
         assert!(!refreshed.has_later());
         assert_eq!(refreshed.row_count(), PAGE_ROWS);
         assert_eq!(refreshed.row_data(PAGE_ROWS - 1).expect("last").text, "501");
+    }
+
+    #[test]
+    fn only_a_bounded_number_of_opened_parts_is_held() {
+        let mut open = OpenRows::default();
+        for part in 0..=OPEN_ROWS {
+            open.set(&part.to_string(), true);
+        }
+        assert!(!open.is_open("0"));
+        assert!(open.is_open("1"));
+        open.set("1", false);
+        assert!(!open.is_open("1"));
     }
 
     #[test]

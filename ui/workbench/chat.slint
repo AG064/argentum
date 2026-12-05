@@ -145,7 +145,13 @@ component ReasoningDisclosure inherits VerticalLayout {
     in property <int> removals: 0;
     // True in a live turn, where a summary fades in as the agent reaches it.
     in property <bool> enter: false;
+    // Names a stored row's disclosure, so it reopens with the row. "" while live.
+    in property <string> key;
     private property <bool> open: root.live;
+    function toggle() {
+        root.open = !root.open;
+        if root.key != "" { App.set_row_open(root.key, root.open); }
+    }
     // The body keeps its text while it folds away, then lets it go, so a closed
     // summary costs nothing to lay out.
     private property <bool> folding: false;
@@ -156,7 +162,10 @@ component ReasoningDisclosure inherits VerticalLayout {
         }
     }
     private property <float> shown: root.enter ? 0 : 1;
-    init => { root.shown = 1; }
+    init => {
+        root.shown = 1;
+        if root.key != "" && App.row_open(root.key) { root.open = true; }
+    }
     animate shown { duration: Theme.calm; easing: ease-out; }
     opacity: root.shown;
     HorizontalLayout {
@@ -172,7 +181,7 @@ component ReasoningDisclosure inherits VerticalLayout {
             accessible-role: button;
             accessible-label: root.title;
             accessible-expanded: root.open;
-            accessible-action-default => { root.open = !root.open; }
+            accessible-action-default => { root.toggle(); }
             head := HorizontalLayout {
                 padding-left: Theme.sp4;
                 padding-right: Theme.sp6;
@@ -207,11 +216,11 @@ component ReasoningDisclosure inherits VerticalLayout {
             }
             Focus {
                 radius: Theme.r-xs;
-                activated => { root.open = !root.open; }
+                activated => { root.toggle(); }
             }
             touch := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.open = !root.open; }
+                clicked => { root.toggle(); }
             }
             fold := Timer {
                 interval: Theme.calm;
@@ -372,13 +381,14 @@ component SelectableReply inherits VerticalLayout {
 // One step of a reply: its thinking, its answer, then the tools it ran.
 component ReplyStep inherits VerticalLayout {
     in property <ReplyStepView> step;
+    in property <string> key;
     spacing: Theme.sp7;
-    if Mods.reasoning && step.reasoning != "": ReasoningDisclosure { text: step.reasoning; title: step.title; }
+    if Mods.reasoning && step.reasoning != "": ReasoningDisclosure { text: step.reasoning; title: step.title; key: root.key + "/r"; }
     if step.blocks.length > 0: RichBlocks {
         blocks: step.blocks;
         link(url) => { App.open_link(url); }
     }
-    if Mods.reasoning && step.tools-title != "": ReasoningDisclosure { text: step.tools; title: step.tools-title; }
+    if Mods.reasoning && step.tools-title != "": ReasoningDisclosure { text: step.tools; title: step.tools-title; key: root.key + "/t"; }
 }
 
 // Everything a finished run did before its final answer, folded under one
@@ -387,6 +397,12 @@ component ReplyStep inherits VerticalLayout {
 component WorkBlock inherits VerticalLayout {
     in property <ConversationMessageView> message;
     private property <bool> open: false;
+    private property <string> key: root.message.id + "/work";
+    init => { root.open = App.row_open(root.key); }
+    function toggle() {
+        root.open = !root.open;
+        App.set_row_open(root.key, root.open);
+    }
     spacing: Theme.sp7;
     HorizontalLayout {
         alignment: start;
@@ -400,7 +416,7 @@ component WorkBlock inherits VerticalLayout {
             accessible-role: button;
             accessible-label: root.message.work-title;
             accessible-expanded: root.open;
-            accessible-action-default => { root.open = !root.open; }
+            accessible-action-default => { root.toggle(); }
             head := HorizontalLayout {
                 padding-left: Theme.sp4;
                 padding-right: Theme.sp6;
@@ -431,11 +447,11 @@ component WorkBlock inherits VerticalLayout {
             }
             Focus {
                 radius: Theme.r-xs;
-                activated => { root.open = !root.open; }
+                activated => { root.toggle(); }
             }
             touch := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.open = !root.open; }
+                clicked => { root.toggle(); }
             }
         }
     }
@@ -445,8 +461,9 @@ component WorkBlock inherits VerticalLayout {
         if message.steps != "": ReasoningDisclosure {
             text: message.steps;
             title: message.steps-title != "" ? message.steps-title : "Steps";
+            key: message.id + "/steps";
         }
-        for step in message.work: ReplyStep { step: step; }
+        for step[index] in message.work: ReplyStep { step: step; key: message.id + "/w" + index; }
         if message.changes.length > 0: ChangedFiles { changes: message.changes; }
     }
 }
@@ -465,11 +482,12 @@ component AssistantMessage inherits Rectangle {
             title: message.steps-title != "" ? message.steps-title : "Steps";
             additions: message.additions;
             removals: message.removals;
+            key: message.id + "/steps";
         }
         if Mods.reasoning && message.work-title == "" && message.changes.length > 0: ChangedFiles { changes: message.changes; }
         if !root.selecting: VerticalLayout {
             spacing: Theme.sp7;
-            for step in message.segments: ReplyStep { step: step; }
+            for step[index] in message.segments: ReplyStep { step: step; key: message.id + "/s" + index; }
         }
         if root.selecting: SelectableReply { text: message.text; done => { root.selecting = false; } }
         if message.state == "Interrupted" || message.state == "Failed": Label {

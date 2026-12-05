@@ -280,6 +280,10 @@ impl UiHandle {
                 paged.show_latest();
             }
         }));
+        let open = Rc::new(RefCell::new(paged::OpenRows::default()));
+        let held = open.clone();
+        app.on_row_open(move |key| held.borrow().is_open(&key));
+        app.on_set_row_open(move |key, now| open.borrow_mut().set(&key, now));
         ui
     }
 
@@ -4999,6 +5003,7 @@ fn conversation_message_view(
                 }
             };
             ConversationMessageView {
+                id: message.id.to_string().into(),
                 note: SharedString::default(),
                 steps: unplaced.into(),
                 steps_title: activity.title_except(&placed).into(),
