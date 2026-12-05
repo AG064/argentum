@@ -157,8 +157,8 @@ contact GitHub in the background.
 
 1. **Check for updates** reads the latest published release from GitHub.
 2. **Download** fetches `argentum-harness.exe` and `SHA256SUMS.txt` from that release.
-   A copy still named `Argentum.exe` (installed before the rename) fetches `Argentum.exe`
-   instead, which the release also publishes with the same bytes. Assets must be https
+   A copy still named `Argentum.exe` (installed before the rename) cannot update itself;
+   install the new version from the MSI instead. Assets must be https
    URLs on `github.com`, and a file that does not match its checksum is discarded.
 3. **Install and restart** moves the running program aside, puts the new one in place,
    and starts it. If any step fails, the previous version is restored.

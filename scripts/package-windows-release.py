@@ -120,9 +120,7 @@ def main():
             for path in sorted(stage.rglob("*")):
                 if path.is_file():
                     archive.write(path, path.relative_to(stage.parent))
-    # The same bytes under the old name, for installs that update from Argentum.exe.
     shutil.copy(built / "argentum-harness.exe", arguments.output / "argentum-harness.exe")
-    shutil.copy(built / "argentum-harness.exe", arguments.output / "Argentum.exe")
     for folder, target in ((arguments.cli, f"argentum-genesis-{version}-windows-x64.zip"),
                            (arguments.cli_desktop, f"argentum-genesis-desktop-control-{version}-windows-x64.zip")):
         shutil.copy(next(folder.glob("*.zip")), arguments.output / target)
