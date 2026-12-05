@@ -12,6 +12,25 @@ DeepSeek and OpenCode Go are tested with Argentum. The others are listed under T
 in Settings until they have been run against Argentum. Default models were checked in
 November 2026; providers change their model lists often.
 
+## Context sizes
+
+A model's context size comes from these sources, in order:
+
+1. The provider's own model list, when it reports a size. The fields read are in
+   `crates/argentum-providers/src/lib.rs` (`ModelDescriptor::listed_context_window`):
+   OpenCode Go and Zen (`limit.context`), OpenRouter, SambaNova, Featherless, Venice,
+   Chutes, Avian, Requesty, Vercel AI Gateway, Novita, DeepInfra and Hugging Face.
+   Sizes outside 1,024 to 16,777,216 tokens are ignored.
+2. A built-in table, for known models such as DeepSeek and MiniMax M2.
+3. Your own setting: Settings > Providers > **Budget and context**, or
+   `argentum provider budget PROFILE_ID --limits ...` in the terminal.
+
+A size you set by hand always wins over the other two.
+
+Listed sizes are used for the tool limits and the context meter. They do not set the
+budget a request is checked against: a model still needs a budget, set for you from the
+built-in table or by you, before a request runs on it.
+
 ## Hosted services
 
 | Provider | Preset | Default address | Default model | Key variable | Notes |

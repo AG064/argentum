@@ -4447,6 +4447,14 @@ impl RuntimeService {
         else {
             return Ok(None);
         };
+        // A size the owner declared by hand (Settings or `argentum provider
+        // budget`) wins over what the provider's list reports. A stored
+        // declaration made from the bundled table is the same value as that table.
+        if let Some(budget) = self.store.model_budget(self.project_id, &profile)? {
+            if budget.model == model {
+                return Ok(Some(budget.usable_context_tokens));
+            }
+        }
         if let Some(limit) = self.profile_catalog_context_limit(&profile, model)? {
             return Ok(Some(limit));
         }
@@ -16488,6 +16496,80 @@ mod tests {
                 .model_context_window(&profile.id, &profile.model)
                 .unwrap(),
             Some(500_000)
+        );
+    }
+
+    #[tokio::test]
+    async fn listed_size_reaches_the_read_limit_and_an_owner_size_wins() {
+        let (runtime, _events) = runtime_with_providers(ProviderRegistry::default());
+        runtime
+            .dispatch(AppCommand::AddProviderPreset {
+                preset_id: "deepseek".into(),
+            })
+            .await
+            .unwrap();
+        let mut profile = runtime
+            .store
+            .selected_provider_profile(runtime.project_id)
+            .unwrap()
+            .unwrap();
+        profile.model = "listed-only-model".into();
+        runtime.save_provider_profile(profile.clone()).unwrap();
+        // Nothing bundled names this model, so only the provider's list can size it.
+        assert_eq!(
+            runtime
+                .model_context_window(&profile.id, &profile.model)
+                .unwrap(),
+            None
+        );
+        // The size a provider's list reports for this model (its `limit.context`,
+        // see the providers crate's parser tests), as the catalog stores it.
+        runtime
+            .replace_profile_model_contexts(
+                &profile,
+                &[DomainProviderModel {
+                    accepts_images: None,
+                    id: profile.model.clone(),
+                    label: profile.model.clone(),
+                    context_window_tokens: Some(500_000),
+                    thinking_levels: Vec::new(),
+                }],
+            )
+            .unwrap();
+        runtime.model_context_windows.lock().unwrap().clear();
+        assert_eq!(
+            runtime
+                .model_context_window(&profile.id, &profile.model)
+                .unwrap(),
+            Some(500_000)
+        );
+        assert!(
+            runtime.read_line_maximum(Some(&profile))
+                > argentum_domain::tool_limits::READ_LINES_MIN
+        );
+
+        // A size the owner declared by hand wins over the listed one.
+        let budget = argentum_domain::context_budget::ModelBudget {
+            revision: uuid::Uuid::new_v4(),
+            profile_id: profile.id.clone(),
+            provider_kind: profile.kind,
+            endpoint: profile.endpoint.clone(),
+            model: profile.model.clone(),
+            usable_context_tokens: 200_000,
+            input_limit_tokens: None,
+            maximum_output_tokens: 8_192,
+            requested_output_tokens: 8_192,
+            uncertainty_tokens: 2_048,
+        };
+        runtime
+            .store
+            .save_model_budget(runtime.project_id, &budget)
+            .unwrap();
+        assert_eq!(
+            runtime
+                .model_context_window(&profile.id, &profile.model)
+                .unwrap(),
+            Some(200_000)
         );
     }
 
