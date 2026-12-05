@@ -58,6 +58,7 @@ pub use local_runtime_settings::LocalRuntimeSettings;
 pub use module_settings::ModuleSettings;
 mod composer_drafts;
 mod model_tiers;
+mod model_windows;
 mod read_pool;
 mod run_budget;
 mod spend_limits;
@@ -4332,6 +4333,7 @@ impl Store {
         imports::migrate(&connection)?;
         memory::migrate(&connection)?;
         model_tiers::migrate(&connection)?;
+        model_windows::migrate(&connection)?;
         // The legacy bounded-counter rebuild needs foreign keys disabled before
         // its own transaction, so it stays outside the schema transaction.
         working_context::upgrade_run_limit(&connection)?;
@@ -6578,8 +6580,8 @@ mod tests {
         // imported MCP server drafts, memory notes, agent module settings, owner
         // hooks, model tiers, run budgets, usage settings and composer drafts a table each, with an index for the
         // notes. Local runtime settings, the owner's preset and sampler choices,
-        // are one table.
-        assert_eq!((tables, indexes), (48, 31));
+        // are one table, and listed model windows another.
+        assert_eq!((tables, indexes), (49, 31));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

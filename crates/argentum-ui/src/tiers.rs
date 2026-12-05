@@ -88,6 +88,25 @@ pub(crate) fn connect(window: &MainWindow, dispatch: std::rc::Rc<dyn Fn(AppComma
         }
     });
     let weak = window.as_weak();
+    let titles = dispatch.clone();
+    app.on_set_session_titles(move |on| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let app = window.global::<App>();
+        if window.get_running() || app.get_tiers_pending() {
+            return;
+        }
+        let Some(mut next) = SETTINGS.with(|saved| saved.borrow().clone()) else {
+            return;
+        };
+        next.session_titles = on;
+        app.set_tiers_notice(SharedString::default());
+        app.set_tiers_error(SharedString::default());
+        app.set_tiers_pending(true);
+        titles(AppCommand::SaveModelTiers { settings: next });
+    });
+    let weak = window.as_weak();
     app.on_set_step_model(move |step, model| {
         let Some(window) = weak.upgrade() else {
             return;
@@ -136,6 +155,7 @@ pub(crate) fn loaded(
     let app = window.global::<App>();
     app.set_tiers_loaded(true);
     app.set_tiers_pending(false);
+    app.set_session_titles(settings.session_titles);
     let notice = notice.unwrap_or_default();
     app.set_tiers_error(if refused { notice } else { "" }.into());
     app.set_tiers_notice(if refused { "" } else { notice }.into());
@@ -172,7 +192,7 @@ pub(crate) fn refresh(window: &MainWindow) {
                 ModelStep::Planning => ("Planning", "The first request of a run."),
                 ModelStep::Titles => (
                     "Session titles",
-                    "Titles a session after its first reply, once turned on with /tier titles on in argentum chat.",
+                    "Writes a session's title after its first reply, when model-written titles are on.",
                 ),
             };
             let mut model = String::new();

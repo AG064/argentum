@@ -10142,6 +10142,7 @@ mod tests {
             session_titles: false,
         }));
         assert_eq!(app.get_tier_steps().row_count(), 4);
+        assert!(!app.get_session_titles(), "titles start off");
         assert_eq!(row("summaries").current, "Same as selected model");
         assert_eq!(row("planning").model, "");
         assert!(row("planning").note.contains("LM Studio"));
@@ -10182,9 +10183,24 @@ mod tests {
         );
         assert!(!app.get_tiers_pending());
         assert!(!app.get_tiers_error().is_empty());
-        ui.apply_event(&loaded(reset));
+        ui.apply_event(&loaded(reset.clone()));
         assert_eq!(row("summaries").current, "Same as selected model");
         assert!(app.get_tiers_error().is_empty());
+
+        // The switch saves the setting `/tier titles` uses and keeps the tiers.
+        commands.borrow_mut().clear();
+        app.invoke_set_session_titles(true);
+        let titled = match commands.borrow().as_slice() {
+            [AppCommand::SaveModelTiers { settings }] => settings.clone(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(titled.session_titles);
+        assert_eq!(titled.tiers, reset.tiers);
+        ui.apply_event(&loaded(titled));
+        assert!(app.get_session_titles());
+        // Turned off from the chat, it shows off after the next load.
+        ui.apply_event(&loaded(reset));
+        assert!(!app.get_session_titles());
     }
 
     fn a_session_model_and_local_presets_show_in_the_picker(ui: &UiHandle) {
