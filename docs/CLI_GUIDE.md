@@ -41,9 +41,10 @@ does use the network, so skip it if you work offline.
 
 Every model needs a token budget before it can run. For a model whose context limit is
 built into Argentum, the budget is set from that limit automatically, unless you already
-saved one. A provider's model list can report a context size too; Argentum reads it for
-the tool limits, but it does not set the budget. A size you set by hand always wins. DeepSeek models use 1,000,000 tokens and MiniMax M2.x models use 204,800. For
-any other model, set the budget yourself with `provider budget`. The five values are the
+saved one. If the provider's model list reports a context size and there is no built-in
+limit, Argentum sets the budget from that size. A budget you set by hand always wins.
+DeepSeek models use 1,000,000 tokens and MiniMax M2.x models use 204,800. For any other
+model, set the budget yourself with `provider budget`. The five values are the
 total context, the input limit, the maximum output, the requested output, and a margin for
 counting error. Argentum does not check the numbers against what the provider allows, so
 use the limits from your provider's documentation. A budget belongs to one profile, model

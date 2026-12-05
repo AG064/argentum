@@ -32,9 +32,9 @@ not count against a [goal](goals.md) unless you run
 
 Each model needs a token budget before it can run. For models whose context limit
 Argentum knows, such as DeepSeek and MiniMax M2, it is set for you. A provider's model
-list can also report a model's context size, and Argentum uses that for the tool limits
-and the context meter. Your own setting always wins over both. For any other model, set
-the budget in Settings > Providers > **Budget and context**, or from the command line:
+list reports a model's context size and there is no built-in limit, Argentum uses that
+size to set the budget. Your own setting always wins. For any other model, set the budget in
+Settings > Providers > **Budget and context**, or from the command line:
 
 ```powershell
 argentum provider budget PROFILE_ID --limits TOTAL,INPUT,MAX_OUTPUT,REQUESTED_OUTPUT,UNCERTAINTY

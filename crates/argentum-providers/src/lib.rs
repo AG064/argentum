@@ -5280,8 +5280,8 @@ struct ModelDescriptor {
 
 /// The smallest and largest context size taken from a provider's list. Values
 /// outside this range are dropped as untrusted metadata.
-const MIN_LISTED_CONTEXT_TOKENS: u64 = 1_024;
-const MAX_LISTED_CONTEXT_TOKENS: u64 = 16_777_216;
+pub const MIN_LISTED_CONTEXT_TOKENS: u64 = 1_024;
+pub const MAX_LISTED_CONTEXT_TOKENS: u64 = 16_777_216;
 
 /// A context size in tokens, if the value is an integer inside the accepted
 /// range. Strings, floats, negatives and null are all dropped.

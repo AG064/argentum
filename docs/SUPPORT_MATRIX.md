@@ -133,9 +133,9 @@ The Windows-only parts are tracked in the [roadmap](../ROADMAP.md).
 | Any OpenAI-compatible server | Supported with an address and model you enter, when it needs no API key. Keys are stored only for the presets |
 | Amazon Bedrock, Google Vertex AI | Not supported, because they need a cloud sign-in instead of an API key |
 
-Context sizes come from the provider's own model list when it reports one, such as
-OpenCode Go, OpenRouter, Venice and Chutes. Otherwise they come from a built-in table for
-known models. Otherwise you set them in Settings > Providers > Budget and context, or with
+Context sizes come from a size you set by hand, then a built-in table for known models,
+then the provider's own model list when it reports one, such as OpenCode Go, OpenRouter,
+Venice and Chutes. Set a size in Settings > Providers > Budget and context, or with
 `argentum provider budget`. A size you set by hand always wins. The full list of fields
 is in [PROVIDERS.md](PROVIDERS.md#context-sizes).
 
