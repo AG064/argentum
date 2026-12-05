@@ -98,6 +98,8 @@ export struct ReplyStepView {
 }
 
 export struct ConversationMessageView {
+    // The stored message, naming what the reader opened in its row.
+    id: string,
     role: string,
     // Set on a user message that steered a running task: what became of it.
     note: string,

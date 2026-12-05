@@ -2402,6 +2402,17 @@ impl RuntimeService {
             .conversation_snapshot(self.project_id, session_id)?)
     }
 
+    /// The page of conversation just before a message the reader holds.
+    pub fn conversation_page_before(
+        &self,
+        session_id: SessionId,
+        before: argentum_domain::MessageId,
+    ) -> Result<ConversationSnapshot, RuntimeError> {
+        Ok(self
+            .store
+            .conversation_page_before(self.project_id, session_id, before)?)
+    }
+
     pub fn history_page(
         &self,
         session: SessionId,

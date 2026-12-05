@@ -93,3 +93,12 @@ the software renderer into memory (no window), and prints startup, history,
 request, drawing, streaming and memory figures. Compare the two runs and explain
 any figure that got clearly worse. Timings vary between computers, so they are
 not checked in CI.
+
+Run the desktop measurement the same way. It starts the app's own host and
+window without an operating system window, on a made-up session of 1000
+messages, and prints start, scroll, streaming, memory and idle figures (idle
+processor use on Windows only):
+
+```
+cargo run --release -p argentum-app --example desktop_speed
+```

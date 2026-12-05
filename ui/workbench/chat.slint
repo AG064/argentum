@@ -145,7 +145,13 @@ component ReasoningDisclosure inherits VerticalLayout {
     in property <int> removals: 0;
     // True in a live turn, where a summary fades in as the agent reaches it.
     in property <bool> enter: false;
+    // Names a stored row's disclosure, so it reopens with the row. "" while live.
+    in property <string> key;
     private property <bool> open: root.live;
+    function toggle() {
+        root.open = !root.open;
+        if root.key != "" { App.set_row_open(root.key, root.open); }
+    }
     // The body keeps its text while it folds away, then lets it go, so a closed
     // summary costs nothing to lay out.
     private property <bool> folding: false;
@@ -156,7 +162,10 @@ component ReasoningDisclosure inherits VerticalLayout {
         }
     }
     private property <float> shown: root.enter ? 0 : 1;
-    init => { root.shown = 1; }
+    init => {
+        root.shown = 1;
+        if root.key != "" && App.row_open(root.key) { root.open = true; }
+    }
     animate shown { duration: Theme.calm; easing: ease-out; }
     opacity: root.shown;
     HorizontalLayout {
@@ -172,7 +181,7 @@ component ReasoningDisclosure inherits VerticalLayout {
             accessible-role: button;
             accessible-label: root.title;
             accessible-expanded: root.open;
-            accessible-action-default => { root.open = !root.open; }
+            accessible-action-default => { root.toggle(); }
             head := HorizontalLayout {
                 padding-left: Theme.sp4;
                 padding-right: Theme.sp6;
@@ -207,11 +216,11 @@ component ReasoningDisclosure inherits VerticalLayout {
             }
             Focus {
                 radius: Theme.r-xs;
-                activated => { root.open = !root.open; }
+                activated => { root.toggle(); }
             }
             touch := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.open = !root.open; }
+                clicked => { root.toggle(); }
             }
             fold := Timer {
                 interval: Theme.calm;
@@ -372,13 +381,14 @@ component SelectableReply inherits VerticalLayout {
 // One step of a reply: its thinking, its answer, then the tools it ran.
 component ReplyStep inherits VerticalLayout {
     in property <ReplyStepView> step;
+    in property <string> key;
     spacing: Theme.sp7;
-    if Mods.reasoning && step.reasoning != "": ReasoningDisclosure { text: step.reasoning; title: step.title; }
+    if Mods.reasoning && step.reasoning != "": ReasoningDisclosure { text: step.reasoning; title: step.title; key: root.key + "/r"; }
     if step.blocks.length > 0: RichBlocks {
         blocks: step.blocks;
         link(url) => { App.open_link(url); }
     }
-    if Mods.reasoning && step.tools-title != "": ReasoningDisclosure { text: step.tools; title: step.tools-title; }
+    if Mods.reasoning && step.tools-title != "": ReasoningDisclosure { text: step.tools; title: step.tools-title; key: root.key + "/t"; }
 }
 
 // Everything a finished run did before its final answer, folded under one
@@ -387,6 +397,12 @@ component ReplyStep inherits VerticalLayout {
 component WorkBlock inherits VerticalLayout {
     in property <ConversationMessageView> message;
     private property <bool> open: false;
+    private property <string> key: root.message.id + "/work";
+    init => { root.open = App.row_open(root.key); }
+    function toggle() {
+        root.open = !root.open;
+        App.set_row_open(root.key, root.open);
+    }
     spacing: Theme.sp7;
     HorizontalLayout {
         alignment: start;
@@ -400,7 +416,7 @@ component WorkBlock inherits VerticalLayout {
             accessible-role: button;
             accessible-label: root.message.work-title;
             accessible-expanded: root.open;
-            accessible-action-default => { root.open = !root.open; }
+            accessible-action-default => { root.toggle(); }
             head := HorizontalLayout {
                 padding-left: Theme.sp4;
                 padding-right: Theme.sp6;
@@ -431,11 +447,11 @@ component WorkBlock inherits VerticalLayout {
             }
             Focus {
                 radius: Theme.r-xs;
-                activated => { root.open = !root.open; }
+                activated => { root.toggle(); }
             }
             touch := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.open = !root.open; }
+                clicked => { root.toggle(); }
             }
         }
     }
@@ -445,8 +461,9 @@ component WorkBlock inherits VerticalLayout {
         if message.steps != "": ReasoningDisclosure {
             text: message.steps;
             title: message.steps-title != "" ? message.steps-title : "Steps";
+            key: message.id + "/steps";
         }
-        for step in message.work: ReplyStep { step: step; }
+        for step[index] in message.work: ReplyStep { step: step; key: message.id + "/w" + index; }
         if message.changes.length > 0: ChangedFiles { changes: message.changes; }
     }
 }
@@ -465,11 +482,12 @@ component AssistantMessage inherits Rectangle {
             title: message.steps-title != "" ? message.steps-title : "Steps";
             additions: message.additions;
             removals: message.removals;
+            key: message.id + "/steps";
         }
         if Mods.reasoning && message.work-title == "" && message.changes.length > 0: ChangedFiles { changes: message.changes; }
         if !root.selecting: VerticalLayout {
             spacing: Theme.sp7;
-            for step in message.segments: ReplyStep { step: step; }
+            for step[index] in message.segments: ReplyStep { step: step; key: message.id + "/s" + index; }
         }
         if root.selecting: SelectableReply { text: message.text; done => { root.selecting = false; } }
         if message.state == "Interrupted" || message.state == "Failed": Label {
@@ -508,10 +526,11 @@ component AssistantMessage inherits Rectangle {
 component LiveTurn inherits VerticalLayout {
     private property <float> shown: 0;
     // When the current run started, for the time shown beside its state.
-    private property <duration> started: 0ms;
-    private property <bool> running: App.running;
-    changed running => { if root.running { root.started = animation-tick(); } }
-    init => { root.shown = 1; root.started = animation-tick(); }
+    in-out property <duration> started;
+    init => {
+        root.shown = 1;
+        if !App.running || root.started == 0ms { root.started = animation-tick(); }
+    }
     animate shown { duration: Theme.calm; easing: ease-out; }
     opacity: root.shown;
     spacing: Theme.sp8;
@@ -667,18 +686,73 @@ export component Conversation inherits Rectangle {
                 y: root.pull;
                 width: root.width;
                 height: root.height;
-                follow-tail: true;
+                // Rows after the shown ones are not new content to follow.
+                follow-tail: !App.has_later_messages;
+                private property <bool> wants-later: self.near-end && App.has_later_messages;
+                // A page is added at once and the far end is trimmed on the
+                // next tick, when the layout has caught up. Trimming at once
+                // pins the view from heights measured before the page.
+                private property <bool> trim-oldest: false;
+                private property <bool> trim-newest: false;
+                private property <bool> trimming: self.trim-oldest || self.trim-newest;
+                function load-later() {
+                    if self.wants-later && !self.trimming {
+                        self.release-tail();
+                        App.load_later_messages();
+                        self.trim-oldest = true;
+                    }
+                }
+                function trim() {
+                    if self.trim-newest {
+                        // Below the view, so nothing on screen moves.
+                        self.trim-newest = false;
+                        App.drop_newest_messages();
+                    }
+                    if self.trim-oldest {
+                        self.trim-oldest = false;
+                        self.hold-from-end();
+                        App.drop_oldest_messages();
+                    }
+                }
+                changed wants-later => { self.load-later(); }
+                public function show-latest() {
+                    App.show_latest_messages();
+                    self.to-tail();
+                }
+                // A prompt or steer just sent is shown where it lands.
+                private property <bool> sent: App.submission_pending;
+                private property <int> steers: App.live_steers.length;
+                changed sent => { if self.sent && App.has_later_messages { self.show-latest(); } }
+                changed steers => { if self.steers > 0 && App.has_later_messages { self.show-latest(); } }
+                // Held here: the live turn is not built while the newest rows
+                // are away, and its time must not start again.
+                private property <duration> run-started: 0ms;
+                private property <bool> running: App.running;
+                changed running => { if self.running { self.run-started = animation-tick(); } }
                 private property <bool> wants-earlier: self.near-top && App.has_earlier_messages;
-                private property <int> shown-rows: App.conversation_messages.length;
                 function load-earlier() {
-                    if self.wants-earlier {
+                    if self.wants-earlier && !self.trimming {
                         self.hold-from-end();
                         App.load_earlier_messages();
+                        self.trim-newest = true;
                     }
                 }
                 changed wants-earlier => { self.load-earlier(); }
-                // Still near the start after a page arrived: add another.
-                changed shown-rows => { self.load-earlier(); }
+                // Still near an end after a page arrived: add another, once
+                // the view has been placed. Asking at once would read the
+                // position from before the page and load every page in turn.
+                Timer {
+                    interval: 250ms;
+                    running: scroller.wants-earlier || scroller.wants-later || scroller.trimming;
+                    triggered => {
+                        if scroller.trimming {
+                            scroller.trim();
+                        } else {
+                            scroller.load-earlier();
+                            scroller.load-later();
+                        }
+                    }
+                }
                 // Measured from where the last block ends. Slint 1.18 measures the
                 // column's preferred height differently from how it lays the blocks out,
                 // so wrapped replies ran past that height and their end was cut off.
@@ -693,12 +767,16 @@ export component Conversation inherits Rectangle {
                         if message.role == "user": UserMessage { text: message.text; note: message.note; }
                         if message.role != "user": AssistantMessage { message: message; }
                     }
-                    if App.user_prompt != "": UserMessage { text: App.user_prompt; enter: true; }
-                    for steer in App.live_steers: UserMessage { text: steer.text; note: steer.note; enter: true; }
-                    if App.running || App.submission_pending || App.live_blocks.length > 0: LiveTurn { }
+                    if !App.has_later_messages && App.user_prompt != "": UserMessage { text: App.user_prompt; enter: true; }
+                    for steer in App.live_steers: VerticalLayout {
+                        if !App.has_later_messages: UserMessage { text: steer.text; note: steer.note; enter: true; }
+                    }
+                    if !App.has_later_messages && (App.running || App.submission_pending || App.live_blocks.length > 0): LiveTurn {
+                        started <=> scroller.run-started;
+                    }
                     // Placed by hand: a wrapped Text inside a HorizontalLayout is measured
                     // as one line, which cut long errors off on narrow screens.
-                    if App.error_message != "": Rectangle {
+                    if !App.has_later_messages && App.error_message != "": Rectangle {
                         border-radius: Theme.r-md;
                         background: Theme.diff-del-bg;
                         border-width: Theme.hair;
@@ -727,7 +805,7 @@ export component Conversation inherits Rectangle {
             }
         }
     }
-    if !scroller.at-tail: Rectangle {
+    if !scroller.at-tail || App.has_later_messages: Rectangle {
         private property <float> shown: 0;
         init => { self.shown = 1; }
         animate shown { duration: Theme.calm; easing: ease-out; }
@@ -745,13 +823,13 @@ export component Conversation inherits Rectangle {
         drop-shadow-color: Theme.shadow;
         accessible-role: button;
         accessible-label: "Scroll to latest";
-        accessible-action-default => { scroller.to-tail(); }
+        accessible-action-default => { scroller.show-latest(); }
         Icon { name: "chevron-down"; size: Theme.icon-md; tint: Theme.text-2; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
         Focus {
             radius: 15px;
-            activated => { scroller.to-tail(); }
+            activated => { scroller.show-latest(); }
         }
-        TouchArea { mouse-cursor: pointer; clicked => { scroller.to-tail(); } }
+        TouchArea { mouse-cursor: pointer; clicked => { scroller.show-latest(); } }
     }
 }
 

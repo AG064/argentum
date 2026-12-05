@@ -162,6 +162,10 @@ fn validate_module_preferences(
 }
 pub const MAX_CONVERSATION_MESSAGE_BYTES: usize = 512 * 1024;
 pub const MAX_CONVERSATION_SNAPSHOT_MESSAGES: usize = 200;
+/// Messages in one page of older history, before it is widened to start at
+/// the prompt of its first run.
+pub const CONVERSATION_PAGE_MESSAGES: usize = 40;
+const CONVERSATION_PAGE_WIDENING: usize = 8;
 /// How many finished tool calls a conversation snapshot carries at most.
 const MAX_CONVERSATION_TOOL_TRACES: usize = 512;
 pub const MAX_CONVERSATION_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
@@ -1888,6 +1892,32 @@ impl Store {
         project_id: ProjectId,
         session_id: SessionId,
     ) -> Result<ConversationSnapshot, StoreError> {
+        self.conversation_window(project_id, session_id, None)
+    }
+
+    /// The page of messages just before `before`, a message of an earlier
+    /// snapshot or page of this session, with the tool calls and steering of
+    /// their runs. Usage totals belong to the snapshot and are left empty.
+    pub fn conversation_page_before(
+        &self,
+        project_id: ProjectId,
+        session_id: SessionId,
+        before: MessageId,
+    ) -> Result<ConversationSnapshot, StoreError> {
+        self.conversation_window(project_id, session_id, Some(before))
+    }
+
+    fn conversation_window(
+        &self,
+        project_id: ProjectId,
+        session_id: SessionId,
+        before: Option<MessageId>,
+    ) -> Result<ConversationSnapshot, StoreError> {
+        let limit = if before.is_some() {
+            CONVERSATION_PAGE_MESSAGES
+        } else {
+            MAX_CONVERSATION_SNAPSHOT_MESSAGES
+        };
         let connection = self.reader()?;
         let belongs_to_project = connection.query_row(
             "SELECT EXISTS(
@@ -2051,14 +2081,53 @@ impl Store {
                     reasoning, usage, profile_id, model
              FROM conversation_messages
              WHERE project_id = ?1 AND session_id = ?2
+               AND (created_at, rowid) < (?4, ?5)
              ORDER BY created_at DESC, rowid DESC
              LIMIT ?3",
         )?;
+        // Where the cursor sits. A cursor that is not a message of this
+        // session is one a fork inherited, which comes before all of them.
+        let (cursor_time, cursor_row) = match before {
+            None => (i64::MAX, i64::MAX),
+            Some(id) => {
+                let own = connection
+                    .query_row(
+                        "SELECT created_at, rowid FROM conversation_messages
+                         WHERE id = ?1 AND project_id = ?2 AND session_id = ?3",
+                        params![
+                            id.to_string(),
+                            project_id.to_string(),
+                            session_id.to_string()
+                        ],
+                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                    )
+                    .optional()?;
+                match own {
+                    Some(position) => position,
+                    None => {
+                        let at = messages
+                            .iter()
+                            .position(|message| message.id == id)
+                            .ok_or_else(|| {
+                                StoreError::InvalidRecord(
+                                    "history cursor is not in this session".into(),
+                                )
+                            })?;
+                        messages.truncate(at);
+                        (i64::MIN, i64::MIN)
+                    }
+                }
+            }
+        };
         let rows = statement.query_map(
+            // More than a page can hold with the widening below, to learn
+            // whether older ones remain.
             params![
                 project_id.to_string(),
                 session_id.to_string(),
-                MAX_CONVERSATION_SNAPSHOT_MESSAGES as i64
+                (limit + CONVERSATION_PAGE_WIDENING + 1) as i64,
+                cursor_time,
+                cursor_row
             ],
             |row| {
                 Ok((
@@ -2083,21 +2152,27 @@ impl Store {
         }
         direct.reverse();
         messages.extend(direct);
-        let mut selected = Vec::new();
+        let candidates = messages.len();
+        let mut selected = Vec::<ConversationMessage>::new();
         let mut snapshot_bytes = 0usize;
         for message in messages.into_iter().rev() {
             let next_bytes = snapshot_bytes
                 .saturating_add(message.text.len())
                 .saturating_add(message.reasoning.len());
-            if selected.len() >= MAX_CONVERSATION_SNAPSHOT_MESSAGES
-                || next_bytes > MAX_CONVERSATION_SNAPSHOT_BYTES
-            {
+            // A page goes on to its first run's prompt, so a reply is not
+            // shown without what asked for it.
+            let full = selected.len() >= limit
+                && (before.is_none()
+                    || selected.len() >= limit + CONVERSATION_PAGE_WIDENING
+                    || selected.last().map(|last| last.run_id) != Some(message.run_id));
+            if full || next_bytes > MAX_CONVERSATION_SNAPSHOT_BYTES {
                 break;
             }
             snapshot_bytes = next_bytes;
             selected.push(message);
         }
         selected.reverse();
+        let has_older = candidates > selected.len();
         let runs = selected
             .iter()
             .map(|message| message.run_id)
@@ -2106,10 +2181,22 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT payload FROM event_log
              WHERE session_id = ?1 AND event_type = 'tool_finished'
+               AND (?3 IS NULL OR run_id IN (SELECT value FROM json_each(?3)))
              ORDER BY id DESC LIMIT ?2",
         )?;
+        // A page takes the calls of its own runs, however long ago they ran.
+        let page_runs = match before {
+            None => None,
+            Some(_) => Some(serde_json::to_string(
+                &runs.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            )?),
+        };
         let rows = statement.query_map(
-            params![session_id.to_string(), MAX_CONVERSATION_TOOL_TRACES as i64],
+            params![
+                session_id.to_string(),
+                MAX_CONVERSATION_TOOL_TRACES as i64,
+                page_runs
+            ],
             |row| row.get::<_, String>(0),
         )?;
         for row in rows {
@@ -2156,7 +2243,10 @@ impl Store {
                 }
             }
         }
-        let usage_totals = session_usage_totals_on(&connection, project_id, session_id)?;
+        let usage_totals = match before {
+            None => session_usage_totals_on(&connection, project_id, session_id)?,
+            Some(_) => Vec::new(),
+        };
         Ok(ConversationSnapshot {
             project_id,
             session_id,
@@ -2164,6 +2254,7 @@ impl Store {
             tool_traces,
             steering,
             usage_totals,
+            has_older,
         })
     }
 
@@ -7132,6 +7223,71 @@ mod tests {
         assert_eq!(snapshot.messages.len(), MAX_CONVERSATION_SNAPSHOT_MESSAGES);
         assert_eq!(snapshot.messages.first().expect("first").text, "turn-005");
         assert_eq!(snapshot.messages.last().expect("last").text, "turn-204");
+    }
+
+    #[test]
+    fn older_history_is_read_a_page_at_a_time_back_to_the_first_message() {
+        let directory = tempfile::tempdir().expect("directory");
+        let store = Store::open(directory.path().join("argentum.db")).expect("store");
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).expect("workspace");
+        let resolution = store.resolve_workspace(&workspace).expect("resolution");
+        let project_id = resolution.snapshot.project.id;
+        let session_id = resolution.snapshot.active_session_id.expect("session");
+        let total = MAX_CONVERSATION_SNAPSHOT_MESSAGES + CONVERSATION_PAGE_MESSAGES * 2 + 7;
+        let start = time::OffsetDateTime::UNIX_EPOCH;
+        let mut run_id = RunId::new_v4();
+        for index in 0..total {
+            let user = index % 2 == 0;
+            if user {
+                run_id = RunId::new_v4();
+            }
+            store
+                .append_conversation_message(&ConversationMessage {
+                    id: MessageId::new_v4(),
+                    project_id,
+                    session_id,
+                    run_id,
+                    role: if user {
+                        ConversationRole::User
+                    } else {
+                        ConversationRole::Assistant
+                    },
+                    status: ConversationMessageStatus::Complete,
+                    created_at: start + time::Duration::seconds(index as i64),
+                    text: index.to_string(),
+                    reasoning: String::new(),
+                    usage: None,
+                    profile_id: if user { String::new() } else { "p".into() },
+                    model: if user { String::new() } else { "m".into() },
+                })
+                .expect("message");
+        }
+        let mut page = store
+            .conversation_snapshot(project_id, session_id)
+            .expect("snapshot");
+        assert!(page.has_older);
+        let mut texts = Vec::new();
+        loop {
+            texts.splice(0..0, page.messages.iter().map(|m| m.text.clone()));
+            if !page.has_older {
+                break;
+            }
+            page = store
+                .conversation_page_before(project_id, session_id, page.messages[0].id)
+                .expect("page");
+            assert_eq!(page.messages[0].role, ConversationRole::User);
+            assert!(page.usage_totals.is_empty());
+        }
+        assert_eq!(
+            texts,
+            (0..total)
+                .map(|index| index.to_string())
+                .collect::<Vec<_>>()
+        );
+        assert!(store
+            .conversation_page_before(project_id, session_id, MessageId::new_v4())
+            .is_err());
     }
 
     #[test]

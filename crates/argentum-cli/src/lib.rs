@@ -2283,6 +2283,15 @@ impl LocalCommandHandle {
             .await?)
     }
 
+    /// The page of conversation just before a message the reader holds.
+    pub fn conversation_page_before(
+        &self,
+        session: argentum_domain::SessionId,
+        before: argentum_domain::MessageId,
+    ) -> Result<argentum_domain::ConversationSnapshot, HostError> {
+        Ok(self.runtime.conversation_page_before(session, before)?)
+    }
+
     pub fn history_page(
         &self,
         session: argentum_domain::SessionId,

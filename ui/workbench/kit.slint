@@ -598,6 +598,10 @@ export component Scroller inherits Rectangle {
     // when there is too little content to scroll at all.
     out property <bool> near-top: root.content-height <= root.height
         || (!root.tailing && fl.content-y > -root.height);
+    // True once the reader is within a screen of the end.
+    out property <bool> near-end: fl.content-y <= 2 * fl.height - fl.content-height;
+    // Content about to be added below is not to be followed.
+    public function release-tail() { root.tailing = false; }
     private property <bool> holding: false;
     private property <length> from-end: 0px;
     release := Timer {

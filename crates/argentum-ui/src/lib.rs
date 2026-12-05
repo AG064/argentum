@@ -183,8 +183,18 @@ struct ProjectionState {
     /// here, and the window's copy is rebuilt once per redraw, not per chunk.
     pending_reply: String,
     pending_reasoning: String,
+    /// The final part of the streaming reply, and of each of its steps.
+    live_settled: Settled,
+    step_settled: Vec<Settled>,
     /// The session the shown conversation belongs to.
     conversation_session: Option<SessionId>,
+    /// The shown session's messages held so far, oldest first: the latest
+    /// snapshot and the older pages read before it.
+    history: Vec<Arc<argentum_domain::ConversationMessage>>,
+    history_steering: Vec<argentum_domain::SteeringNote>,
+    /// The store has messages older than the first one held.
+    history_has_older: bool,
+    history_loader: Option<HistoryLoader>,
     /// What each session is doing, for the session list.
     session_activity: HashMap<SessionId, SessionActivity>,
     /// The last search result from the store, shown while a search is typed.
@@ -230,6 +240,13 @@ impl SessionActivity {
     }
 }
 
+/// Reads the page of a session's messages before the given one.
+type HistoryLoader = Arc<
+    dyn Fn(SessionId, argentum_domain::MessageId) -> Option<argentum_domain::ConversationSnapshot>
+        + Send
+        + Sync,
+>;
+
 /// How often a streaming reply is redrawn at most. Chunks in between only
 /// add text, so a fast model cannot queue more layout work than the screen
 /// can show, and touch input keeps its turn on the UI thread.
@@ -241,36 +258,191 @@ impl UiHandle {
     }
 
     pub fn from_window(window: MainWindow) -> Self {
-        let weak = window.as_weak();
-        window.global::<App>().on_load_earlier_messages(move || {
-            if let Some(window) = weak.upgrade() {
-                show_earlier_messages(&window.global::<App>());
-            }
-        });
-        Self {
+        let ui = Self {
             window: Rc::new(window),
             projection: Arc::default(),
+        };
+        let app = ui.window.global::<App>();
+        let page = |change: fn(&Self, &paged::PagedMessages)| {
+            let weak = ui.weak_handle();
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.change_window(change);
+                }
+            }
+        };
+        app.on_load_earlier_messages(page(Self::show_earlier_messages));
+        app.on_load_later_messages(page(|_, paged| paged.show_later()));
+        app.on_drop_newest_messages(page(|_, paged| paged.drop_newest(paged::WINDOW_ROWS)));
+        app.on_drop_oldest_messages(page(|_, paged| paged.drop_oldest(paged::WINDOW_ROWS)));
+        app.on_show_latest_messages(page(|_, paged| {
+            if paged.has_later() {
+                paged.show_latest();
+            }
+        }));
+        let open = Rc::new(RefCell::new(paged::OpenRows::default()));
+        let held = open.clone();
+        app.on_row_open(move |key| held.borrow().is_open(&key));
+        app.on_set_row_open(move |key, now| open.borrow_mut().set(&key, now));
+        ui
+    }
+
+    /// Sets how messages older than a snapshot's are read, as the reader
+    /// scrolls up to them.
+    pub fn set_history_loader(
+        &self,
+        loader: impl Fn(
+                SessionId,
+                argentum_domain::MessageId,
+            ) -> Option<argentum_domain::ConversationSnapshot>
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        self.projection().history_loader = Some(Arc::new(loader));
+    }
+
+    /// Changes which rows of the conversation are shown.
+    fn change_window(&self, change: fn(&Self, &paged::PagedMessages)) {
+        let model = self.window.get_conversation_messages();
+        let Some(paged) = model.as_any().downcast_ref::<paged::PagedMessages>() else {
+            return;
+        };
+        change(self, paged);
+        self.publish_window(paged);
+    }
+
+    fn publish_window(&self, paged: &paged::PagedMessages) {
+        let app = self.window.global::<App>();
+        app.set_has_earlier_messages(self.has_earlier(paged));
+        app.set_has_later_messages(paged.has_later());
+    }
+
+    /// Shows the page before the first shown row, reading it from the store
+    /// once the rows held are all shown.
+    fn show_earlier_messages(&self, paged: &paged::PagedMessages) {
+        if !paged.has_earlier() && self.read_older_page() {
+            paged.extend_back(self.history_rows());
         }
+        paged.show_earlier();
+    }
+
+    fn has_earlier(&self, paged: &paged::PagedMessages) -> bool {
+        let projection = self.projection();
+        paged.has_earlier() || (projection.history_has_older && projection.history_loader.is_some())
+    }
+
+    /// Adds the stored page before the first message held.
+    fn read_older_page(&self) -> bool {
+        let (loader, session, before) = {
+            let projection = self.projection();
+            match (
+                &projection.history_loader,
+                projection.conversation_session,
+                projection.history.first(),
+            ) {
+                (Some(loader), Some(session), Some(first)) if projection.history_has_older => {
+                    (loader.clone(), session, first.id)
+                }
+                _ => return false,
+            }
+        };
+        let page = loader(session, before).filter(|page| page.session_id == session);
+        let mut projection = self.projection();
+        // A page that cannot be read ends the history here, rather than
+        // being asked for again on every scroll.
+        let Some(page) = page.filter(|page| !page.messages.is_empty()) else {
+            projection.history_has_older = false;
+            return false;
+        };
+        projection.history_has_older = page.has_older;
+        for message in &page.messages {
+            projection
+                .run_sessions
+                .insert(message.run_id, message.session_id);
+        }
+        add_stored_steps(&mut projection.run_steps, &page.tool_traces);
+        projection.history_steering.splice(0..0, page.steering);
+        projection
+            .history
+            .splice(0..0, page.messages.into_iter().map(Arc::new));
+        true
+    }
+
+    /// Joins a snapshot to the older messages already read for its session.
+    /// A snapshot that no longer reaches back to them replaces them.
+    fn hold_history(&self, snapshot: &argentum_domain::ConversationSnapshot) {
+        let mut projection = self.projection();
+        let kept = (projection.conversation_session == Some(snapshot.session_id))
+            .then(|| snapshot.messages.first())
+            .flatten()
+            .and_then(|first| {
+                projection
+                    .history
+                    .iter()
+                    .position(|message| message.id == first.id)
+            })
+            .unwrap_or(0);
+        projection.history.truncate(kept);
+        if kept == 0 {
+            projection.history_has_older = snapshot.has_older;
+        }
+        let older = projection
+            .history
+            .iter()
+            .map(|message| message.run_id)
+            .collect::<std::collections::HashSet<_>>();
+        let fresh = snapshot
+            .steering
+            .iter()
+            .map(|note| note.entry_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        projection
+            .history_steering
+            .retain(|note| older.contains(&note.run_id) && !fresh.contains(note.entry_id.as_str()));
+        projection
+            .history_steering
+            .extend(snapshot.steering.iter().cloned());
+        projection
+            .history
+            .extend(snapshot.messages.iter().cloned().map(Arc::new));
+    }
+
+    fn history_rows(&self) -> Vec<paged::LazyRow> {
+        let projection = self.projection();
+        conversation_rows(
+            &projection.history,
+            Rc::new(projection.run_steps.clone()),
+            &projection.history_steering,
+        )
     }
 
     /// Shows a conversation from its newest page. A refresh of the same
-    /// session keeps the pages the reader had already loaded.
-    fn show_conversation(&self, session: SessionId, rows: Vec<ConversationMessageView>) {
-        let kept = if self.projection().conversation_session.replace(session) == Some(session) {
-            let current = self.window.get_conversation_messages();
-            current
-                .as_any()
-                .downcast_ref::<paged::PagedMessages>()
-                .map_or(0, |shown| {
-                    shown.row_count() + rows.len().saturating_sub(shown.total())
-                })
-        } else {
-            0
+    /// session keeps the rows the reader was on.
+    fn show_conversation(&self, snapshot: &argentum_domain::ConversationSnapshot) {
+        let session = snapshot.session_id;
+        self.hold_history(snapshot);
+        let rows = self.history_rows();
+        let same = self.projection().conversation_session.replace(session) == Some(session);
+        let current = self.window.get_conversation_messages();
+        let shown = current
+            .as_any()
+            .downcast_ref::<paged::PagedMessages>()
+            .filter(|_| same);
+        let model = match shown {
+            // The reader is away from the newest rows: stay there.
+            Some(shown) if shown.has_later() => paged::PagedMessages::from_key(
+                rows,
+                &shown.first_key().unwrap_or_default(),
+                shown.row_count(),
+            ),
+            Some(shown) => {
+                let kept = shown.row_count() + rows.len().saturating_sub(shown.total());
+                paged::PagedMessages::new(rows, kept)
+            }
+            None => paged::PagedMessages::new(rows, 0),
         };
-        let model = paged::PagedMessages::new(rows, kept);
-        self.window
-            .global::<App>()
-            .set_has_earlier_messages(model.has_earlier());
+        self.publish_window(&model);
         self.window.set_conversation_messages(ModelRc::new(model));
     }
 
@@ -689,35 +861,11 @@ impl UiHandle {
                 dispatch_now(AppCommand::LoadSessionChanges {
                     session_id: snapshot.session_id,
                 });
+                // Steps seen live are richer, so keep them. Runs from before
+                // this launch get their steps back from the stored calls.
+                add_stored_steps(&mut self.projection().run_steps, &snapshot.tool_traces);
                 {
-                    // Steps seen live are richer, so keep them. Runs from before
-                    // this launch get their steps back from the stored calls.
-                    let mut projection = self.projection();
-                    let live = projection
-                        .run_steps
-                        .keys()
-                        .copied()
-                        .collect::<std::collections::HashSet<_>>();
-                    for trace in &snapshot.tool_traces {
-                        if live.contains(&trace.run_id) {
-                            continue;
-                        }
-                        let (verb, _) = tool_result_presentation(&trace.result);
-                        let title = format!("{} {verb}", tool_label(&trace.tool_id));
-                        let fallback = format!("{title}: {}", trace.summary.replace('\n', ", "));
-                        projection
-                            .run_steps
-                            .entry(trace.run_id)
-                            .or_default()
-                            .finish(trace, &fallback);
-                    }
-                }
-                {
-                    let steps = self.projection().run_steps.clone();
-                    self.show_conversation(
-                        snapshot.session_id,
-                        conversation_message_rows(&snapshot.messages, &steps, &snapshot.steering),
-                    );
+                    self.show_conversation(snapshot);
                     let app = self.window.global::<App>();
                     if let Some(live) = app
                         .get_live_steers()
@@ -3317,9 +3465,13 @@ impl UiHandle {
         self.window
             .set_conversation_messages(empty_conversation_model());
         self.window.global::<App>().set_has_earlier_messages(false);
+        self.window.global::<App>().set_has_later_messages(false);
         {
             let mut projection = self.projection();
             projection.conversation_session = None;
+            projection.history.clear();
+            projection.history_steering.clear();
+            projection.history_has_older = false;
             projection.session_usage.clear();
             projection.session_tokens = 0;
             projection.live_run_usage = None;
@@ -4050,24 +4202,34 @@ impl UiHandle {
     fn redraw_live(&self) {
         self.projection().live_redraw_pending = false;
         self.flush_stream();
-        let blocks = markdown::parse(&self.window.get_transcript());
+        let transcript = self.window.get_transcript();
         let current = self.window.get_live_blocks();
         if let Some(rows) = current.as_any().downcast_ref::<VecModel<RichBlockView>>() {
-            sync_live_blocks(rows, blocks);
-        } else if !blocks.is_empty() {
-            self.window
-                .set_live_blocks(ModelRc::new(VecModel::from(blocks)));
+            let mut settled = std::mem::take(&mut self.projection().live_settled);
+            sync_reply_blocks(rows, &transcript, &mut settled);
+            self.projection().live_settled = settled;
+        } else {
+            let blocks = markdown::parse(&transcript);
+            if !blocks.is_empty() {
+                self.window
+                    .set_live_blocks(ModelRc::new(VecModel::from(blocks)));
+            }
         }
         let activity = self.live_activity();
+        let steps = reply_step_rows(
+            &self.window.get_current_reasoning(),
+            &transcript,
+            true,
+            activity.as_ref(),
+        );
+        // Taken out, so no lock is held while the window's models change.
+        let mut settled = std::mem::take(&mut self.projection().step_settled);
         sync_live_segments(
             &self.window.global::<App>().get_live_segments(),
-            reply_step_rows(
-                &self.window.get_current_reasoning(),
-                &self.window.get_transcript(),
-                true,
-                activity.as_ref(),
-            ),
+            steps,
+            &mut settled,
         );
+        self.projection().step_settled = settled;
         self.apply_live_activity(&activity.unwrap_or_default());
     }
 
@@ -4256,11 +4418,17 @@ fn reply_step_view(row: &StepRow) -> ReplyStepView {
 /// Brings the live steps up to the reply so far. A step that is still the
 /// same keeps its row and its blocks, so a long reply does not rebuild what
 /// has already settled.
-fn sync_live_segments(model: &ModelRc<ReplyStepView>, rows: Vec<StepRow>) {
+fn sync_live_segments(
+    model: &ModelRc<ReplyStepView>,
+    rows: Vec<StepRow>,
+    settled: &mut Vec<Settled>,
+) {
     let Some(live) = model.as_any().downcast_ref::<VecModel<ReplyStepView>>() else {
         return;
     };
+    settled.resize_with(rows.len(), Settled::default);
     if rows.len() < live.row_count() {
+        settled.fill_with(Settled::default);
         live.set_vec(rows.iter().map(reply_step_view).collect::<Vec<_>>());
         return;
     }
@@ -4274,7 +4442,7 @@ fn sync_live_segments(model: &ModelRc<ReplyStepView>, rows: Vec<StepRow>) {
             .as_any()
             .downcast_ref::<VecModel<RichBlockView>>()
         {
-            Some(blocks) => sync_live_blocks(blocks, markdown::parse(&row.answer)),
+            Some(blocks) => sync_reply_blocks(blocks, &row.answer, &mut settled[index]),
             None => current.blocks = reply_step_view(row).blocks,
         }
         if current.reasoning != row.reasoning.as_str()
@@ -4303,12 +4471,42 @@ fn same_block(left: &RichBlockView, right: &RichBlockView) -> bool {
         && left.lang == right.lang
 }
 
-fn sync_live_blocks(rows: &VecModel<RichBlockView>, blocks: Vec<RichBlockView>) {
-    if blocks.len() < rows.row_count() {
-        rows.set_vec(blocks);
-        return;
+/// The start of a streaming reply that no longer changes: its text and how
+/// many blocks it made.
+#[derive(Default)]
+struct Settled {
+    source: String,
+    blocks: usize,
+}
+
+/// Brings the blocks up to the reply so far, parsing only what follows the
+/// part already settled.
+fn sync_reply_blocks(rows: &VecModel<RichBlockView>, reply: &str, settled: &mut Settled) {
+    if !reply.starts_with(&settled.source) || rows.row_count() < settled.blocks {
+        *settled = Settled::default();
     }
-    for (index, block) in blocks.into_iter().enumerate() {
+    let from = settled.source.len();
+    let cut = from + markdown::settled_prefix(&reply[from..]);
+    let mut blocks = markdown::parse(&reply[from..cut]);
+    let newly = blocks.len();
+    blocks.extend(markdown::parse(&reply[cut..]));
+    sync_live_blocks_from(rows, settled.blocks, blocks);
+    settled.blocks += newly;
+    settled.source.push_str(&reply[from..cut]);
+}
+
+#[cfg(test)]
+fn sync_live_blocks(rows: &VecModel<RichBlockView>, blocks: Vec<RichBlockView>) {
+    sync_live_blocks_from(rows, 0, blocks);
+}
+
+/// Makes the rows from `first` on show these blocks, keeping those that
+/// already do.
+fn sync_live_blocks_from(rows: &VecModel<RichBlockView>, first: usize, blocks: Vec<RichBlockView>) {
+    while rows.row_count() > first + blocks.len() {
+        rows.remove(rows.row_count() - 1);
+    }
+    for (index, block) in (first..).zip(blocks) {
         if index < rows.row_count() {
             if !rows
                 .row_data(index)
@@ -4533,11 +4731,26 @@ const STEER_ADDED: &str = "Steering. Added to the run.";
 const STEER_STORED: &str = "Steered this run.";
 const STEER_NOT_ADDED: &str = "Not added. The run ended first, so send it as a new message.";
 
-fn show_earlier_messages(app: &App<'_>) {
-    let model = app.get_conversation_messages();
-    if let Some(paged) = model.as_any().downcast_ref::<paged::PagedMessages>() {
-        paged.show_earlier();
-        app.set_has_earlier_messages(paged.has_earlier());
+/// Gives runs without live steps the ones their stored tool calls tell of.
+fn add_stored_steps(
+    steps: &mut std::collections::BTreeMap<RunId, activity::RunActivity>,
+    traces: &[argentum_domain::ToolTrace],
+) {
+    let live = steps
+        .keys()
+        .copied()
+        .collect::<std::collections::HashSet<_>>();
+    for trace in traces {
+        if live.contains(&trace.run_id) {
+            continue;
+        }
+        let (verb, _) = tool_result_presentation(&trace.result);
+        let title = format!("{} {verb}", tool_label(&trace.tool_id));
+        let fallback = format!("{title}: {}", trace.summary.replace('\n', ", "));
+        steps
+            .entry(trace.run_id)
+            .or_default()
+            .finish(trace, &fallback);
     }
 }
 
@@ -4671,6 +4884,25 @@ fn conversation_message_rows(
     steps: &std::collections::BTreeMap<RunId, activity::RunActivity>,
     steering: &[argentum_domain::SteeringNote],
 ) -> Vec<ConversationMessageView> {
+    let messages = messages.iter().cloned().map(Arc::new).collect::<Vec<_>>();
+    conversation_rows(&messages, Rc::new(steps.clone()), steering)
+        .iter()
+        .map(paged::LazyRow::view)
+        .collect()
+}
+
+/// The rows of a conversation in order. Each makes its view when first shown.
+fn conversation_rows(
+    messages: &[Arc<argentum_domain::ConversationMessage>],
+    steps: Rc<std::collections::BTreeMap<RunId, activity::RunActivity>>,
+    steering: &[argentum_domain::SteeringNote],
+) -> Vec<paged::LazyRow> {
+    let note_row = |note: &argentum_domain::SteeringNote| {
+        let note = note.clone();
+        paged::LazyRow::new(format!("note {}", note.entry_id), move || {
+            steering_message_view(&note)
+        })
+    };
     // Each run's notes go just before its reply, or after its prompt while
     // the reply is still being written.
     let mut pending =
@@ -4685,13 +4917,13 @@ fn conversation_message_rows(
         if let Some(run) = open_run.take() {
             if message.role != ConversationRole::Assistant || message.run_id != run {
                 if let Some(notes) = pending.remove(&run) {
-                    rows.extend(notes.into_iter().map(steering_message_view));
+                    rows.extend(notes.into_iter().map(note_row));
                 }
             }
         }
         if message.role == ConversationRole::Assistant {
             if let Some(notes) = pending.remove(&message.run_id) {
-                rows.extend(notes.into_iter().map(steering_message_view));
+                rows.extend(notes.into_iter().map(note_row));
             }
         } else {
             open_run = Some(message.run_id);
@@ -4704,10 +4936,14 @@ fn conversation_message_rows(
         if message.role == ConversationRole::User {
             prompts.insert(message.run_id, message.created_at);
         }
-        rows.push(conversation_message_view(message, steps, worked));
+        let (message, steps) = (message.clone(), steps.clone());
+        rows.push(paged::LazyRow::new(
+            format!("{} {worked:?}", message.id),
+            move || conversation_message_view(&message, &steps, worked),
+        ));
     }
     if let Some(notes) = open_run.and_then(|run| pending.remove(&run)) {
-        rows.extend(notes.into_iter().map(steering_message_view));
+        rows.extend(notes.into_iter().map(note_row));
     }
     rows
 }
@@ -4767,6 +5003,7 @@ fn conversation_message_view(
                 }
             };
             ConversationMessageView {
+                id: message.id.to_string().into(),
                 note: SharedString::default(),
                 steps: unplaced.into(),
                 steps_title: activity.title_except(&placed).into(),
@@ -8869,6 +9106,7 @@ mod tests {
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
                 usage_totals: Vec::new(),
+                has_older: false,
                 messages,
             })
         };
@@ -9466,6 +9704,7 @@ mod tests {
                         total_tokens: 42_000,
                     },
                 ],
+                has_older: false,
                 messages: vec![reply("deepseek-v4-pro", 40_000, 0, 2_000)],
             },
         ));
@@ -9526,6 +9765,124 @@ mod tests {
         );
         ui.window().set_active_session_id(SharedString::default());
     }
+    fn older_history_joins_the_conversation_and_outlives_a_refresh(ui: &UiHandle) {
+        use argentum_domain::{ConversationMessage, ConversationSnapshot};
+        let project_id = argentum_domain::ProjectId::new_v4();
+        let session_id = SessionId::new_v4();
+        let ids = (0..100)
+            .map(|_| argentum_domain::MessageId::new_v4())
+            .collect::<Vec<_>>();
+        let page = move |ids: &[argentum_domain::MessageId], range: std::ops::Range<usize>| {
+            ConversationSnapshot {
+                project_id,
+                session_id,
+                has_older: range.start > 0,
+                messages: range
+                    .map(|index| ConversationMessage {
+                        id: ids[index],
+                        project_id,
+                        session_id,
+                        run_id: RunId::new_v4(),
+                        role: ConversationRole::User,
+                        text: index.to_string(),
+                        reasoning: String::new(),
+                        usage: None,
+                        profile_id: String::new(),
+                        model: String::new(),
+                        status: argentum_domain::ConversationMessageStatus::Complete,
+                        created_at: now(),
+                    })
+                    .collect(),
+                tool_traces: Vec::new(),
+                steering: Vec::new(),
+                usage_totals: Vec::new(),
+            }
+        };
+        let stored = ids.clone();
+        ui.set_history_loader(move |_, before| {
+            let at = stored.iter().position(|id| *id == before)?;
+            Some(page(&stored, at.saturating_sub(40)..at))
+        });
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        let shown = || {
+            let rows = ui.window().get_conversation_messages();
+            (
+                rows.row_count(),
+                rows.row_data(0).expect("first row").text.to_string(),
+                ui.window().global::<App>().get_has_earlier_messages(),
+            )
+        };
+        ui.apply_event(&AppEvent::ConversationSnapshotLoaded(page(&ids, 60..90)));
+        assert_eq!(shown(), (30, "60".into(), true));
+        let app = ui.window().global::<App>();
+        app.invoke_load_earlier_messages();
+        assert_eq!(shown(), (60, "30".into(), true));
+        // New messages arrive: what was read before stays.
+        ui.apply_event(&AppEvent::ConversationSnapshotLoaded(page(&ids, 70..100)));
+        assert_eq!(shown(), (70, "30".into(), true));
+        for _ in 0..4 {
+            app.invoke_load_earlier_messages();
+        }
+        assert_eq!(shown(), (100, "0".into(), false));
+
+        // A long history: the rows shown stay bounded in both directions.
+        let ids = (0..600)
+            .map(|_| argentum_domain::MessageId::new_v4())
+            .collect::<Vec<_>>();
+        let session_id_long = SessionId::new_v4();
+        let long = |ids: &[argentum_domain::MessageId], range| {
+            let mut snapshot = page(ids, range);
+            snapshot.session_id = session_id_long;
+            snapshot
+        };
+        let stored = ids.clone();
+        ui.set_history_loader(move |_, before| {
+            let at = stored.iter().position(|id| *id == before)?;
+            let mut snapshot = page(&stored, at.saturating_sub(40)..at);
+            snapshot.session_id = session_id_long;
+            Some(snapshot)
+        });
+        ui.window()
+            .set_active_session_id(session_id_long.to_string().into());
+        ui.apply_event(&AppEvent::ConversationSnapshotLoaded(long(&ids, 400..600)));
+        ui.window().set_draft("unsent words".into());
+        let last = || {
+            let rows = ui.window().get_conversation_messages();
+            let row = rows.row_count() - 1;
+            rows.row_data(row).expect("last row").text.to_string()
+        };
+        for _ in 0..40 {
+            app.invoke_load_earlier_messages();
+            app.invoke_drop_newest_messages();
+            assert!(shown().0 <= paged::WINDOW_ROWS);
+        }
+        assert_eq!(shown(), (paged::WINDOW_ROWS, "0".into(), false));
+        assert_eq!(last(), "199");
+        assert!(app.get_has_later_messages());
+        // A refresh while far up keeps the reader there.
+        ui.apply_event(&AppEvent::ConversationSnapshotLoaded(long(&ids, 400..600)));
+        assert_eq!((shown().1, last()), ("0".into(), "199".into()));
+        assert!(app.get_has_later_messages());
+        for _ in 0..40 {
+            app.invoke_load_later_messages();
+            app.invoke_drop_oldest_messages();
+            assert!(shown().0 <= paged::WINDOW_ROWS);
+        }
+        assert_eq!((shown().1, last()), ("400".into(), "599".into()));
+        assert!(!app.get_has_later_messages());
+        for _ in 0..40 {
+            app.invoke_load_earlier_messages();
+            app.invoke_drop_newest_messages();
+        }
+        app.invoke_show_latest_messages();
+        assert_eq!(last(), "599");
+        assert!(!app.get_has_later_messages());
+        assert_eq!(ui.window().get_draft(), "unsent words");
+        ui.window().set_draft(SharedString::default());
+        ui.projection().history_loader = None;
+    }
+
     fn the_limits_page_checks_and_saves_the_owner_limits(ui: &UiHandle) {
         use argentum_domain::run_budget::RunBudget;
         use argentum_domain::tool_limits::ToolLimitOverrides;
@@ -10141,6 +10498,27 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_parsed_in_parts_shows_what_parsing_it_whole_would() {
+        let reply = "# Title\n\nFirst paragraph\nstill first.\n\n- one\n\n- two\n\n  more of two\n\n\
+                     After the list.\n\n```rust\nlet a = 1;\n\nlet b = 2;\n```\n\n1. x\n\n2. y\n\n\
+                     > quoted\n\n> still quoted\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nEnd **bold**.\n";
+        let rows = VecModel::<RichBlockView>::default();
+        let mut settled = Settled::default();
+        for end in 0..=reply.len() {
+            sync_reply_blocks(&rows, &reply[..end], &mut settled);
+            let whole = markdown::parse(&reply[..end]);
+            assert_eq!(rows.row_count(), whole.len(), "at {end}");
+            for (index, block) in whole.iter().enumerate() {
+                assert!(
+                    same_block(&rows.row_data(index).expect("row"), block),
+                    "block {index} at {end}"
+                );
+            }
+        }
+        assert!(settled.blocks > 3, "earlier blocks are not parsed again");
+    }
+
+    #[test]
     fn live_blocks_follow_the_reply_and_keep_unchanged_rows() {
         let rows = VecModel::<RichBlockView>::default();
         sync_live_blocks(
@@ -10296,18 +10674,26 @@ Second grows
     fn live_steps_keep_settled_rows() {
         use argentum_domain::reply_steps::step_start;
         let live: ModelRc<ReplyStepView> = ModelRc::new(VecModel::<ReplyStepView>::default());
-        sync_live_segments(&live, reply_step_rows("Plan", "One.", true, None));
+        sync_live_segments(
+            &live,
+            reply_step_rows("Plan", "One.", true, None),
+            &mut Vec::new(),
+        );
         assert_eq!(live.row_count(), 1);
         let first = live.row_data(0).expect("first step");
         let reasoning = format!("Plan{}Check", step_start(4));
-        sync_live_segments(&live, reply_step_rows(&reasoning, "One.Two.", true, None));
+        sync_live_segments(
+            &live,
+            reply_step_rows(&reasoning, "One.Two.", true, None),
+            &mut Vec::new(),
+        );
         assert_eq!(live.row_count(), 2);
         // The first step kept its blocks model, so its blocks were not rebuilt.
         let still = live.row_data(0).expect("first step");
         assert!(still.blocks == first.blocks);
         assert_eq!(still.title, "Thought process");
         assert_eq!(live.row_data(1).expect("second").reasoning, "Check");
-        sync_live_segments(&live, Vec::new());
+        sync_live_segments(&live, Vec::new(), &mut Vec::new());
         assert_eq!(live.row_count(), 0);
     }
 
@@ -10595,6 +10981,7 @@ Second grows
         models_by_task_show_change_and_reset(&ui);
         cleared_and_unsent_drafts_come_back(&ui);
         the_limits_page_checks_and_saves_the_owner_limits(&ui);
+        older_history_joins_the_conversation_and_outlives_a_refresh(&ui);
         workbench_callbacks_send_the_expected_commands(&ui);
         failed_commands_report_their_error_in_the_right_place(&ui);
         steering_and_the_queue_follow_the_run(&ui);
@@ -11505,6 +11892,7 @@ Second grows
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
                 usage_totals: Vec::new(),
+                has_older: false,
                 messages: vec![
                     ConversationMessage {
                         id: "00000000-0000-0000-0000-0000000000b4"

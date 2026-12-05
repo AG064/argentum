@@ -380,7 +380,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "",
     );
 
-    // Scrolling up through the whole session adds earlier pages. The view must
+    // Scrolling up through the loaded messages adds earlier pages. The view must
     // move by what was scrolled and no more when a page arrives.
     let before_scroll = ui.window().get_conversation_messages().row_count();
     let mut worst_jump = 0i64;
@@ -426,7 +426,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "ms",
     );
     report("paging: largest unexpected jump", worst_jump as f64, "px");
-    // Back to the end, with the first page only, for the streaming figures.
+    let before_disk = ui.window().get_conversation_messages().row_count();
+    // The same snapshot again, which keeps the rows shown, for the streaming
+    // figures.
     ui.apply_event(&AppEvent::ConversationSnapshotLoaded(conversation.clone()));
 
     // Streaming a long reply: chunks arrive, and the screen redraws every 50 ms.
@@ -475,6 +477,84 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "memory: heap after streaming",
         heap_mib() - heap_before,
         "MiB",
+    );
+
+    // Pages older than the newest 200 messages are read from disk. The view
+    // must hold still across those too.
+    let history = host.local_handle();
+    ui.set_history_loader(move |session, before| {
+        history.conversation_page_before(session, before).ok()
+    });
+    ui.apply_event(&AppEvent::ConversationSnapshotLoaded(conversation.clone()));
+    for _ in 0..20 {
+        advance(50);
+        screen.draw();
+    }
+    let mut worst_jump = 0i64;
+    for _ in 0..12000 {
+        let frame = screen.pixels.clone();
+        let rows = ui.window().get_conversation_messages().row_count();
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: at,
+            delta_x: 0.0,
+            delta_y: 100.0,
+        });
+        for _ in 0..3 {
+            advance(100);
+            screen.draw();
+        }
+        let grew = ui.window().get_conversation_messages().row_count() != rows;
+        if grew && rows >= before_disk {
+            worst_jump = worst_jump.max((shift(&frame, &screen.pixels) - 100).abs());
+        }
+        let more = ui
+            .window()
+            .global::<argentum_ui::App>()
+            .get_has_earlier_messages();
+        if !more && !grew {
+            break;
+        }
+    }
+    report(
+        "disk paging: rows after scrolling to the start",
+        ui.window().get_conversation_messages().row_count() as f64,
+        "rows",
+    );
+    report(
+        "disk paging: largest unexpected jump",
+        worst_jump as f64,
+        "px",
+    );
+
+    // Back down again: newer pages return and older ones are dropped.
+    let app = ui.window().global::<argentum_ui::App>();
+    let mut worst_jump = 0i64;
+    for _ in 0..12000 {
+        let frame = screen.pixels.clone();
+        let page_before = app.get_has_later_messages();
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: at,
+            delta_x: 0.0,
+            delta_y: -100.0,
+        });
+        for _ in 0..3 {
+            advance(100);
+            screen.draw();
+        }
+        if !page_before {
+            break;
+        }
+        worst_jump = worst_jump.max((shift(&frame, &screen.pixels) + 100).abs());
+    }
+    report(
+        "disk paging: rows after scrolling back down",
+        ui.window().get_conversation_messages().row_count() as f64,
+        "rows",
+    );
+    report(
+        "disk paging: largest unexpected jump going down",
+        worst_jump as f64,
+        "px",
     );
 
     host.request_shutdown()?;

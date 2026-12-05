@@ -206,6 +206,15 @@ export global App {
     // The conversation is shown a page at a time, newest first.
     in-out property <bool> has_earlier_messages: false;
     callback load_earlier_messages();
+    // Only a bounded run of rows is shown. These move it and trim its ends.
+    in-out property <bool> has_later_messages: false;
+    callback load_later_messages();
+    callback drop_newest_messages();
+    callback drop_oldest_messages();
+    callback show_latest_messages();
+    // What the reader opened in a row, kept while the row is not built.
+    pure callback row_open(string) -> bool;
+    callback set_row_open(string, bool);
     // Files panel: the folder shown, its entries, and an open file.
     in-out property <string> files_path: "";
     in-out property <[WorkspaceEntryView]> files_entries: [];
