@@ -32,8 +32,9 @@ const RELEASES_URL: &str = "https://api.github.com/repos/AG064/argentum/releases
 /// The desktop app's file name from this version on. Discord matches games by
 /// this name, so it must not be `Argentum.exe`.
 const EXECUTABLE_ASSET: &str = "argentum-harness.exe";
-/// The name the desktop app shipped under before the rename. Installs still
-/// running under it update from this asset, so the release keeps publishing it.
+/// The name the desktop app shipped under before the rename. Releases from
+/// 0.1.5 on no longer publish it, so an install still running under it finds no
+/// update and is reinstalled from the MSI.
 const LEGACY_EXECUTABLE_ASSET: &str = "Argentum.exe";
 const CHECKSUM_ASSET: &str = "SHA256SUMS.txt";
 const MAX_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
