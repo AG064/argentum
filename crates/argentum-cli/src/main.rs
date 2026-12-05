@@ -23,6 +23,7 @@ mod import_cli;
 mod json_contract;
 mod local_readiness;
 mod model_picker;
+mod run_follow;
 
 use argentum_cli::onboarding::{
     GuidanceLevel, OnboardingCredentialState, OnboardingSnapshot, OnboardingStep, SetupState,
@@ -33,7 +34,8 @@ use argentum_cli::tui::prompt_provider_secret;
 use argentum_cli::tui::{run_interactive, run_line_session, TuiOptions};
 use argentum_cli::{CommandHost, HostConfig};
 use argentum_domain::{
-    AppCommand, HarnessCapabilityKind, ProviderCatalogSource, ProviderModel, SessionArchiveFilter,
+    AppCommand, AppEvent, HarnessCapabilityKind, ProviderCatalogSource, ProviderModel,
+    SessionArchiveFilter,
 };
 use argentum_platform::AppPaths;
 use argentum_providers::{
@@ -806,6 +808,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                     .await?;
                     let command = async { if let Some(goal_id) = goal_id { owner.submit_goal_task(prompt, goal_id).await } else { client.dispatch(task_command(prompt, skill, images.clone())).await } };
                     tokio::pin!(command);
+                    let mut tail = run_follow::RunTail::default();
                     loop {
                         tokio::select! {
                             result = &mut command => {
@@ -813,13 +816,49 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                                     Ok(()) => ServerPayload::CommandCompleted,
                                     Err(error_value) => ServerPayload::host_command_failed(error_value),
                                 };
-                                while let Ok(event) = events.try_recv() {
-                                    write_machine_response(
-                                        &mut stdout,
-                                        &sequence,
-                                        None,
-                                        ServerPayload::event(event),
-                                    ).await?;
+                                loop {
+                                    use tokio::sync::broadcast::error::TryRecvError;
+                                    match events.try_recv() {
+                                        Ok(event) => {
+                                            tail.observe(&event);
+                                            write_machine_response(
+                                                &mut stdout,
+                                                &sequence,
+                                                None,
+                                                ServerPayload::event(event),
+                                            ).await?;
+                                        }
+                                        Err(TryRecvError::Lagged(skipped)) => {
+                                            tail.lagged += skipped;
+                                            write_machine_response(
+                                                &mut stdout,
+                                                &sequence,
+                                                None,
+                                                ServerPayload::error(
+                                                    "event_lagged",
+                                                    format!("event subscriber lagged by {skipped} events"),
+                                                    true,
+                                                ),
+                                            ).await?;
+                                        }
+                                        Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                                    }
+                                }
+                                // The stored result carries the answer the lost
+                                // events would have streamed.
+                                if let Some(run_id) = tail.run_to_recover() {
+                                    if let Some(stored) = host.final_run_result(run_id)? {
+                                        write_machine_response(
+                                            &mut stdout,
+                                            &sequence,
+                                            None,
+                                            ServerPayload::event(AppEvent::RunResultSnapshot {
+                                                run_id,
+                                                result: Some(Box::new(stored)),
+                                                error: String::new(),
+                                            }),
+                                        ).await?;
+                                    }
                                 }
                                 write_machine_response(
                                     &mut stdout,
@@ -834,13 +873,17 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                             }
                             event = events.recv() => {
                                 match event {
-                                    Ok(event) => write_machine_response(
-                                        &mut stdout,
-                                        &sequence,
-                                        None,
-                                        ServerPayload::event(event),
-                                    ).await?,
+                                    Ok(event) => {
+                                        tail.observe(&event);
+                                        write_machine_response(
+                                            &mut stdout,
+                                            &sequence,
+                                            None,
+                                            ServerPayload::event(event),
+                                        ).await?;
+                                    }
                                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                        tail.lagged += skipped;
                                         write_machine_response(
                                             &mut stdout,
                                             &sequence,
@@ -859,25 +902,21 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 } else {
                     let command = async { if let Some(goal_id) = goal_id { owner.submit_goal_task(prompt, goal_id).await } else { client.dispatch(task_command(prompt, skill, images.clone())).await } };
-                    tokio::pin!(command);
-                    loop {
-                        tokio::select! {
-                            result = &mut command => {
-                                result?;
-                                while let Ok(event) = events.try_recv() {
-                                    print_human_event(event);
-                                }
-                                break;
-                            }
-                            event = events.recv() => match event {
-                                Ok(event) => print_human_event(event),
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                                    eprintln!("argentum: skipped {skipped} events");
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
-                            }
-                        }
-                    }
+                    run_follow::follow_run(
+                        &mut events,
+                        command,
+                        |run_id| {
+                            host.final_run_result(run_id)
+                                .ok()
+                                .flatten()
+                                .and_then(|stored| stored.answer.text)
+                        },
+                        |output| match output {
+                            run_follow::RunOutput::Event(event) => print_human_event(*event),
+                            run_follow::RunOutput::Notice(notice) => eprintln!("{notice}"),
+                        },
+                    )
+                    .await?;
                 }
                 Ok::<(), Box<dyn std::error::Error>>(())
             }))
@@ -2129,7 +2168,7 @@ where
             let target_snapshot =
                 apply_completed_setup(&target_host, &snapshot, local_authority_observed).await?;
             if !options.isolated {
-                AppPaths::discover()?.save_workspace(&target_workspace)?;
+                setup_paths(options.database.as_deref())?.save_workspace(&target_workspace)?;
             }
             Ok(target_snapshot)
         }
@@ -2157,7 +2196,7 @@ where
     }
 
     if !options.isolated {
-        AppPaths::discover()?.save_workspace(&target_workspace)?;
+        setup_paths(options.database.as_deref())?.save_workspace(&target_workspace)?;
     }
     Ok(SetupFlowOutcome {
         snapshot,
@@ -6893,6 +6932,16 @@ impl Default for CommonOptions {
     }
 }
 
+/// Where the workspace choice is kept: the app's own file, or beside the
+/// database named with `--database`.
+fn setup_paths(database: Option<&Path>) -> Result<AppPaths, argentum_platform::PlatformError> {
+    let paths = AppPaths::discover()?;
+    Ok(match database {
+        Some(database) => paths.for_database(database),
+        None => paths,
+    })
+}
+
 fn default_workspace() -> PathBuf {
     if let Some(workspace) = AppPaths::discover()
         .ok()
@@ -7381,8 +7430,17 @@ where
             }
             "--database" => {
                 index += 1;
-                options.database =
-                    Some(PathBuf::from(required_value(&values, index, "--database")?));
+                let database = PathBuf::from(required_value(&values, index, "--database")?);
+                // A database set up on its own remembers its own workspace.
+                if !options.isolated && !values.iter().any(|value| value == "--workspace") {
+                    if let Some(workspace) = setup_paths(Some(&database))
+                        .ok()
+                        .and_then(|paths| paths.load_workspace().ok().flatten())
+                    {
+                        options.workspace = workspace;
+                    }
+                }
+                options.database = Some(database);
             }
             "--endpoint" => {
                 index += 1;

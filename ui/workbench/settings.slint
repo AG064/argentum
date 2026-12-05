@@ -84,7 +84,7 @@ component Segmented inherits Rectangle {
 }
 
 // The tiers `/tiers` edits in `argentum chat`. Only models of the provider in
-// use are offered. A row for a switch, such as session titles, fits below.
+// use are offered.
 component ModelsByTask inherits VerticalLayout {
     private property <bool> models-shown: App.provider_models.length > 0
         && App.provider_models_provider_id == App.provider_id;
@@ -156,6 +156,17 @@ component ModelsByTask inherits VerticalLayout {
                     }
                 }
             }
+        }
+    }
+    SettingRow {
+        title: "Model-written session titles";
+        detail: "After a session's first reply, ask the Session titles model for a short title. This is one extra request. Same setting as /tier titles on in argentum chat.";
+        Switch {
+            y: (parent.height - self.height) / 2;
+            label: "Model-written session titles";
+            on: App.session_titles;
+            enabled: App.tiers_loaded && !App.tiers_pending && !App.running;
+            toggled(v) => { App.set_session_titles(v); }
         }
     }
     if App.tiers_error != "": Label { text: App.tiers_error; tone: "danger"; size: "sm"; wrap: word-wrap; overflow: clip; }

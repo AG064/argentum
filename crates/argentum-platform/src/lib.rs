@@ -147,6 +147,32 @@ impl AppPaths {
         }
     }
 
+    /// The paths to use when a database is named explicitly. The workspace
+    /// choice for another database is kept next to it, as
+    /// `<database file>.workspace.json`, so setting it up never replaces the
+    /// choice the desktop app saved. This app's own database keeps its own.
+    pub fn for_database(&self, database: &Path) -> Self {
+        let parent = match database.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let Some(name) = database.file_name() else {
+            return self.clone();
+        };
+        if Some(name) == self.database.file_name() && resolved(parent) == resolved(&self.data_dir) {
+            return self.clone();
+        }
+        let mut config = name.to_os_string();
+        config.push(".workspace.json");
+        Self {
+            data_dir: parent.to_path_buf(),
+            database: database.to_path_buf(),
+            logs_dir: self.logs_dir.clone(),
+            workspace_config: parent.join(config),
+        }
+    }
+
     pub fn load_workspace(&self) -> Result<Option<PathBuf>, PlatformError> {
         let metadata = match fs::symlink_metadata(&self.workspace_config) {
             Ok(metadata) => metadata,
@@ -1016,6 +1042,30 @@ mod tests {
         assert_eq!(
             paths.workspace_config,
             dirs.data_dir().join("workspace.json")
+        );
+    }
+
+    #[test]
+    fn a_named_database_keeps_its_workspace_choice_beside_it() {
+        let app = tempfile::tempdir().expect("app data");
+        let other = tempfile::tempdir().expect("other data");
+        let first = tempfile::tempdir().expect("first workspace");
+        let second = tempfile::tempdir().expect("second workspace");
+        let defaults = AppPaths::from_data_dir(app.path());
+        let saved = defaults.save_workspace(first.path()).expect("app choice");
+
+        let named = defaults.for_database(&other.path().join("test.db"));
+        assert_eq!(
+            named.workspace_config,
+            other.path().join("test.db.workspace.json")
+        );
+        let beside = named.save_workspace(second.path()).expect("named choice");
+
+        assert_eq!(defaults.load_workspace().expect("app"), Some(saved));
+        assert_eq!(named.load_workspace().expect("named"), Some(beside));
+        assert_eq!(
+            defaults.for_database(&defaults.database).workspace_config,
+            defaults.workspace_config
         );
     }
 

@@ -21,6 +21,9 @@ $db = 'C:\path\to\argentum.sqlite3'
 Use the same workspace and database for every command on a project. The folder you run
 the command from is not the model's workspace.
 
+`setup --database` remembers the workspace in a file beside that database, named after it
+with `.workspace.json` added. The workspace saved for the desktop app is left as it is.
+
 ## Configure a provider
 
 ```powershell
@@ -122,6 +125,9 @@ In chat:
   `/tier remove NAME` change them, and `/tier use planning|editing|summaries NAME|selected`
   picks the tier for a step. A tier only picks the model on the provider the run already
   uses; it never changes permissions. Run details show which model each step used.
+- `/tier titles on` lets a model write session titles, and `/tier titles off` goes back to
+  titles from the first prompt. It is off by default. The desktop app has the same setting
+  under Settings, Providers.
 - `/queue` shows prompts waiting behind the active run. `/queue continue` and
   `/queue discard` resume or drop them. A failed or cancelled run pauses the queue.
 - Esc closes a panel without sending your draft. During a run, Esc or `/stop` cancels the

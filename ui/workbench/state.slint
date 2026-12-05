@@ -51,6 +51,9 @@ export global App {
     callback load_model_tiers();
     // A step and a model of the provider in use, or "" for the selected model.
     callback set_step_model(string, string);
+    // `/tier titles on|off`: whether a model writes session titles.
+    in-out property <bool> session_titles: false;
+    callback set_session_titles(bool);
     // The local runtime's hardware presets, the chosen one ("" when the
     // suggested one applies) and the one this computer suits.
     in-out property <[ChoiceView]> local_presets: [];

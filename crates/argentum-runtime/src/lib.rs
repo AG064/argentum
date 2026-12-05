@@ -4345,6 +4345,12 @@ impl RuntimeService {
             })
             .take(MAX_MODEL_CONTEXT_CACHE_ENTRIES)
             .collect::<Vec<_>>();
+        let windows = entries
+            .iter()
+            .map(|((_, _, model), tokens)| (model.as_str(), *tokens))
+            .collect::<Vec<_>>();
+        self.store
+            .save_model_windows(self.project_id, profile_id, &binding, &windows)?;
         let mut cache = self
             .model_context_windows
             .lock()
@@ -4441,7 +4447,14 @@ impl RuntimeService {
         else {
             return Ok(None);
         };
-        self.profile_catalog_context_limit(&profile, model)
+        if let Some(limit) = self.profile_catalog_context_limit(&profile, model)? {
+            return Ok(Some(limit));
+        }
+        // A run may never list the provider's models. The window built in for
+        // a known endpoint keeps both surfaces on the same limits.
+        let mut profile = profile;
+        profile.model = model.to_owned();
+        Ok(argentum_providers::bundled_context_window(&profile))
     }
 
     fn profile_catalog_context_limit(
@@ -4449,18 +4462,21 @@ impl RuntimeService {
         profile: &ProviderProfile,
         model: &str,
     ) -> Result<Option<u64>, RuntimeError> {
-        self.model_context_windows
+        let binding = profile_context_binding(profile);
+        let cached = self
+            .model_context_windows
             .lock()
-            .map_err(|_| RuntimeError::StateLockPoisoned)
-            .map(|cache| {
-                cache
-                    .get(&(
-                        profile.id.clone(),
-                        profile_context_binding(profile),
-                        model.to_owned(),
-                    ))
-                    .copied()
-            })
+            .map_err(|_| RuntimeError::StateLockPoisoned)?
+            .get(&(profile.id.clone(), binding.clone(), model.to_owned()))
+            .copied();
+        if cached.is_some() {
+            return Ok(cached);
+        }
+        // Another process, or this one before a profile edit, may have listed
+        // the models: the desktop app and the CLI share what was stored.
+        Ok(self
+            .store
+            .model_window(self.project_id, &profile.id, &binding, model)?)
     }
 
     fn publish_profile_command_error(&self, result: &Result<(), RuntimeError>) {
@@ -16412,6 +16428,67 @@ mod tests {
             event,
             AppEvent::AssistantDelta { text, .. } if text == "left"
         )));
+    }
+
+    #[tokio::test]
+    async fn reads_scale_to_the_known_window_without_a_listed_catalog() {
+        let (runtime, _events) = runtime_with_providers(ProviderRegistry::default());
+        runtime
+            .dispatch(AppCommand::AddProviderPreset {
+                preset_id: "deepseek".into(),
+            })
+            .await
+            .unwrap();
+        let mut profile = runtime
+            .store
+            .selected_provider_profile(runtime.project_id)
+            .unwrap()
+            .unwrap();
+        profile.model = "deepseek-v4-pro".into();
+        runtime.save_provider_profile(profile.clone()).unwrap();
+
+        // Nothing has listed the provider's models, as in a CLI run.
+        assert!(runtime.model_context_windows.lock().unwrap().is_empty());
+        assert_eq!(
+            runtime
+                .model_context_window(&profile.id, &profile.model)
+                .unwrap(),
+            Some(1_000_000)
+        );
+        assert!(
+            runtime.read_line_maximum(Some(&profile))
+                > argentum_domain::tool_limits::READ_LINES_MIN
+        );
+
+        // A model with no bundled window has none until a catalog names it.
+        profile.model = "my-own-model".into();
+        runtime.save_provider_profile(profile.clone()).unwrap();
+        assert_eq!(
+            runtime
+                .model_context_window(&profile.id, &profile.model)
+                .unwrap(),
+            None
+        );
+        runtime
+            .replace_profile_model_contexts(
+                &profile,
+                &[DomainProviderModel {
+                    accepts_images: None,
+                    id: profile.model.clone(),
+                    label: profile.model.clone(),
+                    context_window_tokens: Some(500_000),
+                    thinking_levels: Vec::new(),
+                }],
+            )
+            .unwrap();
+        // A new process starts with an empty cache and reads the stored list.
+        runtime.model_context_windows.lock().unwrap().clear();
+        assert_eq!(
+            runtime
+                .model_context_window(&profile.id, &profile.model)
+                .unwrap(),
+            Some(500_000)
+        );
     }
 
     #[tokio::test]
