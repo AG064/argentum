@@ -118,7 +118,7 @@ android {
         minSdk = 28
         targetSdk = 36
         versionCode = 2
-        versionName = "0.1.1"
+        versionName = "0.1.5"
         testApplicationId = "com.argentum.test"
         testInstrumentationRunner = if (uiTests) {
             "com.argentum.uitest.ArgentumUiInstrumentation"
