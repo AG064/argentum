@@ -25,7 +25,7 @@ The first stable release, for Windows x64 and Android arm64:
 - starting normally after a crash or a forced close, with no recovery command;
 - opening another workspace in the same window, without restarting the app.
 
-## In 0.1.5 so far (on the development branch, not released)
+## In 0.1.5
 
 The work first planned as 0.1.1 and 0.1.2 ships together in 0.1.5. There is no
 separate 0.1.1 or 0.1.2 release.
@@ -264,10 +264,9 @@ separate 0.1.1 or 0.1.2 release.
 - **Status bar:** choose in Settings > Appearance what it shows: model,
   thinking level, context left, cost, provider limits and cache hits.
 
-## Still planned for 0.1.5
+## Planned after 0.1.5
 
-Larger tool limits, faster long sessions, and clearer control over how models
-are used, including ideas from Claude Code and Codex.
+What 0.1.5 started on model use and speed, and what is left of it.
 
 ### Model use
 
@@ -286,8 +285,8 @@ are used, including ideas from Claude Code and Codex.
   (`/tier use titles NAME`) on the run's own provider, or the selected model
   when no tier is set. A failure keeps the prompt's title, and the event log
   says why without the content. A title the owner set by hand, or one changed
-  while the request ran, is never replaced. Not in this build: a desktop
-  control for session titles.
+  while the request ran, is never replaced. In the app, the same setting is the
+  Model-written session titles switch under Settings, Providers, Models by task.
 - **Smaller requests:** done for providers whose API documents gzip request
   bodies (Cerebras and DeepInfra today). A request body of 32 KB or more is
   gzipped for those hosts only. If a host refuses it with HTTP 415 or 400, the

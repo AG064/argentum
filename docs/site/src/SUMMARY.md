@@ -6,7 +6,7 @@
 
 - [Install on Windows](install/windows.md)
 - [Install on Android](install/android.md)
-- [Linux and macOS (coming)](install/linux-macos.md)
+- [Install on Linux and macOS](install/linux-macos.md)
 - [First run and the project folder](first-run.md)
 
 # Models

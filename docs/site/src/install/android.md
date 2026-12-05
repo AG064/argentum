@@ -7,7 +7,7 @@ distributed as an APK from GitHub, not from Google Play.
 
 1. On the phone, open the
    [latest release](https://github.com/AG064/argentum/releases/latest) and
-   download `Argentum-0.1.0-android-arm64.apk`.
+   download `Argentum-0.1.5-android-arm64.apk`.
 2. Open the file. When Android asks, allow your browser or file manager to install
    apps.
 3. Start Argentum. It opens in its own private folder, so there is no project

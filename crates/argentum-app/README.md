@@ -17,11 +17,15 @@ and model names in them are examples.
 
 ## Status
 
-Download [Argentum 0.1.0](https://github.com/AG064/argentum/releases/tag/v0.1.0) for Windows x64,
-as the installer `Argentum-0.1.0-windows-x64.msi` or the zip `Argentum-0.1.0-windows-x64.zip`.
-The same interface ships for Android as `Argentum-0.1.0-android-arm64.apk`; see
-[Argentum on Android](../../docs/ANDROID_HOST.md). The Windows files are not code signed, so
-Windows may warn the first time.
+Download [Argentum 0.1.5](https://github.com/AG064/argentum/releases/tag/v0.1.5):
+
+- Windows x64: the installer `Argentum-0.1.5-windows-x64.msi` or the zip `Argentum-0.1.5-windows-x64.zip`.
+- Linux x64: `argentum_0.1.5_amd64.deb` for Debian and Ubuntu, or `Argentum-0.1.5-linux-x64.tar.gz`.
+- macOS: `Argentum-0.1.5-macos-arm64.tar.gz` for Apple silicon or `Argentum-0.1.5-macos-x64.tar.gz` for Intel.
+- Android: `Argentum-0.1.5-android-arm64.apk`; see [Argentum on Android](../../docs/ANDROID_HOST.md).
+
+The files are not code signed, and the macOS app is not notarized, so the system may warn the
+first time. What works on each system is in [the support matrix](../../docs/SUPPORT_MATRIX.md).
 
 ## Run it
 
