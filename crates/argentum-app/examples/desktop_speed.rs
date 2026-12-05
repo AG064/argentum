@@ -482,7 +482,9 @@ fn measure(screen: &Screen, ui: &WeakUiHandle, started: Instant, turns: usize) {
     memory("after scrolling to the top");
 
     // Back down over what is loaded.
-    spread("scroll down: frame", scroll_to_end(screen, -SCROLL_STEP));
+    let samples = scroll_to_end(screen, -SCROLL_STEP);
+    report("scroll down: steps of 300 px", samples.len() as f64, "");
+    spread("scroll down: frame", samples);
     screen.run_for(Duration::from_secs(1));
     report(
         "scroll down: rows in the model at the end",

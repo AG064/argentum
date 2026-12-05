@@ -131,18 +131,6 @@ impl PagedMessages {
         }
     }
 
-    /// Makes room at the newest end for the page about to be added before the
-    /// shown rows. With none held, a whole page is expected from the store.
-    pub(crate) fn make_room(&self) {
-        let held = self.start.get();
-        let coming = if held == 0 {
-            PAGE_ROWS
-        } else {
-            held.min(PAGE_ROWS)
-        };
-        self.drop_newest(WINDOW_ROWS - coming);
-    }
-
     /// Drops rows from the oldest end until at most `keep` are shown.
     pub(crate) fn drop_oldest(&self, keep: usize) {
         let removed = self.row_count().saturating_sub(keep);
@@ -283,8 +271,8 @@ mod tests {
             model.row_data(row).expect("last").text.to_string()
         };
         while model.has_earlier() {
-            model.make_room();
             model.show_earlier();
+            model.drop_newest(WINDOW_ROWS);
             assert!(model.row_count() <= WINDOW_ROWS);
         }
         assert_eq!((first(), last()), ("0".into(), "199".into()));
@@ -308,8 +296,8 @@ mod tests {
     fn jumps_to_the_latest_and_keeps_its_place_across_a_refresh() {
         let model = PagedMessages::new(rows(500), 0);
         for _ in 0..20 {
-            model.make_room();
             model.show_earlier();
+            model.drop_newest(WINDOW_ROWS);
         }
         let key = model.first_key().expect("key");
         let refreshed = PagedMessages::from_key(rows(502), &key, model.row_count());

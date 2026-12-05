@@ -250,6 +250,9 @@ separate 0.1.1 or 0.1.2 release.
   session, including messages older than the newest 200, read a page at a time.
 - **Cheaper long replies:** while a reply is streamed, only its newest part is
   parsed and rebuilt, and a message's row is built when it is first shown.
+- **A bounded conversation:** at most 200 rows are built. Scrolling drops rows
+  at the far end and brings them back, so a long session scrolls like a short
+  one.
 - **Storage:** reads use their own database connections beside the one that
   writes, and exporting a session reads it away from the interface thread.
 - **Usage while you work:** the context meter shows how much context is left
@@ -294,10 +297,9 @@ are used, including ideas from Claude Code and Codex.
 
 ### Speed
 
-- **Only what is on screen:** not done. The conversation still lays out every
-  row loaded so far, so frames get slower as more history is scrolled in, now
-  that all of it can be reached. Skipping only the drawing of rows out of view
-  gained little and took their controls out of keyboard focus.
+- **Only what is on screen:** the 200 loaded rows are all laid out, including
+  those out of view. A row that is dropped and brought back starts closed: an
+  opened step list or a text selection in it is not kept.
 - **Long replies:** a streamed reply still lays out and draws all of itself on
   each redraw.
 - **Startup and idle:** opening the database and starting the host still run

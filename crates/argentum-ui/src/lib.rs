@@ -273,12 +273,7 @@ impl UiHandle {
         };
         app.on_load_earlier_messages(page(Self::show_earlier_messages));
         app.on_load_later_messages(page(|_, paged| paged.show_later()));
-        app.on_drop_newest_messages(page(|ui, paged| {
-            // Room for the page about to be added, if there is one.
-            if ui.has_earlier(paged) {
-                paged.make_room();
-            }
-        }));
+        app.on_drop_newest_messages(page(|_, paged| paged.drop_newest(paged::WINDOW_ROWS)));
         app.on_drop_oldest_messages(page(|_, paged| paged.drop_oldest(paged::WINDOW_ROWS)));
         app.on_show_latest_messages(page(|_, paged| {
             if paged.has_later() {
@@ -9853,8 +9848,8 @@ mod tests {
             rows.row_data(row).expect("last row").text.to_string()
         };
         for _ in 0..40 {
-            app.invoke_drop_newest_messages();
             app.invoke_load_earlier_messages();
+            app.invoke_drop_newest_messages();
             assert!(shown().0 <= paged::WINDOW_ROWS);
         }
         assert_eq!(shown(), (paged::WINDOW_ROWS, "0".into(), false));
@@ -9872,8 +9867,8 @@ mod tests {
         assert_eq!((shown().1, last()), ("400".into(), "599".into()));
         assert!(!app.get_has_later_messages());
         for _ in 0..40 {
-            app.invoke_drop_newest_messages();
             app.invoke_load_earlier_messages();
+            app.invoke_drop_newest_messages();
         }
         app.invoke_show_latest_messages();
         assert_eq!(last(), "599");

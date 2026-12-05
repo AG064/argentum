@@ -671,12 +671,27 @@ export component Conversation inherits Rectangle {
                 // Rows after the shown ones are not new content to follow.
                 follow-tail: !App.has_later_messages;
                 private property <bool> wants-later: self.near-end && App.has_later_messages;
-                // Rows go at the far end before the view is pinned, so the
-                // pin measures only what stays on the reader's side.
+                // A page is added at once and the far end is trimmed on the
+                // next tick, when the layout has caught up. Trimming at once
+                // pins the view from heights measured before the page.
+                private property <bool> trim-oldest: false;
+                private property <bool> trim-newest: false;
+                private property <bool> trimming: self.trim-oldest || self.trim-newest;
                 function load-later() {
-                    if self.wants-later {
+                    if self.wants-later && !self.trimming {
                         self.release-tail();
                         App.load_later_messages();
+                        self.trim-oldest = true;
+                    }
+                }
+                function trim() {
+                    if self.trim-newest {
+                        // Below the view, so nothing on screen moves.
+                        self.trim-newest = false;
+                        App.drop_newest_messages();
+                    }
+                    if self.trim-oldest {
+                        self.trim-oldest = false;
                         self.hold-from-end();
                         App.drop_oldest_messages();
                     }
@@ -698,10 +713,10 @@ export component Conversation inherits Rectangle {
                 changed running => { if self.running { self.run-started = animation-tick(); } }
                 private property <bool> wants-earlier: self.near-top && App.has_earlier_messages;
                 function load-earlier() {
-                    if self.wants-earlier {
-                        App.drop_newest_messages();
+                    if self.wants-earlier && !self.trimming {
                         self.hold-from-end();
                         App.load_earlier_messages();
+                        self.trim-newest = true;
                     }
                 }
                 changed wants-earlier => { self.load-earlier(); }
@@ -710,10 +725,14 @@ export component Conversation inherits Rectangle {
                 // position from before the page and load every page in turn.
                 Timer {
                     interval: 250ms;
-                    running: scroller.wants-earlier || scroller.wants-later;
+                    running: scroller.wants-earlier || scroller.wants-later || scroller.trimming;
                     triggered => {
-                        scroller.load-earlier();
-                        scroller.load-later();
+                        if scroller.trimming {
+                            scroller.trim();
+                        } else {
+                            scroller.load-earlier();
+                            scroller.load-later();
+                        }
                     }
                 }
                 // Measured from where the last block ends. Slint 1.18 measures the
