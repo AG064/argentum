@@ -1,6 +1,6 @@
 # Systems, requirements and support
 
-What Argentum 0.1.0 runs on, what it needs, and what has been tested.
+What Argentum 0.1.5 runs on, what it needs, and what has been tested.
 
 "Tested" means the release build was installed and used on that system. "Not
 tested" means it may work, but nobody has checked it. Reports are welcome at
@@ -20,13 +20,18 @@ Questions about them are still welcome, and help is given when time allows.
 
 | File | For |
 | --- | --- |
-| `Argentum-0.1.0-windows-x64.msi` | Windows installer for the desktop app and the CLI |
-| `Argentum-0.1.0-windows-x64.zip` | The desktop app without installing |
-| `Argentum-0.1.0-android-arm64.apk` | The Android app |
-| `argentum-genesis-0.1.0-windows-x64.zip` | Argentum Genesis, the command-line agent |
-| `argentum-genesis-desktop-control-0.1.0-windows-x64.zip` | Argentum Genesis with Windows desktop control, extensions, and MCP |
+| `Argentum-0.1.5-windows-x64.msi` | Windows installer for the desktop app and the CLI |
+| `Argentum-0.1.5-windows-x64.zip` | The Windows desktop app without installing |
+| `argentum_0.1.5_amd64.deb` | The Linux desktop app and the CLI, for Debian and Ubuntu |
+| `Argentum-0.1.5-linux-x64.tar.gz` | The Linux desktop app without installing |
+| `Argentum-0.1.5-macos-arm64.tar.gz`, `Argentum-0.1.5-macos-x64.tar.gz` | The macOS app, for Apple silicon and Intel |
+| `Argentum-0.1.5-android-arm64.apk` | The Android app |
+| `argentum-genesis-0.1.5-windows-x64.zip` | Argentum Genesis, the command-line agent, for Windows |
+| `argentum-genesis-0.1.5-linux-x64.tar.gz` | Argentum Genesis for Linux |
+| `argentum-genesis-0.1.5-macos-arm64.tar.gz`, `argentum-genesis-0.1.5-macos-x64.tar.gz` | Argentum Genesis for macOS |
+| `argentum-genesis-desktop-control-0.1.5-windows-x64.zip` | Argentum Genesis with Windows desktop control, extensions, and MCP |
 
-Linux and macOS files come with the next release. See [Linux and macOS](#linux-and-macos).
+For Linux and macOS, see [Linux and macOS](#linux-and-macos).
 
 ## Windows
 
@@ -83,9 +88,9 @@ model server on your computer over your local network.
 
 ## Linux and macOS
 
-Linux and macOS builds are new in 0.1.5 and are not released yet. They are built
-and tested in CI on every pull request, and the `Release` workflow builds their
-files. Nobody has used them on a real desktop yet, so treat them as previews.
+Linux and macOS builds are new in 0.1.5. They are built and tested in CI on every
+pull request. They have not been tested by hand on a real Linux desktop or Mac yet,
+so treat them as previews and report what you find.
 
 | | Linux | macOS |
 | --- | --- | --- |

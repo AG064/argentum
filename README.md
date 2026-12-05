@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A modular agent harness for desktop and mobile.</b><br>
-  Native Rust, for Windows and Android, with the Argentum Genesis command-line agent on the same core.
+  Native Rust, for Windows, Linux, macOS and Android, with the Argentum Genesis command-line agent on the same core.
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
 <p align="center">
   <a href="https://github.com/AG064/argentum/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/AG064/argentum?label=release"></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
-  <img alt="Platforms: Windows and Android" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Android-lightgrey">
+  <img alt="Platforms: Windows, Linux, macOS and Android" src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-lightgrey">
   <a href="https://github.com/AG064/argentum/actions/workflows/native-cli.yml"><img alt="CI" src="https://github.com/AG064/argentum/actions/workflows/native-cli.yml/badge.svg?branch=development"></a>
   <a href="https://github.com/AG064/argentum/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://github.com/AG064/argentum/actions/workflows/codeql.yml/badge.svg?branch=development"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/AG064/argentum"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/AG064/argentum/badge"></a>
@@ -57,8 +57,8 @@ on or off, and the same agent runs natively on your phone.
     <td><code>cargo run -p argentum-cli --bin argentum</code></td>
   </tr>
   <tr>
-    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.0">0.1.0</a> for Windows x64 and Android arm64</td>
-    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.0">0.1.0</a> for Windows x64</td>
+    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.5">0.1.5</a> for Windows x64, Linux x64, macOS and Android arm64</td>
+    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.5">0.1.5</a> for Windows x64, Linux x64 and macOS</td>
   </tr>
 </table>
 
@@ -91,25 +91,33 @@ tasks with `argentum device connect`; see
 
 ## Download
 
-Get [Argentum 0.1.0](https://github.com/AG064/argentum/releases/tag/v0.1.0) from the releases page. Nothing else needs installing.
+Get [Argentum 0.1.5](https://github.com/AG064/argentum/releases/tag/v0.1.5) from the releases page. Nothing else needs installing.
 What each system needs, and what has been tested, is in
 [systems, requirements and support](docs/SUPPORT_MATRIX.md).
 
 | File | What it is |
 | --- | --- |
-| `Argentum-0.1.0-windows-x64.msi` | The Windows installer. Start here |
-| `Argentum-0.1.0-windows-x64.zip` | The Windows app without installing |
-| `Argentum-0.1.0-android-arm64.apk` | The Android app, for 64-bit ARM phones with Android 9 or later |
-| `argentum-genesis-0.1.0-windows-x64.zip` | Argentum Genesis, the command-line agent |
-| `argentum-genesis-desktop-control-0.1.0-windows-x64.zip` | Argentum Genesis with Windows desktop control, extensions, and MCP |
+| `Argentum-0.1.5-windows-x64.msi` | The Windows installer. Start here on Windows |
+| `Argentum-0.1.5-windows-x64.zip` | The Windows app without installing |
+| `argentum_0.1.5_amd64.deb` | The desktop app and the command-line agent for Debian and Ubuntu |
+| `Argentum-0.1.5-linux-x64.tar.gz` | The Linux desktop app without installing |
+| `Argentum-0.1.5-macos-arm64.tar.gz` | The macOS app for Apple silicon |
+| `Argentum-0.1.5-macos-x64.tar.gz` | The macOS app for Intel Macs |
+| `Argentum-0.1.5-android-arm64.apk` | The Android app, for 64-bit ARM phones with Android 9 or later |
+| `argentum-genesis-0.1.5-windows-x64.zip` | Argentum Genesis, the command-line agent, for Windows |
+| `argentum-genesis-0.1.5-linux-x64.tar.gz` | Argentum Genesis for Linux |
+| `argentum-genesis-0.1.5-macos-arm64.tar.gz`, `argentum-genesis-0.1.5-macos-x64.tar.gz` | Argentum Genesis for macOS |
+| `argentum-genesis-desktop-control-0.1.5-windows-x64.zip` | Argentum Genesis with Windows desktop control, extensions, and MCP |
 | `SHA256SUMS.txt` | Checksums for every file |
 
-The Windows files are not code signed, so Windows SmartScreen may warn the first time. Choose
-**More info**, then **Run anyway**. The installer needs no administrator rights. On Android,
-allow your browser or file manager to install apps when asked.
+The files are not code signed, and the macOS app is not notarized. Windows SmartScreen may
+warn the first time: choose **More info**, then **Run anyway**. The installer needs no
+administrator rights. On macOS, Control-click the app and choose **Open** the first time. On
+Android, allow your browser or file manager to install apps when asked.
 
-Check a download with `Get-FileHash FILE` and compare it with `SHA256SUMS.txt`. Check where it
-was built with `gh attestation verify FILE --repo AG064/argentum`.
+Check a download with `Get-FileHash FILE` on Windows or `sha256sum FILE` on Linux and macOS,
+and compare it with `SHA256SUMS.txt`. Check where it was built with
+`gh attestation verify FILE --repo AG064/argentum`.
 
 ## What sets it apart
 
@@ -309,7 +317,7 @@ CLI build leaves them out.
 
 - A run stops after 120 rounds, and earlier if the model repeats the same tool calls four rounds in a row.
 - The steps and diff list on each response last for the running session only.
-- Released files are for Windows x64 and Android arm64. Linux x64 and macOS builds of the desktop app and the CLI are on the development branch, built and tested in CI, and come with the next release. Some Windows features have no equivalent there yet; see [the support matrix](docs/SUPPORT_MATRIX.md#linux-and-macos). For Android, see [Argentum on Android](docs/ANDROID_HOST.md).
+- Linux and macOS are new in 0.1.5. Some Windows features have no equivalent there yet, such as the local model add-on, desktop control and installing updates from the app; see [the support matrix](docs/SUPPORT_MATRIX.md#linux-and-macos). For Android, see [Argentum on Android](docs/ANDROID_HOST.md).
 - On Android, part of a reply cannot be selected yet. Copy under a reply takes the whole reply, and holding a message you sent copies it.
 
 ## Build from source
@@ -329,8 +337,8 @@ For the terminal product, and for setup details, see
 
 ## Project status
 
-0.1.0 is the first stable release, for Windows x64 and Android arm64. Linux x64 and macOS
-builds come with the next release, and iOS is a later target.
+0.1.5 is the current release, for Windows x64, Linux x64, macOS (Apple silicon and Intel)
+and Android arm64. iOS is a later target.
 
 | Read this | For |
 | --- | --- |
