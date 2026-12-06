@@ -51,6 +51,11 @@ separate 0.1.1 or 0.1.2 release.
   capitalized or corrected by the keyboard.
 - **Dependencies:** jiff replaces the unmaintained chrono crate for local reply
   times.
+- **Context sizes from provider lists:** a model's context size comes from a size
+  set by hand, then the built-in table, then the provider's own model list when it
+  reports one (OpenCode Go and Zen, OpenRouter, Venice, Chutes and others). A listed
+  size sets the default budget too, so the warning "does not know how much this model
+  can hold" appears only when no source gives a size. See `docs/PROVIDERS.md`.
 - **Tool limits sized to the model:** the write limit (up to 1 MB) and the
   workspace search file limit grow with the active model's context window, and
   workspace search returns pages with a `next_file_offset` so a large search can

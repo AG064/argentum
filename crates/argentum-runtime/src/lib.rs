@@ -16492,6 +16492,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listed_size_reaches_the_read_limit_and_an_owner_size_wins() {
+        let (runtime, _events) = runtime_with_providers(ProviderRegistry::default());
+        runtime
+            .dispatch(AppCommand::AddProviderPreset {
+                preset_id: "deepseek".into(),
+            })
+            .await
+            .unwrap();
+        let mut profile = runtime
+            .store
+            .selected_provider_profile(runtime.project_id)
+            .unwrap()
+            .unwrap();
+        profile.model = "listed-only-model".into();
+        runtime.save_provider_profile(profile.clone()).unwrap();
+        // Nothing bundled names this model, so only the provider's list can size it.
+        assert_eq!(
+            runtime
+                .model_context_window(&profile.id, &profile.model)
+                .unwrap(),
+            None
+        );
+        // The size a provider's list reports for this model (its `limit.context`,
+        // see the providers crate's parser tests), as the catalog stores it.
+        runtime
+            .replace_profile_model_contexts(
+                &profile,
+                &[DomainProviderModel {
+                    accepts_images: None,
+                    id: profile.model.clone(),
+                    label: profile.model.clone(),
+                    context_window_tokens: Some(500_000),
+                    thinking_levels: Vec::new(),
+                }],
+            )
+            .unwrap();
+        runtime.model_context_windows.lock().unwrap().clear();
+        assert_eq!(
+            runtime
+                .model_context_window(&profile.id, &profile.model)
+                .unwrap(),
+            Some(500_000)
+        );
+        assert!(
+            runtime.read_line_maximum(Some(&profile))
+                > argentum_domain::tool_limits::READ_LINES_MIN
+        );
+
+        // With no declaration, the listed size becomes the default budget.
+        let resolved = runtime
+            .resolve_model_budget(&profile)
+            .expect("listed size sets a default budget");
+        assert_eq!(resolved.usable_context_tokens, 500_000);
+        assert_eq!(resolved.model, profile.model);
+
+        // A size the owner declared by hand wins over the listed one for the budget.
+        let budget = argentum_domain::context_budget::ModelBudget {
+            revision: uuid::Uuid::new_v4(),
+            profile_id: profile.id.clone(),
+            provider_kind: profile.kind,
+            endpoint: profile.endpoint.clone(),
+            model: profile.model.clone(),
+            usable_context_tokens: 200_000,
+            input_limit_tokens: None,
+            maximum_output_tokens: 8_192,
+            requested_output_tokens: 8_192,
+            uncertainty_tokens: 2_048,
+        };
+        runtime
+            .store
+            .save_model_budget(runtime.project_id, &budget)
+            .unwrap();
+        // The read limit still follows the listed or built-in size, so tool
+        // schemas do not change with the owner's budget.
+        assert_eq!(
+            runtime
+                .model_context_window(&profile.id, &profile.model)
+                .unwrap(),
+            Some(500_000)
+        );
+        assert_eq!(
+            runtime
+                .resolve_model_budget(&profile)
+                .expect("hand-set declaration")
+                .usable_context_tokens,
+            200_000
+        );
+
+        // A model with neither a bundled nor a listed size still fails closed.
+        let mut unknown = profile.clone();
+        unknown.model = "no-size-model".into();
+        runtime.save_provider_profile(unknown.clone()).unwrap();
+        let error = runtime
+            .resolve_model_budget(&unknown)
+            .expect_err("no size known");
+        assert!(error.to_string().contains("unknown"), "{error}");
+    }
+
+    #[tokio::test]
     async fn adding_hosted_presets_preserves_saved_profiles_and_never_probes() {
         let (runtime, mut events) = runtime_with_providers(ProviderRegistry::default());
         for id in ["openai", "minimax", "deepseek"] {

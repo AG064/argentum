@@ -5255,9 +5255,99 @@ struct ModelDescriptor {
     input_modalities: Option<serde_json::Value>,
     #[serde(default)]
     architecture: Option<serde_json::Value>,
+    // Context sizes, read from the field names each provider reports. Each is
+    // loose (`Value`), so a malformed one is ignored and the catalog is kept.
+    // See `listed_context_window` for the order and the sources.
+    #[serde(default)]
+    limit: Option<serde_json::Value>,
+    #[serde(default)]
+    model_spec: Option<serde_json::Value>,
+    #[serde(default)]
+    top_provider: Option<serde_json::Value>,
+    #[serde(default)]
+    context_length: Option<serde_json::Value>,
+    #[serde(default)]
+    max_model_len: Option<serde_json::Value>,
+    #[serde(default)]
+    context_window: Option<serde_json::Value>,
+    #[serde(default)]
+    context_size: Option<serde_json::Value>,
+    #[serde(default)]
+    metadata: Option<serde_json::Value>,
+    #[serde(default)]
+    providers: Option<serde_json::Value>,
+}
+
+/// The smallest and largest context size taken from a provider's list. Values
+/// outside this range are dropped as untrusted metadata.
+pub const MIN_LISTED_CONTEXT_TOKENS: u64 = 1_024;
+pub const MAX_LISTED_CONTEXT_TOKENS: u64 = 16_777_216;
+
+/// A context size in tokens, if the value is an integer inside the accepted
+/// range. Strings, floats, negatives and null are all dropped.
+fn plausible_context_tokens(value: &serde_json::Value) -> Option<u64> {
+    value
+        .as_u64()
+        .filter(|tokens| (MIN_LISTED_CONTEXT_TOKENS..=MAX_LISTED_CONTEXT_TOKENS).contains(tokens))
+}
+
+/// The value at `path` inside an optional JSON object.
+fn nested_value<'a>(
+    root: &'a Option<serde_json::Value>,
+    path: &[&str],
+) -> Option<&'a serde_json::Value> {
+    let mut value = root.as_ref()?;
+    for key in path {
+        value = value.get(key)?;
+    }
+    Some(value)
 }
 
 impl ModelDescriptor {
+    /// The context size the list reports for this model, in tokens.
+    ///
+    /// The first valid field wins, in this order. Each source is named by the
+    /// provider in its own model list, as measured on 2026-12-06:
+    /// 1. `limit.context`: OpenCode Go and OpenCode Zen.
+    /// 2. `model_spec.availableContextTokens`: Venice.
+    /// 3. `top_provider.context_length`: OpenRouter.
+    /// 4. `max_model_len`: Chutes, the served limit.
+    /// 5. `context_length`: OpenRouter, SambaNova, Featherless, Venice, Chutes, Avian.
+    /// 6. `context_window`: Requesty.
+    /// 7. `context_size`: Novita.
+    /// 8. `metadata.context_length`: DeepInfra (often null).
+    /// 9. The smallest `providers[].context_length`: Hugging Face router.
+    ///
+    /// Maximum output fields (`max_output`, `max_completion_tokens`, and
+    /// similar) are not read: the runtime has no per-model output limit to set.
+    fn listed_context_window(&self) -> Option<u64> {
+        [
+            nested_value(&self.limit, &["context"]),
+            nested_value(&self.model_spec, &["availableContextTokens"]),
+            nested_value(&self.top_provider, &["context_length"]),
+            self.max_model_len.as_ref(),
+            self.context_length.as_ref(),
+            self.context_window.as_ref(),
+            self.context_size.as_ref(),
+            nested_value(&self.metadata, &["context_length"]),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(plausible_context_tokens)
+        .or_else(|| {
+            self.providers
+                .as_ref()?
+                .as_array()?
+                .iter()
+                .filter_map(|provider| {
+                    provider
+                        .get("context_length")
+                        .and_then(plausible_context_tokens)
+                })
+                .min()
+        })
+    }
+
     /// Whether the list says the model reads images, or `None` if it does not say.
     fn accepts_images(&self) -> Option<bool> {
         let modalities = self.input_modalities.as_ref().or_else(|| {
@@ -5415,8 +5505,8 @@ fn parse_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, ProviderErro
                 label: model.label(),
                 thinking_levels: model.thinking_levels(),
                 accepts_images: model.accepts_images(),
+                context_window_tokens: model.listed_context_window(),
                 id: model.id,
-                context_window_tokens: None,
             })
             .collect(),
     )
@@ -7965,6 +8055,158 @@ mod tests {
         assert_eq!(accepts("router"), Some(true));
         assert_eq!(accepts("silent"), None);
         assert_eq!(accepts("odd"), None);
+    }
+
+    /// The context size a one-model list reports, or `None`.
+    fn listed_window(model_json: &str) -> Option<u64> {
+        let body = format!(r#"{{"data":[{model_json}]}}"#);
+        parse_models_response(body.as_bytes())
+            .expect("catalog survives")
+            .first()
+            .expect("model")
+            .context_window_tokens
+    }
+
+    #[test]
+    fn model_lists_report_context_sizes_in_each_providers_field_names() {
+        // OpenCode Go and Zen: `limit`, as measured 2026-12-06.
+        assert_eq!(
+            listed_window(r#"{"id":"glm-5.4","limit":{"context":1000000,"output":131072}}"#),
+            Some(1_000_000)
+        );
+        // OpenRouter: the provider's own `top_provider` figure is read before the
+        // model-level `context_length`.
+        assert_eq!(
+            listed_window(
+                r#"{"id":"openai/x","context_length":128000,
+                    "top_provider":{"context_length":120000,"max_completion_tokens":16384}}"#
+            ),
+            Some(120_000)
+        );
+        // SambaNova and Featherless: `context_length` next to `max_completion_tokens`.
+        assert_eq!(
+            listed_window(r#"{"id":"sn","context_length":131072,"max_completion_tokens":4096}"#),
+            Some(131_072)
+        );
+        // Venice: the usable size in `model_spec` is read before `context_length`.
+        assert_eq!(
+            listed_window(
+                r#"{"id":"venice","context_length":200000,
+                    "model_spec":{"availableContextTokens":150000,"maxCompletionTokens":8192}}"#
+            ),
+            Some(150_000)
+        );
+        assert_eq!(
+            listed_window(
+                r#"{"id":"venice-plain","model_spec":{"availableContextTokens":null},"context_length":64000}"#
+            ),
+            Some(64_000)
+        );
+        // Chutes: `max_model_len` is read before `context_length`.
+        assert_eq!(
+            listed_window(
+                r#"{"id":"chutes","max_model_len":262144,"context_length":131072,"max_output_length":8192}"#
+            ),
+            Some(262_144)
+        );
+        // Avian: `context_length`, with `max_output` as the output figure.
+        assert_eq!(
+            listed_window(r#"{"id":"avian","context_length":128000,"max_output":8192}"#),
+            Some(128_000)
+        );
+        // Requesty and Vercel AI Gateway: `context_window`.
+        assert_eq!(
+            listed_window(r#"{"id":"requesty","context_window":200000,"max_output_tokens":8000}"#),
+            Some(200_000)
+        );
+        assert_eq!(
+            listed_window(r#"{"id":"vercel","context_window":128000,"max_tokens":8192}"#),
+            Some(128_000)
+        );
+        // Novita: `context_size`.
+        assert_eq!(
+            listed_window(r#"{"id":"novita","context_size":65536,"max_output_tokens":8192}"#),
+            Some(65_536)
+        );
+        // DeepInfra: `metadata.context_length`, often null.
+        assert_eq!(
+            listed_window(
+                r#"{"id":"deepinfra","metadata":{"context_length":32768,"max_tokens":null}}"#
+            ),
+            Some(32_768)
+        );
+        assert_eq!(
+            listed_window(r#"{"id":"deepinfra-null","metadata":{"context_length":null}}"#),
+            None
+        );
+        // Hugging Face router: the smallest provider's `context_length`.
+        assert_eq!(
+            listed_window(
+                r#"{"id":"hf","providers":[
+                    {"provider":"a","context_length":131072,"max_completion_tokens":8192},
+                    {"provider":"b","context_length":32768,"max_completion_tokens":null}]}"#
+            ),
+            Some(32_768)
+        );
+        // GitHub Models and NVIDIA report no size: the built-in table is used.
+        assert_eq!(listed_window(r#"{"id":"gh","publisher":"openai"}"#), None);
+        assert_eq!(listed_window(r#"{"id":"nim","object":"model"}"#), None);
+    }
+
+    #[test]
+    fn listed_context_sizes_are_clamped_and_malformed_ones_are_dropped() {
+        assert_eq!(listed_window(r#"{"id":"low","context_length":1023}"#), None);
+        assert_eq!(
+            listed_window(r#"{"id":"floor","context_length":1024}"#),
+            Some(1_024)
+        );
+        assert_eq!(
+            listed_window(r#"{"id":"ceiling","context_length":16777216}"#),
+            Some(16_777_216)
+        );
+        assert_eq!(
+            listed_window(r#"{"id":"high","context_length":16777217}"#),
+            None
+        );
+        assert_eq!(
+            listed_window(r#"{"id":"huge","context_length":99999999999999999999}"#),
+            None
+        );
+        assert_eq!(
+            listed_window(r#"{"id":"negative","context_length":-1}"#),
+            None
+        );
+        assert_eq!(
+            listed_window(r#"{"id":"text","context_length":"128000"}"#),
+            None
+        );
+        assert_eq!(
+            listed_window(r#"{"id":"float","context_length":128000.5}"#),
+            None
+        );
+        assert_eq!(
+            listed_window(r#"{"id":"null","context_length":null}"#),
+            None
+        );
+        // A malformed field does not lose the model, and a valid field later in
+        // the order still counts.
+        assert_eq!(
+            listed_window(r#"{"id":"odd","limit":"oops","context_length":64000}"#),
+            Some(64_000)
+        );
+        assert_eq!(
+            listed_window(r#"{"id":"odd-providers","providers":"none","context_size":8192}"#),
+            Some(8_192)
+        );
+        // An out-of-range value in a higher-preference field falls through to the next.
+        assert_eq!(
+            listed_window(r#"{"id":"fall","limit":{"context":5},"context_length":40000}"#),
+            Some(40_000)
+        );
+        let body = br#"{"data":[{"id":"kept","context_length":"nope"}]}"#;
+        let models = parse_models_response(body).expect("catalog kept");
+        assert_eq!(models[0].id, "kept");
+        assert_eq!(models[0].context_window_tokens, None);
     }
 
     #[test]

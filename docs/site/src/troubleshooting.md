@@ -23,6 +23,14 @@ Settings > Providers > Local model add-on, or pick another provider. See
 The provider reached the monthly token limit you set. Raise or clear the limit in
 the Usage panel. See [compaction and budgets](compaction-and-budgets.md).
 
+## Argentum does not know how much this model can hold
+
+The warning means no context size is known for the model. Argentum takes the size from
+a built-in table for known models, and from the provider's model list when it reports one.
+If neither gives a size, set it yourself in Settings > Providers > **Budget and context**, or
+with `argentum provider budget PROFILE_ID --limits TOTAL,INPUT,MAX_OUTPUT,REQUESTED_OUTPUT,UNCERTAINTY`.
+A size you set by hand always wins. See [compaction and budgets](compaction-and-budgets.md).
+
 ## The model says the context is full, or replies get worse in a long session
 
 Compact the session: Settings > Diagnostics > Context > **Compact**, or `/compact`

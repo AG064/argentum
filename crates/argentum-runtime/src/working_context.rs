@@ -467,9 +467,14 @@ impl RuntimeService {
 
     /// Resolve the current stored declaration without contacting a provider.
     /// Setup, admission, preview and request preparation share this boundary.
-    /// A model with limits bundled in this program works without a manual declaration.
-    /// Limits are never taken from provider responses here, and a saved or stale
-    /// declaration is left alone. Unknown models still fail closed.
+    ///
+    /// When no declaration is stored, the default comes from, in order:
+    /// 1. the limits bundled in this program for the model;
+    /// 2. the context size the provider's model list reported for it, as stored
+    ///    by `model_context_window` and already clamped to the accepted range.
+    ///
+    /// A stored or hand-set declaration is never replaced. A model with neither
+    /// source fails closed, as before.
     pub(super) fn ensure_default_model_budget(
         &self,
         profile: &argentum_domain::ProviderProfile,
@@ -479,9 +484,32 @@ impl RuntimeService {
         // and a lower cap ends long runs far below what the model can hold.
         const DEFAULT_OUTPUT: u32 = 32_768;
         const DEFAULT_UNCERTAINTY: u64 = 2_048;
-        let Some(limit) = argentum_providers::bundled_context_window(profile) else {
-            return Ok(());
-        };
+        let (limit, requested_output, uncertainty) =
+            match argentum_providers::bundled_context_window(profile) {
+                Some(limit) => (limit, DEFAULT_OUTPUT, DEFAULT_UNCERTAINTY),
+                None => {
+                    let Some(listed) = self
+                        .profile_catalog_context_limit(profile, &profile.model)?
+                        .filter(|tokens| {
+                            (argentum_providers::MIN_LISTED_CONTEXT_TOKENS
+                                ..=argentum_providers::MAX_LISTED_CONTEXT_TOKENS)
+                                .contains(tokens)
+                        })
+                    else {
+                        return Ok(());
+                    };
+                    // A small listed window cannot hold the defaults, so the output
+                    // and the margin shrink to a quarter of it. Validation needs both
+                    // below the window, and the margin is at least 128 tokens.
+                    let quarter = listed / 4;
+                    let output = u64::from(DEFAULT_OUTPUT).min(quarter);
+                    (
+                        listed,
+                        u32::try_from(output).unwrap_or(DEFAULT_OUTPUT),
+                        DEFAULT_UNCERTAINTY.min(quarter),
+                    )
+                }
+            };
         if !matches!(self.store.model_budget(self.project_id, profile), Ok(None)) {
             return Ok(());
         }
@@ -493,9 +521,9 @@ impl RuntimeService {
             model: profile.model.clone(),
             usable_context_tokens: limit,
             input_limit_tokens: None,
-            maximum_output_tokens: DEFAULT_OUTPUT,
-            requested_output_tokens: DEFAULT_OUTPUT,
-            uncertainty_tokens: DEFAULT_UNCERTAINTY,
+            maximum_output_tokens: requested_output,
+            requested_output_tokens: requested_output,
+            uncertainty_tokens: uncertainty,
         };
         self.validate_model_budget(profile, &budget)?;
         self.store.save_model_budget(self.project_id, &budget)?;

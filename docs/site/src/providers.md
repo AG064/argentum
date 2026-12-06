@@ -52,6 +52,8 @@ key in a command line.
 
 Choose **OpenAI compatible** and give its address, model name and context size.
 Keys are stored only for the presets, so this works with servers that need no key.
+If the server's model list reports a context size, Argentum uses it. A size you set in
+Settings > Providers > **Budget and context** always wins.
 
 Every preset, with its address, default model and key variable, is in
 [Providers](https://github.com/AG064/argentum/blob/development/docs/PROVIDERS.md).
