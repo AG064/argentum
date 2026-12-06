@@ -4447,14 +4447,6 @@ impl RuntimeService {
         else {
             return Ok(None);
         };
-        // A size the owner declared by hand (Settings or `argentum provider
-        // budget`) wins over what the provider's list reports. A stored
-        // declaration made from the bundled table is the same value as that table.
-        if let Some(budget) = self.store.model_budget(self.project_id, &profile)? {
-            if budget.model == model {
-                return Ok(Some(budget.usable_context_tokens));
-            }
-        }
         if let Some(limit) = self.profile_catalog_context_limit(&profile, model)? {
             return Ok(Some(limit));
         }
@@ -16555,7 +16547,7 @@ mod tests {
         assert_eq!(resolved.usable_context_tokens, 500_000);
         assert_eq!(resolved.model, profile.model);
 
-        // A size the owner declared by hand wins over the listed one.
+        // A size the owner declared by hand wins over the listed one for the budget.
         let budget = argentum_domain::context_budget::ModelBudget {
             revision: uuid::Uuid::new_v4(),
             profile_id: profile.id.clone(),
@@ -16572,11 +16564,13 @@ mod tests {
             .store
             .save_model_budget(runtime.project_id, &budget)
             .unwrap();
+        // The read limit still follows the listed or built-in size, so tool
+        // schemas do not change with the owner's budget.
         assert_eq!(
             runtime
                 .model_context_window(&profile.id, &profile.model)
                 .unwrap(),
-            Some(200_000)
+            Some(500_000)
         );
         assert_eq!(
             runtime
