@@ -12,7 +12,7 @@ argentum-execution = { workspace = true, features = ["artifact-render"] }
 argentum-extensions = { workspace = true, features = ["server-support"] }
 argentum-security.workspace = true
 pulldown-cmark.workspace = true
-rmcp = { version = "=3.12.0", default-features = false, features = ["server", "transport-async-rw"] }
+rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-async-rw"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -21,7 +21,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
-skrifa = "=0.46.2"
+skrifa = "=0.50.0"
 
 [target.'cfg(windows)'.dependencies]
 libloading = "=0.9.1"
