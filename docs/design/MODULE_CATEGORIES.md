@@ -188,9 +188,14 @@ All existing rules stand. The additions are listed so a reviewer can check each.
 9. **Provider-native search is different and must say so.** When the model
    provider runs the search itself (OpenAI, Anthropic, OpenRouter), the provider
    fetches pages on its servers. Argentum cannot show or approve those hosts. The
-   card says this plainly, the module asks for approval for each use (one per
-   call, not per host), and results come back inside the model's reply as
-   untrusted text. See open question 3.
+   card says this plainly: "Argentum cannot see or approve the sites this
+   visits." Owner decision: provider-native search is offered for every
+   provider that has it. Approval is a user setting with two values: one
+   approval per search (default), or one approval for all searches of that
+   module. Neither value is a host approval, because no host is known. Results
+   come back inside the model's reply as untrusted text. The enable review
+   shows the warning, and the setting is changed only with local owner
+   authority.
 10. **Provider and module data stay separate.** The provider key is never shared
     with a search module, even for the same company.
 11. **External programs** (a downloaded engine, a future ACP agent) run only
@@ -216,9 +221,11 @@ Rules:
 - Choosing a second module for an enabled category disables the first and puts
   the category into "Needs review" for the new one until confirmed. Nothing runs
   in between.
-- A module that needs a key stays "Needs setup" until the key exists. Enabling is
-  allowed, the first call fails with a clear message, and the card shows the
-  missing item. (Open question 6 asks whether to block enable instead.)
+- Switching on a module that needs a key asks for the key right away, in the
+  same flow, in a masked field (stdin in the CLI), and stores it in the system
+  credential store. This applies to every keyed module. Cancel leaves the module
+  off. A module whose key was later removed shows "Needs setup" and its calls
+  fail with a clear message until the key is entered again.
 - Disable and remove are always one click and never ask for more than a confirm.
   Remove deletes the module's files and its stored key if the owner ticks that.
 
@@ -321,7 +328,7 @@ What exists:
   downloading a Python runtime and the app, running a resident server process,
   and keeping it patched. That is not minimal overhead.
 
-#### Measurement on this PC (2026-12-15): not done
+#### Measurement on this PC (2026-12-15): not done, pending
 
 The owner asked for SearXNG to be measured and offered as a module with a
 local install option. The measurement could not run, and I stopped as
@@ -336,6 +343,14 @@ instructed:
   written there.
 - No numbers are claimed in this document. The third-party figures above stay
   labeled as third-party.
+
+Second attempt, without Docker: Python 3.12.10 is installed (under the user's
+profile on C:, read only). I tried to clone SearXNG into a virtual environment
+on A: with the pip cache and temp folders pointed at A:. The tool permission
+check refused the command, so nothing was installed or downloaded and no
+files were created. The measurement is still pending. It is unconfirmed that
+SearXNG runs on Windows at all: upstream documents Linux, so the run may fail
+on a missing POSIX module and would then need WSL or Docker.
 
 To run it, the owner either moves Docker Desktop's disk image location to A:
 (Settings > Resources > Advanced > Disk image location) and starts it, or
@@ -701,7 +716,7 @@ Version targets are suggestions. The roadmap places the marketplace in 0.2.0.
 | 2. Search modules | `web-search` becomes pluggable. Tavily, Brave, SearXNG (connect) and DuckDuckGo (unofficial) first, covering a free no-card tier, a paid one, a self-hosted one and an unofficial one. Key entry and the enable review. Exa, Kagi, Serper, Jina after. `http_request` | 0.2.0 |
 | 3. Modules screen | Browse, Installed, access review, update review on desktop and Android. CLI install, update, remove, `--approve-access` | 0.2.0 |
 | 4. Engines | llama.cpp moves into the screen. Strata spike with the unknowns in 6.4. SearXNG measurement (blocked, see 6.1.1) then the SearXNG local install module, and a DuckDuckGo endpoint check | 0.2.x |
-| 5. Provider-native search | Per-call approval design, provider by provider | After the owner decides question 3 |
+| 5. Provider-native search | Every provider that has it, with the warning and the one-or-all approval setting, provider by provider | After phase 2 |
 | 6. Catalog beyond built-in | JSON index with `kind`, checksums, the skills marketplace's review screen. Official and third-party clearly separate. #104 lands as a module | After 0.2.0 |
 
 Tests: every network module is tested against a fake server on 127.0.0.1, never
@@ -713,7 +728,7 @@ listing never contains a key name or address.
 
 | Category | Default | Why |
 | --- | --- | --- |
-| `web-search` | Tavily | Free tier without a card, built for agents, one key. The owner can switch with one choice. Brave is the next recommendation for people who want an independent index and accept a card |
+| `web-search` | SearXNG, if it measures well (measurement pending, 6.1.1). Tavily is the option for better results | Owner decision. SearXNG needs no account or key and sends nothing to a vendor, but its quality depends on upstream engines and it needs a server or a local install. Tavily has a free tier without a card and is built for agents. Until SearXNG is measured and a local install exists, the first-run default stays unset and the card offers both |
 | `web-fetch` | Built-in reader | Local, no key, no third party sees the URL |
 | `http-request` | Argentum HTTP request | Only module |
 | `local-runtime` | llama.cpp | Any GGUF, pinned, attested, already shipped. Strata is offered, never the default |
@@ -724,17 +739,12 @@ itself.
 
 ## 12. Open questions for the owner
 
-1. **Search default.** Tavily (no card, 1,000 free a month, a company the
-   project has no relationship with) or Brave (independent index, card needed)?
-   Or no default at all, so the owner must choose?
+1. **Search default.** Decided: SearXNG if it measures well, with Tavily as the option for better results. Still open: what counts as measuring well (suggested bar: idle RAM under 300 MiB, median query under 2 seconds, and fewer than 1 in 10 queries returning empty or blocked).
 2. **SearXNG as a local install.** Decided: yes, as a module, measured first. The measurement is blocked on where Docker keeps its data (6.1.1). Which route: move Docker's disk image to A:, or another runtime?
-3. **Provider-native search.** It cannot show or approve the hosts. Allow it with
-   one approval per call and a plain warning, allow it only outside the
-   Observe profile, or leave it out?
+3. **Provider-native search.** Decided: all providers that have it, with a plain warning, and a user setting of one approval per search or one for all (section 3, rule 9).
 4. **Reviewing prices and terms.** Decided: recheck every release, for now, and show the `reviewed` date on the card. Several vendors changed plans in 2026 (Brave removed its free tier, Bing ended, Google Custom Search ends 2027-01-01).
 5. **DuckDuckGo.** Decided: add it as a module, marked unofficial and experimental, described honestly (6.1.2).
-6. **Enable without a key.** Allow enabling and fail on first use, or block
-   enable until the key is stored?
+6. **Enable without a key.** Decided: switching on a keyed module asks for the key at once and stores it in secure storage (section 4).
 7. **HTTP request headers.** Version 1 allows no secret headers. Add owner-set,
    per-host credential headers in version 2, or never?
 8. **Strata.** Run the spike now, or after 0.2.0? Is an individual-run project
