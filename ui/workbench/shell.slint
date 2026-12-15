@@ -224,6 +224,13 @@ component Sidebar inherits Rectangle {
 component PanelTabs inherits Rectangle {
     callback close();
     height: Theme.header;
+    // The Goal tab needs a goal. Until one is set it stays out of the way, unless it is the
+    // open tab.
+    pure function tab-shown(id: string) -> bool {
+        return App.active_inspector == id
+            || (id == "goal" ? App.goal_available
+            : true);
+    }
     // The tabs scroll sideways when they do not fit, so every tab keeps its
     // full size and the close button is always on screen.
     HorizontalLayout {
@@ -241,9 +248,11 @@ component PanelTabs inherits Rectangle {
                 spacing: Theme.sp2;
                 alignment: start;
                 for mode in App.inspector_modes: Rectangle {
+                    visible: root.tab-shown(mode.id);
                     y: (Theme.header - self.height) / 2;
                     height: Theme.chip;
-                    width: tab-row.preferred-width;
+                    // A hidden tab takes no width (only the 2 px layout spacing remains).
+                    width: root.tab-shown(mode.id) ? tab-row.preferred-width : 0px;
                     border-radius: Theme.r-sm;
                     background: App.active_inspector == mode.id ? Theme.hover : touch.has-hover ? Theme.hover.with-alpha(0.03) : transparent;
                     accessible-role: tab;

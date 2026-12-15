@@ -41,7 +41,7 @@ the next is a conversation. Modules are harness surfaces (`SurfaceId`).
 | `sessions` | Sidebar | Sessions for this workspace, new chat, workspace entry |
 | `context-meter` | Composer | Context use for the latest turn, when reported |
 | `reasoning` | Message | Each step's provider reasoning in order with its answer, a one-line step summary, and changed files with diffs on each response |
-| `goal` | Above composer | Session objective, state, progress against limits, Pause, Resume and Clear. Composer tasks run toward an active goal |
+| `goal` | Above composer | Session objective, state, progress against limits, Pause, Resume and Clear. Composer tasks run toward an active goal. The Goal tab in the side panel shows only while a goal is set |
 | `command-palette` | Overlay | Ctrl+K search over commands, modules, themes, sessions |
 | `status-bar` | Bottom | Workspace, run state, changed files, provider. Desktop only |
 | `changes` | Side panel | Files the agent changed, per-file diff, restore |
@@ -54,7 +54,7 @@ the next is a conversation. Modules are harness surfaces (`SurfaceId`).
 | `requests` | Side panel | Every model request in this session: when, how long, which endpoint, and what filled its context. Kept for this session only |
 
 `files`, `terminal`, and `preview` are listed in Settings as coming soon. `browser`
-and `plan` work in development builds and are listed as coming soon in release
+works in development builds and is listed as coming soon in release
 builds, as is the `browser.reader` permission. In a release build a link in chat
 shows a notice instead of opening.
 
