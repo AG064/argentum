@@ -680,20 +680,20 @@ component SessionUsage inherits VerticalLayout {
         ContextBreakdown { }
     }
     private property <bool> currency-open: false;
-    private property <[{symbol: string, name: string}]> currencies: [
-        { symbol: "$", name: "Dollar" },
-        { symbol: "EUR", name: "Euro" },
-        { symbol: "GBP", name: "Pound sterling" },
-        { symbol: "JPY", name: "Yen" },
-        { symbol: "CNY", name: "Yuan" },
-        { symbol: "INR", name: "Indian rupee" },
-        { symbol: "CHF", name: "Swiss franc" },
-        { symbol: "CAD", name: "Canadian dollar" },
-        { symbol: "AUD", name: "Australian dollar" },
-        { symbol: "BRL", name: "Brazilian real" },
-        { symbol: "KRW", name: "Won" },
-        { symbol: "PLN", name: "Zloty" },
-        { symbol: "SEK", name: "Swedish krona" },
+    private property <[{symbol: string, title: string}]> currencies: [
+        { symbol: "$", title: "Dollar" },
+        { symbol: "EUR", title: "Euro" },
+        { symbol: "GBP", title: "Pound sterling" },
+        { symbol: "JPY", title: "Yen" },
+        { symbol: "CNY", title: "Yuan" },
+        { symbol: "INR", title: "Indian rupee" },
+        { symbol: "CHF", title: "Swiss franc" },
+        { symbol: "CAD", title: "Canadian dollar" },
+        { symbol: "AUD", title: "Australian dollar" },
+        { symbol: "BRL", title: "Brazilian real" },
+        { symbol: "KRW", title: "Won" },
+        { symbol: "PLN", title: "Zloty" },
+        { symbol: "SEK", title: "Swedish krona" },
     ];
     HorizontalLayout {
         spacing: Theme.sp6;
@@ -709,7 +709,7 @@ component SessionUsage inherits VerticalLayout {
     if root.currency-open: VerticalLayout {
         spacing: Theme.sp1;
         for option in root.currencies: Row {
-            title: option.symbol + "  " + option.name;
+            title: option.symbol + "  " + option.title;
             selected: App.usage_currency == option.symbol;
             clicked => {
                 App.set_usage_currency(option.symbol);
