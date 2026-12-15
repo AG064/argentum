@@ -131,7 +131,7 @@ fn argument_refusal_detail(rule: argentum_security::ProcessArgumentRule) -> &'st
     match rule {
         argentum_security::ProcessArgumentRule::ControlCharacter => "Refused before it ran: an argument contains a control character. Remove it. Line breaks and tabs are allowed only inside shell commands.",
         argentum_security::ProcessArgumentRule::TooLong => "Refused before it ran: one argument is longer than 8 KiB. Pass long text through a file inside the workspace instead.",
-        argentum_security::ProcessArgumentRule::CredentialLike => "Refused before it ran: an argument looks like a credential, such as a password=, token=, api_key=, api-key= or authorization: value, a Bearer value, or a --password, --token= or --api-key option. The value is not shown. Remove the inline secret; for an API key file, pass --api-key-file with a path instead.",
+        argentum_security::ProcessArgumentRule::CredentialLike => "Refused before it ran: an argument looks like an inline credential. The value is not shown. Do not put secrets in command arguments; for an API key, pass a key file path (for example --api-key-file) instead.",
     }
 }
 
