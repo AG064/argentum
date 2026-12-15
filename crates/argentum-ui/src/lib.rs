@@ -3775,7 +3775,7 @@ impl UiHandle {
     /// from what the projection holds now.
     fn refresh_usage_views(&self) {
         let settings = current_usage_settings();
-        let (detail, left, report, run_tokens) = {
+        let (detail, left, meter, report, run_tokens) = {
             let projection = self.projection();
             let mut by_model = projection.session_usage.clone();
             let mut run_tokens = 0_u64;
@@ -3796,6 +3796,7 @@ impl UiHandle {
                     projection.session_tokens.saturating_add(live_tokens),
                 ),
                 usage::context_left_label(projection.meter_usage.as_ref()),
+                usage::context_meter_label(projection.meter_usage.as_ref()),
                 usage::session_report(&by_model, &settings),
                 run_tokens,
             )
@@ -3803,6 +3804,7 @@ impl UiHandle {
         let app = self.window.global::<App>();
         app.set_context_detail(detail.into());
         app.set_context_left_label(left.into());
+        app.set_context_meter_label(meter.into());
         app.set_run_tokens_label(if run_tokens == 0 {
             SharedString::default()
         } else {

@@ -45,12 +45,12 @@ pub(crate) fn context_detail(
             Some(window) => {
                 let percent = usage.total_tokens.saturating_mul(100) / window;
                 lines.push(format!(
-                    "Session context: {} of {} tokens ({percent}%)",
+                    "Used: {} of {} tokens ({percent}%)",
                     compact_count(usage.total_tokens),
                     compact_count(window)
                 ));
                 lines.push(format!(
-                    "Left: {} tokens",
+                    "Free: {} tokens",
                     compact_count(window.saturating_sub(usage.total_tokens))
                 ));
             }
@@ -82,6 +82,21 @@ pub(crate) fn context_detail(
         ));
     }
     lines.join("\n")
+}
+
+/// "13.8k / 100k": used and the window, shown beside the meter ring. Empty when
+/// the window or usage is not reported.
+pub(crate) fn context_meter_label(usage: Option<&ModelUsage>) -> String {
+    usage
+        .and_then(|usage| {
+            let window = usage.context_window_tokens.filter(|window| *window > 0)?;
+            Some(format!(
+                "{} / {}",
+                compact_count(usage.total_tokens),
+                compact_count(window)
+            ))
+        })
+        .unwrap_or_default()
 }
 
 /// "86.2k left", or "" when the window or usage is not reported.
@@ -334,6 +349,21 @@ mod tests {
     }
 
     #[test]
+    fn the_meter_label_says_used_over_window() {
+        let usage = ModelUsage {
+            input_tokens: 40_000,
+            output_tokens: 2_000,
+            total_tokens: 42_000,
+            reasoning_tokens: None,
+            cached_input_tokens: None,
+            context_window_tokens: Some(128_000),
+            turn_total: None,
+        };
+        assert_eq!(context_meter_label(Some(&usage)), "42k / 128k");
+        assert_eq!(context_meter_label(None), "");
+    }
+
+    #[test]
     fn compaction_starts_where_a_request_stops_fitting() {
         let mut accounting = accounting(50_000);
         assert_eq!(compaction_threshold(&accounting), 118_000);
@@ -354,7 +384,7 @@ mod tests {
         };
         let text = context_detail(Some(&usage), Some(&accounting(50_000)), 90_000);
         assert!(text.contains("42k of 128k tokens (32%)"), "{text}");
-        assert!(text.contains("Left: 86k tokens"), "{text}");
+        assert!(text.contains("Free: 86k tokens"), "{text}");
         assert!(
             text.contains("Compaction: in about 68k tokens, at 118k"),
             "{text}"

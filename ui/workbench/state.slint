@@ -83,6 +83,8 @@ export global App {
     in-out property <string> context_detail: "";
     // "86.2k left" for the status bar, or "" before usage is reported.
     in-out property <string> context_left_label: "";
+    // "13.8k / 100k": tokens used and the window, beside the meter ring.
+    in-out property <string> context_meter_label: "";
     // Tokens the working run has used so far, such as "12.4k tokens".
     in-out property <string> run_tokens_label: "";
     // This session's usage by model, with cache hits and an estimated cost

@@ -1074,36 +1074,39 @@ export component Composer inherits Rectangle {
                 clicked => { root.steer(); }
             }
             if Mods.context-meter: ctx-meter := Rectangle {
-                // A phone shows the share as a number beside the ring, since
-                // nothing can hover there and the ring alone is small.
-                private property <bool> with-number: Theme.coarse && root.context-fraction >= 0;
-                width: self.with-number ? Theme.control + 34px : Theme.control;
+                // The ring and, beside it, the tokens used over the window, so the
+                // reading needs no hover. A tap or click opens the details: used,
+                // free and how far compaction is.
+                private property <bool> with-number: root.context-fraction >= 0 && App.context_meter_label != "";
+                private property <color> tone: root.context-fraction >= 0.9 ? Theme.meter-full : root.context-fraction >= 0.7 ? Theme.meter-warn : Theme.text-2;
+                width: meter-row.preferred-width;
                 y: 0;
-                // Only the ring by default. A tap or click shows the numbers,
-                // which also works on a phone, where nothing can hover.
                 private property <bool> show-numbers: false;
                 accessible-role: button;
                 accessible-label: ctx-tip.text;
                 accessible-action-default => { self.show-numbers = !self.show-numbers; }
                 ctx-touch := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => { ctx-meter.show-numbers = !ctx-meter.show-numbers; }
                 }
-                Ring {
-                    x: parent.width - self.width - 7px;
-                    y: (parent.height - self.height) / 2;
-                    fraction: root.context-fraction;
-                    size: Theme.coarse ? 22px : 18px;
-                }
-                if ctx-meter.with-number: Text {
-                    x: 2px;
-                    width: parent.width - 36px;
-                    height: parent.height;
-                    vertical-alignment: center;
-                    horizontal-alignment: right;
-                    text: round(root.context-fraction * 100) + "%";
-                    color: root.context-fraction >= 0.9 ? Theme.meter-full : root.context-fraction >= 0.7 ? Theme.meter-warn : Theme.text-2;
-                    font-size: Theme.fs-sm;
-                    accessible-role: none;
+                meter-row := HorizontalLayout {
+                    spacing: Theme.sp4;
+                    padding-left: Theme.sp4;
+                    padding-right: Theme.sp6;
+                    if ctx-meter.with-number: Text {
+                        text: App.context_meter_label;
+                        color: ctx-meter.tone;
+                        font-size: Theme.fs-xs;
+                        font-family: Theme.font-mono;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    Ring {
+                        y: (parent.height - self.height) / 2;
+                        fraction: root.context-fraction;
+                        size: Theme.coarse ? 22px : 18px;
+                    }
+                    Rectangle { width: 0; height: Theme.control; }
                 }
                 if ctx-meter.show-numbers: Tooltip {
                     x: parent.width - self.width;
@@ -1115,7 +1118,7 @@ export component Composer inherits Rectangle {
                     width: 0;
                     height: 0;
                     // The latest request carries the whole session's history, so its
-                    // size is the session's context use. The host adds what is left
+                    // size is the session's context use. The host adds what is free
                     // and how far it is to compaction.
                     text: App.context_detail != "" ? App.context_detail : "Session context: not reported yet";
                 }
