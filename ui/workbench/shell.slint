@@ -324,7 +324,6 @@ component StatusItem inherits Rectangle {
     in property <string> tip;
     in property <length> max-text: 400px;
     callback clicked();
-    height: parent.height;
     width: label.preferred-width + Theme.sp8 * 2;
     background: touch.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.quick; }
