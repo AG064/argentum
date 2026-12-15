@@ -290,7 +290,7 @@ column "Source" marks which.
 
 | Module | Publisher | Needs | Cost | Caveats | Source |
 | --- | --- | --- | --- | --- | --- |
-| SearXNG (own server) | SearXNG project, open source | A running instance with JSON output on | Free software. You pay for hosting | Metasearch: depends on upstream engines, which can block or rate limit it. JSON format must be enabled in its settings. Idle memory is not published by the project (see 6.1.1) | [searx docs](https://docs.searxng.org/) |
+| SearXNG (own server) | SearXNG project, open source | A running instance with JSON output on | Free software. You pay for hosting | Metasearch: depends on upstream engines, which can block or rate limit it. JSON format must be enabled in its settings. Idle memory is not published by the project. Local install and measurements: 6.1.1 | [searx docs](https://docs.searxng.org/) |
 | Tavily | Tavily | API key | 1,000 credits a month free, no card. Basic search is 1 credit, advanced 2. Paid from $30 a month, pay as you go $0.008 a credit | Built for agents. Query goes to Tavily. Terms not reviewed here | [Tavily credits](https://docs.tavily.com/guides/api-credits), secondary price roundups |
 | Brave Search API | Brave Software | API key, card on file | $5 per 1,000 requests, with $5 free credit each month (about 1,000 requests), 50 requests per second, prepaid | Independent index. The old free tier is gone. Rights to store results or use them for AI were not stated on the pricing page and must be read in the terms before the card says anything | [Brave pricing](https://api-dashboard.search.brave.com/documentation/pricing) |
 | Exa | Exa | API key | Search from $4 per 1,000 (lite) and $7 per 1,000 (auto) for 10 results, deep $12 to $15 per 1,000. Free allowance reported as 1,000 requests a month by one source and 20,000 by another | Semantic search, strong for research and code. Free allowance unconfirmed | [Exa pricing](https://exa.ai/docs/reference/pricing) |
@@ -299,7 +299,7 @@ column "Source" marks which.
 | Serper | Serper.dev | API key | 2,500 free queries on signup. Prepaid packs from about $50 for 50,000 queries (secondary) | Returns Google results through a third party. Terms of that arrangement are the vendor's. Credit expiry disputed between sources | [serper.dev](https://serper.dev/) |
 | SerpApi | SerpApi | API key | Free plan 250 searches a month, then $25 a month and up (secondary) | Same Google-through-a-third-party caveat. Subscription, not prepaid | [SerpApi pricing](https://serpapi.com/pricing) |
 | Provider-native search | The model provider | A provider that offers it, a model that supports it | OpenAI and Anthropic about $10 per 1,000 calls plus the tokens of retrieved content, with a higher OpenAI price reported for an older preview tool. OpenRouter's `openrouter:web_search` server tool uses the provider's native search when present and Exa otherwise | The provider fetches pages. Argentum cannot show the hosts or approve each one (section 3, rule 9). Results arrive in the reply | [OpenRouter web search](https://openrouter.ai/docs/guides/features/server-tools/web-search) |
-| DuckDuckGo | DuckDuckGo | Nothing | Free | No official search API exists that I could find. Its Terms and Acceptable Use Policy (read 2026-12-15, terms dated 2025-01-07) do not mention automated queries either way, and require following the Acceptable Use Policy, which bans interfering with the service. The only workable route is scraping the HTML endpoint, which is unofficial and can break or block. Recommendation: do not ship | [DDG terms](https://duckduckgo.com/terms), [acceptable use](https://duckduckgo.com/acceptable-use) |
+| DuckDuckGo (unofficial) | DuckDuckGo. Argentum's module is not made or endorsed by them | Nothing | Free | **No official search API that I could find.** The module would read DuckDuckGo's HTML results page, the way community libraries do. Their Terms (dated 2025-01-07) and Acceptable Use Policy (read 2026-12-15) do not mention automated queries either way, and require following the Acceptable Use Policy, which bans interfering with or disrupting the service. Terms risk: automated use may be treated as a violation and the owner's address blocked. No rate limit is published. Blocks, anomaly pages and layout changes are commonly reported by users of such libraries (not measured by me), so expect failures. See 6.1.2 | [DDG terms](https://duckduckgo.com/terms), [acceptable use](https://duckduckgo.com/acceptable-use) |
 | Bing Search API | Microsoft | | | Retired on 2025-08-11 and decommissioned. Microsoft points to Grounding with Bing Search inside Azure AI Agents, which is not a plain API. Not offered | [Microsoft notice](https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement) |
 | Google Custom Search JSON API | Google | | | Closed to new customers and scheduled to end on 2027-01-01, per several secondary sources. Not offered | [Brave's summary](https://brave.com/learn/google-api-shutdown/) |
 
@@ -321,14 +321,87 @@ What exists:
   downloading a Python runtime and the app, running a resident server process,
   and keeping it patched. That is not minimal overhead.
 
+#### Measurement on this PC (2026-12-15): not done
+
+The owner asked for SearXNG to be measured and offered as a module with a
+local install option. The measurement could not run, and I stopped as
+instructed:
+
+- Docker Desktop is installed, but its engine was not running
+  (`docker version` could not reach `dockerDesktopLinuxEngine`). Its WSL
+  distro `docker-desktop` was stopped.
+- Docker Desktop's settings have no custom data folder, so its disk image and
+  every pulled image would go on the C: drive. That breaks the rule to keep
+  images and data on A:. Starting it and pulling the container would have
+  written there.
+- No numbers are claimed in this document. The third-party figures above stay
+  labeled as third-party.
+
+To run it, the owner either moves Docker Desktop's disk image location to A:
+(Settings > Resources > Advanced > Disk image location) and starts it, or
+allows a different runtime (for example the `docker-desktop` WSL data on A:, or
+a plain Python virtual environment on A:). Method, once possible:
+
+1. Official image `docker.io/searxng/searxng`, pinned by digest, data bind
+   mounted on A:, bound to `127.0.0.1` only, default settings plus
+   `search.formats: [html, json]`. Record the digest and image size.
+2. Cold start: time from `docker run` to the first HTTP 200 on `/healthz`
+   (or the first successful query), five runs, median.
+3. Idle: `docker stats --no-stream` memory and CPU, sampled every 5 seconds for
+   two minutes after the first query.
+4. Load: 20 distinct queries from a fixed list, one every 3 seconds,
+   `GET /search?q=...&format=json`, recording status, result count and wall time
+   per query, and `docker stats` throughout. Report peak and mean RAM, mean
+   CPU, and median and p95 latency. Note upstream blocks (empty or error
+   results) separately, since they change latency.
+5. Repeat with a trimmed config: three engines enabled and the rest off, same
+   queries.
+6. Stop and remove the container and the image, and delete the data folder.
+   Record host, CPU, RAM, Docker version and the date.
+
+Latency depends on the live upstream engines, so the numbers describe that day
+and are not guarantees.
+
 Position:
 
-- Phase 1 keeps SearXNG as "connect to your own server", as today, no install.
-- A local install module is not recommended for 0.2.0. If the owner still wants
-  it, a phase 3 spike measures resident memory, CPU at idle and per query, disk,
-  and cold start on Windows, Linux and macOS, runs it only while a search is
-  needed (start on demand, stop after idle) and decides from numbers. The
-  default stays a hosted API with a free tier, which costs the computer nothing.
+- SearXNG is a module with two forms. **Connect** keeps today's behavior: an
+  address for a server the owner already runs. **Local install** is new, off
+  by default, and the owner confirmed it should exist.
+- Local install does not bundle Python or Docker. It would start the official
+  container through the owner's own Docker (shown as a requirement on the
+  card), bound to `127.0.0.1`, started on demand and stopped after an idle time
+  set by the owner, with the launch approval showing the image digest and
+  arguments. A pinned non-Docker bundle is a later option, decided from the
+  measurements.
+- The card shows the measured idle RAM, search RAM and CPU, and cold start as
+  "measured on this setup, date", once they exist. Until then it says "not
+  measured" and gives no figure.
+- A local server is a loopback address, so the module sets its own narrow
+  exception to the local-address refusal, for its own port only.
+
+#### 6.1.2 DuckDuckGo module
+
+Honest summary for the card and the review screen: this uses an unofficial
+route, there is no API agreement, the terms do not clearly allow it, and it may
+stop working or block the owner's address. It is off the recommended list and
+is never a default.
+
+- Badge `unofficial` and status `experimental`. The enable review adds a line
+  "DuckDuckGo offers no search API. This reads their web page. It may break or
+  be blocked, and may go against their terms."
+- Behavior: a plain HTTPS GET of the HTML results page with an honest
+  `User-Agent` naming Argentum. No browser impersonation, no proxy rotation, no
+  cookies, no scripts.
+- Rate limit proposed by Argentum, not by DuckDuckGo: at most one query every
+  three seconds and thirty an hour per project. Past that the tool returns an
+  error without sending.
+- If the response is a block, anomaly or CAPTCHA page, the tool returns "search
+  provider blocked this request" and stops. It never tries to solve or bypass
+  a CAPTCHA or other bot check, and backs off for ten minutes.
+- Parsing is fragile. A page that does not parse returns an error, not a guess.
+- Same per-host approval (`html.duckduckgo.com`, the endpoint to be verified
+  in the spike) and the same untrusted-results rules as every module.
+- Re-read the terms every release (open question 4 is decided: yes).
 
 ### 6.2 Web fetch
 
@@ -415,6 +488,40 @@ Settings > Providers over time. Uses design system tokens (`docs/ARGENTUM_DESIGN
 primary action, `ok` and `warn` for state. The approval prompt keeps `TrustTheme`
 colors, and the access review uses the same fixed colors, since it is an
 approval.
+
+### 7.0 A module that is off adds nothing to the app
+
+Owner rule: modules should not take space in the interface unless enabled. A
+module that is off, or installed but not enabled, adds no tab, side panel,
+button, composer item, status bar item, settings page, command palette entry,
+sidebar section, badge or notification to the main interface. It exists only on
+the Modules screen and in its card, and in the model's listing as text.
+
+- The Modules screen has one entry point, and it is the only place a module is
+  advertised. A count of available updates shows on the Installed tab of that
+  screen only, never as a badge on the sidebar, header or status bar.
+- A module's surfaces (`surfaces` in the manifest) appear only while the module
+  is enabled and disappear the moment it is disabled. A module with no
+  surfaces, such as every search module, never adds any interface at all. Its
+  only visible sign when on is that the agent can use it, shown in the usual
+  tool call rows.
+- Nothing is drawn as a "locked" or "coming soon" placeholder in the main
+  interface. That text stays inside the Modules screen.
+- Checked against this document: sections 7.1 to 7.4 are all inside the Modules
+  screen. The enable review and the update review are dialogs opened from it and
+  from the approval prompt, which only appears when a run needs it. The model
+  listing (section 5) is prompt text, not interface. The CLI has no resident
+  interface. Section 7.6 greys out unavailable modules only in Browse. Settings
+  > Capabilities, which today lists every module, stays as the policy view
+  (question 10) and is not a place that modules appear.
+- Consequence for local models: the local llama.cpp entry in the first-run
+  provider list and in Settings > Providers (and the "Local model add-on" and
+  marketplace sections) would show only when the `local-runtime` module is
+  enabled. A new user who wants local models is sent to the Modules screen.
+  This changes first run today, so it needs the owner's decision (question 13).
+- Each module adds no memory or CPU while off: no process, no timer, no
+  background check, and no code path run at start, apart from reading its
+  manifest.
 
 ### 7.1 Browse
 
@@ -591,9 +698,9 @@ Version targets are suggestions. The roadmap places the marketplace in 0.2.0.
 | Phase | Content | Suggested target |
 | --- | --- | --- |
 | 1. Model and listing | Category and card fields in `modules.rs`, `module-choice`, migration, the prompt section and `argentum_modules` tool, `argentum modules list` and `show`. No new network modules | 0.1.6 or 0.1.7 |
-| 2. Search modules | `web-search` becomes pluggable. Tavily, Brave, SearXNG first (one with a free no-card tier, one paid, one self-hosted). Key entry and the enable review. Exa, Kagi, Serper, Jina after. `http_request` | 0.2.0 |
+| 2. Search modules | `web-search` becomes pluggable. Tavily, Brave, SearXNG (connect) and DuckDuckGo (unofficial) first, covering a free no-card tier, a paid one, a self-hosted one and an unofficial one. Key entry and the enable review. Exa, Kagi, Serper, Jina after. `http_request` | 0.2.0 |
 | 3. Modules screen | Browse, Installed, access review, update review on desktop and Android. CLI install, update, remove, `--approve-access` | 0.2.0 |
-| 4. Engines | llama.cpp moves into the screen. Strata spike with the unknowns in 6.4. SearXNG local-install spike with measurements | 0.2.x |
+| 4. Engines | llama.cpp moves into the screen. Strata spike with the unknowns in 6.4. SearXNG measurement (blocked, see 6.1.1) then the SearXNG local install module, and a DuckDuckGo endpoint check | 0.2.x |
 | 5. Provider-native search | Per-call approval design, provider by provider | After the owner decides question 3 |
 | 6. Catalog beyond built-in | JSON index with `kind`, checksums, the skills marketplace's review screen. Official and third-party clearly separate. #104 lands as a module | After 0.2.0 |
 
@@ -620,17 +727,12 @@ itself.
 1. **Search default.** Tavily (no card, 1,000 free a month, a company the
    project has no relationship with) or Brave (independent index, card needed)?
    Or no default at all, so the owner must choose?
-2. **SearXNG as a local install.** Skip until measured (recommended), or
-   commission the spike first?
+2. **SearXNG as a local install.** Decided: yes, as a module, measured first. The measurement is blocked on where Docker keeps its data (6.1.1). Which route: move Docker's disk image to A:, or another runtime?
 3. **Provider-native search.** It cannot show or approve the hosts. Allow it with
    one approval per call and a plain warning, allow it only outside the
    Observe profile, or leave it out?
-4. **Reviewing prices and terms.** Cards carry dated cost text. Who rechecks it,
-   and how often? Suggest each release, with the `reviewed` date shown. Several
-   vendors changed plans in 2026 (Brave removed its free tier, Bing ended,
-   Google Custom Search ends 2027-01-01).
-5. **DuckDuckGo.** Leave out, as recommended, or add as an unofficial,
-   experimental module the owner opts into?
+4. **Reviewing prices and terms.** Decided: recheck every release, for now, and show the `reviewed` date on the card. Several vendors changed plans in 2026 (Brave removed its free tier, Bing ended, Google Custom Search ends 2027-01-01).
+5. **DuckDuckGo.** Decided: add it as a module, marked unofficial and experimental, described honestly (6.1.2).
 6. **Enable without a key.** Allow enabling and fail on first use, or block
    enable until the key is stored?
 7. **HTTP request headers.** Version 1 allows no secret headers. Add owner-set,
@@ -648,6 +750,7 @@ itself.
     their own category, or stay in their current Settings page?
 12. **Token budget.** Is about 100 tokens always-on acceptable, or should the
     prompt section exist only when at least one category is off?
+13. **Local models and first run.** Under the off-means-absent rule, local llama.cpp leaves the first-run provider list until the local-runtime module is on. Accept that, or keep a single "Local model" line in the provider list that opens the Modules screen?
 
 ## 13. Sources
 
@@ -664,5 +767,6 @@ All read on 2026-12-15 unless stated.
 - Bing Search APIs retirement: https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement
 - Google Custom Search shutdown, secondary: https://brave.com/learn/google-api-shutdown/ (a competitor with an interest in the topic)
 - SearXNG memory: third-party Docker Hub page for `ronxldwilson/searxng-slim`, a blog measurement, and VPS guides. No project figure found. Not measured by me.
+- SearXNG container image (to be measured): https://hub.docker.com/r/searxng/searxng
 - Strata: https://atomic.chat/blog/guides/strata-llm-inference-engine (2026-11-27), https://github.com/Niko1221/Strata
 - MiniMax plugin screen reference, from #105: https://github.com/MiniMax-AI/mcode-stack
