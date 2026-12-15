@@ -217,6 +217,17 @@ component Sidebar inherits Rectangle {
                 }
             }
         }
+        // Settings sits at the foot of the sidebar, as a gear with its name.
+        Divider { }
+        HorizontalLayout {
+            padding: Theme.sp8;
+            Row {
+                title: "Settings";
+                icon: "settings";
+                horizontal-stretch: 1;
+                clicked => { App.open_settings(); root.close-if-overlay(); }
+            }
+        }
     }
     public function close-if-overlay() { if root.overlay { root.close(); } }
 }
