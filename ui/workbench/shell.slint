@@ -317,37 +317,102 @@ component SidePanel inherits Rectangle {
     }
 }
 
+// One status bar entry. Where it is obvious what the entry shows, it opens that
+// view when clicked.
+component StatusItem inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+    in property <length> max-text: 400px;
+    callback clicked();
+    height: parent.height;
+    width: label.preferred-width + Theme.sp8 * 2;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: root.tip != "" ? root.text + ". " + root.tip : root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Label {
+        x: Theme.sp8;
+        width: min(self.preferred-width, root.max-text);
+        height: parent.height;
+        text: root.text;
+        tone: touch.has-hover ? "secondary" : "muted";
+        size: "xs";
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if touch.has-hover && root.tip != "": Tooltip {
+        x: 0;
+        y: -self.height - 4px;
+        text: root.tip;
+    }
+}
+
 component StatusBar inherits Rectangle {
+    callback open-providers();
     height: 24px;
     background: Theme.sidebar;
+    // Opens the side panel on one view.
+    function show-panel(id: string) {
+        App.set_inspector_surface(id);
+        App.set_panel_visible(true);
+    }
     Divider { y: 0px; }
     HorizontalLayout {
         padding-left: Theme.sp12;
         padding-right: Theme.sp12;
-        spacing: Theme.sp14;
-        Label { text: App.workspace_label; tone: "muted"; size: "xs"; mono: true; horizontal-stretch: 1; }
+        spacing: Theme.sp6;
+        Label { text: App.workspace_label; tone: "muted"; size: "xs"; mono: true; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
         if App.running: LiveDot { y: (parent.height - self.height) / 2; size: 6px; }
-        Label { text: App.run_state; tone: "muted"; size: "xs"; }
-        if App.changed_files > 0: Label { text: App.changed_files + " changed"; tone: "muted"; size: "xs"; }
-        // What the owner chose to see, in Settings > Appearance.
-        if App.status_model: Label {
-            text: App.provider_label + (App.provider_model == "" ? "" : "  ·  " + (App.session_model != "" ? App.session_model_label : App.provider_model_name != "" ? App.provider_model_name : App.provider_model));
-            tone: "muted";
-            size: "xs";
-            overflow: elide;
-            max-width: 260px;
+        Label { text: App.run_state; tone: "muted"; size: "xs"; vertical-alignment: center; }
+        if App.changed_files > 0: StatusItem {
+            text: App.changed_files + " changed";
+            tip: "Open the changes";
+            clicked => { root.show-panel("changes"); }
         }
-        if !App.status_model: Label { text: App.provider_label; tone: "muted"; size: "xs"; }
+        // What the owner chose to see, in Settings > Appearance.
+        if App.status_model: StatusItem {
+            text: App.provider_label + (App.provider_model == "" ? "" : "  ·  " + (App.session_model != "" ? App.session_model_label : App.provider_model_name != "" ? App.provider_model_name : App.provider_model));
+            tip: "Choose the provider and model";
+            max-text: 260px;
+            clicked => { root.open-providers(); }
+        }
+        if !App.status_model: StatusItem {
+            text: App.provider_label;
+            tip: "Choose the provider and model";
+            clicked => { root.open-providers(); }
+        }
         if App.status_thinking && App.thinking_available: Label {
             // The mode id is the word: off, low, medium, high or max.
             text: "Thinking " + App.thinking_mode;
             tone: "muted";
             size: "xs";
+            vertical-alignment: center;
         }
-        if App.status_context && App.context_left_label != "": Label { text: App.context_left_label; tone: "muted"; size: "xs"; }
-        if App.status_cost && App.status_cost_label != "": Label { text: App.status_cost_label + " est."; tone: "muted"; size: "xs"; }
-        if App.status_limits && App.status_limits_label != "": Label { text: App.status_limits_label; tone: "muted"; size: "xs"; }
-        if App.status_cache && App.status_cache_label != "": Label { text: App.status_cache_label; tone: "muted"; size: "xs"; }
+        if App.status_context && App.context_left_label != "": StatusItem {
+            text: App.context_left_label;
+            tip: "Open usage and context";
+            clicked => { root.show-panel("usage"); }
+        }
+        if App.status_cost && App.status_cost_label != "": StatusItem {
+            text: App.status_cost_label + " est.";
+            tip: "Open usage and prices";
+            clicked => { root.show-panel("usage"); }
+        }
+        if App.status_limits && App.status_limits_label != "": StatusItem {
+            text: App.status_limits_label;
+            tip: "Open usage and limits";
+            clicked => { root.show-panel("usage"); }
+        }
+        if App.status_cache && App.status_cache_label != "": StatusItem {
+            text: App.status_cache_label;
+            tip: "Open usage";
+            clicked => { root.show-panel("usage"); }
+        }
     }
 }
 
@@ -850,7 +915,15 @@ export component Workbench inherits Rectangle {
                         close => { App.set_panel_visible(false); }
                     }
                 }
-                if Mods.status-bar && !root.narrow: StatusBar { }
+                if Mods.status-bar && !root.narrow: StatusBar {
+                    open-providers => {
+                        if !App.provider_menu_open && App.provider_id != ""
+                            && App.provider_models_provider_id != App.provider_id {
+                            App.refresh_provider_models(App.provider_id);
+                        }
+                        App.provider_menu_open = !App.provider_menu_open;
+                    }
+                }
             }
         }
 
