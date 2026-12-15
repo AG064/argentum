@@ -328,54 +328,63 @@ What exists:
   downloading a Python runtime and the app, running a resident server process,
   and keeping it patched. That is not minimal overhead.
 
-#### Measurement on this PC (2026-12-15): not done, pending
+#### Measurement on this PC (2026-12-15)
 
-The owner asked for SearXNG to be measured and offered as a module with a
-local install option. The measurement could not run, and I stopped as
-instructed:
+Docker was not used: its data would go on C:, and the owner asked for a run
+without it. I ran SearXNG from source in a Python 3.12.10 virtual environment
+on A:, with the pip cache, temp folders and bytecode cache on A:, bound to
+127.0.0.1. When done I stopped it and deleted everything (162 MB on disk, of
+which the venv and source were 106 MB).
 
-- Docker Desktop is installed, but its engine was not running
-  (`docker version` could not reach `dockerDesktopLinuxEngine`). Its WSL
-  distro `docker-desktop` was stopped.
-- Docker Desktop's settings have no custom data folder, so its disk image and
-  every pulled image would go on the C: drive. That breaks the rule to keep
-  images and data on A:. Starting it and pulling the container would have
-  written there.
-- No numbers are claimed in this document. The third-party figures above stay
-  labeled as third-party.
+Host: Intel Core i5-10400F (6 cores, 12 threads), 31.9 GB RAM, Windows 11.
+SearXNG source at commit `24d2ed5` (2026-12-12), default settings plus
+`formats: [html, json]`, limiter off, one worker thread pool (Flask's built-in
+server, not the production uWSGI or granian setup).
 
-Second attempt, without Docker: Python 3.12.10 is installed (under the user's
-profile on C:, read only). I tried to clone SearXNG into a virtual environment
-on A: with the pip cache and temp folders pointed at A:. The tool permission
-check refused the command, so nothing was installed or downloaded and no
-files were created. The measurement is still pending. It is unconfirmed that
-SearXNG runs on Windows at all: upstream documents Linux, so the run may fail
-on a missing POSIX module and would then need WSL or Docker.
+| Measurement | Default engines | Trimmed (duckduckgo, brave, mojeek) |
+| --- | --- | --- |
+| Cold start to first `/healthz` 200 | 5.3, 3.2, 3.2 s (3 runs) | 2.7, 3.1, 3.6 s |
+| Idle memory (working set, before the first search) | 78 MB | 66 MB |
+| Memory during 20 searches (min, mean, peak) | 78, 83, 84 MB | 67, 72, 73 MB |
+| Mean CPU over 20 searches, one query every 3 s | about 1 percent of one core (0.8 CPU seconds in 82 s) | about 1 percent of one core |
+| Latency per query, median | 0.66 s | 0.58 s |
+| Latency per query, p95 | 3.02 s | 2.58 s |
+| Latency per query, mean | 1.08 s | 0.77 s |
+| Queries with results | 18 of 20 | 18 of 20 |
 
-To run it, the owner either moves Docker Desktop's disk image location to A:
-(Settings > Resources > Advanced > Disk image location) and starts it, or
-allows a different runtime (for example the `docker-desktop` WSL data on A:, or
-a plain Python virtual environment on A:). Method, once possible:
+Method: 20 fixed technical queries, one every 3 seconds, as
+`GET /search?q=...&format=json`, wall time per request, memory from `tasklist`
+once a second, CPU from the process's total processor time. Idle memory read
+twenty seconds apart showed no change.
 
-1. Official image `docker.io/searxng/searxng`, pinned by digest, data bind
-   mounted on A:, bound to `127.0.0.1` only, default settings plus
-   `search.formats: [html, json]`. Record the digest and image size.
-2. Cold start: time from `docker run` to the first HTTP 200 on `/healthz`
-   (or the first successful query), five runs, median.
-3. Idle: `docker stats --no-stream` memory and CPU, sampled every 5 seconds for
-   two minutes after the first query.
-4. Load: 20 distinct queries from a fixed list, one every 3 seconds,
-   `GET /search?q=...&format=json`, recording status, result count and wall time
-   per query, and `docker stats` throughout. Report peak and mean RAM, mean
-   CPU, and median and p95 latency. Note upstream blocks (empty or error
-   results) separately, since they change latency.
-5. Repeat with a trimmed config: three engines enabled and the rest off, same
-   queries.
-6. Stop and remove the container and the image, and delete the data folder.
-   Record host, CPU, RAM, Docker version and the date.
+Read these numbers with care:
 
-Latency depends on the live upstream engines, so the numbers describe that day
-and are not guarantees.
+- **It is not the official container.** SearXNG's source imports the POSIX
+  `pwd` module, so it does not start on Windows as shipped. I added a stub
+  `pwd.py` on `PYTHONPATH` to get it running, which is a workaround, not a
+  supported setup. Upstream documents Linux and its container. A container
+  adds its own overhead, and the Linux figures will differ. The production
+  worker setup was not measured.
+- **Search latency is mostly the upstream engines**, over one home connection,
+  on one day. The first two queries of each default run returned nothing
+  (two engines unresponsive while warming up), which sets the p95. Treat the
+  18 of 20 as roughly 1 query in 10 empty on a cold start, fewer afterwards.
+- Several default engines (Wikipedia, Wikidata, OpenStreetMap) refused to load
+  without a `general.contact_url`, so the default set was smaller than a full
+  install. Only 20 queries were run per configuration, once.
+- Memory is the Python process's working set. SearXNG's own project does not
+  state a figure, and this is far below the 180 to 500 MiB the third-party
+  container reports above, so expect a container to cost several times this.
+- It is a Python application, so a local install still needs a Python runtime
+  and about 106 MB on disk, or a container.
+
+What it means for the module: resident cost at idle is small (about 70 to 80
+MB, about 1 percent of one core while searching), so "on demand and stopped
+after idle" is a choice, not a necessity. Against the suggested bar in
+question 1 (idle RAM under 300 MiB, median query under 2 seconds, fewer than 1
+in 10 queries empty or blocked), memory and median pass, and empty results sit
+at the edge on a cold start. Upstream failures remain the main risk, and the
+Windows run depended on a stub.
 
 Position:
 
@@ -715,7 +724,7 @@ Version targets are suggestions. The roadmap places the marketplace in 0.2.0.
 | 1. Model and listing | Category and card fields in `modules.rs`, `module-choice`, migration, the prompt section and `argentum_modules` tool, `argentum modules list` and `show`. No new network modules | 0.1.6 or 0.1.7 |
 | 2. Search modules | `web-search` becomes pluggable. Tavily, Brave, SearXNG (connect) and DuckDuckGo (unofficial) first, covering a free no-card tier, a paid one, a self-hosted one and an unofficial one. Key entry and the enable review. Exa, Kagi, Serper, Jina after. `http_request` | 0.2.0 |
 | 3. Modules screen | Browse, Installed, access review, update review on desktop and Android. CLI install, update, remove, `--approve-access` | 0.2.0 |
-| 4. Engines | llama.cpp moves into the screen. Strata spike with the unknowns in 6.4. SearXNG measurement (blocked, see 6.1.1) then the SearXNG local install module, and a DuckDuckGo endpoint check | 0.2.x |
+| 4. Engines | llama.cpp moves into the screen. Strata spike with the unknowns in 6.4. SearXNG local install module (first measurement in 6.1.1, to be repeated in a container and on Linux), and a DuckDuckGo endpoint check | 0.2.x |
 | 5. Provider-native search | Every provider that has it, with the warning and the one-or-all approval setting, provider by provider | After phase 2 |
 | 6. Catalog beyond built-in | JSON index with `kind`, checksums, the skills marketplace's review screen. Official and third-party clearly separate. #104 lands as a module | After 0.2.0 |
 
@@ -728,7 +737,7 @@ listing never contains a key name or address.
 
 | Category | Default | Why |
 | --- | --- | --- |
-| `web-search` | SearXNG, if it measures well (measurement pending, 6.1.1). Tavily is the option for better results | Owner decision. SearXNG needs no account or key and sends nothing to a vendor, but its quality depends on upstream engines and it needs a server or a local install. Tavily has a free tier without a card and is built for agents. Until SearXNG is measured and a local install exists, the first-run default stays unset and the card offers both |
+| `web-search` | SearXNG, if it measures well (measured 2026-12-15, see 6.1.1). Tavily is the option for better results | Owner decision. SearXNG needs no account or key and sends nothing to a vendor, but its quality depends on upstream engines and it needs a server or a local install. Tavily has a free tier without a card and is built for agents. Until a local install exists, the first-run default stays unset and the card offers both |
 | `web-fetch` | Built-in reader | Local, no key, no third party sees the URL |
 | `http-request` | Argentum HTTP request | Only module |
 | `local-runtime` | llama.cpp | Any GGUF, pinned, attested, already shipped. Strata is offered, never the default |
@@ -740,7 +749,7 @@ itself.
 ## 12. Open questions for the owner
 
 1. **Search default.** Decided: SearXNG if it measures well, with Tavily as the option for better results. Still open: what counts as measuring well (suggested bar: idle RAM under 300 MiB, median query under 2 seconds, and fewer than 1 in 10 queries returning empty or blocked).
-2. **SearXNG as a local install.** Decided: yes, as a module, measured first. The measurement is blocked on where Docker keeps its data (6.1.1). Which route: move Docker's disk image to A:, or another runtime?
+2. **SearXNG as a local install.** Decided: yes, as a module, measured first. Measured without Docker on 2026-12-15 (6.1.1). Open: the Windows run needed a stub for the POSIX `pwd` module, so is a Docker or WSL local install the supported route on Windows, or a Python bundle with a patch?
 3. **Provider-native search.** Decided: all providers that have it, with a plain warning, and a user setting of one approval per search or one for all (section 3, rule 9).
 4. **Reviewing prices and terms.** Decided: recheck every release, for now, and show the `reviewed` date on the card. Several vendors changed plans in 2026 (Brave removed its free tier, Bing ended, Google Custom Search ends 2027-01-01).
 5. **DuckDuckGo.** Decided: add it as a module, marked unofficial and experimental, described honestly (6.1.2).
@@ -777,6 +786,6 @@ All read on 2026-12-15 unless stated.
 - Bing Search APIs retirement: https://learn.microsoft.com/en-us/lifecycle/announcements/bing-search-api-retirement
 - Google Custom Search shutdown, secondary: https://brave.com/learn/google-api-shutdown/ (a competitor with an interest in the topic)
 - SearXNG memory: third-party Docker Hub page for `ronxldwilson/searxng-slim`, a blog measurement, and VPS guides. No project figure found. Not measured by me.
-- SearXNG container image (to be measured): https://hub.docker.com/r/searxng/searxng
+- SearXNG container image (not used for the measurement): https://hub.docker.com/r/searxng/searxng
 - Strata: https://atomic.chat/blog/guides/strata-llm-inference-engine (2026-11-27), https://github.com/Niko1221/Strata
 - MiniMax plugin screen reference, from #105: https://github.com/MiniMax-AI/mcode-stack
