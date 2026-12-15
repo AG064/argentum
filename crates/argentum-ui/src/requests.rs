@@ -325,9 +325,17 @@ pub(crate) fn context_parts(accounting: &RequestAccounting, scale: TokenScale) -
             scale.tokens(component("historical_projection")),
         ),
         ("System prompt", "system", scale.tokens(system)),
-        ("Project instructions", "instructions", scale.tokens(instructions)),
+        (
+            "Project instructions",
+            "instructions",
+            scale.tokens(instructions),
+        ),
         ("Skill", "skill", scale.tokens(skill)),
-        ("Your message", "message", scale.tokens(component("current_task"))),
+        (
+            "Your message",
+            "message",
+            scale.tokens(component("current_task")),
+        ),
         (
             "Tool descriptions",
             "catalog",
