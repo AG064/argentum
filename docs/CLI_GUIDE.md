@@ -46,9 +46,16 @@ limit, Argentum sets the budget from that size. A budget you set by hand always 
 DeepSeek models use 1,000,000 tokens and MiniMax M2.x models use 204,800. For any other
 model, set the budget yourself with `provider budget`. The five values are the
 total context, the input limit, the maximum output, the requested output, and a margin for
-counting error. Argentum does not check the numbers against what the provider allows, so
-use the limits from your provider's documentation. A budget belongs to one profile, model
-and endpoint. If you change the model, set the budget again.
+counting error. Argentum checks the maximum output against the output limit the provider's
+model list gives, when the list gives one (OpenCode Go and Zen do). A larger maximum is refused
+with `output_limit_above_model_maximum`, and nothing is sent. Other numbers are not checked
+against the provider, so use the limits from your provider's documentation. A budget belongs
+to one profile, model and endpoint. If you change the model, set the budget again.
+
+`argentum context --json` shows how full the next request is against each bound: the token
+budget (`context_tokens`), the request history in bytes (`history_bytes`) and the number of
+messages (`history_messages`), in `limits`. `closest_limit` names the one nearest its bound.
+Compaction and the shortening of old tool output start at 85 percent of a bound.
 
 `status` checks local configuration only. It does not contact the provider.
 
@@ -466,7 +473,7 @@ few suggest. Shell completion is not included.
 | `provider select` | provider | Select a provider profile |  |
 | `provider models` | provider | List models for a provider profile |  |
 | `provider model` | provider | Select a model for a provider profile |  |
-| `provider budget` | provider | Declare model budget limits |  |
+| `provider budget` | provider | Declare model budget limits. A maximum output above the limit the provider's model list gives is refused, and the request is not sent. |  |
 | `provider context` | provider | Configure local llama.cpp context |  |
 | `provider local-preset` | provider | List local hardware presets, or pick one and set local model values (KV cache, flash attention, sampler) |  |
 | `provider credential set` | provider | Save a secure provider credential |  |

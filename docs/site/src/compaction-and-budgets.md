@@ -45,6 +45,28 @@ requested output and a margin for counting error. Take them from your provider's
 documentation. A budget belongs to one profile, model and address, so set it
 again when you change the model.
 
+## Compaction and the request bounds
+
+Compaction also starts before a request reaches its byte or message bound, not only
+its token limit. Long sessions full of tool output reach the byte bound before the
+token limit, and the bound would otherwise stop the run. At 85 percent of a bound,
+Argentum first shortens old tool output, which needs no model call, and then compacts
+if the request is still near the bound. The bounds are 512 KiB of history and required
+context, 768 KiB for the whole request, and 128 messages. They do not scale with the
+context size. Only tool output from earlier turns is shortened; the tool results of the
+run in progress stay whole, so a single run that outgrows a bound still stops with
+`context_capacity_exceeded`. `argentum context --json` shows how close each bound is, in
+`limits`, and the closest one in `closest_limit`.
+
+## Output limit
+
+The maximum output is part of the budget. If the provider's model list gives an output
+limit, Argentum refuses a larger maximum before sending, and says what the limit is.
+A model's default output is 32,768 tokens, or more when its list allows more, up to
+65,536, because reasoning uses the output. When reasoning uses the whole output limit,
+the reply stops with `reasoning used the whole output limit`. Raise the output limit in
+the budget to let the reply follow the reasoning.
+
 ## Set a monthly token limit
 
 The **Usage** module shows the tokens each provider reported this calendar month

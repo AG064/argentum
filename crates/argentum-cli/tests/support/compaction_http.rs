@@ -305,6 +305,67 @@ fn retained_search_prefix_automatically_compacts_at_unchanged_declared_limits() 
 }
 
 #[test]
+fn history_near_the_byte_bound_shortens_old_tool_output_and_the_run_continues() {
+    let server = Server::start();
+    let fixture = CliFixture::new(&server.endpoint);
+    // Tokens never bind here, so only the 512 KiB history bound can stop the run.
+    assert!(fixture
+        .run(&[
+            "provider",
+            "budget",
+            "f01-fixture",
+            "--limits",
+            "1000000,995904,4096,4096,1024",
+            "--json"
+        ])
+        .status
+        .success());
+    // Seven reads of about 64 KB. Six of them stay under 85 percent of the
+    // bound, so no run is interrupted while they are seeded. Seven reach it.
+    let line = "bulk tool output kept in the history for the byte bound
+";
+    for index in 0..7 {
+        let name = format!("bulk-{index}.txt");
+        std::fs::write(fixture.workspace.join(&name), line.repeat(1_100)).unwrap();
+        observe(&server, &fixture, &name, &format!("bulk-read-{index}"));
+    }
+    let before = context(&fixture);
+    let limits = before["limits"].as_array().unwrap();
+    assert!(limits.iter().any(|limit| limit["limit"] == "history_bytes"));
+    assert!(before["closest_limit"].is_string());
+    std::fs::write(
+        fixture.workspace.join("final.txt"),
+        "final observed line
+",
+    )
+    .unwrap();
+    let output = thread::scope(|scope| {
+        let process = scope.spawn(|| {
+            fixture.run(&[
+                "run",
+                "--prompt",
+                "Continue the same synthetic public objective without repeating completed effects.",
+                "--json",
+            ])
+        });
+        // The first request of the run is already the shortened one: older tool
+        // output is cut before the bound is reached, with no model summary.
+        let first = server.request();
+        assert!(first
+            .to_string()
+            .contains("Earlier tool output, shortened to keep the context small"));
+        assert!(!first.to_string().contains("historical_lossy_summary"));
+        server.complete();
+        process.join().unwrap()
+    });
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn manual_useful_compaction_restart_and_deactivation_preserve_original_tool_lineage() {
     let server = Server::start();
     let fixture = CliFixture::new(&server.endpoint);
