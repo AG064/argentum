@@ -7651,12 +7651,16 @@ impl RuntimeService {
                         content: bounded_tool_result(result),
                     }));
                 }
-                Ok(Err(_)) => {
+                Ok(Err(error)) => {
+                    let content = tool_feedback::process_failure(&error)
+                        .or_else(|| tool_feedback::extension_failure(&error))
+                        .unwrap_or_else(|| {
+                            "Tool execution failed inside the active security boundary.".into()
+                        });
                     return Ok(ModelToolStep::Ready(ModelToolResult {
                         images: Default::default(),
                         call_id: call.id,
-                        content: "Tool execution failed inside the active security boundary."
-                            .into(),
+                        content,
                     }));
                 }
             }
@@ -10379,6 +10383,20 @@ impl RuntimeService {
         } else {
             summary
         };
+        // A failed call says why in its trace, so the tool panel and chat show
+        // the same reason the model receives: a refused rule, a missing
+        // program, a spawn failure, or the exit code.
+        let failure_note = match &result {
+            Err(error) => tool_feedback::failure_reason(error),
+            Ok(_) if evidence.outcome == ExecutionOutcome::Failed => evidence
+                .exit_code
+                .map(|code| format!("Exited with code {code}.")),
+            Ok(_) => None,
+        };
+        let summary = match failure_note {
+            Some(note) => format!("{summary} {note}"),
+            None => summary,
+        };
         self.emit(AppEvent::ToolFinished(ToolTrace {
             id: request.call_id,
             run_id: request.run_id,
@@ -10450,16 +10468,16 @@ impl RuntimeService {
             self.store
                 .mark_run_effect_settled(request.run_id, request.call_id)?;
         }
-        if result
+        if let Some(error) = result
             .as_ref()
             .err()
-            .is_some_and(|error| tool_feedback::invalid_input_feedback(error, None).is_none())
+            .filter(|error| tool_feedback::invalid_input_feedback(error, None).is_none())
         {
-            self.emit_run_error(
-                request.run_id,
-                "Tool execution failed inside the active security boundary.".into(),
-                true,
-            )?;
+            let message = match tool_feedback::failure_reason(error) {
+                Some(reason) => format!("Tool call failed: {reason}"),
+                None => "Tool execution failed inside the active security boundary.".into(),
+            };
+            self.emit_run_error(request.run_id, message, true)?;
         }
         Ok(result)
     }
@@ -22323,6 +22341,80 @@ mod tests {
             .expect("audit");
         assert_eq!(audit.len(), 1);
         assert_eq!(audit[0].outcome, ExecutionOutcome::SpawnFailed);
+    }
+
+    #[tokio::test]
+    async fn a_missing_program_and_a_nonzero_exit_report_different_reasons() {
+        let workspace_dir = tempfile::tempdir().expect("workspace");
+        let broker =
+            CapabilityBroker::new(workspace_dir.path(), ApprovalPolicy::default()).expect("broker");
+        let workspace = WorkspaceManager::new(broker);
+        let runtime = test_runtime(
+            Store::open_in_memory().expect("store"),
+            ProviderRegistry::default(),
+            ToolRegistry::with_builtins(workspace.clone()),
+            workspace,
+        );
+        runtime
+            .dispatch(AppCommand::SelectExecutionProfile {
+                profile_id: "full-access".into(),
+            })
+            .await
+            .expect("full access profile");
+        let mut events = runtime.subscribe();
+        let (exit_program, exit_args): (&str, Vec<String>) = if cfg!(windows) {
+            ("cmd", vec!["/C".into(), "exit 3".into()])
+        } else {
+            ("sh", vec!["-c".into(), "exit 3".into()])
+        };
+        let mut summaries = Vec::new();
+        for (program, args) in [
+            (
+                "argentum-missing-program-for-reason-test".to_owned(),
+                Vec::new(),
+            ),
+            (exit_program.to_owned(), exit_args),
+        ] {
+            let run_id = RunId::new_v4();
+            runtime
+                .request_tool(ToolRequest {
+                    call_id: Uuid::new_v4(),
+                    run_id,
+                    input: ToolInput::ExecuteArgv {
+                        program,
+                        args,
+                        cwd: None,
+                        timeout_ms: 10_000,
+                        environment: BTreeMap::new(),
+                        background: false,
+                    },
+                })
+                .await
+                .expect("a failed process is a completed tool attempt");
+            let finished = std::iter::from_fn(|| events.try_recv().ok())
+                .find_map(|event| match event {
+                    AppEvent::ToolFinished(trace) if trace.run_id == run_id => Some(trace),
+                    _ => None,
+                })
+                .expect("tool finished event");
+            assert_eq!(
+                finished.result,
+                argentum_domain::ToolResultState::Failed
+            );
+            summaries.push(finished.summary);
+        }
+        assert!(
+            summaries[0].contains("not found on PATH"),
+            "{}",
+            summaries[0]
+        );
+        assert!(!summaries[0].contains("Exited with code"));
+        assert!(
+            summaries[1].contains("Exited with code 3."),
+            "{}",
+            summaries[1]
+        );
+        assert!(!summaries[1].contains("not found"));
     }
 
     #[tokio::test]

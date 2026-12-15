@@ -30,11 +30,10 @@ pub(super) fn process_failure(error: &ToolError) -> Option<String> {
             false,
             "The command was refused by the workspace policy before it ran.".to_owned(),
         ),
-        ProcessError::InvalidShellCommand => (
-            "invalid_command",
-            false,
-            "The shell command is empty, too long, or contains a null or control character other than a line break or tab.".to_owned(),
-        ),
+        ProcessError::RefusedArgument(rule) => ("policy", false, argument_refusal_detail(*rule).to_owned()),
+        ProcessError::InvalidShellCommand(rule) => {
+            ("invalid_command", false, shell_refusal_detail(*rule).to_owned())
+        }
         ProcessError::InvalidProgram => (
             "invalid_command",
             false,
@@ -60,10 +59,20 @@ pub(super) fn process_failure(error: &ToolError) -> Option<String> {
             false,
             format!("The system program {name} was not found, so the command could not start."),
         ),
+        ProcessError::Spawn(io) if io.kind() == std::io::ErrorKind::NotFound => (
+            "not_found",
+            false,
+            "The program was not found on PATH, so it did not start. Check the program name, or install it and make sure its folder is on PATH. Nothing ran.".to_owned(),
+        ),
+        ProcessError::Spawn(io) if io.kind() == std::io::ErrorKind::PermissionDenied => (
+            "spawn",
+            false,
+            "The operating system denied permission to start the program, so it did not start. Nothing ran.".to_owned(),
+        ),
         ProcessError::Spawn(io) => (
             "spawn",
             false,
-            format!("The program could not start ({:?}). Check that it exists and can run here.", io.kind()),
+            format!("The program could not start ({:?}), so nothing ran. Check that it exists and can run here.", io.kind()),
         ),
         ProcessError::ManagedShellNotAllowed => (
             "invalid_command",
@@ -82,11 +91,58 @@ pub(super) fn process_failure(error: &ToolError) -> Option<String> {
             "executed": started,
             "outcome": "process_failed",
             "category": category,
+            "rule": process_rule(error),
             "error": detail,
             "effects_may_exist": started,
         })
         .to_string(),
     )
+}
+
+/// The one sentence a tool panel or chat shows for a failed call, when the
+/// failure is a known process refusal, a missing program or a spawn failure.
+pub(super) fn failure_reason(error: &ToolError) -> Option<String> {
+    let body = process_failure(error)?;
+    let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+    value["error"].as_str().map(str::to_owned)
+}
+
+/// The rule a refused argument or command broke, named without its value.
+fn process_rule(error: &argentum_tools::ProcessError) -> Option<&'static str> {
+    use argentum_tools::ProcessError;
+    match error {
+        ProcessError::RefusedArgument(rule) => Some(match rule {
+            argentum_security::ProcessArgumentRule::ControlCharacter => {
+                "argument_control_character"
+            }
+            argentum_security::ProcessArgumentRule::TooLong => "argument_too_long",
+            argentum_security::ProcessArgumentRule::CredentialLike => "argument_credential_like",
+        }),
+        ProcessError::InvalidShellCommand(rule) => Some(match rule {
+            argentum_tools::ShellCommandRule::Empty => "shell_command_empty",
+            argentum_tools::ShellCommandRule::TooLong => "shell_command_too_long",
+            argentum_tools::ShellCommandRule::ControlCharacter => {
+                "shell_command_control_character"
+            }
+        }),
+        _ => None,
+    }
+}
+
+fn argument_refusal_detail(rule: argentum_security::ProcessArgumentRule) -> &'static str {
+    match rule {
+        argentum_security::ProcessArgumentRule::ControlCharacter => "Refused before it ran: an argument contains a control character. Remove it. Line breaks and tabs are allowed only inside shell commands.",
+        argentum_security::ProcessArgumentRule::TooLong => "Refused before it ran: one argument is longer than 8 KiB. Pass long text through a file inside the workspace instead.",
+        argentum_security::ProcessArgumentRule::CredentialLike => "Refused before it ran: an argument looks like a credential, such as a password=, token=, api_key=, api-key= or authorization: value, a Bearer value, or a --password, --token= or --api-key option. The value is not shown. Remove the inline secret; for an API key file, pass --api-key-file with a path instead.",
+    }
+}
+
+fn shell_refusal_detail(rule: argentum_tools::ShellCommandRule) -> &'static str {
+    match rule {
+        argentum_tools::ShellCommandRule::Empty => "Refused before it ran: the shell command is empty. Send a command to run.",
+        argentum_tools::ShellCommandRule::TooLong => "Refused before it ran: the shell command is longer than 64 KiB. Split it into smaller commands.",
+        argentum_tools::ShellCommandRule::ControlCharacter => "Refused before it ran: the shell command contains a null or a control character other than a line break or tab. Remove it.",
+    }
 }
 
 pub(super) fn extension_failure(error: &ToolError) -> Option<String> {
@@ -125,12 +181,84 @@ fn process_failures_name_their_category_without_os_text() {
         std::io::ErrorKind::NotFound,
         "C:\\private\\path",
     )));
-    assert_eq!(missing["category"], "spawn");
+    assert_eq!(missing["category"], "not_found");
+    assert_eq!(missing["executed"], false);
+    assert!(missing["error"]
+        .as_str()
+        .is_some_and(|text| text.contains("not found on PATH")));
     assert!(!missing.to_string().contains("private"));
     let lost = feedback(ProcessError::OutputTask("detail".into()));
     assert_eq!(lost["category"], "internal");
     assert_eq!(lost["effects_may_exist"], true);
     assert!(process_failure(&ToolError::Cancelled).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn process_refusals_name_the_rule_broken_and_never_the_value() {
+    use argentum_security::ProcessArgumentRule;
+    use argentum_tools::{ProcessError, ShellCommandRule};
+    let cases = [
+        (
+            ProcessError::RefusedArgument(ProcessArgumentRule::ControlCharacter),
+            "argument_control_character",
+        ),
+        (
+            ProcessError::RefusedArgument(ProcessArgumentRule::TooLong),
+            "argument_too_long",
+        ),
+        (
+            ProcessError::RefusedArgument(ProcessArgumentRule::CredentialLike),
+            "argument_credential_like",
+        ),
+        (
+            ProcessError::InvalidShellCommand(ShellCommandRule::Empty),
+            "shell_command_empty",
+        ),
+        (
+            ProcessError::InvalidShellCommand(ShellCommandRule::TooLong),
+            "shell_command_too_long",
+        ),
+        (
+            ProcessError::InvalidShellCommand(ShellCommandRule::ControlCharacter),
+            "shell_command_control_character",
+        ),
+    ];
+    for (error, rule) in cases {
+        let text = process_failure(&ToolError::Process(error)).expect("refusal feedback");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(value["rule"], rule);
+        assert_eq!(value["category"].as_str().map(|c| c.is_empty()), Some(false));
+        assert_eq!(value["executed"], false);
+        assert_eq!(value["effects_may_exist"], false);
+        let reason = value["error"].as_str().expect("reason sentence");
+        assert!(reason.starts_with("Refused before it ran:"), "{reason}");
+    }
+    let credential = process_failure(&ToolError::Process(ProcessError::RefusedArgument(
+        ProcessArgumentRule::CredentialLike,
+    )))
+    .expect("credential refusal");
+    assert!(credential.contains("--api-key-file"));
+    assert!(!credential.contains("hunter2"));
+}
+
+#[cfg(test)]
+#[test]
+fn a_missing_program_is_not_found_and_a_started_program_keeps_its_reason() {
+    use argentum_tools::ProcessError;
+    let missing = failure_reason(&ToolError::Process(ProcessError::Spawn(
+        std::io::Error::from(std::io::ErrorKind::NotFound),
+    )))
+    .expect("not found reason");
+    assert!(missing.contains("not found on PATH"));
+    assert!(missing.contains("Nothing ran"));
+    let denied = failure_reason(&ToolError::Process(ProcessError::Spawn(
+        std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+    )))
+    .expect("permission reason");
+    assert!(denied.contains("denied permission"));
+    assert!(!denied.contains("not found"));
+    assert!(failure_reason(&ToolError::Cancelled).is_none());
 }
 
 #[cfg(test)]
