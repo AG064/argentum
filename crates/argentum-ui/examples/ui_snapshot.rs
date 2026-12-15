@@ -1868,11 +1868,11 @@ fn main() {
             .ok()
             .and_then(|value| value.parse::<f32>().ok())
             .unwrap_or(1.0);
-        ui.window().window().dispatch_event(
-            slint::platform::WindowEvent::ScaleFactorChanged {
+        ui.window()
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
                 scale_factor: scale,
-            },
-        );
+            });
         ui.window().window().set_size(PhysicalSize::new(
             (scene.size.0 as f32 * scale) as u32,
             (scene.size.1 as f32 * scale) as u32,
