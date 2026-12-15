@@ -1289,6 +1289,13 @@ impl WinitWindowAdapter {
         match event {
             WinitWindowEvent::RedrawRequested => {
                 crate::redraw_log::redraw_requested();
+                // Argentum change: Slint arms `pending_redraw` before it asks for a frame. A
+                // redraw that arrives without it comes from the operating system (WM_PAINT after
+                // alt-tab, an overlay or a display change), and the window contents may be gone
+                // even though parts of the UI are dirty. Repaint everything, not only the dirty parts.
+                if !self.pending_redraw.get() {
+                    self.renderer.invalidate_all();
+                }
                 self.draw()?
             }
             WinitWindowEvent::Resized(size) => {
@@ -1320,6 +1327,12 @@ impl WinitWindowAdapter {
                 // Work around https://github.com/rust-windowing/winit/issues/4371
                 let have_focus =
                     if cfg!(target_os = "macos") { winit_window.has_focus() } else { have_focus };
+                // Argentum change: getting focus back after alt-tab can follow a covered
+                // window, so repaint it completely.
+                if have_focus {
+                    self.renderer.invalidate_all();
+                    self.request_redraw();
+                }
                 self.activation_changed(have_focus)?;
             }
 
