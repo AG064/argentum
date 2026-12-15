@@ -121,9 +121,7 @@ fn process_rule(error: &argentum_tools::ProcessError) -> Option<&'static str> {
         ProcessError::InvalidShellCommand(rule) => Some(match rule {
             argentum_tools::ShellCommandRule::Empty => "shell_command_empty",
             argentum_tools::ShellCommandRule::TooLong => "shell_command_too_long",
-            argentum_tools::ShellCommandRule::ControlCharacter => {
-                "shell_command_control_character"
-            }
+            argentum_tools::ShellCommandRule::ControlCharacter => "shell_command_control_character",
         }),
         _ => None,
     }
@@ -228,7 +226,10 @@ fn process_refusals_name_the_rule_broken_and_never_the_value() {
         let text = process_failure(&ToolError::Process(error)).expect("refusal feedback");
         let value: serde_json::Value = serde_json::from_str(&text).expect("json");
         assert_eq!(value["rule"], rule);
-        assert_eq!(value["category"].as_str().map(|c| c.is_empty()), Some(false));
+        assert_eq!(
+            value["category"].as_str().map(|c| c.is_empty()),
+            Some(false)
+        );
         assert_eq!(value["executed"], false);
         assert_eq!(value["effects_may_exist"], false);
         let reason = value["error"].as_str().expect("reason sentence");

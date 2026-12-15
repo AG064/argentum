@@ -22397,10 +22397,7 @@ mod tests {
                     _ => None,
                 })
                 .expect("tool finished event");
-            assert_eq!(
-                finished.result,
-                argentum_domain::ToolResultState::Failed
-            );
+            assert_eq!(finished.result, argentum_domain::ToolResultState::Failed);
             summaries.push(finished.summary);
         }
         assert!(
