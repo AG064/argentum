@@ -48,7 +48,7 @@ the next is a conversation. Modules are harness surfaces (`SurfaceId`).
 | `git` | Side panel | Working tree status and diff from Git |
 | `browser` | Side panel | Reader-mode pages |
 | `usage` | Side panel | Tokens reported per provider |
-| `plan` | Side panel | Plan stages for the current task |
+| `plan` | Side panel | The agent's own plan for the current task. The tab shows once the agent has made a plan |
 | `activity` | Side panel | A live list of requests, tools, approvals, and checks |
 | `trajectory` | Side panel | The saved record of one session |
 | `requests` | Side panel | Every model request in this session: when, how long, which endpoint, and what filled its context. Kept for this session only |
