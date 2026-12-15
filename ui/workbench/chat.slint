@@ -958,10 +958,19 @@ export component Composer inherits Rectangle {
                 Btn { small: true; kind: "ghost"; label: "Forget all"; clicked => { App.forget_drafts(); } }
                 Btn { small: true; kind: "ghost"; label: "Close"; clicked => { App.drafts_open = false; } }
             }
-            for item in App.recent_drafts: Row {
-                title: item.label;
-                icon: "edit-3";
-                clicked => { App.restore_draft(item.id.to-float()); }
+            for item[index] in App.recent_drafts: HorizontalLayout {
+                spacing: Theme.sp2;
+                Row {
+                    horizontal-stretch: 1;
+                    title: item.label;
+                    icon: "edit-3";
+                    clicked => { App.restore_draft(item.id.to-float()); }
+                }
+                CopyBtn {
+                    y: (parent.height - self.height) / 2;
+                    text: App.recent_draft_texts[index];
+                    tip: "Copy the draft";
+                }
             }
         }
         Rectangle {

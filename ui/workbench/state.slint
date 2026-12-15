@@ -63,6 +63,8 @@ export global App {
     // Text cleared from the composer without being sent, newest first, as
     // `(index, preview)`. Each session's unsent text comes back on its own.
     in-out property <[ChoiceView]> recent_drafts: [];
+    // The full text of each cleared draft, in the same order, for Copy.
+    in-out property <[string]> recent_draft_texts: [];
     in-out property <bool> drafts_open: false;
     callback draft_edited(string);
     callback restore_draft(int);

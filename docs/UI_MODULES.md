@@ -10,7 +10,7 @@ The core is always present and has no switch:
 
 While a run works, the composer queues what you type and sends it when the run
 finishes, up to 16 follow-ups. A failed or stopped run pauses the queue until you
-choose Send next or Clear. Steer adds your text to the running task at its next
+choose Send next or Clear. Clear keeps the follow-ups in the Drafts list, where you can bring each one back to the message box or copy it. A steering note the run never took is kept there too. Steer adds your text to the running task at its next
 model request instead. The note shows in the chat as your message with its state:
 waiting for the next step, added to the run, or not added because the run ended
 first. On a phone, the header shows when a run is working, a goal is paused, or an
