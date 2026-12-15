@@ -3941,6 +3941,7 @@ impl UiHandle {
                 .iter()
                 .map(|part| ContextPartView {
                     label: part.label.into(),
+                    kind: part.kind.into(),
                     amount: format!(
                         "{} ({:.0}%)",
                         workbench::compact_count(part.amount),

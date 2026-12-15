@@ -39,7 +39,7 @@ the next is a conversation. Modules are harness surfaces (`SurfaceId`).
 | Module ID | Region | What it adds |
 | --- | --- | --- |
 | `sessions` | Sidebar | Sessions for this workspace, new chat, workspace entry |
-| `context-meter` | Composer | Context use for the latest turn, when reported |
+| `context-meter` | Composer | A ring and the tokens used over the context window, such as 13.8k / 100k. Click it for used, free and the distance to compaction |
 | `reasoning` | Message | Each step's provider reasoning in order with its answer, a one-line step summary, and changed files with diffs on each response |
 | `goal` | Above composer | Session objective, state, progress against limits, Pause, Resume and Clear. Composer tasks run toward an active goal. The Goal tab in the side panel shows only while a goal is set |
 | `command-palette` | Overlay | Ctrl+K search over commands, modules, themes, sessions |
@@ -47,7 +47,7 @@ the next is a conversation. Modules are harness surfaces (`SurfaceId`).
 | `changes` | Side panel | Files the agent changed, per-file diff, restore |
 | `git` | Side panel | Working tree status and diff from Git |
 | `browser` | Side panel | Reader-mode pages |
-| `usage` | Side panel | Tokens reported per provider |
+| `usage` | Side panel | Tokens reported per provider, and the latest request's context by part, in the same colours as the Requests tab |
 | `plan` | Side panel | The agent's own plan for the current task. The tab shows once the agent has made a plan |
 | `activity` | Side panel | A live list of requests, tools, approvals, and checks |
 | `trajectory` | Side panel | The saved record of one session |

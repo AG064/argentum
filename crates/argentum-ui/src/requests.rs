@@ -42,6 +42,8 @@ pub(crate) struct RequestRecord {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ContextPart {
     pub label: &'static str,
+    /// A stable key for the part's colour, shared by every view that draws it.
+    pub kind: &'static str,
     pub amount: u64,
     pub share: f32,
 }
@@ -314,44 +316,50 @@ pub(crate) fn context_parts(accounting: &RequestAccounting, scale: TokenScale) -
     let mut parts = vec![
         (
             "Tool calls and results this run",
+            "tools",
             scale.tokens(component("current_complete_exchanges")),
         ),
         (
             "Earlier conversation",
+            "earlier",
             scale.tokens(component("historical_projection")),
         ),
-        ("System prompt", scale.tokens(system)),
-        ("Project instructions", scale.tokens(instructions)),
-        ("Skill", scale.tokens(skill)),
-        ("Your message", scale.tokens(component("current_task"))),
+        ("System prompt", "system", scale.tokens(system)),
+        ("Project instructions", "instructions", scale.tokens(instructions)),
+        ("Skill", "skill", scale.tokens(skill)),
+        ("Your message", "message", scale.tokens(component("current_task"))),
         (
             "Tool descriptions",
+            "catalog",
             scale.tokens(accounting.serialized_catalog_bytes),
         ),
         (
             "Reserved for the answer",
+            "reserve",
             u64::from(accounting.output_reserve),
         ),
-        ("Safety margin", accounting.uncertainty_allowance),
+        ("Safety margin", "margin", accounting.uncertainty_allowance),
         (
             "Other",
+            "other",
             scale.tokens(
                 component("message_array_overhead") + accounting.serialized_envelope_bytes + other,
             ),
         ),
     ];
-    parts.retain(|(_, amount)| *amount > 0);
-    parts.sort_by_key(|part| std::cmp::Reverse(part.1));
-    let used: u64 = parts.iter().map(|part| part.1).sum();
+    parts.retain(|(_, _, amount)| *amount > 0);
+    parts.sort_by_key(|part| std::cmp::Reverse(part.2));
+    let used: u64 = parts.iter().map(|part| part.2).sum();
     let free = accounting.usable_context.saturating_sub(used);
     if free > 0 {
-        parts.push(("Free space", free));
+        parts.push(("Free space", "free", free));
     }
     let usable = accounting.usable_context.max(1) as f32;
     parts
         .into_iter()
-        .map(|(label, amount)| ContextPart {
+        .map(|(label, kind, amount)| ContextPart {
             label,
+            kind,
             amount,
             share: (amount as f32 / usable).min(1.0),
         })

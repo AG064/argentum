@@ -520,6 +520,8 @@ export struct GitFileView {
 
 export struct ContextPartView {
     label: string,
+    // Picks the part's colour, the same one in every view (see Theme.part-color).
+    kind: string,
     amount: string,
     share: float,
 }

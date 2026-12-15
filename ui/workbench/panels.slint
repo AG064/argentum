@@ -629,6 +629,37 @@ component ModelPriceRow inherits VerticalLayout {
 }
 
 // This session's usage: tokens by model, cache hits and the estimated cost.
+// What fills the context of the latest request, part by part: one stacked bar, then
+// a row for each part with its colour, size and share. Used by the Requests and
+// Usage tabs, so a part has the same colour in both.
+component ContextBreakdown inherits VerticalLayout {
+    spacing: Theme.sp8;
+    if App.context_parts.length > 0: Rectangle {
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.hover;
+        clip: true;
+        HorizontalLayout {
+            for part in App.context_parts: Rectangle {
+                horizontal-stretch: max(part.share, 0.004);
+                background: Theme.part-color(part.kind);
+            }
+        }
+    }
+    for part in App.context_parts: HorizontalLayout {
+        spacing: Theme.sp6;
+        Rectangle {
+            width: 10px;
+            height: 10px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: Theme.part-color(part.kind);
+        }
+        Label { text: part.label; size: "sm"; horizontal-stretch: 1; }
+        Label { text: part.amount; mono: true; size: "xs"; tone: "muted"; }
+    }
+}
+
 component SessionUsage inherits VerticalLayout {
     spacing: Theme.sp8;
     SectionLabel { text: "THIS SESSION"; height: 22px; }
@@ -642,6 +673,12 @@ component SessionUsage inherits VerticalLayout {
         wrap: word-wrap;
     }
     for row in App.session_usage_rows: ModelPriceRow { item: row; }
+    if App.context_parts.length > 0: VerticalLayout {
+        spacing: Theme.sp6;
+        SectionLabel { text: "CONTEXT, BY PART"; height: 22px; }
+        if App.request_context_summary != "": Label { text: App.request_context_summary; tone: "secondary"; size: "sm"; wrap: word-wrap; }
+        ContextBreakdown { }
+    }
     HorizontalLayout {
         spacing: Theme.sp6;
         Label { text: "Currency shown"; tone: "muted"; size: "xs"; vertical-alignment: center; }
@@ -1007,25 +1044,7 @@ export component RequestsPanel inherits Rectangle {
                 wrap: word-wrap;
             }
             if App.request_context_summary != "": Label { text: App.request_context_summary; tone: "secondary"; size: "sm"; wrap: word-wrap; }
-            for part in App.context_parts: VerticalLayout {
-                spacing: Theme.sp2;
-                HorizontalLayout {
-                    spacing: Theme.sp6;
-                    Label { text: part.label; size: "sm"; horizontal-stretch: 1; }
-                    Label { text: part.amount; mono: true; size: "xs"; tone: "muted"; }
-                }
-                Rectangle {
-                    height: 5px;
-                    border-radius: 2.5px;
-                    background: Theme.hover;
-                    Rectangle {
-                        x: 0;
-                        width: max(2px, parent.width * part.share);
-                        border-radius: 2.5px;
-                        background: Theme.accent;
-                    }
-                }
-            }
+            ContextBreakdown { }
             SectionLabel { text: "REQUESTS"; height: 22px; }
             if App.request_rows.length == 0: Label {
                 text: "No model requests yet in this session.";
