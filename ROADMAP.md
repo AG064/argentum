@@ -273,6 +273,28 @@ separate 0.1.1 or 0.1.2 release.
 
 What 0.1.5 started on model use and speed, and what is left of it.
 
+### Next 0.1.x releases
+
+- **Fixes from testing 0.1.5 (#103):** keep the text of a failed run, no waiting
+  after a failure, retry a broken reply stream, a clear reason for every failed
+  run and refused tool call, compaction before the request size limit, output
+  limits checked against the model, CLI reads while the app is open, and model
+  lists that refresh.
+- **Local models (#109):** an offer to install llama.cpp, Refresh that never
+  blocks the screen, and per-model downloads with a fit estimate and progress.
+  Strata as an optional engine for computers with a GPU is being looked at.
+- **A choice of module per capability:** pick which module provides web search,
+  web fetch, network requests or the local model engine, each with a card that
+  shows its requirements, costs and caveats, and a Modules screen to browse and
+  manage them (#105, #108). The agent is told which modules exist, including
+  those that are off.
+- **Agent programs:** use an agent program you already have, such as Claude
+  Code, Antigravity, Gemini CLI or Copilot CLI, through its own sign-in, which
+  Argentum never sees.
+- **Inputs:** file attachments, voice input, and an easy way to find image input
+  (#111).
+- **Usage that refreshes itself (#112).**
+
 ### Model use
 
 - **A model for side work:** a cheaper model of your choice writes compaction
@@ -325,6 +347,8 @@ What 0.1.5 started on model use and speed, and what is left of it.
 - **Checks on the phone:** a way for the agent to run and verify its work on
   Android, as it can on Windows.
 - **Undo for tools:** step back an action the agent took, beyond restoring files.
+- **Interface redesign:** a refreshed interface for desktop and phone, including
+  two-handle text selection on Android.
 - **Anthropic extended thinking:** thinking levels for Claude models, which need
   the signed thinking blocks sent back with tool calls. Until then the picker
   shows no thinking levels for Anthropic.
@@ -354,7 +378,14 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 ## Planned for future builds
 
 - **Computer use:** the agent works in desktop applications, with each action
-  shown and approved.
+  shown and approved. Open-source implementations will be reviewed first, and it
+  has to work on Windows as well as other systems.
+- **The agent runs Argentum:** the agent can change settings, models, modules and
+  sessions in the app, after approval (#110).
+- **More folders:** add more than one folder to a project or session.
+- **A local model for Argentum:** a small local model trained for working in
+  Argentum. Any training data comes only from use the owner chooses to share,
+  and nothing is collected without that choice.
 - **Browser:** a full web browser in the side panel, with normal pages and
   sign-in, in its own profile separate from your usual browser. Until then the
   Browser module is listed as coming soon.
@@ -366,13 +397,11 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 - **Saved setups:** presets of model, thinking level, permission profile and
   instructions that you pick for a session in one click, such as a reviewer or
   a careful refactorer.
-- **Interface:** a refreshed interface for desktop and phone, including
-  two-handle text selection on Android.
 - **Agent-made widgets:** the agent adds its own widgets to the interface and
   the conversation, such as a progress bar for a long task in colors it picks,
   with the same checks and approvals as other interface changes.
-- **Android:** working with folders on shared storage, and Termux as an optional
-  shell.
+- **Android:** working with folders on shared storage, and a full shell and
+  terminal for the agent, with Termux as one option.
 - **Platforms:** Windows features on Linux and macOS (resource limits for
   commands, supplemental Rust checks, the local model add-on, installing
   updates from the app), a signed and notarized macOS app, then an iOS app.
@@ -386,7 +415,7 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
   not changed while it is checked.
 - **Notifications:** a notice on the desktop and the phone when a run finishes
   or an approval waits.
-- **Voice:** talking to the agent and having replies read aloud.
+- **Voice:** talking to the agent and having replies read aloud (#111).
 - **Benchmarks:** published results against other coding agents on public task sets.
 
 More will be added as it is planned.
