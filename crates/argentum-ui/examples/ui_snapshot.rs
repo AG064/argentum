@@ -1864,9 +1864,19 @@ fn main() {
         argentum_ui::connect_commands(ui.window(), |_| {});
         base(&ui);
         (scene.setup)(&ui);
-        ui.window()
-            .window()
-            .set_size(PhysicalSize::new(scene.size.0, scene.size.1));
+        let scale = std::env::var("UI_SNAPSHOT_SCALE")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .unwrap_or(1.0);
+        ui.window().window().dispatch_event(
+            slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            },
+        );
+        ui.window().window().set_size(PhysicalSize::new(
+            (scene.size.0 as f32 * scale) as u32,
+            (scene.size.1 as f32 * scale) as u32,
+        ));
         ui.show().expect("show");
         // Let bindings settle, layout resolve, and timers fire before capturing.
         for _ in 0..4 {

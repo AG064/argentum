@@ -1126,10 +1126,11 @@ export component Composer inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                         fraction: root.context-fraction;
                         size: Theme.coarse ? 22px : 18px;
+                        stroke: Theme.coarse ? 2.5px : 2px;
                     }
                     Rectangle { width: 0; height: Theme.control; }
                 }
-                if ctx-meter.show-numbers: Tooltip {
+                if ctx-meter.show-numbers || ctx-touch.has-hover: Tooltip {
                     x: parent.width - self.width;
                     y: -self.height - 6px;
                     text: ctx-tip.text;
