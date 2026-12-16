@@ -278,12 +278,25 @@ fn grant_matches(grant: &ApprovalGrantRecord, request: &AuthorizationRequest) ->
 const MAX_PROCESS_ARGUMENT_BYTES: usize = 8 * 1024;
 const MAX_ENVIRONMENT_NAME_BYTES: usize = 128;
 
-pub fn validate_process_argument(argument: &str) -> Result<(), SecurityError> {
-    if argument.len() > MAX_PROCESS_ARGUMENT_BYTES || argument.chars().any(char::is_control) {
-        return Err(SecurityError::UnsafeProcessArgument);
+/// The rule a process argument breaks. Names the rule only, never the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessArgumentRule {
+    ControlCharacter,
+    TooLong,
+    CredentialLike,
+}
+
+/// The rule an argument breaks, if any. This is the single argument check;
+/// `validate_process_argument` is the same check as a pass or fail.
+pub fn process_argument_rule(argument: &str) -> Option<ProcessArgumentRule> {
+    if argument.chars().any(char::is_control) {
+        return Some(ProcessArgumentRule::ControlCharacter);
+    }
+    if argument.len() > MAX_PROCESS_ARGUMENT_BYTES {
+        return Some(ProcessArgumentRule::TooLong);
     }
     if argument == "--api-key-file" {
-        return Ok(());
+        return None;
     }
     let lower = argument.to_ascii_lowercase();
     if [
@@ -300,9 +313,16 @@ pub fn validate_process_argument(argument: &str) -> Result<(), SecurityError> {
     .iter()
     .any(|marker| lower.contains(marker))
     {
-        return Err(SecurityError::UnsafeProcessArgument);
+        return Some(ProcessArgumentRule::CredentialLike);
     }
-    Ok(())
+    None
+}
+
+pub fn validate_process_argument(argument: &str) -> Result<(), SecurityError> {
+    match process_argument_rule(argument) {
+        Some(_) => Err(SecurityError::UnsafeProcessArgument),
+        None => Ok(()),
+    }
 }
 
 pub fn validate_environment_name(name: &str) -> Result<(), SecurityError> {

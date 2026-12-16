@@ -608,6 +608,7 @@ fn model_picker(ui: &UiHandle, local: bool) {
                 label: (*label).into(),
                 context_window_tokens: Some(if local { 32_768 } else { 400_000 }),
                 thinking_levels: levels.clone(),
+                maximum_output_tokens: None,
             })
             .collect(),
         selected_model: models[0].0.into(),
@@ -945,6 +946,7 @@ fn tiers_reply(ui: &UiHandle) {
         label: id.into(),
         context_window_tokens: Some(128_000),
         thinking_levels: Vec::new(),
+        maximum_output_tokens: None,
     };
     ui.window()
         .set_provider_models_provider_id("lm-studio".into());

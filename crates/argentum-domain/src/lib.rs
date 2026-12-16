@@ -2630,6 +2630,10 @@ pub struct ProviderModel {
     /// The canonical ID the provider names for the build behind this ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_id: Option<String>,
+    /// The largest output the provider's list allows for this model, in tokens.
+    /// `None` when the list does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_output_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4017,6 +4021,7 @@ mod tests {
                     label: "DeepSeek Chat".into(),
                     context_window_tokens: Some(65_536),
                     thinking_levels: Vec::new(),
+                    maximum_output_tokens: None,
                 }],
                 selected_model: "deepseek-chat".into(),
                 source: ProviderCatalogSource::Live,

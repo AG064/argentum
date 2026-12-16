@@ -301,6 +301,7 @@ impl ModelProvider for AndroidLlamaCppProvider {
             label: self.model.clone(),
             context_window_tokens: Some(4_096),
             thinking_levels: Vec::new(),
+            maximum_output_tokens: None,
         }])
     }
 

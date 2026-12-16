@@ -225,11 +225,16 @@ pub struct ResponseTruncation {
     pub context_limit_tokens: Option<u64>,
     pub requested_output_tokens: Option<u32>,
     pub maximum_output_tokens: Option<u32>,
+    /// Reasoning tokens the provider counted within the output tokens.
+    pub reasoning_tokens: Option<u64>,
 }
 
 /// The limit that stopped a truncated reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TruncationCause {
+    /// Reasoning counted for the whole output limit, so no visible text was
+    /// left. Raising the output limit is the remedy.
+    ReasoningOnly,
     OutputLimit,
     ContextWindow,
     Unknown,
@@ -245,6 +250,15 @@ impl ResponseTruncation {
                 return TruncationCause::ContextWindow;
             }
             _ => {}
+        }
+        if let (Some(output), Some(reasoning)) = (self.output_tokens, self.reasoning_tokens) {
+            let stopped_by_output = matches!(
+                self.finish_reason.as_deref(),
+                None | Some("length" | "max_tokens" | "max_output_tokens")
+            );
+            if stopped_by_output && output > 0 && reasoning >= output {
+                return TruncationCause::ReasoningOnly;
+            }
         }
         if let (Some(output), Some(requested)) = (self.output_tokens, self.requested_output_tokens)
         {
@@ -277,6 +291,11 @@ impl std::fmt::Display for ResponseTruncation {
         let requested = shown(self.requested_output_tokens);
         let maximum = shown(self.maximum_output_tokens);
         match self.cause() {
+            TruncationCause::ReasoningOnly => write!(
+                formatter,
+                "response truncated: reasoning used the whole output limit. Reasoning tokens {} used all {output} output tokens of the requested output limit {requested} (maximum output limit {maximum}), so no visible text was written. Raise the output limit to let the reply follow the reasoning. Provider finish reason {finish}; input tokens {input}. Partial tool calls were not executed",
+                shown(self.reasoning_tokens)
+            ),
             TruncationCause::OutputLimit => write!(
                 formatter,
                 "response truncated: the output limit was reached. Output tokens {output} of requested output limit {requested} (maximum output limit {maximum}); input tokens {input}; provider finish reason {finish}. Raise the output limit to allow a longer reply. Partial tool calls were not executed"
@@ -812,6 +831,8 @@ pub struct ProviderModel {
     pub release_date: Option<String>,
     /// The canonical id the provider names for the build behind this id.
     pub canonical_id: Option<String>,
+    /// The largest output the list allows, in tokens. `None` when it does not say.
+    pub maximum_output_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2627,6 +2648,7 @@ impl OpenAiCompatibleProvider {
                         finish_reason: Some("length".into()),
                         input_tokens: Some(usage.input_tokens),
                         output_tokens: Some(usage.output_tokens),
+                        reasoning_tokens: usage.reasoning_tokens,
                         context_limit_tokens: context_window_tokens,
                         ..ResponseTruncation::default()
                     };
@@ -5385,6 +5407,15 @@ impl ModelDescriptor {
         })
     }
 
+    /// The largest output the list allows, in tokens. Only `limit.output`
+    /// (OpenCode Go and OpenCode Zen) is read, and only when it is a plausible
+    /// integer. Other providers' output fields are not read.
+    fn listed_output_limit(&self) -> Option<u64> {
+        nested_value(&self.limit, &["output"])
+            .and_then(serde_json::Value::as_u64)
+            .filter(|tokens| (1..=MAX_LISTED_CONTEXT_TOKENS).contains(tokens))
+    }
+
     /// Whether the list says the model reads images, or `None` if it does not say.
     fn accepts_images(&self) -> Option<bool> {
         let modalities = self.input_modalities.as_ref().or_else(|| {
@@ -5506,6 +5537,7 @@ fn parse_lm_studio_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, Pr
                     .and_then(|config| config.context_length)
                     .filter(|tokens| *tokens > 0),
                 thinking_levels: Vec::new(),
+                maximum_output_tokens: None,
             });
         }
         result.push(ProviderModel {
@@ -5516,6 +5548,7 @@ fn parse_lm_studio_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, Pr
             label: model.display_name,
             context_window_tokens: model.max_context_length.filter(|tokens| *tokens > 0),
             thinking_levels: Vec::new(),
+            maximum_output_tokens: None,
         });
     }
     sanitize_provider_models(result)
@@ -5549,6 +5582,7 @@ fn parse_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, ProviderErro
                 context_window_tokens: model.listed_context_window(),
                 release_date: model.release_date(),
                 canonical_id: model.canonical_id(),
+                maximum_output_tokens: model.listed_output_limit(),
                 id: model.id,
             })
             .collect(),
@@ -5587,6 +5621,7 @@ fn sanitize_provider_models(
             accepts_images: model.accepts_images,
             release_date: model.release_date,
             canonical_id: model.canonical_id,
+            maximum_output_tokens: model.maximum_output_tokens,
         });
     }
     Ok(normalized.into_values().collect())
@@ -5649,6 +5684,7 @@ pub fn known_provider_models(profile: &ProviderProfile) -> Vec<ProviderModel> {
                 label: id.to_owned(),
                 context_window_tokens: canonical_context_window(&profile.id, id),
                 thinking_levels: Vec::new(),
+                maximum_output_tokens: None,
             };
             model.thinking_levels =
                 sendable_thinking_levels(endpoint.as_ref(), &profile.endpoint, &model);
@@ -7739,6 +7775,7 @@ mod tests {
                     label: "model-a".into(),
                     context_window_tokens: None,
                     thinking_levels: Vec::new(),
+                    maximum_output_tokens: None,
                 },
                 ProviderModel {
                     accepts_images: None,
@@ -7748,6 +7785,7 @@ mod tests {
                     label: "model-z".into(),
                     context_window_tokens: None,
                     thinking_levels: Vec::new(),
+                    maximum_output_tokens: None,
                 },
             ]
         );
@@ -7792,6 +7830,7 @@ mod tests {
                     label: "Model".into(),
                     context_window_tokens: Some(65_536),
                     thinking_levels: Vec::new(),
+                    maximum_output_tokens: None,
                 },
                 ProviderModel {
                     accepts_images: None,
@@ -7801,6 +7840,7 @@ mod tests {
                     label: "Model".into(),
                     context_window_tokens: Some(32_768),
                     thinking_levels: Vec::new(),
+                    maximum_output_tokens: None,
                 },
             ]
         );
@@ -8122,6 +8162,35 @@ mod tests {
             .context_window_tokens
     }
 
+    /// The largest output the list gives for a one-model list, or `None`.
+    fn listed_output(model_json: &str) -> Option<u64> {
+        let body = format!(r#"{{"data":[{model_json}]}}"#);
+        parse_models_response(body.as_bytes())
+            .expect("catalog survives")
+            .first()
+            .expect("model")
+            .maximum_output_tokens
+    }
+
+    #[test]
+    fn model_lists_report_the_output_limit_only_from_limit_output() {
+        // OpenCode Go and Zen: `limit.output`, the same object as `limit.context`.
+        assert_eq!(
+            listed_output(r#"{"id":"glm-5.4","limit":{"context":1000000,"output":131072}}"#),
+            Some(131_072)
+        );
+        // Other output fields are not read, so they cannot refuse a maximum.
+        assert_eq!(
+            listed_output(r#"{"id":"sn","context_length":131072,"max_completion_tokens":4096}"#),
+            None
+        );
+        // A value outside the accepted range is dropped.
+        assert_eq!(
+            listed_output(r#"{"id":"odd","limit":{"context":1000000,"output":0}}"#),
+            None
+        );
+    }
+
     #[test]
     fn model_lists_report_context_sizes_in_each_providers_field_names() {
         // OpenCode Go and Zen: `limit`, as measured 2026-12-06.
@@ -8304,6 +8373,7 @@ mod tests {
             label: id.into(),
             context_window_tokens: None,
             thinking_levels: levels,
+            maximum_output_tokens: None,
         };
         // A reported list wins, even when it narrows the known one.
         assert_eq!(

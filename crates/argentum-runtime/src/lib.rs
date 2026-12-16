@@ -168,6 +168,8 @@ pub enum RuntimeError {
     ProviderLimitReached { profile_id: String, window: String },
     #[error("context_capacity_exceeded: required context exceeds the byte/message bound; reduce the task or tool result size; completed effects remain recorded")]
     ContextCapacity,
+    #[error("output_limit_above_model_maximum: the maximum output of {requested} tokens is above the {listed} tokens that the provider's model list allows for this model, so the request was not sent. Lower the maximum output to {listed} or less in the model budget")]
+    OutputLimitAboveModel { requested: u32, listed: u64 },
     #[error(
         "context_recording_failed: working context is incomplete; existing effect receipts remain authoritative; do not repeat actions to rebuild history"
     )]
@@ -4376,9 +4378,14 @@ impl RuntimeService {
             })
             .take(MAX_MODEL_CONTEXT_CACHE_ENTRIES)
             .collect::<Vec<_>>();
-        let windows = entries
+        let windows = models
             .iter()
-            .map(|((_, _, model), tokens)| (model.as_str(), *tokens))
+            .filter_map(|model| {
+                model
+                    .context_window_tokens
+                    .map(|tokens| (model.id.as_str(), tokens, model.maximum_output_tokens))
+            })
+            .take(MAX_MODEL_CONTEXT_CACHE_ENTRIES)
             .collect::<Vec<_>>();
         self.store
             .save_model_windows(self.project_id, profile_id, &binding, &windows)?;
@@ -4486,6 +4493,18 @@ impl RuntimeService {
         let mut profile = profile;
         profile.model = model.to_owned();
         Ok(argentum_providers::bundled_context_window(&profile))
+    }
+
+    /// The largest output the provider's last model list gave for `model`.
+    fn profile_catalog_output_limit(
+        &self,
+        profile: &ProviderProfile,
+        model: &str,
+    ) -> Result<Option<u64>, RuntimeError> {
+        let binding = profile_context_binding(profile);
+        Ok(self
+            .store
+            .model_output_limit(self.project_id, &profile.id, &binding, model)?)
     }
 
     fn profile_catalog_context_limit(
@@ -5739,7 +5758,9 @@ impl RuntimeService {
                 // step: near the limit, older tool output is shortened with no
                 // model call. A request that no longer fits keeps the model
                 // summary below, unchanged.
-                if accounting.fits && trim::near_full(&accounting) {
+                if accounting.fits
+                    && (trim::near_full(&accounting) || request_near_history_bounds(prepared.request()))
+                {
                     if let Some((shorter, shortened)) =
                         trim::trim_old_tool_output(prepared.request())
                     {
@@ -5770,7 +5791,12 @@ impl RuntimeService {
                         }
                     }
                 }
-                if !accounting.fits {
+                // Compaction also starts near the request byte or message bound,
+                // which token accounting cannot see. When only that bound is near,
+                // a compaction that cannot help keeps the request as it is.
+                let bounds_only = accounting.fits;
+                if !accounting.fits || request_near_history_bounds(prepared.request()) {
+                  'compaction: {
                     let mut required = prepared.request().clone();
                     required.history = promoted_run_history.clone();
                     if let Some(guidance) = self.goal_guidance(context.run_id, context.session_id)? {
@@ -5823,15 +5849,25 @@ impl RuntimeService {
                     if context.cancellation.is_cancelled() {
                         return Ok(RunCompletion::Cancelled);
                     }
-                    let compacted = compaction?;
+                    let compacted = match compaction {
+                        Ok(compacted) => compacted,
+                        Err(_) if bounds_only => break 'compaction,
+                        Err(error) => return Err(error),
+                    };
                     if compacted.status
                         == argentum_domain::context_summary::CompactionStatus::Failed
                     {
+                        if bounds_only {
+                            break 'compaction;
+                        }
                         return Err(RuntimeError::AutomaticCompactionFailed(compacted.reason));
                     }
                     if compacted.status
                         != argentum_domain::context_summary::CompactionStatus::Success
                     {
+                        if bounds_only {
+                            break 'compaction;
+                        }
                         return Err(RuntimeError::ContextTokenCapacity);
                     }
                     self.publish_transient(AppEvent::ContextCompactionProgress {
@@ -5951,6 +5987,7 @@ impl RuntimeService {
                     if !accounting.fits {
                         return Err(RuntimeError::ContextTokenCapacity);
                     }
+                  }
                 }
                 self.persist_steering_request(
                     &context,
@@ -7682,12 +7719,16 @@ impl RuntimeService {
                         content: bounded_tool_result(result),
                     }));
                 }
-                Ok(Err(_)) => {
+                Ok(Err(error)) => {
+                    let content = tool_feedback::process_failure(&error)
+                        .or_else(|| tool_feedback::extension_failure(&error))
+                        .unwrap_or_else(|| {
+                            "Tool execution failed inside the active security boundary.".into()
+                        });
                     return Ok(ModelToolStep::Ready(ModelToolResult {
                         images: Default::default(),
                         call_id: call.id,
-                        content: "Tool execution failed inside the active security boundary."
-                            .into(),
+                        content,
                     }));
                 }
             }
@@ -10410,6 +10451,20 @@ impl RuntimeService {
         } else {
             summary
         };
+        // A failed call says why in its trace, so the tool panel and chat show
+        // the same reason the model receives: a refused rule, a missing
+        // program, a spawn failure, or the exit code.
+        let failure_note = match &result {
+            Err(error) => tool_feedback::failure_reason(error),
+            Ok(_) if evidence.outcome == ExecutionOutcome::Failed => evidence
+                .exit_code
+                .map(|code| format!("Exited with code {code}.")),
+            Ok(_) => None,
+        };
+        let summary = match failure_note {
+            Some(note) => format!("{summary} {note}"),
+            None => summary,
+        };
         self.emit(AppEvent::ToolFinished(ToolTrace {
             id: request.call_id,
             run_id: request.run_id,
@@ -10481,16 +10536,16 @@ impl RuntimeService {
             self.store
                 .mark_run_effect_settled(request.run_id, request.call_id)?;
         }
-        if result
+        if let Some(error) = result
             .as_ref()
             .err()
-            .is_some_and(|error| tool_feedback::invalid_input_feedback(error, None).is_none())
+            .filter(|error| tool_feedback::invalid_input_feedback(error, None).is_none())
         {
-            self.emit_run_error(
-                request.run_id,
-                "Tool execution failed inside the active security boundary.".into(),
-                true,
-            )?;
+            let message = match tool_feedback::failure_reason(error) {
+                Some(reason) => format!("Tool call failed: {reason}"),
+                None => "Tool execution failed inside the active security boundary.".into(),
+            };
+            self.emit_run_error(request.run_id, message, true)?;
         }
         Ok(result)
     }
@@ -11322,6 +11377,16 @@ fn model_system_prompt(base: &str, skill: Option<&SelectedSkill>) -> Result<Stri
         });
     }
     Ok(system)
+}
+
+/// Whether a request is near the history byte bound or the message bound.
+fn request_near_history_bounds(request: &ModelRequest) -> bool {
+    trim::near_byte_or_message_bound(
+        model_request_projection_bytes(request),
+        argentum_domain::working_context::MAX_HISTORY_BYTES,
+        request.history.len() + request.tool_exchanges.len(),
+        argentum_domain::working_context::MAX_HISTORY_MESSAGES,
+    )
 }
 
 fn model_request_projection_bytes(request: &ModelRequest) -> usize {
@@ -13410,6 +13475,7 @@ fn domain_provider_model(model: argentum_providers::ProviderModel) -> DomainProv
         accepts_images: model.accepts_images,
         release_date: model.release_date,
         canonical_id: model.canonical_id,
+        maximum_output_tokens: model.maximum_output_tokens,
     }
 }
 
@@ -16405,6 +16471,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listed_output_limit_refuses_a_larger_maximum_before_any_send() {
+        let (runtime, _events) = runtime_with_providers(ProviderRegistry::default());
+        let profile = ProviderProfile {
+            id: "listed-output".into(),
+            label: "Listed output".into(),
+            kind: ProviderKind::OpenAiCompatible,
+            endpoint: "https://listed-output.example.test/v1/".into(),
+            model: "listed-model".into(),
+            selected: true,
+        };
+        runtime.save_provider_profile(profile.clone()).unwrap();
+        runtime
+            .replace_profile_model_contexts(
+                &profile,
+                &[DomainProviderModel {
+                    accepts_images: None,
+                    id: profile.model.clone(),
+                    label: profile.model.clone(),
+                    context_window_tokens: Some(1_000_000),
+                    thinking_levels: Vec::new(),
+                    maximum_output_tokens: Some(65_536),
+                    release_date: None,
+                    canonical_id: None,
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            runtime
+                .profile_catalog_output_limit(&profile, &profile.model)
+                .unwrap(),
+            Some(65_536)
+        );
+        let refused = runtime
+            .declare_model_budget(&profile.id, [1_000_000, 900_000, 100_000, 4096, 1024])
+            .unwrap_err();
+        assert!(matches!(
+            refused,
+            RuntimeError::OutputLimitAboveModel {
+                requested: 100_000,
+                listed: 65_536
+            }
+        ));
+        assert!(refused
+            .to_string()
+            .starts_with("output_limit_above_model_maximum"));
+        let accepted = runtime
+            .declare_model_budget(&profile.id, [1_000_000, 900_000, 65_536, 4096, 1024])
+            .unwrap();
+        assert_eq!(accepted.maximum_output_tokens, 65_536);
+    }
+
+    #[tokio::test]
     async fn selected_provider_profile_routes_task_streaming() {
         let mut providers = ProviderRegistry::default();
         providers.register(RoutingProvider {
@@ -16513,6 +16631,7 @@ mod tests {
                     label: profile.model.clone(),
                     context_window_tokens: Some(500_000),
                     thinking_levels: Vec::new(),
+                    maximum_output_tokens: None,
                 }],
             )
             .unwrap();
@@ -16562,6 +16681,7 @@ mod tests {
                     label: profile.model.clone(),
                     context_window_tokens: Some(500_000),
                     thinking_levels: Vec::new(),
+                    maximum_output_tokens: None,
                 }],
             )
             .unwrap();
@@ -18898,6 +19018,7 @@ mod tests {
             label: "Synthetic".into(),
             context_window_tokens: Some(20_000),
             thinking_levels: Vec::new(),
+            maximum_output_tokens: None,
         }];
         runtime
             .replace_profile_model_catalog(&profile.id, &models, ProviderCatalogSource::Live)
@@ -22365,6 +22486,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_program_and_a_nonzero_exit_report_different_reasons() {
+        let workspace_dir = tempfile::tempdir().expect("workspace");
+        let broker =
+            CapabilityBroker::new(workspace_dir.path(), ApprovalPolicy::default()).expect("broker");
+        let workspace = WorkspaceManager::new(broker);
+        let runtime = test_runtime(
+            Store::open_in_memory().expect("store"),
+            ProviderRegistry::default(),
+            ToolRegistry::with_builtins(workspace.clone()),
+            workspace,
+        );
+        runtime
+            .dispatch(AppCommand::SelectExecutionProfile {
+                profile_id: "full-access".into(),
+            })
+            .await
+            .expect("full access profile");
+        let mut events = runtime.subscribe();
+        let (exit_program, exit_args): (&str, Vec<String>) = if cfg!(windows) {
+            ("cmd", vec!["/C".into(), "exit 3".into()])
+        } else {
+            ("sh", vec!["-c".into(), "exit 3".into()])
+        };
+        let mut summaries = Vec::new();
+        for (program, args) in [
+            (
+                "argentum-missing-program-for-reason-test".to_owned(),
+                Vec::new(),
+            ),
+            (exit_program.to_owned(), exit_args),
+        ] {
+            let run_id = RunId::new_v4();
+            runtime
+                .request_tool(ToolRequest {
+                    call_id: Uuid::new_v4(),
+                    run_id,
+                    input: ToolInput::ExecuteArgv {
+                        program,
+                        args,
+                        cwd: None,
+                        timeout_ms: 10_000,
+                        environment: BTreeMap::new(),
+                        background: false,
+                    },
+                })
+                .await
+                .expect("a failed process is a completed tool attempt");
+            let finished = std::iter::from_fn(|| events.try_recv().ok())
+                .find_map(|event| match event {
+                    AppEvent::ToolFinished(trace) if trace.run_id == run_id => Some(trace),
+                    _ => None,
+                })
+                .expect("tool finished event");
+            assert_eq!(finished.result, argentum_domain::ToolResultState::Failed);
+            summaries.push(finished.summary);
+        }
+        assert!(
+            summaries[0].contains("not found on PATH"),
+            "{}",
+            summaries[0]
+        );
+        assert!(!summaries[0].contains("Exited with code"));
+        assert!(
+            summaries[1].contains("Exited with code 3."),
+            "{}",
+            summaries[1]
+        );
+        assert!(!summaries[1].contains("not found"));
+    }
+
+    #[tokio::test]
     async fn phase4_full_access_prepares_journals_and_writes_an_explicit_ambient_file() {
         let workspace_dir = tempfile::tempdir().expect("workspace");
         let ambient_dir = tempfile::tempdir().expect("ambient");
@@ -22896,6 +23088,7 @@ mod tests {
         async fn list_models(&self) -> Result<Vec<ProviderCatalogModel>, ProviderError> {
             Ok(vec![
                 ProviderCatalogModel {
+                    maximum_output_tokens: None,
                     accepts_images: None,
                     release_date: None,
                     canonical_id: None,
@@ -22905,6 +23098,7 @@ mod tests {
                     thinking_levels: Vec::new(),
                 },
                 ProviderCatalogModel {
+                    maximum_output_tokens: None,
                     accepts_images: None,
                     release_date: None,
                     canonical_id: None,
@@ -22965,6 +23159,7 @@ mod tests {
         async fn list_models(&self) -> Result<Vec<ProviderCatalogModel>, ProviderError> {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 Ok(vec![ProviderCatalogModel {
+                    maximum_output_tokens: None,
                     accepts_images: None,
                     release_date: None,
                     canonical_id: None,
@@ -23007,6 +23202,7 @@ mod tests {
             thinking_levels: Vec::new(),
             release_date: Some(release_date.into()),
             canonical_id: canonical_id.map(str::to_owned),
+            maximum_output_tokens: None,
         }
     }
 

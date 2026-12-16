@@ -12028,6 +12028,7 @@ mod tests {
                 label: "Qwen small".into(),
                 context_window_tokens: None,
                 thinking_levels: Vec::new(),
+                maximum_output_tokens: None,
             },
             argentum_domain::ProviderModel {
                 accepts_images: None,
@@ -12037,6 +12038,7 @@ mod tests {
                 label: "Remote model".into(),
                 context_window_tokens: Some(32_768),
                 thinking_levels: Vec::new(),
+                maximum_output_tokens: None,
             },
         ];
 

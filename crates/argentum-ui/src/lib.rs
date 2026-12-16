@@ -10157,6 +10157,7 @@ mod tests {
             label: label.into(),
             context_window_tokens: Some(128_000),
             thinking_levels: Vec::new(),
+            maximum_output_tokens: None,
         };
         ui.apply_event(&AppEvent::ProviderModelsSnapshot {
             provider_id: "deepseek".into(),
@@ -10289,6 +10290,7 @@ mod tests {
                 label: label.into(),
                 context_window_tokens: Some(400_000),
                 thinking_levels: levels,
+                maximum_output_tokens: None,
             };
         app.invoke_refresh_provider_models("openai".into());
         ui.apply_event(&AppEvent::ProviderModelsSnapshot {
@@ -10423,6 +10425,7 @@ mod tests {
             label: id.into(),
             context_window_tokens: Some(1_000_000),
             thinking_levels: levels,
+            maximum_output_tokens: None,
         };
         ui.apply_event(&AppEvent::ProviderModelsSnapshot {
             provider_id: "deepseek".into(),
@@ -12127,6 +12130,7 @@ Second grows
                 label: "Secondary model".into(),
                 context_window_tokens: Some(32_768),
                 thinking_levels: Vec::new(),
+                maximum_output_tokens: None,
             }],
             selected_model: "secondary-model".into(),
             source: ProviderCatalogSource::Live,
@@ -12191,6 +12195,7 @@ Second grows
                 label: "Secondary model".into(),
                 context_window_tokens: Some(32_768),
                 thinking_levels: Vec::new(),
+                maximum_output_tokens: None,
             }],
             selected_model: "secondary-model".into(),
             source: ProviderCatalogSource::Live,

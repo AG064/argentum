@@ -31,6 +31,36 @@ If none of these gives a size, Argentum asks you to set one. The default budget 
 listed size uses up to 32,768 output tokens and a margin of 2,048 tokens, lowered for a
 small window.
 
+## Output limits
+
+The maximum output is a limit you set in the budget. Two things check it:
+
+- **The provider's list.** OpenCode Go and Zen list `limit.output` for each model. When
+  a list gives it, a maximum output above it is refused before anything is sent, with
+  `output_limit_above_model_maximum`. The provider would have answered HTTP 400. A model
+  whose list gives no output limit is not checked. Budgets saved before this check are
+  refused the same way on their next request.
+- **The default.** The default output is 32,768 tokens. When a model's list allows more,
+  the default is that limit, up to 65,536 tokens, so a reasoning model has room to
+  answer after it reasons. Reasoning tokens count against the output limit.
+
+When reasoning uses up the whole output limit and no visible text is left, the stop
+reason says `reasoning used the whole output limit` and suggests raising the output
+limit. When visible text was cut short, the reason stays the plain output-limit reason.
+
+## Request bounds
+
+Besides the token budget, a request has two fixed byte bounds, not scaled to the context
+size: 512 KiB for the history and the context a run must send, and 768 KiB for the whole
+request. They also count the message count, which is 128. They protect the local store
+and the request body. No provider has been measured with multi-megabyte bodies, so the
+bounds are not raised for a large window. Instead, compaction and the shortening of old
+tool output start when a request reaches 85 percent of a byte or message bound, before
+the bound is reached. Only earlier turns' tool output is shortened. A run's own tool
+results stay whole, so one run whose own results alone exceed the bound still stops with
+`context_capacity_exceeded`, and the reason names the bound. `argentum context --json`
+shows each bound and which one is closest, in `limits` and `closest_limit`.
+
 ## Hosted services
 
 | Provider | Preset | Default address | Default model | Key variable | Notes |
