@@ -2443,12 +2443,21 @@ impl OpenAiCompatibleProvider {
         let mut served_model_sent = false;
         let deepseek_thinking =
             self.supports_deepseek_protocol() && deepseek_reasoning_effort().is_some();
-        let mut continuation = if self.supports_minimax_reasoning_protocol() || deepseek_thinking {
+        let mut continuation = if self.supports_minimax_reasoning_protocol() {
             Some(minimax_continuation::Accumulator::new(
                 self.endpoint.as_str(),
                 &self.model,
                 self.preparation_binding,
             )?)
+        } else if deepseek_thinking {
+            Some(
+                minimax_continuation::Accumulator::new(
+                    self.endpoint.as_str(),
+                    &self.model,
+                    self.preparation_binding,
+                )?
+                .accepting_reasoning_alias(),
+            )
         } else {
             None
         };

@@ -678,3 +678,89 @@ async fn minimax_split_continuation_retains_documented_blocks_on_actual_next_htt
             .expect("synthetic-only evidence");
     }
 }
+
+fn deepseek_go_accumulator() -> minimax_continuation::Accumulator {
+    minimax_continuation::Accumulator::new(
+        "https://opencode.ai/inference/go/openai/v1/",
+        "deepseek-v4.1-flash-fast",
+        uuid::Uuid::new_v4(),
+    )
+    .unwrap()
+    .accepting_reasoning_alias()
+}
+
+#[test]
+fn minimax_state_still_rejects_the_reasoning_alias_with_a_named_reason() {
+    let mut assembly = minimax_continuation::Accumulator::new(
+        "https://api.minimax.io/v1/",
+        "test-model",
+        uuid::Uuid::new_v4(),
+    )
+    .unwrap();
+    let error = push_json(
+        &mut assembly,
+        serde_json::json!({"reasoning":"synthetic"}),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("`reasoning` field"), "{error}");
+    assert!(!error.contains("over-capacity"), "{error}");
+}
+
+#[test]
+fn deepseek_state_keeps_reasoning_sent_in_the_alias_field() {
+    // OpenCode Go streams DeepSeek's thinking as `reasoning`, not
+    // `reasoning_content`. A run with thinking on failed on the first reply.
+    let mut assembly = deepseek_go_accumulator();
+    push_json(
+        &mut assembly,
+        serde_json::json!({"reasoning":"SYNTHETIC "}),
+        None,
+    )
+    .unwrap();
+    push_json(
+        &mut assembly,
+        serde_json::json!({"reasoning":"THOUGHT"}),
+        None,
+    )
+    .unwrap();
+    let call = synthetic_call("call");
+    push_json(
+        &mut assembly,
+        serde_json::json!({"tool_calls":[{"index":0,"id":"call","type":"function",
+            "function":{"name":"read_text","arguments":"{\"path\":\"notes.txt\"}"}}]}),
+        Some("tool_calls"),
+    )
+    .unwrap();
+    let state = assembly.finish(&[call]).unwrap();
+    assert_eq!(
+        state.reasoning_content.as_deref(),
+        Some("SYNTHETIC THOUGHT")
+    );
+}
+
+#[test]
+fn deepseek_state_accepts_matching_fields_and_rejects_conflicting_ones() {
+    let mut same = deepseek_go_accumulator();
+    push_json(
+        &mut same,
+        serde_json::json!({"reasoning":"one","reasoning_content":"one"}),
+        Some("stop"),
+    )
+    .unwrap();
+    assert_eq!(
+        same.finish(&[]).unwrap().reasoning_content.as_deref(),
+        Some("one")
+    );
+
+    let mut conflicting = deepseek_go_accumulator();
+    let error = push_json(
+        &mut conflicting,
+        serde_json::json!({"reasoning":"one","reasoning_content":"two"}),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("different reasoning"), "{error}");
+}

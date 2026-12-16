@@ -82,8 +82,12 @@ impl std::fmt::Debug for MinimaxAssistantState {
     }
 }
 
-fn invalid() -> ProviderError {
-    ProviderError::InvalidResponse("invalid or over-capacity MiniMax continuation state".into())
+/// Name the rule a reply broke, so a failed run says why instead of one vague
+/// message for every case.
+fn invalid(reason: &str) -> ProviderError {
+    ProviderError::InvalidResponse(format!(
+        "the reply's reasoning state could not be kept for the next turn: {reason}"
+    ))
 }
 
 fn normalized_origin(endpoint: &str) -> Result<String, ProviderError> {
@@ -189,6 +193,7 @@ impl MinimaxAssistantState {
 pub(super) struct Accumulator {
     state: MinimaxAssistantState,
     bytes_seen: usize,
+    reasoning_alias: bool,
 }
 
 impl Accumulator {
@@ -212,7 +217,16 @@ impl Accumulator {
             // Fixed message/field envelope allowance. Charge retained values,
             // not repeated SSE metadata or optional nulls in every frame.
             bytes_seen: 256,
+            reasoning_alias: false,
         })
+    }
+
+    /// Accept reasoning in the `reasoning` field as well as `reasoning_content`.
+    /// OpenCode Go streams DeepSeek's reasoning under `reasoning`; MiniMax's
+    /// own API never does, so only DeepSeek routes turn this on.
+    pub fn accepting_reasoning_alias(mut self) -> Self {
+        self.reasoning_alias = true;
+        self
     }
 
     pub fn push(
@@ -222,7 +236,7 @@ impl Accumulator {
         finish_reason: Option<&str>,
     ) -> Result<(), ProviderError> {
         if !self.state.finish_reason.is_empty() {
-            return Err(invalid());
+            return Err(invalid("a chunk arrived after the finish reason"));
         }
         if let Some(id) = response_id {
             bounded_metadata(id)?;
@@ -232,7 +246,7 @@ impl Accumulator {
                 .as_deref()
                 .is_some_and(|previous| previous != id)
             {
-                return Err(invalid());
+                return Err(invalid("the response id changed mid-stream"));
             }
             self.state.response_id = Some(id.into());
         }
@@ -241,13 +255,25 @@ impl Accumulator {
             .as_deref()
             .is_some_and(|role| role != "assistant")
         {
-            return Err(invalid());
+            return Err(invalid("a role other than assistant"));
         }
-        if delta.reasoning.is_some() {
-            // This alias is supported by generic adapters, not the documented
+        let reasoning_content = match (&delta.reasoning_content, &delta.reasoning) {
+            (content, None) => content.as_deref(),
+            // The alias is supported by generic adapters, not the documented
             // MiniMax continuation representation. Do not silently discard it.
-            return Err(invalid());
-        }
+            (_, Some(_)) if !self.reasoning_alias => {
+                return Err(invalid(
+                    "reasoning sent in the unsupported `reasoning` field",
+                ));
+            }
+            (None, Some(alias)) => Some(alias.as_str()),
+            (Some(content), Some(alias)) if content == alias => Some(content.as_str()),
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    "different reasoning in `reasoning` and `reasoning_content`",
+                ));
+            }
+        };
         if let Some(name) = &delta.name {
             bounded_metadata(name)?;
             if self.state.name.is_none() {
@@ -255,20 +281,17 @@ impl Accumulator {
             }
             merge_metadata(&mut self.state.name, &Some(name.clone()))?;
         }
-        for fragment in [&delta.content, &delta.reasoning_content]
+        for fragment in [delta.content.as_deref(), reasoning_content]
             .into_iter()
             .flatten()
         {
             self.charge(fragment_bytes(fragment)?)?;
         }
         append_fragment(&mut self.state.content, delta.content.as_deref());
-        append_fragment(
-            &mut self.state.reasoning_content,
-            delta.reasoning_content.as_deref(),
-        );
+        append_fragment(&mut self.state.reasoning_content, reasoning_content);
         for call in &delta.tool_calls {
             if call.index >= super::MAX_TOOL_CALLS_PER_RESPONSE {
-                return Err(invalid());
+                return Err(invalid("a tool call index past the limit"));
             }
             if !self.state.tool_call_indexes.contains(&call.index) {
                 self.state.tool_call_indexes.push(call.index);
@@ -281,7 +304,7 @@ impl Accumulator {
                 .as_deref()
                 .is_some_and(|kind| kind != "reasoning.text")
             {
-                return Err(invalid());
+                return Err(invalid("an unsupported reasoning detail type"));
             }
             for value in [&detail.id, &detail.format, &detail.kind]
                 .into_iter()
@@ -293,14 +316,14 @@ impl Accumulator {
                 .index
                 .is_some_and(|index| index as usize >= MAX_DETAIL_BLOCKS)
             {
-                return Err(invalid());
+                return Err(invalid("a reasoning detail index past the limit"));
             }
             if detail.index.is_none()
                 && detail.id.is_none()
                 && self.state.reasoning_details.len() > 1
                 && delta.reasoning_details.len() < self.state.reasoning_details.len()
             {
-                return Err(invalid()); // no identity for an ambiguous partial block array
+                return Err(invalid("a reasoning detail with no index or id")); // no identity for an ambiguous partial block array
             }
             if let Some(id) = &detail.id {
                 if self.state.reasoning_details.iter().any(|old| {
@@ -309,7 +332,7 @@ impl Accumulator {
                         && detail.index.is_some()
                         && old.index != detail.index
                 }) {
-                    return Err(invalid());
+                    return Err(invalid("a reasoning detail id reused at another index"));
                 }
             }
             // Explicit indexes/IDs correlate incremental fragments. In their
@@ -361,21 +384,26 @@ impl Accumulator {
                 merge_metadata(&mut old.id, &detail.id)?;
                 merge_metadata(&mut old.format, &detail.format)?;
                 if old.index != detail.index && old.index.is_some() && detail.index.is_some() {
-                    return Err(invalid());
+                    return Err(invalid("a reasoning detail index changed"));
                 }
                 old.index = old.index.or(detail.index);
                 append_fragment(&mut old.text, detail.text.as_deref());
             } else {
                 if self.state.reasoning_details.len() >= MAX_DETAIL_BLOCKS {
-                    return Err(invalid());
+                    return Err(invalid("too many reasoning detail blocks"));
                 }
-                self.charge(serde_json::to_vec(detail).map_err(|_| invalid())?.len() + 1)?;
+                self.charge(
+                    serde_json::to_vec(detail)
+                        .map_err(|_| invalid("a reasoning detail that could not be encoded"))?
+                        .len()
+                        + 1,
+                )?;
                 self.state.reasoning_details.push(detail.clone());
             }
         }
         if let Some(reason) = finish_reason {
             if !self.state.finish_reason.is_empty() {
-                return Err(invalid());
+                return Err(invalid("a second finish reason"));
             }
             self.state.finish_reason = reason.into();
         }
@@ -389,23 +417,31 @@ impl Accumulator {
         if !matches!(self.state.finish_reason.as_str(), "stop" | "tool_calls")
             || (self.state.finish_reason == "tool_calls") == calls.is_empty()
         {
-            return Err(invalid());
+            return Err(invalid("an unsupported finish reason"));
         }
         if !self.state.tool_call_indexes.is_empty()
             && self.state.tool_call_indexes.len() != calls.len()
         {
-            return Err(invalid());
+            return Err(invalid("tool call fragments that do not match the calls"));
         }
-        self.charge(serde_json::to_vec(calls).map_err(|_| invalid())?.len() + calls.len() * 128)?;
+        self.charge(
+            serde_json::to_vec(calls)
+                .map_err(|_| invalid("tool calls that could not be encoded"))?
+                .len()
+                + calls.len() * 128,
+        )?;
         self.state.calls = calls.to_vec();
         self.state.retained_bytes = self.bytes_seen;
         Ok(self.state)
     }
 
     fn charge(&mut self, bytes: usize) -> Result<(), ProviderError> {
-        self.bytes_seen = self.bytes_seen.checked_add(bytes).ok_or_else(invalid)?;
+        self.bytes_seen = self
+            .bytes_seen
+            .checked_add(bytes)
+            .ok_or_else(|| invalid("state larger than the size limit"))?;
         if self.bytes_seen > MAX_STATE_BYTES {
-            Err(invalid())
+            Err(invalid("state larger than the size limit"))
         } else {
             Ok(())
         }
@@ -414,7 +450,7 @@ impl Accumulator {
 
 fn bounded_metadata(value: &str) -> Result<(), ProviderError> {
     if value.is_empty() || value.len() > MAX_ID_BYTES || value.chars().any(char::is_control) {
-        Err(invalid())
+        Err(invalid("empty, oversized or control-character metadata"))
     } else {
         Ok(())
     }
@@ -423,7 +459,7 @@ fn bounded_metadata(value: &str) -> Result<(), ProviderError> {
 fn merge_metadata(old: &mut Option<String>, new: &Option<String>) -> Result<(), ProviderError> {
     if let Some(new) = new {
         if old.as_ref().is_some_and(|old| old != new) {
-            return Err(invalid());
+            return Err(invalid("metadata that changed mid-stream"));
         }
         *old = Some(new.clone());
     }
@@ -440,7 +476,7 @@ fn fragment_bytes(value: &str) -> Result<usize, ProviderError> {
     // JSON string escaping is additive across valid UTF-8 fragments. Exclude
     // the two quote bytes so repeated frames cannot charge another field.
     Ok(serde_json::to_vec(value)
-        .map_err(|_| invalid())?
+        .map_err(|_| invalid("text that could not be encoded"))?
         .len()
         .saturating_sub(2))
 }
