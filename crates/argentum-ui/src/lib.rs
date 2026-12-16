@@ -3444,11 +3444,15 @@ impl UiHandle {
         // Queued follow-ups belong to the session they were typed in.
         let app = self.window.global::<App>();
         clear_question(&app);
+        keep_unsent_steers(&self.window);
         if let Some(queue) = app
             .get_queued_prompts()
             .as_any()
             .downcast_ref::<VecModel<SharedString>>()
         {
+            for prompt in (0..queue.row_count()).filter_map(|row| queue.row_data(row)) {
+                drafts::keep_unsent(&self.window, prompt.as_str());
+            }
             queue.set_vec(Vec::new());
         }
         app.set_queue_paused(false);
@@ -3775,7 +3779,7 @@ impl UiHandle {
     /// from what the projection holds now.
     fn refresh_usage_views(&self) {
         let settings = current_usage_settings();
-        let (detail, left, report, run_tokens) = {
+        let (detail, left, meter, report, run_tokens) = {
             let projection = self.projection();
             let mut by_model = projection.session_usage.clone();
             let mut run_tokens = 0_u64;
@@ -3796,6 +3800,7 @@ impl UiHandle {
                     projection.session_tokens.saturating_add(live_tokens),
                 ),
                 usage::context_left_label(projection.meter_usage.as_ref()),
+                usage::context_meter_label(projection.meter_usage.as_ref()),
                 usage::session_report(&by_model, &settings),
                 run_tokens,
             )
@@ -3803,6 +3808,7 @@ impl UiHandle {
         let app = self.window.global::<App>();
         app.set_context_detail(detail.into());
         app.set_context_left_label(left.into());
+        app.set_context_meter_label(meter.into());
         app.set_run_tokens_label(if run_tokens == 0 {
             SharedString::default()
         } else {
@@ -3939,6 +3945,7 @@ impl UiHandle {
                 .iter()
                 .map(|part| ContextPartView {
                     label: part.label.into(),
+                    kind: part.kind.into(),
                     amount: format!(
                         "{} ({:.0}%)",
                         workbench::compact_count(part.amount),
@@ -4751,6 +4758,20 @@ fn add_stored_steps(
             .entry(trace.run_id)
             .or_default()
             .finish(trace, &fallback);
+    }
+}
+
+/// Steering notes the run never took go to the cleared drafts before the notes
+/// leave the chat, so the text can be brought back or copied.
+fn keep_unsent_steers(window: &MainWindow) {
+    let model = window.global::<App>().get_live_steers();
+    let Some(live) = model.as_any().downcast_ref::<VecModel<SteerNoteView>>() else {
+        return;
+    };
+    for note in (0..live.row_count()).filter_map(|row| live.row_data(row)) {
+        if note.note.starts_with("Not added") {
+            drafts::keep_unsent(window, note.text.as_str());
+        }
     }
 }
 
@@ -6731,6 +6752,7 @@ where
         window
             .global::<App>()
             .set_steer_notice(SharedString::default());
+        keep_unsent_steers(&window);
         clear_live_steers(&window.global::<App>());
         submit_dispatch(composer_submission(&window, prompt.to_string()));
     });
@@ -6808,9 +6830,23 @@ where
     let queue_clear = Rc::clone(&queue);
     let clear_window = window.as_weak();
     window.global::<App>().on_clear_queue(move || {
+        let cleared = (0..queue_clear.row_count())
+            .filter_map(|row| queue_clear.row_data(row))
+            .collect::<Vec<_>>();
         queue_clear.set_vec(Vec::new());
         if let Some(window) = clear_window.upgrade() {
-            window.global::<App>().set_queue_paused(false);
+            // Cleared follow-ups stay in the cleared drafts, so Clear is not final.
+            for prompt in cleared {
+                drafts::keep_unsent(&window, prompt.as_str());
+            }
+            let app = window.global::<App>();
+            app.set_queue_paused(false);
+            if app.get_recent_drafts().row_count() > 0 {
+                app.set_steer_notice(
+                    "Cleared follow-ups are in Drafts, where you can bring them back or copy them."
+                        .into(),
+                );
+            }
         }
     });
     let queue_next = Rc::clone(&queue);

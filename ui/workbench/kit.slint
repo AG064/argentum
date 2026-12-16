@@ -752,32 +752,44 @@ export component Ring inherits Rectangle {
     animate f { duration: Theme.glide; easing: ease-out; }
     private property <color> tone: fraction >= 0.9 ? Theme.meter-full : fraction >= 0.7 ? Theme.meter-warn : Theme.meter-ok;
     animate tone { duration: Theme.glide; }
-    Rectangle {
-        border-radius: root.size / 2;
-        border-width: root.stroke;
-        // A track strong enough to read as a gauge, not a spinner.
-        border-color: Theme.border-strong;
-    }
-    if fraction >= 0: Path {
-        x: 0;
-        y: 0;
+    // The track and the fill are both strokes along one circle: same center (half the
+    // size), same radius (half the size less half the stroke, so neither is clipped at
+    // the edge) and same stroke width. The viewbox is in pixels, so nothing is scaled.
+    private property <float> box: root.size / 1px;
+    private property <float> mid: root.box / 2;
+    private property <float> r: (root.box - root.stroke / 1px) / 2;
+    // The track: a full circle, as two half arcs.
+    Path {
         width: root.size;
         height: root.size;
-        viewbox-width: 100;
-        viewbox-height: 100;
-        stroke: root.tone;
+        viewbox-width: root.box;
+        viewbox-height: root.box;
+        stroke: Theme.border-strong;
         stroke-width: root.stroke;
         fill: transparent;
-        // Arc drawn clockwise from 12 o'clock. Slint arcs need distinct endpoints,
-        // so a full ring stops just short of closing.
-        MoveTo { x: 50; y: 8; }
+        MoveTo { x: root.mid; y: root.mid - root.r; }
+        ArcTo { radius-x: root.r; radius-y: root.r; sweep: true; x: root.mid; y: root.mid + root.r; }
+        ArcTo { radius-x: root.r; radius-y: root.r; sweep: true; x: root.mid; y: root.mid - root.r; }
+    }
+    // The fill: clockwise from 12 o'clock. Slint arcs need distinct endpoints, so a
+    // full ring stops just short of closing.
+    if fraction > 0: Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: root.box;
+        viewbox-height: root.box;
+        stroke: root.tone;
+        stroke-width: root.stroke;
+        stroke-line-cap: round;
+        fill: transparent;
+        MoveTo { x: root.mid; y: root.mid - root.r; }
         ArcTo {
-            radius-x: 42;
-            radius-y: 42;
+            radius-x: root.r;
+            radius-y: root.r;
             large-arc: root.f > 0.5;
             sweep: true;
-            x: 50 + 42 * sin(360deg * min(root.f, 0.999));
-            y: 50 - 42 * cos(360deg * min(root.f, 0.999));
+            x: root.mid + root.r * sin(360deg * min(root.f, 0.999));
+            y: root.mid - root.r * cos(360deg * min(root.f, 0.999));
         }
     }
 }

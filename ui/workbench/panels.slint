@@ -4,7 +4,7 @@
 // own callbacks, so turning a module off removes it completely.
 import { Theme } from "theme.slint";
 import { App } from "state.slint";
-import { Badge, Btn, Divider, EmptyState, Field, Focus, Icon, IconBtn, Label, LiveDot, Meter, Row, Scroller, SectionLabel, Spinner } from "kit.slint";
+import { Badge, Btn, Chip, Divider, EmptyState, Field, Focus, Icon, IconBtn, Label, LiveDot, Meter, Row, Scroller, SectionLabel, Spinner } from "kit.slint";
 import { DiffView, RichBlocks } from "rich.slint";
 import { SessionModelUsageView } from "../view-models.slint";
 
@@ -629,6 +629,37 @@ component ModelPriceRow inherits VerticalLayout {
 }
 
 // This session's usage: tokens by model, cache hits and the estimated cost.
+// What fills the context of the latest request, part by part: one stacked bar, then
+// a row for each part with its colour, size and share. Used by the Requests and
+// Usage tabs, so a part has the same colour in both.
+component ContextBreakdown inherits VerticalLayout {
+    spacing: Theme.sp8;
+    if App.context_parts.length > 0: Rectangle {
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.hover;
+        clip: true;
+        HorizontalLayout {
+            for part in App.context_parts: Rectangle {
+                horizontal-stretch: max(part.share, 0.004);
+                background: Theme.part-color(part.kind);
+            }
+        }
+    }
+    for part in App.context_parts: HorizontalLayout {
+        spacing: Theme.sp6;
+        Rectangle {
+            width: 10px;
+            height: 10px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: Theme.part-color(part.kind);
+        }
+        Label { text: part.label; size: "sm"; horizontal-stretch: 1; }
+        Label { text: part.amount; mono: true; size: "xs"; tone: "muted"; }
+    }
+}
+
 component SessionUsage inherits VerticalLayout {
     spacing: Theme.sp8;
     SectionLabel { text: "THIS SESSION"; height: 22px; }
@@ -642,12 +673,49 @@ component SessionUsage inherits VerticalLayout {
         wrap: word-wrap;
     }
     for row in App.session_usage_rows: ModelPriceRow { item: row; }
+    if App.context_parts.length > 0: VerticalLayout {
+        spacing: Theme.sp6;
+        SectionLabel { text: "CONTEXT, BY PART"; height: 22px; }
+        if App.request_context_summary != "": Label { text: App.request_context_summary; tone: "secondary"; size: "sm"; wrap: word-wrap; }
+        ContextBreakdown { }
+    }
+    private property <bool> currency-open: false;
+    private property <[{symbol: string, title: string}]> currencies: [
+        { symbol: "$", title: "Dollar" },
+        { symbol: "EUR", title: "Euro" },
+        { symbol: "GBP", title: "Pound sterling" },
+        { symbol: "JPY", title: "Yen" },
+        { symbol: "CNY", title: "Yuan" },
+        { symbol: "INR", title: "Indian rupee" },
+        { symbol: "CHF", title: "Swiss franc" },
+        { symbol: "CAD", title: "Canadian dollar" },
+        { symbol: "AUD", title: "Australian dollar" },
+        { symbol: "BRL", title: "Brazilian real" },
+        { symbol: "KRW", title: "Won" },
+        { symbol: "PLN", title: "Zloty" },
+        { symbol: "SEK", title: "Swedish krona" },
+    ];
     HorizontalLayout {
         spacing: Theme.sp6;
-        Label { text: "Currency shown"; tone: "muted"; size: "xs"; vertical-alignment: center; }
-        currency-field := Field { width: 90px; placeholder: "$"; value: App.usage_currency; }
-        Btn { y: (parent.height - self.height) / 2; small: true; kind: "ghost"; label: "Save"; clicked => { App.set_usage_currency(currency-field.value); } }
-        Rectangle { horizontal-stretch: 1; }
+        Label { text: "Currency shown"; tone: "muted"; size: "xs"; vertical-alignment: center; horizontal-stretch: 1; }
+        Chip {
+            y: (parent.height - self.height) / 2;
+            label: App.usage_currency;
+            trailing-chevron: true;
+            active: root.currency-open;
+            clicked => { root.currency-open = !root.currency-open; }
+        }
+    }
+    if root.currency-open: VerticalLayout {
+        spacing: Theme.sp1;
+        for option in root.currencies: Row {
+            title: option.symbol + "  " + option.title;
+            selected: App.usage_currency == option.symbol;
+            clicked => {
+                App.set_usage_currency(option.symbol);
+                root.currency-open = false;
+            }
+        }
     }
     if App.usage_settings_error != "": Label { text: App.usage_settings_error; tone: "danger"; size: "xs"; wrap: word-wrap; }
 }
@@ -1007,25 +1075,7 @@ export component RequestsPanel inherits Rectangle {
                 wrap: word-wrap;
             }
             if App.request_context_summary != "": Label { text: App.request_context_summary; tone: "secondary"; size: "sm"; wrap: word-wrap; }
-            for part in App.context_parts: VerticalLayout {
-                spacing: Theme.sp2;
-                HorizontalLayout {
-                    spacing: Theme.sp6;
-                    Label { text: part.label; size: "sm"; horizontal-stretch: 1; }
-                    Label { text: part.amount; mono: true; size: "xs"; tone: "muted"; }
-                }
-                Rectangle {
-                    height: 5px;
-                    border-radius: 2.5px;
-                    background: Theme.hover;
-                    Rectangle {
-                        x: 0;
-                        width: max(2px, parent.width * part.share);
-                        border-radius: 2.5px;
-                        background: Theme.accent;
-                    }
-                }
-            }
+            ContextBreakdown { }
             SectionLabel { text: "REQUESTS"; height: 22px; }
             if App.request_rows.length == 0: Label {
                 text: "No model requests yet in this session.";

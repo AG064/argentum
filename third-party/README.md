@@ -44,7 +44,13 @@ Changes, all marked `Argentum change` or `Added by Argentum` in the source:
    opt-in local logging. The log is written only when the environment variable
    `SLINT_SW_REDRAW_LOG` names a file. It counts `RedrawRequested` events, rendered frames,
    presented frames and forced full repaints. Nothing is sent anywhere.
-3. `lib.rs`: declares the new `redraw_log` module.
+3. `lib.rs`: declares the new `redraw_log` module, and a new `invalidate_all` renderer hook.
+4. Alt-tab repaint (issue #103): the first fix only helped when nothing at all was dirty. After
+   alt-tab a small part of the UI is usually dirty (a cursor, a clock), so only that part was
+   redrawn and the rest stayed stale until Settings changed the whole window. Now a redraw that
+   the operating system asked for (Slint had not armed `pending_redraw`) and a focus gain both
+   call `invalidate_all`, which makes the next software frame a full repaint. `occluded` uses the
+   same flag, because `render()` used to overwrite the repaint mode it set on every frame.
 
 ### Status
 

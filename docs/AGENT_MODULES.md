@@ -133,7 +133,9 @@ accepted: a skill cannot widen what a tool may do.
 The `images` module (`module.images`) lets the owner attach PNG or JPEG pictures
 to a message, from the composer's Attach button on Windows or with
 `argentum run --image FILE`. It adds no tool and needs no permission beyond the
-model provider already chosen.
+model provider already chosen. The module is off by default. While it is off, the
+Attach button still shows and explains that Images in messages must be turned on
+in Settings > Capabilities.
 
 - At most four pictures per message, each at most 5 MiB and 8192 pixels a side.
   The format and size are checked from the file header before anything is sent.

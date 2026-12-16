@@ -57,7 +57,12 @@ export component AgIcon inherits Rectangle {
         source: @image-url("../assets/icons/lucide/play.svg");
         colorize: root.tint; image-fit: contain;
     }
-    if root.name == "settings" || root.name == "sliders": Image {
+    if root.name == "settings": Image {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        source: @image-url("../assets/icons/lucide/settings.svg");
+        colorize: root.tint; image-fit: contain;
+    }
+    if root.name == "sliders": Image {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         source: @image-url("../assets/icons/lucide/sliders-horizontal.svg");
         colorize: root.tint; image-fit: contain;

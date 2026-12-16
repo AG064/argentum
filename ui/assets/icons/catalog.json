@@ -22,7 +22,7 @@
     { "role": "approval", "upstream": "shield-check", "file": "lucide/shield-check.svg", "sha256": "8d4fcdbde5bba4abb1a2f6fe53e37ceb6343a1d5449a9d88f6f97c1971d26c4e" },
     { "role": "run", "upstream": "play", "file": "lucide/play.svg", "sha256": "d7c34786135922a92b6896f6c2384ceeb0346afbf6041dc79982011411409833" },
     { "role": "stop", "upstream": "square", "file": "lucide/square.svg", "sha256": "bd979354f0ab184b95cecf03eedefe40c2dc65830ac6d7e60017b2b25a354acb" },
-    { "role": "settings", "upstream": "sliders-horizontal", "file": "lucide/sliders-horizontal.svg", "sha256": "e43a00e5eb684e6cbb61083bed2528d7a3fa5f265693eb2b5f314cd432aa65f4" },
+    { "role": "settings", "upstream": "settings", "file": "lucide/settings.svg", "sha256": "0ae27fd0f81999229e3127ac96c5b32edfea448e291d509e76212b917551d66b" },
     { "role": "more", "upstream": "ellipsis", "file": "lucide/ellipsis.svg", "sha256": "4f495cc72013ffdfec677f03b33a150f7b4dd741979283fd6853a09024bca112" },
     { "role": "plus", "upstream": "plus", "file": "lucide/plus.svg", "sha256": "7f6af73bf1ff6c4bca3f18351c8d1bdec6749c0c2530c4de5da85d520c21df17" },
     { "role": "menu", "upstream": "menu", "file": "lucide/menu.svg", "sha256": "af6491988ac1ba30dc5414f485bc48713e957e1edb0fbef4a0dd8691c3c21598" },

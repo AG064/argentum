@@ -10,7 +10,7 @@ use i_slint_core::platform::PlatformError;
 use i_slint_core::renderer::DrawOutcome;
 pub use i_slint_renderer_software::SoftwareRenderer;
 use i_slint_renderer_software::{PremultipliedRgbaColor, RepaintBufferType, TargetPixel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use winit::event_loop::ActiveEventLoop;
@@ -19,6 +19,9 @@ use super::WinitCompatibleRenderer;
 
 pub struct WinitSoftwareRenderer {
     renderer: SoftwareRenderer,
+    // Argentum change: the next frame must repaint every pixel. `render()` picks the repaint
+    // mode from the buffer age on every frame, so a mode set elsewhere would be overwritten.
+    full_repaint: Cell<bool>,
     _context: RefCell<Option<softbuffer::Context<Arc<winit::window::Window>>>>,
     surface: RefCell<
         Option<softbuffer::Surface<Arc<winit::window::Window>, Arc<winit::window::Window>>>,
@@ -76,6 +79,7 @@ impl WinitSoftwareRenderer {
     ) -> Result<Box<dyn WinitCompatibleRenderer>, PlatformError> {
         Ok(Box::new(Self {
             renderer: SoftwareRenderer::new(),
+            full_repaint: Cell::new(true),
             _context: RefCell::new(None),
             surface: RefCell::new(None),
         }))
@@ -109,7 +113,10 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             .map_err(|e| format!("Error retrieving softbuffer rendering buffer: {e}"))?;
 
         let age = target_buffer.age();
+        // Argentum change: a pending full repaint wins over the buffer age.
+        let force_full = self.full_repaint.take();
         self.renderer.set_repaint_buffer_type(match age {
+            _ if force_full => RepaintBufferType::NewBuffer,
             1 => RepaintBufferType::ReusedBuffer,
             2 => RepaintBufferType::SwappedBuffers,
             _ => RepaintBufferType::NewBuffer,
@@ -195,6 +202,11 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         // On X11 and Windows, the buffer is completely cleared when the window is hidden
         // and the buffer age doesn't respect that, so clean the partial rendering cache
         self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        self.full_repaint.set(true);
+    }
+
+    fn invalidate_all(&self) {
+        self.full_repaint.set(true);
     }
 
     fn resume(
