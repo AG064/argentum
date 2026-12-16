@@ -6520,7 +6520,7 @@ impl RuntimeService {
                         .await?;
                         let result = ModelToolResult { images: Default::default(),
                             call_id: call.id.clone(),
-                            content: steering::not_executed_result(),
+                            content: steering::skipped_result(),
                         };
                         let skipped_call_id = Uuid::new_v4();
                         self.mark_tool_call(&mut stream, context.run_id, skipped_call_id);
@@ -6529,7 +6529,7 @@ impl RuntimeService {
                                 id: skipped_call_id,
                                 run_id: context.run_id,
                                 tool_id: call.name.clone(),
-                                summary: "Skipped: accepted steering requires a fresh model decision"
+                                summary: "Skipped: accepted steering arrived before this call ran"
                                     .into(),
                                 result: ToolResultState::NotExecuted,
                                 duration_ms: Some(0),

@@ -108,6 +108,6 @@ wait limits as other provider retries. The retry shows as "Retrying", and the te
 streamed before the break stays in the reply, followed by the retried answer.
 
 A skipped tool call is one that accepted steering stopped before it ran. The model's tool
-result keeps its stored `not_executed` value with the reason
-`accepted_steering_requires_fresh_model_decision`. The CLI and desktop app show such calls
-as "skipped", and they are not counted as failures.
+result has `"result": "skipped"` with the reason
+`accepted_steering_arrived_before_this_call`. The stored state stays `not_executed`. The CLI
+and desktop app show such calls as "skipped", and they are not counted as failures.
