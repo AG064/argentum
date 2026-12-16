@@ -869,3 +869,33 @@ export global Mods {
     in-out property <bool> usage: false;
     in-out property <bool> any-panel: false;
 }
+
+// The text selected in the conversation. A selecting press takes the focus and
+// the selection goes with it, so at most one element holds one at a time. That
+// element publishes it here, and the selection bar acts on it.
+export global Selection {
+    // The selected text, or "" when it can't be read (formatted text).
+    in-out property <string> text;
+    in-out property <bool> active;
+    // Which element holds the selection, so an old one clearing does not hide
+    // the bar for a newer one.
+    in-out property <int> owner;
+    in-out property <int> next-owner;
+    // Raised by the bar. The element holding the selection copies or clears it.
+    in-out property <int> copy-tick;
+    in-out property <int> clear-tick;
+
+    // Called by an element whose selection changed.
+    public function claim(id: int) -> int {
+        if id != 0 && id == self.owner { return id; }
+        self.next-owner += 1;
+        self.owner = self.next-owner;
+        return self.owner;
+    }
+    public function release(id: int) {
+        if id != 0 && id == self.owner {
+            self.active = false;
+            self.text = "";
+        }
+    }
+}
