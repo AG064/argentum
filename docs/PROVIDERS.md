@@ -180,6 +180,37 @@ A 429 that reports the account is out of spend, plan or quota (for example
 `insufficient_quota`, billing, credit, or a usage limit) is never retried. Nor
 is a spend limit you set in Argentum.
 
+## Model lists and refresh
+
+The model picker shows the list the provider returned most recently. Argentum asks the
+provider again in three cases:
+
+- When the app starts, for the selected provider.
+- When the model picker opens. A list loaded less than five minutes earlier is reused,
+  so opening the picker again does not ask the provider again.
+- When you press **Refresh** in the picker or in Settings > Providers. Refresh always
+  asks, and it is the only way to reload a list sooner than five minutes.
+
+If a refresh fails, the picker keeps the last list that loaded and says that the refresh
+failed. Nothing else changes. The last list is kept while the app runs; lists are not
+saved between runs, so a failed refresh right after start shows no list until one loads.
+
+Each model in the list can show the build the provider publishes behind its ID:
+
+- **released** is the release date the provider gives for that build.
+- **build** is the canonical ID the provider gives for it.
+
+Some providers keep one model ID and point it at a newer build. OpenCode did this with
+`deepseek-v4.1-flash`: the ID stayed the same, and its name and release date changed
+to the 1214 build on 2026-12-14. The build line shows that change, so the picker does
+not look unchanged. The name shown is the name the provider gives. The provider's
+catalogue is read from `https://opencode.ai/zen/v1/models` and
+`https://opencode.ai/zen/go/v1/models`.
+
+The list is requested only from the provider you configured, with the credential you
+saved for it. The CLI shows the same identity with `argentum provider models` and
+`argentum provider refresh`. See [CLI_GUIDE.md](CLI_GUIDE.md).
+
 ## Fallback model
 
 When a model answers that it is overloaded, or that it does not exist or is

@@ -257,6 +257,9 @@ export struct ProviderModelView {
     selected: bool,
     // Effort level IDs the model supports, comma separated. Empty for none.
     thinking_levels: string,
+    // The build the provider publishes for this id, such as its release date.
+    // Empty when the list does not say.
+    build: string,
 }
 
 export struct ProviderPresetView {

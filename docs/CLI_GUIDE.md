@@ -37,7 +37,17 @@ with `.workspace.json` added. The workspace saved for the desktop app is left as
 ```
 
 `provider models` asks the provider for its model list. It does not run a model, but it
-does use the network, so skip it if you work offline.
+does use the network, so skip it if you work offline. `provider refresh` is the same
+command under the name the app's Refresh button uses. The CLI keeps no model cache, so
+each call asks the provider. Each model line shows the build the provider publishes:
+`released` is its release date and `build` is its canonical ID. A repointed model ID
+shows its new build here.
+
+While the desktop app or another Argentum host has the database open, `provider models`
+still lists the provider's models. It then runs read-only: it prints a line saying so,
+and it saves nothing. The JSON output has `"read_only": true`. `provider refresh` and
+the other commands that change the database are refused in that case, with the message
+`another writable Argentum host owns this database`. Refresh the list in the app instead.
 
 Every model needs a token budget before it can run. For a model whose context limit is
 built into Argentum, the budget is set from that limit automatically, unless you already
@@ -442,7 +452,7 @@ few suggest. Shell completion is not included.
 | `skills list` | core | List project-local skills |  |
 | `skills inspect` | core | Inspect one project-local skill |  |
 | `import` | core | List MCP servers, skills and commands from Claude Code, Codex and OpenCode, and import the ones you pick |  |
-| `status` | core | Show workspace and provider readiness |  |
+| `status` | core | Show workspace and provider readiness. Read-only while another host owns the database |  |
 | `terminal-diagnostic` | core | Write one synthetic terminal diagnostic |  |
 | `local-chat` | core | Open llama.cpp coding chat with policy-controlled tools |  |
 | `local-text` | core | Open explicit text-only local chat |  |
@@ -451,7 +461,7 @@ few suggest. Shell completion is not included.
 | `compact` | core | Compact or deactivate the active session context |  |
 | `workspace status` | core | Show the persisted workspace selection |  |
 | `workspace set` | core | Set the persisted workspace selection |  |
-| `sessions` | core | List durable sessions for the current workspace |  |
+| `sessions` | core | List durable sessions for the current workspace. Read-only while another host owns the database |  |
 | `tool list` | core | List registered developer tools and availability |  |
 | `provider probe` | provider | Probe one configured provider |  |
 | `provider list` | provider | List provider profiles |  |
@@ -464,7 +474,8 @@ few suggest. Shell completion is not included.
 | `provider account` | provider | Select a ChatGPT account |  |
 | `provider logout` | provider | Sign out of a ChatGPT account |  |
 | `provider select` | provider | Select a provider profile |  |
-| `provider models` | provider | List models for a provider profile |  |
+| `provider models` | provider | List models for a provider profile, with build identity. Read-only while another host owns the database |  |
+| `provider refresh` | provider | Same as provider models: ask the provider for its current model list |  |
 | `provider model` | provider | Select a model for a provider profile |  |
 | `provider budget` | provider | Declare model budget limits |  |
 | `provider context` | provider | Configure local llama.cpp context |  |

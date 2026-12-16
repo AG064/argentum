@@ -2890,6 +2890,13 @@ impl UiHandle {
                 || previous_model != profile.model
                 || matches!(pending.as_str(), "save" | "select");
             self.window.set_provider_id(profile.id.clone().into());
+            if previous_id.is_empty() {
+                // First profile list after start: load the selected provider's
+                // models once. The throttle in the callback spaces later loads.
+                self.window
+                    .global::<App>()
+                    .invoke_ensure_provider_models(profile.id.clone().into());
+            }
             self.window.set_provider_custom_draft(false);
             self.window.set_provider_label(profile.label.clone().into());
             self.window
@@ -3027,6 +3034,9 @@ impl UiHandle {
         self.window
             .global::<App>()
             .set_provider_models_known(source == argentum_domain::ProviderCatalogSource::Known);
+        self.window
+            .global::<App>()
+            .set_provider_models_cached(source == argentum_domain::ProviderCatalogSource::Cached);
         let pending = self.window.get_provider_models_pending().to_string();
         self.window.set_provider_models(provider_model_view_model(
             &self.window.get_provider_endpoint(),
@@ -6016,9 +6026,23 @@ fn provider_model_view_model(
                 .collect::<Vec<_>>()
                 .join(",")
                 .into(),
+            build: model_build_label(model).into(),
         })
         .collect::<Vec<_>>();
     ModelRc::new(VecModel::from(rows))
+}
+
+/// The build a provider publishes for a model ID, as text for the picker row.
+/// A repointed ID shows its new release date and canonical ID here.
+fn model_build_label(model: &ProviderModel) -> String {
+    let mut parts = Vec::new();
+    if let Some(date) = &model.release_date {
+        parts.push(format!("released {date}"));
+    }
+    if let Some(canonical) = &model.canonical_id {
+        parts.push(format!("build {canonical}"));
+    }
+    parts.join(" · ")
 }
 
 /// The effort levels the configured model supports: what the provider's list
@@ -7775,8 +7799,15 @@ where
             });
         });
 
+    // When each provider's list was last asked for. Automatic loads (the picker
+    // opening, the app starting) wait until this is older than the interval. A
+    // Refresh button always asks.
+    const MODEL_LIST_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+    let model_list_requested_at: Rc<RefCell<HashMap<String, std::time::Instant>>> = Rc::default();
+
     let refresh_models_dispatch = dispatch.clone();
     let refresh_models_window = window.as_weak();
+    let refresh_models_requested_at = Rc::clone(&model_list_requested_at);
     window
         .global::<App>()
         .on_refresh_provider_models(move |provider_id| {
@@ -7792,12 +7823,40 @@ where
                 warn!("model refresh requested without a provider id");
                 return;
             }
+            refresh_models_requested_at
+                .borrow_mut()
+                .insert(provider_id.clone(), std::time::Instant::now());
             // The reply is applied only to the provider named here.
             window.set_provider_models_loading(true);
             window.set_provider_models_pending("list".into());
             window.set_provider_models_provider_id(provider_id.as_str().into());
             window.set_provider_models_error(SharedString::default());
             refresh_models_dispatch(AppCommand::ListProviderModels { provider_id });
+        });
+
+    let ensure_models_window = window.as_weak();
+    window
+        .global::<App>()
+        .on_ensure_provider_models(move |provider_id| {
+            let Some(window) = ensure_models_window.upgrade() else {
+                return;
+            };
+            let provider_id = provider_id.trim();
+            if provider_id.is_empty()
+                || window.get_running()
+                || window.get_provider_models_loading()
+            {
+                return;
+            }
+            let asked_recently = model_list_requested_at
+                .borrow()
+                .get(provider_id)
+                .is_some_and(|at| at.elapsed() < MODEL_LIST_REFRESH_INTERVAL);
+            if !asked_recently {
+                window
+                    .global::<App>()
+                    .invoke_refresh_provider_models(provider_id.into());
+            }
         });
 
     let select_model_dispatch = dispatch.clone();
@@ -10092,6 +10151,8 @@ mod tests {
         app.invoke_refresh_provider_models("deepseek".into());
         let model = |id: &str, label: &str| ProviderModel {
             accepts_images: None,
+            release_date: None,
+            canonical_id: None,
             id: id.into(),
             label: label.into(),
             context_window_tokens: Some(128_000),
@@ -10222,6 +10283,8 @@ mod tests {
         let model =
             |id: &str, label: &str, levels: Vec<argentum_domain::ThinkingMode>| ProviderModel {
                 accepts_images: None,
+                release_date: None,
+                canonical_id: None,
                 id: id.into(),
                 label: label.into(),
                 context_window_tokens: Some(400_000),
@@ -10354,6 +10417,8 @@ mod tests {
         assert!(ui.window().get_provider_models_loading());
         let model = |id: &str, levels: Vec<argentum_domain::ThinkingMode>| ProviderModel {
             accepts_images: None,
+            release_date: None,
+            canonical_id: None,
             id: id.into(),
             label: id.into(),
             context_window_tokens: Some(1_000_000),
@@ -12056,6 +12121,8 @@ Second grows
             provider_id: "secondary".into(),
             models: vec![ProviderModel {
                 accepts_images: None,
+                release_date: None,
+                canonical_id: None,
                 id: "secondary-model".into(),
                 label: "Secondary model".into(),
                 context_window_tokens: Some(32_768),
@@ -12118,6 +12185,8 @@ Second grows
             provider_id: "secondary".into(),
             models: vec![ProviderModel {
                 accepts_images: None,
+                release_date: None,
+                canonical_id: None,
                 id: "secondary-model".into(),
                 label: "Secondary model".into(),
                 context_window_tokens: Some(32_768),

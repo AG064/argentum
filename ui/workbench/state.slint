@@ -154,6 +154,8 @@ export global App {
     in-out property <string> provider_models_error: "";
     // The list shown is Argentum's own, because the provider's could not be loaded.
     in-out property <bool> provider_models_known: false;
+    // The list shown is the last one that loaded, because the newest refresh failed.
+    in-out property <bool> provider_models_cached: false;
     in-out property <string> provider_draft_label: "LM Studio";
     in-out property <string> provider_draft_endpoint: "";
     in-out property <string> provider_draft_model: "local-model";
@@ -367,6 +369,8 @@ export global App {
     callback save_provider_profile(string, string, string, string, string, bool);
     callback select_provider_profile(string);
     callback refresh_provider_models(string);
+    // Loads the list only when the last load is older than a few minutes.
+    callback ensure_provider_models(string);
     callback select_provider_model(string, string);
     callback refresh_harness();
     callback select_harness_profile(string);

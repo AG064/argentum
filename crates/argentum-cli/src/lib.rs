@@ -911,6 +911,37 @@ impl CommandHost {
         )?)
     }
 
+    /// A read-only host for commands that only read, used while another
+    /// Argentum host owns the database. It never migrates, reconciles, or takes
+    /// writable ownership, so commands that write must not use it.
+    pub fn inspect_existing(config: HostConfig) -> Result<Self, HostError> {
+        let secret_store = config.secret_store.clone();
+        let (store, providers, tools, workspace) = Self::existing_inspection_parts(config)?;
+        let runtime = RuntimeService::new_existing_inspection(store, providers, tools, workspace)?;
+        Ok(Self {
+            runtime,
+            store_owner: None,
+            approval_responder: None,
+            secret_store,
+            credential_transaction: Arc::new(Mutex::new(())),
+            local_runtime: None,
+            android_inference: None,
+            local_authority: None,
+            provider_authority_mounted: false,
+        })
+    }
+
+    /// Lists a provider's models without saving them. Only for a read-only host.
+    pub async fn list_provider_models_read_only(
+        &self,
+        provider_id: &str,
+    ) -> Result<(String, Vec<argentum_domain::ProviderModel>), HostError> {
+        Ok(self
+            .runtime
+            .list_provider_models_read_only(provider_id)
+            .await?)
+    }
+
     pub fn start(config: HostConfig) -> Result<Self, HostError> {
         let secret_store = config.secret_store.clone();
         let tool_limits = tool_limit_overrides_for(config.database.as_deref())?;
@@ -3286,6 +3317,48 @@ mod tests {
             .take()
             .expect("captured test runtime fixture");
         (host, fixture)
+    }
+
+    #[tokio::test]
+    async fn read_only_host_reads_status_and_sessions_while_another_host_owns_the_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let mut config = HostConfig::in_memory(&workspace);
+        config.database = Some(directory.path().join("state.db"));
+        let mut owner = CommandHost::start_composed(config.clone()).await.unwrap();
+        let owner_profiles = owner.provider_profiles().unwrap();
+        let owner_sessions = owner
+            .list_sessions("", argentum_domain::SessionArchiveFilter::Active, 50, None)
+            .unwrap();
+
+        // The writable path is still refused while the owner holds the database.
+        let refused = CommandHost::start_composed(config.clone()).await;
+        assert!(matches!(
+            refused,
+            Err(HostError::Store(StoreError::HostOwnershipLive))
+        ));
+
+        // The read-only path reads the same state and writes nothing.
+        let reader = CommandHost::inspect_existing(config.clone()).unwrap();
+        assert_eq!(reader.provider_profiles().unwrap(), owner_profiles);
+        assert_eq!(
+            reader
+                .list_sessions("", argentum_domain::SessionArchiveFilter::Active, 50, None)
+                .unwrap(),
+            owner_sessions
+        );
+        assert_eq!(
+            reader.provider_statuses().len(),
+            owner.provider_statuses().len()
+        );
+        reader.selected_provider_coding_issue().unwrap();
+
+        owner.shutdown().await.unwrap();
+        drop(owner);
+        // Once the owner is gone, a writable host opens normally again.
+        let mut writer = CommandHost::start_composed(config).await.unwrap();
+        writer.shutdown().await.unwrap();
     }
 
     #[tokio::test]

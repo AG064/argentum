@@ -1092,7 +1092,7 @@ impl RuntimeService {
     /// Build and consume a query-only runtime view over an already initialized
     /// store. The restricted entry points below return metadata immediately and
     /// never expose this unowned runtime to callers.
-    fn new_existing_inspection(
+    pub fn new_existing_inspection(
         store: Store,
         providers: ProviderRegistry,
         tools: ToolRegistry,
@@ -3942,6 +3942,37 @@ impl RuntimeService {
     async fn list_provider_models(&self, provider_id: String) -> Result<(), RuntimeError> {
         self.list_provider_models_with_cancellation(provider_id, CancellationToken::new())
             .await
+    }
+
+    /// Asks the provider for its model list without saving anything. Used when
+    /// another host owns the database, so the list is shown but not kept.
+    /// Returns the selected model and the live list.
+    pub async fn list_provider_models_read_only(
+        &self,
+        provider_id: &str,
+    ) -> Result<(String, Vec<DomainProviderModel>), RuntimeError> {
+        if provider_id.chars().any(char::is_control) || !valid_provider_id(provider_id.trim()) {
+            return Err(RuntimeError::InvalidProviderId);
+        }
+        let profile = self
+            .store
+            .provider_profiles(self.project_id)?
+            .into_iter()
+            .find(|profile| profile.id == provider_id.trim())
+            .ok_or_else(|| {
+                RuntimeError::ProviderCatalogFailed(
+                    "Provider profile is not available in this workspace.".to_owned(),
+                )
+            })?;
+        let models = self
+            .providers
+            .list_models_for_profile(&profile)
+            .await
+            .map_err(RuntimeError::from)?;
+        Ok((
+            profile.model,
+            models.into_iter().map(domain_provider_model).collect(),
+        ))
     }
 
     pub async fn list_provider_models_with_cancellation(
@@ -13377,6 +13408,8 @@ fn domain_provider_model(model: argentum_providers::ProviderModel) -> DomainProv
         context_window_tokens: model.context_window_tokens,
         thinking_levels: model.thinking_levels,
         accepts_images: model.accepts_images,
+        release_date: model.release_date,
+        canonical_id: model.canonical_id,
     }
 }
 
@@ -16474,6 +16507,8 @@ mod tests {
                 &profile,
                 &[DomainProviderModel {
                     accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
                     id: profile.model.clone(),
                     label: profile.model.clone(),
                     context_window_tokens: Some(500_000),
@@ -16521,6 +16556,8 @@ mod tests {
                 &profile,
                 &[DomainProviderModel {
                     accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
                     id: profile.model.clone(),
                     label: profile.model.clone(),
                     context_window_tokens: Some(500_000),
@@ -18855,6 +18892,8 @@ mod tests {
             .unwrap();
         let models = vec![DomainProviderModel {
             accepts_images: None,
+            release_date: None,
+            canonical_id: None,
             id: profile.model.clone(),
             label: "Synthetic".into(),
             context_window_tokens: Some(20_000),
@@ -22858,6 +22897,8 @@ mod tests {
             Ok(vec![
                 ProviderCatalogModel {
                     accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
                     id: "model-a".into(),
                     label: "Model A".into(),
                     context_window_tokens: Some(32_768),
@@ -22865,6 +22906,8 @@ mod tests {
                 },
                 ProviderCatalogModel {
                     accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
                     id: "model-b".into(),
                     label: "Model B".into(),
                     context_window_tokens: None,
@@ -22923,6 +22966,8 @@ mod tests {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 Ok(vec![ProviderCatalogModel {
                     accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
                     id: "live-model".into(),
                     label: "Live model".into(),
                     context_window_tokens: None,
@@ -22940,6 +22985,159 @@ mod tests {
         ) -> Result<(), ProviderError> {
             Ok(())
         }
+    }
+
+    /// Answers a first list, then a list where one ID names a newer build and new
+    /// IDs appear, then fails. Like OpenCode repointing `deepseek-v4.1-flash`.
+    struct RepointedCatalogProvider {
+        calls: Arc<AtomicUsize>,
+    }
+
+    fn repointed_model(
+        id: &str,
+        label: &str,
+        release_date: &str,
+        canonical_id: Option<&str>,
+    ) -> ProviderCatalogModel {
+        ProviderCatalogModel {
+            accepts_images: None,
+            id: id.into(),
+            label: label.into(),
+            context_window_tokens: Some(1_000_000),
+            thinking_levels: Vec::new(),
+            release_date: Some(release_date.into()),
+            canonical_id: canonical_id.map(str::to_owned),
+        }
+    }
+
+    #[async_trait]
+    impl ModelProvider for RepointedCatalogProvider {
+        fn id(&self) -> &'static str {
+            "repointed-catalog"
+        }
+
+        fn status(&self) -> ProviderStatus {
+            test_provider_status(self.id())
+        }
+
+        async fn list_models(&self) -> Result<Vec<ProviderCatalogModel>, ProviderError> {
+            match self.calls.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok(vec![repointed_model(
+                    "deepseek-v4.1-flash",
+                    "DeepSeek V4.1 Flash 1017",
+                    "2026-10-17",
+                    None,
+                )]),
+                1 => Ok(vec![
+                    repointed_model(
+                        "deepseek-v4.1-flash",
+                        "DeepSeek V4.1 Flash 1214",
+                        "2026-12-14",
+                        Some("deepseek/deepseek-v4.1-flash-1214"),
+                    ),
+                    repointed_model(
+                        "deepseek-v4.1-flash-free",
+                        "DeepSeek V4.1 Flash Free",
+                        "2026-12-14",
+                        None,
+                    ),
+                    repointed_model(
+                        "deepseek-v4.1-flash-fast",
+                        "DeepSeek V4.1 Flash Fast",
+                        "2026-12-14",
+                        None,
+                    ),
+                    repointed_model(
+                        "deepseek-v4.1-flash-ultra-fast",
+                        "DeepSeek V4.1 Flash Ultra Fast",
+                        "2026-12-14",
+                        None,
+                    ),
+                ]),
+                _ => Err(ProviderError::Api("catalog service unavailable".into())),
+            }
+        }
+
+        async fn stream(
+            &self,
+            _request: ModelRequest,
+            _sender: mpsc::Sender<ProviderEvent>,
+        ) -> Result<(), ProviderError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_model_refresh_picks_up_a_repointed_id_and_keeps_the_list_when_it_fails() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut providers = ProviderRegistry::default();
+        providers.register(RepointedCatalogProvider {
+            calls: calls.clone(),
+        });
+        let (runtime, mut events) = runtime_with_providers(providers);
+        configure_selected_provider(&runtime, "repointed-catalog").await;
+        let _ = drain_events(&mut events);
+        let refresh = AppCommand::ListProviderModels {
+            provider_id: "repointed-catalog".into(),
+        };
+        let latest_models = |emitted: &[AppEvent]| {
+            emitted
+                .iter()
+                .rev()
+                .find_map(|event| match event {
+                    AppEvent::ProviderModelsSnapshot { models, .. } => Some(models.clone()),
+                    _ => None,
+                })
+                .expect("a model list snapshot")
+        };
+
+        runtime.dispatch(refresh.clone()).await.expect("first list");
+        let first = latest_models(&drain_events(&mut events));
+        assert_eq!(first[0].label, "DeepSeek V4.1 Flash 1017");
+        assert_eq!(first[0].release_date.as_deref(), Some("2026-10-17"));
+
+        // The same ID now names the 1214 build, and the new IDs are listed.
+        runtime
+            .dispatch(refresh.clone())
+            .await
+            .expect("refreshed list");
+        let second = latest_models(&drain_events(&mut events));
+        let ids = second
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-fast",
+                "deepseek-v4.1-flash-free",
+                "deepseek-v4.1-flash-ultra-fast",
+            ]
+        );
+        assert_eq!(second[0].label, "DeepSeek V4.1 Flash 1214");
+        assert_eq!(second[0].release_date.as_deref(), Some("2026-12-14"));
+        assert_eq!(
+            second[0].canonical_id.as_deref(),
+            Some("deepseek/deepseek-v4.1-flash-1214")
+        );
+
+        // A failed refresh keeps the list that loaded last, and says so.
+        runtime.dispatch(refresh).await.expect("failed refresh");
+        let emitted = drain_events(&mut events);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(latest_models(&emitted), second);
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::ProviderModelsSnapshot {
+                source: argentum_domain::ProviderCatalogSource::Cached,
+                ..
+            }
+        )));
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::Error { message, recoverable: true } if message.contains("catalog")
+        )));
     }
 
     #[derive(Debug)]

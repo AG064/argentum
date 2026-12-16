@@ -182,6 +182,7 @@ fn base(ui: &UiHandle) {
             context_window_reported: true,
             selected: true,
             thinking_levels: Default::default(),
+            build: Default::default(),
         },
         argentum_ui::ProviderModelView {
             id: "gemma-4-large".into(),
@@ -191,6 +192,7 @@ fn base(ui: &UiHandle) {
             context_window_reported: false,
             selected: false,
             thinking_levels: Default::default(),
+            build: Default::default(),
         },
     ])));
     window.set_session_items(ModelRc::new(VecModel::from(
@@ -600,6 +602,8 @@ fn model_picker(ui: &UiHandle, local: bool) {
             .iter()
             .map(|(id, label, levels)| ProviderModel {
                 accepts_images: None,
+                release_date: None,
+                canonical_id: None,
                 id: (*id).into(),
                 label: (*label).into(),
                 context_window_tokens: Some(if local { 32_768 } else { 400_000 }),
@@ -935,6 +939,8 @@ fn tiers_reply(ui: &UiHandle) {
     use argentum_domain::{AppEvent, ProviderModel};
     let model = |id: &str| ProviderModel {
         accepts_images: None,
+        release_date: None,
+        canonical_id: None,
         id: id.into(),
         label: id.into(),
         context_window_tokens: Some(128_000),
