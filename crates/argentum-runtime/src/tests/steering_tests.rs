@@ -351,8 +351,16 @@ async fn steering_with_several_pending_calls_reports_each_as_skipped_not_failed(
     let (runtime, requests) = fixture(
         root.path(),
         vec![
-            call("pending-write", "create_directory", json!({"path":"written"})),
-            call("pending-plan", "create_directory", json!({"path":"planned"})),
+            call(
+                "pending-write",
+                "create_directory",
+                json!({"path":"written"}),
+            ),
+            call(
+                "pending-plan",
+                "create_directory",
+                json!({"path":"planned"}),
+            ),
             call("pending-shell", "create_directory", json!({"path":"ran"})),
         ],
         Some(dispatch_gate.clone()),
@@ -390,7 +398,9 @@ async fn steering_with_several_pending_calls_reports_each_as_skipped_not_failed(
 
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
-    assert!(requests[1].prompt.contains("Change direction before anything else runs."));
+    assert!(requests[1]
+        .prompt
+        .contains("Change direction before anything else runs."));
     let exchange = requests[1]
         .history
         .iter()
