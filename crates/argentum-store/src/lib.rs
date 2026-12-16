@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use argentum_domain::final_result::run_failure;
 use argentum_domain::working_context::{ContextGroup, GroupBody};
 use argentum_domain::{
     final_result::{
@@ -757,6 +758,7 @@ impl Store {
         let mut task = None;
         let mut lifecycle = None;
         let mut run_error = None;
+        let mut run_error_code: Option<String> = None;
         let mut usage = Vec::new();
         let mut accounting = Vec::new();
         let mut answer_contract_source: Option<(AnswerContractSource, u16)> = None;
@@ -797,9 +799,11 @@ impl Store {
                     run_id: event_run_id,
                     message,
                     recoverable,
+                    code,
                     ..
                 } if *event_run_id == run_id => {
                     run_error = Some((message.clone(), *recoverable));
+                    run_error_code = code.clone();
                 }
                 AppEvent::ModelUsageUpdated {
                     run_id: event_run_id,
@@ -862,16 +866,23 @@ impl Store {
                 },
                 message: run_error.as_ref().map(|(message, _)| message.clone()),
                 recoverable: run_error.as_ref().map(|(_, recoverable)| *recoverable),
+                code: Some(
+                    run_error_code
+                        .clone()
+                        .unwrap_or_else(|| run_failure::RUNTIME_FAILURE.into()),
+                ),
             }),
             FinalRunState::Cancelled => Some(FinalFailure {
                 kind: FinalFailureKind::Cancelled,
                 message: None,
                 recoverable: None,
+                code: Some(run_failure::CANCELLED.into()),
             }),
             FinalRunState::Interrupted => Some(FinalFailure {
                 kind: FinalFailureKind::Interrupted,
                 message: None,
                 recoverable: None,
+                code: Some(run_failure::INTERRUPTED.into()),
             }),
             FinalRunState::Complete | FinalRunState::NotFinal => None,
         };
