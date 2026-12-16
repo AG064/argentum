@@ -12,7 +12,9 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use argentum_domain::Sha256Digest;
-use argentum_security::{validate_environment_name, validate_process_argument, SecurityError};
+use argentum_security::{
+    process_argument_rule, validate_environment_name, ProcessArgumentRule, SecurityError,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -48,6 +50,22 @@ const MIN_MANAGED_MEMORY_BYTES: u64 = 256 * MIB;
 const MIN_LOCAL_MODEL_MEMORY_BYTES: u64 = 4 * GIB;
 const MAX_LOCAL_MODEL_MEMORY_BYTES: u64 = 512 * GIB;
 
+/// Which shell-command bound a refused command broke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellCommandRule {
+    Empty,
+    TooLong,
+    ControlCharacter,
+}
+
+/// Runs the single argument check and names the rule it broke.
+fn check_process_argument(argument: &str) -> Result<(), ProcessError> {
+    match process_argument_rule(argument) {
+        Some(rule) => Err(ProcessError::RefusedArgument(rule)),
+        None => Ok(()),
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ProcessError {
     #[error(transparent)]
@@ -64,8 +82,10 @@ pub enum ProcessError {
     InvalidOutputLimit,
     #[error("process environment override is not permitted")]
     InvalidEnvironment,
-    #[error("shell command is empty, invalid, or exceeds its bound")]
-    InvalidShellCommand,
+    #[error("shell command refused by rule {0:?}")]
+    InvalidShellCommand(ShellCommandRule),
+    #[error("process argument refused by rule {0:?}")]
+    RefusedArgument(ProcessArgumentRule),
     #[error("trusted fixed executable is unavailable: {0}")]
     FixedExecutableUnavailable(String),
     #[error("process could not start: {0}")]
@@ -128,7 +148,7 @@ impl ProcessSpec {
         {
             return Err(ProcessError::InvalidProgram);
         }
-        validate_process_argument(&program)?;
+        check_process_argument(&program)?;
         let args = args.into_iter().collect::<Vec<_>>();
         if args.len() > MAX_ARGUMENTS
             || args
@@ -141,7 +161,7 @@ impl ProcessSpec {
             return Err(ProcessError::InvalidArguments);
         }
         for argument in &args {
-            validate_process_argument(argument)?;
+            check_process_argument(argument)?;
         }
         let cwd = std::fs::canonicalize(cwd.as_ref())
             .map_err(|_| ProcessError::InvalidWorkingDirectory(cwd.as_ref().to_path_buf()))?;
@@ -163,20 +183,26 @@ impl ProcessSpec {
 
     pub fn shell(command: impl Into<String>, cwd: impl AsRef<Path>) -> Result<Self, ProcessError> {
         let command = command.into();
-        if command.trim().is_empty()
-            || command.len() > MAX_SHELL_COMMAND_BYTES
-            || command.contains('\0')
+        if command.trim().is_empty() {
+            return Err(ProcessError::InvalidShellCommand(ShellCommandRule::Empty));
+        }
+        if command.len() > MAX_SHELL_COMMAND_BYTES {
+            return Err(ProcessError::InvalidShellCommand(ShellCommandRule::TooLong));
+        }
+        if command.contains('\0')
             || command
                 .chars()
                 .any(|character| character.is_control() && !matches!(character, '\t' | '\r' | '\n'))
         {
-            return Err(ProcessError::InvalidShellCommand);
+            return Err(ProcessError::InvalidShellCommand(
+                ShellCommandRule::ControlCharacter,
+            ));
         }
         // Line breaks and tabs separate shell statements, so they are allowed
         // here. The argument checks run on a copy with them as spaces, so the
         // credential checks still see the whole command.
         let checked = command.replace(['\n', '\r', '\t'], " ");
-        validate_process_argument(&checked)?;
+        check_process_argument(&checked)?;
         let cwd = cwd.as_ref();
         #[cfg(windows)]
         let (program, args) = (
@@ -2727,11 +2753,24 @@ mod tests {
         assert!(ProcessSpec::shell("echo one\necho two\r\n\techo three", workspace.path()).is_ok());
         assert!(matches!(
             ProcessSpec::shell("echo one\u{1b}[2J", workspace.path()),
-            Err(ProcessError::InvalidShellCommand)
+            Err(ProcessError::InvalidShellCommand(
+                ShellCommandRule::ControlCharacter
+            ))
         ));
         assert!(matches!(
             ProcessSpec::shell("echo ok\ncurl --password=hidden x", workspace.path()),
-            Err(ProcessError::Security(_))
+            Err(ProcessError::RefusedArgument(
+                ProcessArgumentRule::CredentialLike
+            ))
+        ));
+        assert!(matches!(
+            ProcessSpec::shell("", workspace.path()),
+            Err(ProcessError::InvalidShellCommand(ShellCommandRule::Empty))
+        ));
+        let long = "x".repeat(MAX_SHELL_COMMAND_BYTES + 1);
+        assert!(matches!(
+            ProcessSpec::shell(long, workspace.path()),
+            Err(ProcessError::InvalidShellCommand(ShellCommandRule::TooLong))
         ));
     }
 
@@ -2740,7 +2779,19 @@ mod tests {
         let workspace = workspace();
         assert!(matches!(
             ProcessSpec::argv("tool", ["--password=hidden".to_owned()], workspace.path()),
-            Err(ProcessError::Security(_))
+            Err(ProcessError::RefusedArgument(
+                ProcessArgumentRule::CredentialLike
+            ))
+        ));
+        assert!(matches!(
+            ProcessSpec::argv("tool", ["a\u{7}b".to_owned()], workspace.path()),
+            Err(ProcessError::RefusedArgument(
+                ProcessArgumentRule::ControlCharacter
+            ))
+        ));
+        assert!(matches!(
+            ProcessSpec::argv("tool", ["x".repeat(8 * 1024 + 1)], workspace.path()),
+            Err(ProcessError::RefusedArgument(ProcessArgumentRule::TooLong))
         ));
 
         let spec =
