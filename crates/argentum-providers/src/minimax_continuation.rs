@@ -193,7 +193,7 @@ impl MinimaxAssistantState {
 pub(super) struct Accumulator {
     state: MinimaxAssistantState,
     bytes_seen: usize,
-    reasoning_alias: bool,
+    deepseek: bool,
 }
 
 impl Accumulator {
@@ -217,15 +217,18 @@ impl Accumulator {
             // Fixed message/field envelope allowance. Charge retained values,
             // not repeated SSE metadata or optional nulls in every frame.
             bytes_seen: 256,
-            reasoning_alias: false,
+            deepseek: false,
         })
     }
 
-    /// Accept reasoning in the `reasoning` field as well as `reasoning_content`.
-    /// OpenCode Go streams DeepSeek's reasoning under `reasoning`; MiniMax's
-    /// own API never does, so only DeepSeek routes turn this on.
-    pub fn accepting_reasoning_alias(mut self) -> Self {
-        self.reasoning_alias = true;
+    /// Collect DeepSeek state instead of MiniMax state. DeepSeek replays only
+    /// `reasoning_content`, so:
+    /// - reasoning in the `reasoning` field counts as reasoning content
+    ///   (OpenCode Go streams DeepSeek's thinking there; MiniMax never does);
+    /// - MiniMax `reasoning_details` blocks are ignored, not validated or
+    ///   kept, because DeepSeek never reads them back.
+    pub fn for_deepseek(mut self) -> Self {
+        self.deepseek = true;
         self
     }
 
@@ -261,7 +264,7 @@ impl Accumulator {
             (content, None) => content.as_deref(),
             // The alias is supported by generic adapters, not the documented
             // MiniMax continuation representation. Do not silently discard it.
-            (_, Some(_)) if !self.reasoning_alias => {
+            (_, Some(_)) if !self.deepseek => {
                 return Err(invalid(
                     "reasoning sent in the unsupported `reasoning` field",
                 ));
@@ -298,7 +301,12 @@ impl Accumulator {
                 self.state.tool_call_indexes.sort_unstable();
             }
         }
-        for (position, detail) in delta.reasoning_details.iter().enumerate() {
+        let details: &[ReasoningDetail] = if self.deepseek {
+            &[]
+        } else {
+            &delta.reasoning_details
+        };
+        for (position, detail) in details.iter().enumerate() {
             if detail
                 .kind
                 .as_deref()
