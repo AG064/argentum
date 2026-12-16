@@ -127,6 +127,8 @@ fn catalogue_models(
             efforts.insert(id.clone(), listed);
             Ok(ProviderModel {
                 accepts_images: None,
+                release_date: None,
+                canonical_id: None,
                 id,
                 label: m["display_name"]
                     .as_str()
@@ -134,6 +136,7 @@ fn catalogue_models(
                     .into(),
                 context_window_tokens: None,
                 thinking_levels,
+                maximum_output_tokens: None,
             })
         })
         .collect::<Result<Vec<_>, ProviderError>>()?;

@@ -31,6 +31,36 @@ If none of these gives a size, Argentum asks you to set one. The default budget 
 listed size uses up to 32,768 output tokens and a margin of 2,048 tokens, lowered for a
 small window.
 
+## Output limits
+
+The maximum output is a limit you set in the budget. Two things check it:
+
+- **The provider's list.** OpenCode Go and Zen list `limit.output` for each model. When
+  a list gives it, a maximum output above it is refused before anything is sent, with
+  `output_limit_above_model_maximum`. The provider would have answered HTTP 400. A model
+  whose list gives no output limit is not checked. Budgets saved before this check are
+  refused the same way on their next request.
+- **The default.** The default output is 32,768 tokens. When a model's list allows more,
+  the default is that limit, up to 65,536 tokens, so a reasoning model has room to
+  answer after it reasons. Reasoning tokens count against the output limit.
+
+When reasoning uses up the whole output limit and no visible text is left, the stop
+reason says `reasoning used the whole output limit` and suggests raising the output
+limit. When visible text was cut short, the reason stays the plain output-limit reason.
+
+## Request bounds
+
+Besides the token budget, a request has two fixed byte bounds, not scaled to the context
+size: 512 KiB for the history and the context a run must send, and 768 KiB for the whole
+request. They also count the message count, which is 128. They protect the local store
+and the request body. No provider has been measured with multi-megabyte bodies, so the
+bounds are not raised for a large window. Instead, compaction and the shortening of old
+tool output start when a request reaches 85 percent of a byte or message bound, before
+the bound is reached. Only earlier turns' tool output is shortened. A run's own tool
+results stay whole, so one run whose own results alone exceed the bound still stops with
+`context_capacity_exceeded`, and the reason names the bound. `argentum context --json`
+shows each bound and which one is closest, in `limits` and `closest_limit`.
+
 ## Hosted services
 
 | Provider | Preset | Default address | Default model | Key variable | Notes |
@@ -179,6 +209,37 @@ add up to at most 5 minutes.
 A 429 that reports the account is out of spend, plan or quota (for example
 `insufficient_quota`, billing, credit, or a usage limit) is never retried. Nor
 is a spend limit you set in Argentum.
+
+## Model lists and refresh
+
+The model picker shows the list the provider returned most recently. Argentum asks the
+provider again in three cases:
+
+- When the app starts, for the selected provider.
+- When the model picker opens. A list loaded less than five minutes earlier is reused,
+  so opening the picker again does not ask the provider again.
+- When you press **Refresh** in the picker or in Settings > Providers. Refresh always
+  asks, and it is the only way to reload a list sooner than five minutes.
+
+If a refresh fails, the picker keeps the last list that loaded and says that the refresh
+failed. Nothing else changes. The last list is kept while the app runs; lists are not
+saved between runs, so a failed refresh right after start shows no list until one loads.
+
+Each model in the list can show the build the provider publishes behind its ID:
+
+- **released** is the release date the provider gives for that build.
+- **build** is the canonical ID the provider gives for it.
+
+Some providers keep one model ID and point it at a newer build. OpenCode did this with
+`deepseek-v4.1-flash`: the ID stayed the same, and its name and release date changed
+to the 1214 build on 2026-12-14. The build line shows that change, so the picker does
+not look unchanged. The name shown is the name the provider gives. The provider's
+catalogue is read from `https://opencode.ai/zen/v1/models` and
+`https://opencode.ai/zen/go/v1/models`.
+
+The list is requested only from the provider you configured, with the credential you
+saved for it. The CLI shows the same identity with `argentum provider models` and
+`argentum provider refresh`. See [CLI_GUIDE.md](CLI_GUIDE.md).
 
 ## Fallback model
 

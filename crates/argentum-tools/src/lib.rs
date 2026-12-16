@@ -23,6 +23,7 @@ use argentum_domain::{
 pub use argentum_domain::{ToolInput, ToolRequest};
 pub use argentum_execution::{
     default_revision_limits, rust_check_configuration_digest, ProcessError, ProcessJobOwner,
+    ShellCommandRule,
 };
 use argentum_execution::{
     project_verification_binding, verification_input_scope, GitError, GitExecutor, ProcessJobError,

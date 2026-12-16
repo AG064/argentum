@@ -67,6 +67,33 @@ async fn collect_events(body: String, minimax: bool) -> (ProviderError, Vec<Prov
     (error, events)
 }
 
+#[test]
+fn reasoning_that_uses_the_whole_output_limit_is_named_and_suggests_a_raise() {
+    let whole = ResponseTruncation {
+        finish_reason: Some("length".into()),
+        input_tokens: Some(4_000),
+        output_tokens: Some(32_768),
+        reasoning_tokens: Some(32_768),
+        context_limit_tokens: Some(1_000_000),
+        requested_output_tokens: Some(32_768),
+        maximum_output_tokens: Some(32_768),
+    };
+    assert_eq!(whole.cause(), TruncationCause::ReasoningOnly);
+    let text = whole.to_string();
+    assert!(
+        text.contains("reasoning used the whole output limit"),
+        "{text}"
+    );
+    assert!(text.contains("Raise the output limit"), "{text}");
+    // Visible text was written, so the plain output-limit reason stays.
+    let partly = ResponseTruncation {
+        reasoning_tokens: Some(29_406),
+        ..whole.clone()
+    };
+    assert_eq!(partly.cause(), TruncationCause::OutputLimit);
+    assert!(!partly.to_string().contains("reasoning used the whole"));
+}
+
 #[tokio::test]
 async fn truncation_reads_later_terminal_usage_without_emitting_partial_calls() {
     for minimax in [false, true] {
@@ -227,6 +254,7 @@ fn report(
         context_limit_tokens: context_limit,
         requested_output_tokens: Some(512),
         maximum_output_tokens: Some(1_024),
+        reasoning_tokens: None,
     }
 }
 

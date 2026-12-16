@@ -319,6 +319,8 @@ CLI build leaves them out.
 - The steps and diff list on each response last for the running session only.
 - Linux and macOS are new in 0.1.5. Some Windows features have no equivalent there yet, such as the local model add-on, desktop control and installing updates from the app; see [the support matrix](docs/SUPPORT_MATRIX.md#linux-and-macos). For Android, see [Argentum on Android](docs/ANDROID_HOST.md).
 - On Android, part of a reply cannot be selected yet. Copy under a reply takes the whole reply, and holding a message you sent copies it.
+- 0.1.5 is an interim release. Testing found problems that 0.1.6 will fix: a failed run can lose the text written so far, a new message can be refused for a few minutes after a failure, a broken reply stream is not retried, long sessions can stop on a request size limit before compacting, tool refusals give one vague message, and model lists do not refresh. See [#103](https://github.com/AG064/argentum/issues/103).
+- Linux and macOS builds are tested in CI only so far, not yet on a real Linux desktop or Mac.
 
 ## Build from source
 

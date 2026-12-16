@@ -295,10 +295,13 @@ impl ModelProvider for AndroidLlamaCppProvider {
         self.active_report().await?;
         Ok(vec![ProviderModel {
             accepts_images: None,
+            release_date: None,
+            canonical_id: None,
             id: self.model.clone(),
             label: self.model.clone(),
             context_window_tokens: Some(4_096),
             thinking_levels: Vec::new(),
+            maximum_output_tokens: None,
         }])
     }
 

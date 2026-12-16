@@ -876,6 +876,26 @@ fn f06a_explicit_instruction_read_is_historical_and_does_not_widen_f05() {
     assert!(server.requests.try_recv().is_err());
 }
 
+// Near the message bound a run first compacts its history. A summary request
+// carries no tools: answer it, then return the task request that follows.
+fn task_request_after_compaction(server: &Server) -> Value {
+    loop {
+        let request = server
+            .requests
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .expect("F06 request watchdog");
+        if request.get("tools").is_some() {
+            assert_catalog(&request);
+            return request;
+        }
+        let summary = compaction_http::summary_for(&request);
+        server
+            .replies
+            .send(json!({"choices":[{"delta":{"content":summary.to_string()},"finish_reason":"stop"}]}))
+            .unwrap();
+    }
+}
+
 #[test]
 fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() {
     let server = Server::start();
@@ -902,7 +922,10 @@ fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() 
                 prompt: "Intentionally identical submission".into(),
             },
         );
-        let request = server.request();
+        // Near the message bound the run first compacts its history: that
+        // summary request carries no tools, so answer it and take the task
+        // request that follows.
+        let request = task_request_after_compaction(&server);
         if index == 67 {
             assert!(!request.to_string().contains(FILE_CONTENT.trim()));
             assert!(request.to_string().contains("omitted_older_sources"));
@@ -937,7 +960,7 @@ fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() 
             prompt: "F06_REQUIRED_CURRENT_TASK".into(),
         },
     );
-    let request = server.request();
+    let request = task_request_after_compaction(&server);
     assert!(request
         .to_string()
         .contains("F06_REQUIRED_CURRENT_INSTRUCTION"));

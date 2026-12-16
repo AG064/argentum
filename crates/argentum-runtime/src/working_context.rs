@@ -69,6 +69,11 @@ pub struct ContextPreview {
     pub max_request_context_bytes: usize,
     pub max_history_messages: usize,
     pub token_capacity: Option<u64>,
+    /// How close the next request is to each bound, so the closest one is
+    /// visible. Empty when the request could not be counted.
+    pub limits: Vec<LimitUse>,
+    /// The name of the entry in `limits` with the highest percentage.
+    pub closest_limit: Option<&'static str>,
     pub accounting: Option<argentum_domain::context_budget::RequestAccounting>,
     pub accounting_error: Option<String>,
     pub compaction: &'static str,
@@ -82,6 +87,27 @@ pub(super) struct Projection {
     pub messages: Vec<ModelMessage>,
     pub preview: ContextPreview,
     pub groups: Vec<ProjectedGroup>,
+}
+
+/// One bound and how much of it the next request uses.
+#[derive(Debug, Clone, Serialize)]
+pub struct LimitUse {
+    pub limit: &'static str,
+    pub used: u64,
+    pub bound: u64,
+    pub percent: u64,
+}
+
+impl LimitUse {
+    fn new(limit: &'static str, used: u64, bound: u64) -> Self {
+        let percent = used.saturating_mul(100).checked_div(bound).unwrap_or(0);
+        Self {
+            limit,
+            used,
+            bound,
+            percent,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -483,10 +509,21 @@ impl RuntimeService {
         // run really uses, and never fewer. The model's full window is therefore safe,
         // and a lower cap ends long runs far below what the model can hold.
         const DEFAULT_OUTPUT: u32 = 32_768;
+        // A model whose list allows more output gets room for reasoning, which
+        // is charged to the output. The default never exceeds 64 Ki tokens.
+        const LISTED_DEFAULT_OUTPUT_CEILING: u64 = 65_536;
         const DEFAULT_UNCERTAINTY: u64 = 2_048;
+        let listed_output = self.profile_catalog_output_limit(profile, &profile.model)?;
+        let default_output = match listed_output {
+            Some(listed) if listed > u64::from(DEFAULT_OUTPUT) => {
+                listed.min(LISTED_DEFAULT_OUTPUT_CEILING) as u32
+            }
+            Some(listed) => DEFAULT_OUTPUT.min(listed as u32),
+            None => DEFAULT_OUTPUT,
+        };
         let (limit, requested_output, uncertainty) =
             match argentum_providers::bundled_context_window(profile) {
-                Some(limit) => (limit, DEFAULT_OUTPUT, DEFAULT_UNCERTAINTY),
+                Some(limit) => (limit, default_output, DEFAULT_UNCERTAINTY),
                 None => {
                     let Some(listed) = self
                         .profile_catalog_context_limit(profile, &profile.model)?
@@ -502,7 +539,7 @@ impl RuntimeService {
                     // and the margin shrink to a quarter of it. Validation needs both
                     // below the window, and the margin is at least 128 tokens.
                     let quarter = listed / 4;
-                    let output = u64::from(DEFAULT_OUTPUT).min(quarter);
+                    let output = u64::from(default_output).min(quarter);
                     (
                         listed,
                         u32::try_from(output).unwrap_or(DEFAULT_OUTPUT),
@@ -663,6 +700,7 @@ impl RuntimeService {
         budget: &argentum_domain::context_budget::ModelBudget,
         request: argentum_providers::ModelRequest,
     ) -> Result<argentum_providers::PreparedProviderRequest, RuntimeError> {
+        self.ensure_output_within_listed_limit(profile, budget)?;
         #[cfg(feature = "extensions")]
         let request = self
             .artifact_image_request_view(&request)?
@@ -776,6 +814,27 @@ impl RuntimeService {
                 "owner context declaration exceeds bundled model-bound context metadata",
             ));
         }
+        self.ensure_output_within_listed_limit(profile, budget)
+    }
+
+    /// Refuses a maximum output above the largest output the provider's list
+    /// gives for the model. The provider would return HTTP 400 for it, so the
+    /// request is never sent. A model whose list gives no output limit is not
+    /// checked.
+    pub(super) fn ensure_output_within_listed_limit(
+        &self,
+        profile: &argentum_domain::ProviderProfile,
+        budget: &argentum_domain::context_budget::ModelBudget,
+    ) -> Result<(), RuntimeError> {
+        let Some(listed) = self.profile_catalog_output_limit(profile, &profile.model)? else {
+            return Ok(());
+        };
+        if u64::from(budget.maximum_output_tokens) > listed {
+            return Err(RuntimeError::OutputLimitAboveModel {
+                requested: budget.maximum_output_tokens,
+                listed,
+            });
+        }
         Ok(())
     }
 
@@ -832,6 +891,7 @@ impl RuntimeService {
             );
             return Ok(preview);
         }
+        let mut request_bytes = None;
         let accounting = (|| {
             let profile = profile.as_ref().ok_or(RuntimeError::NoProvider)?;
             let budget = self.resolve_model_budget(profile)?;
@@ -852,15 +912,42 @@ impl RuntimeService {
                 },
                 tool_exchanges: Vec::new(),
             };
+            request_bytes = Some(super::model_request_projection_bytes(&request));
             self.account_context_request(profile, &budget, &request)
         })();
         match accounting {
             Ok(accounting) => {
                 preview.token_capacity = Some(accounting.usable_context);
+                let counted = accounting
+                    .accounted_input
+                    .saturating_add(accounting.uncertainty_allowance)
+                    .saturating_add(u64::from(accounting.output_reserve));
+                preview.limits.push(LimitUse::new(
+                    "context_tokens",
+                    counted,
+                    accounting.usable_context,
+                ));
                 preview.accounting = Some(accounting);
             }
             Err(error) => preview.accounting_error = Some(error.to_string()),
         }
+        if let Some(bytes) = request_bytes {
+            preview.limits.push(LimitUse::new(
+                "history_bytes",
+                bytes as u64,
+                MAX_HISTORY_BYTES as u64,
+            ));
+        }
+        preview.limits.push(LimitUse::new(
+            "history_messages",
+            preview.selected_messages as u64,
+            MAX_HISTORY_MESSAGES as u64,
+        ));
+        preview.closest_limit = preview
+            .limits
+            .iter()
+            .max_by_key(|limit| limit.percent)
+            .map(|limit| limit.limit);
         preview.instructions = instruction_preview;
         preview.instruction_error = instruction_error;
         Ok(preview)
@@ -938,6 +1025,8 @@ impl RuntimeService {
             max_request_context_bytes: MAX_HISTORY_BYTES,
             max_history_messages: MAX_HISTORY_MESSAGES,
             token_capacity: None,
+            limits: Vec::new(),
+            closest_limit: None,
             accounting: None,
             accounting_error: None,
             compaction: if fork.is_some() {

@@ -37,7 +37,17 @@ with `.workspace.json` added. The workspace saved for the desktop app is left as
 ```
 
 `provider models` asks the provider for its model list. It does not run a model, but it
-does use the network, so skip it if you work offline.
+does use the network, so skip it if you work offline. `provider refresh` is the same
+command under the name the app's Refresh button uses. The CLI keeps no model cache, so
+each call asks the provider. Each model line shows the build the provider publishes:
+`released` is its release date and `build` is its canonical ID. A repointed model ID
+shows its new build here.
+
+While the desktop app or another Argentum host has the database open, `provider models`
+still lists the provider's models. It then runs read-only: it prints a line saying so,
+and it saves nothing. The JSON output has `"read_only": true`. `provider refresh` and
+the other commands that change the database are refused in that case, with the message
+`another writable Argentum host owns this database`. Refresh the list in the app instead.
 
 Every model needs a token budget before it can run. For a model whose context limit is
 built into Argentum, the budget is set from that limit automatically, unless you already
@@ -46,9 +56,16 @@ limit, Argentum sets the budget from that size. A budget you set by hand always 
 DeepSeek models use 1,000,000 tokens and MiniMax M2.x models use 204,800. For any other
 model, set the budget yourself with `provider budget`. The five values are the
 total context, the input limit, the maximum output, the requested output, and a margin for
-counting error. Argentum does not check the numbers against what the provider allows, so
-use the limits from your provider's documentation. A budget belongs to one profile, model
-and endpoint. If you change the model, set the budget again.
+counting error. Argentum checks the maximum output against the output limit the provider's
+model list gives, when the list gives one (OpenCode Go and Zen do). A larger maximum is refused
+with `output_limit_above_model_maximum`, and nothing is sent. Other numbers are not checked
+against the provider, so use the limits from your provider's documentation. A budget belongs
+to one profile, model and endpoint. If you change the model, set the budget again.
+
+`argentum context --json` shows how full the next request is against each bound: the token
+budget (`context_tokens`), the request history in bytes (`history_bytes`) and the number of
+messages (`history_messages`), in `limits`. `closest_limit` names the one nearest its bound.
+Compaction and the shortening of old tool output start at 85 percent of a bound.
 
 `status` checks local configuration only. It does not contact the provider.
 
@@ -442,7 +459,7 @@ few suggest. Shell completion is not included.
 | `skills list` | core | List project-local skills |  |
 | `skills inspect` | core | Inspect one project-local skill |  |
 | `import` | core | List MCP servers, skills and commands from Claude Code, Codex and OpenCode, and import the ones you pick |  |
-| `status` | core | Show workspace and provider readiness |  |
+| `status` | core | Show workspace and provider readiness. Read-only while another host owns the database |  |
 | `terminal-diagnostic` | core | Write one synthetic terminal diagnostic |  |
 | `local-chat` | core | Open llama.cpp coding chat with policy-controlled tools |  |
 | `local-text` | core | Open explicit text-only local chat |  |
@@ -451,7 +468,7 @@ few suggest. Shell completion is not included.
 | `compact` | core | Compact or deactivate the active session context |  |
 | `workspace status` | core | Show the persisted workspace selection |  |
 | `workspace set` | core | Set the persisted workspace selection |  |
-| `sessions` | core | List durable sessions for the current workspace |  |
+| `sessions` | core | List durable sessions for the current workspace. Read-only while another host owns the database |  |
 | `tool list` | core | List registered developer tools and availability |  |
 | `provider probe` | provider | Probe one configured provider |  |
 | `provider list` | provider | List provider profiles |  |
@@ -464,9 +481,10 @@ few suggest. Shell completion is not included.
 | `provider account` | provider | Select a ChatGPT account |  |
 | `provider logout` | provider | Sign out of a ChatGPT account |  |
 | `provider select` | provider | Select a provider profile |  |
-| `provider models` | provider | List models for a provider profile |  |
+| `provider models` | provider | List models for a provider profile, with build identity. Read-only while another host owns the database |  |
+| `provider refresh` | provider | Same as provider models: ask the provider for its current model list |  |
 | `provider model` | provider | Select a model for a provider profile |  |
-| `provider budget` | provider | Declare model budget limits |  |
+| `provider budget` | provider | Declare model budget limits. A maximum output above the limit the provider's model list gives is refused, and the request is not sent. |  |
 | `provider context` | provider | Configure local llama.cpp context |  |
 | `provider local-preset` | provider | List local hardware presets, or pick one and set local model values (KV cache, flash attention, sampler) |  |
 | `provider credential set` | provider | Save a secure provider credential |  |

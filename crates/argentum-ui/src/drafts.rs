@@ -73,9 +73,9 @@ fn save_soon(window: &MainWindow) {
 }
 
 fn show_recent(window: &MainWindow) {
-    let rows = STATE.with(|state| {
-        state
-            .borrow()
+    let (rows, texts) = STATE.with(|state| {
+        let state = state.borrow();
+        let rows = state
             .drafts
             .recent
             .iter()
@@ -84,9 +84,17 @@ fn show_recent(window: &MainWindow) {
                 id: index.to_string().into(),
                 label: draft_preview(text).into(),
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        let texts = state
+            .drafts
+            .recent
+            .iter()
+            .map(|text| SharedString::from(text.as_str()))
+            .collect::<Vec<_>>();
+        (rows, texts)
     });
     let app = window.global::<App>();
+    app.set_recent_draft_texts(ModelRc::new(VecModel::from(texts)));
     if rows.is_empty() {
         app.set_drafts_open(false);
     }
@@ -137,6 +145,18 @@ pub(crate) fn edited(window: &MainWindow, text: &str) {
     } else {
         save_soon(window);
     }
+}
+
+/// Text the owner wrote but that will not be sent, such as a cleared follow-up or a
+/// steering note the run never took, goes to the cleared drafts so it can be
+/// brought back or copied. Short text is not worth keeping.
+pub(crate) fn keep_unsent(window: &MainWindow, text: &str) {
+    if !worth_keeping(text) {
+        return;
+    }
+    STATE.with(|state| state.borrow_mut().drafts.remember_cleared(text));
+    show_recent(window);
+    save_now(window);
 }
 
 /// A turn was accepted: what the composer held was sent, not abandoned.
