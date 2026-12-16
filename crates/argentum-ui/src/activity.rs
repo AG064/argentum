@@ -160,9 +160,8 @@ impl RunActivity {
             .unwrap_or_else(|| fallback.to_owned());
         let (line, failed) = match trace.result {
             ToolResultState::Cancelled => (format!("{text} (cancelled)"), false),
-            ToolResultState::Failed | ToolResultState::NotExecuted => {
-                (format!("{text} (failed)"), true)
-            }
+            ToolResultState::NotExecuted => (format!("{text} (skipped)"), false),
+            ToolResultState::Failed => (format!("{text} (failed)"), true),
             _ => (text, false),
         };
         let kind = if !matches!(trace.result, ToolResultState::Succeeded) {

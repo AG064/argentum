@@ -90,7 +90,7 @@ async fn production_tui_http_steering_skips_stale_edit_then_edits_and_verifies_n
         .unwrap();
     let steered = server.request_any().await;
     assert!(steered["messages"].to_string().contains(steering_text));
-    assert!(steered["messages"].to_string().contains("not_executed"));
+    assert!(steered["messages"].to_string().contains("skipped"));
     assert_eq!(std::fs::read(root.join("stale.txt")).unwrap(), stale_bytes);
     assert!(harness
         .views

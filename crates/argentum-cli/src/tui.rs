@@ -2240,7 +2240,7 @@ fn tool_result_label(result: ToolResultState) -> &'static str {
         ToolResultState::Succeeded => "succeeded",
         ToolResultState::Failed => "failed",
         ToolResultState::Cancelled => "cancelled",
-        ToolResultState::NotExecuted => "not executed",
+        ToolResultState::NotExecuted => "skipped",
     }
 }
 

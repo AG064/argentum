@@ -331,7 +331,7 @@ fn lines_for(entry: &TimelineEntry) -> Vec<Line> {
             let first_summary = summary_lines.next().unwrap_or("");
             let failed = matches!(
                 entry.state.as_str(),
-                "failed" | "cancelled" | "not executed"
+                "failed" | "cancelled"
             );
             let running = entry.state == "running";
             let mut segments = vec![(tool.to_owned(), Tone::Strong)];

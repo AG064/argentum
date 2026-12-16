@@ -526,10 +526,14 @@ pub(super) fn request_message(entry: &SteeringEntry) -> String {
     )
 }
 
-pub(super) fn not_executed_result() -> String {
+/// Result for a tool call the model decided before an accepted steering note.
+/// The call is skipped, not run and not failed: the model decided it without
+/// the note, so it must decide again on the next request, which carries the note.
+pub(super) fn skipped_result() -> String {
     serde_json::json!({
-        "result": "not_executed",
-        "reason": "accepted_steering_requires_fresh_model_decision"
+        "result": "skipped",
+        "reason": "accepted_steering_arrived_before_this_call",
+        "detail": "A steering note was accepted for this run before this call ran. The call was skipped and nothing was changed. Decide again using the steering note."
     })
     .to_string()
 }

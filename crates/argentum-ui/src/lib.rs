@@ -6267,7 +6267,7 @@ fn tool_result_presentation(result: &ToolResultState) -> (&'static str, &'static
         ToolResultState::Succeeded => ("completed", "success"),
         ToolResultState::Failed => ("failed", "error"),
         ToolResultState::Cancelled => ("cancelled", "neutral"),
-        ToolResultState::NotExecuted => ("not executed", "neutral"),
+        ToolResultState::NotExecuted => ("skipped", "neutral"),
     }
 }
 

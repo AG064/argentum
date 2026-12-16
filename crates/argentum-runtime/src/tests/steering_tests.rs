@@ -320,19 +320,104 @@ async fn steering_during_provider_request_skips_stale_calls_and_reaches_fresh_re
         .find_map(|message| message.tool_exchange.as_ref())
         .expect("paired stale exchange retained in fresh request");
     assert_eq!(exchange.results.len(), 1);
-    assert!(exchange.results[0].content.contains("not_executed"));
+    assert!(exchange.results[0].content.contains("\"skipped\""));
+    assert!(exchange.results[0]
+        .content
+        .contains("accepted_steering_arrived_before_this_call"));
     drop(requests);
 
     let emitted = drain_events(&mut events);
     assert!(emitted.iter().any(|event| matches!(
         event,
-        AppEvent::ToolFinished(trace) if trace.result == ToolResultState::NotExecuted
+        AppEvent::ToolFinished(trace)
+            if trace.result == ToolResultState::NotExecuted
+                && trace.summary.starts_with("Skipped:")
+    )));
+    assert!(!emitted.iter().any(|event| matches!(
+        event,
+        AppEvent::ToolFinished(trace) if trace.result == ToolResultState::Failed
     )));
     assert!(emitted.iter().any(|event| matches!(
         event,
         AppEvent::SteeringChanged(status)
             if status.entry_id == receipt.id && status.lifecycle == SteeringLifecycle::Included
     )));
+}
+
+#[tokio::test]
+async fn steering_with_several_pending_calls_reports_each_as_skipped_not_failed() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch_gate = Gate::new();
+    let (runtime, requests) = fixture(
+        root.path(),
+        vec![
+            call("pending-write", "create_directory", json!({"path":"written"})),
+            call("pending-plan", "create_directory", json!({"path":"planned"})),
+            call("pending-shell", "create_directory", json!({"path":"ran"})),
+        ],
+        Some(dispatch_gate.clone()),
+        None,
+        true,
+    )
+    .await;
+    let mut events = runtime.subscribe();
+    let run_id = RunId::new_v4();
+    let task = submission(&runtime, root.path(), run_id);
+    let service = runtime.runtime.clone();
+    let mut running = tokio::spawn(async move { service.submit_bound_task(task).await });
+
+    entered(&dispatch_gate, &mut running).await;
+    runtime
+        .steer_active_run(SteeringSubmission {
+            id: SteeringEntryId::new_v4(),
+            run_id,
+            target: target(&runtime, root.path()),
+            text: "Change direction before anything else runs.".into(),
+        })
+        .unwrap();
+    dispatch_gate.release.notify_one();
+    let completion = running.await.unwrap();
+    assert_eq!(
+        completion.terminal_lifecycle,
+        Some(TaskLifecycle::Complete),
+        "{:?}",
+        completion.result
+    );
+    completion.result.unwrap();
+    for path in ["written", "planned", "ran"] {
+        assert!(!root.path().join(path).exists());
+    }
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].prompt.contains("Change direction before anything else runs."));
+    let exchange = requests[1]
+        .history
+        .iter()
+        .find_map(|message| message.tool_exchange.as_ref())
+        .expect("all pending calls stay paired in the fresh request");
+    assert_eq!(exchange.results.len(), 3);
+    for result in &exchange.results {
+        assert!(result.content.contains("\"skipped\""));
+        assert!(result
+            .content
+            .contains("accepted_steering_arrived_before_this_call"));
+    }
+    drop(requests);
+
+    let emitted = drain_events(&mut events);
+    let finished: Vec<_> = emitted
+        .iter()
+        .filter_map(|event| match event {
+            AppEvent::ToolFinished(trace) => Some(trace),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished.len(), 3);
+    for trace in finished {
+        assert_eq!(trace.result, ToolResultState::NotExecuted);
+        assert!(trace.summary.starts_with("Skipped:"));
+    }
 }
 
 #[tokio::test]
@@ -384,8 +469,8 @@ async fn admitted_tool_settles_before_steering_skips_the_later_call() {
         .find_map(|message| message.tool_exchange.as_ref())
         .expect("tool exchange retained");
     assert_eq!(exchange.results.len(), 2);
-    assert!(!exchange.results[0].content.contains("not_executed"));
-    assert!(exchange.results[1].content.contains("not_executed"));
+    assert!(!exchange.results[0].content.contains("\"skipped\""));
+    assert!(exchange.results[1].content.contains("\"skipped\""));
 }
 
 #[tokio::test]
@@ -449,7 +534,7 @@ async fn physical_retry_keeps_its_request_immutable_then_pending_steering_blocks
         .find_map(|message| message.tool_exchange.as_ref())
         .expect("retried stale response has a complete paired exchange");
     assert_eq!(exchange.results.len(), 1);
-    assert!(exchange.results[0].content.contains("not_executed"));
+    assert!(exchange.results[0].content.contains("\"skipped\""));
 }
 
 #[tokio::test]
