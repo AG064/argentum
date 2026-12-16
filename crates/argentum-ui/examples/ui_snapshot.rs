@@ -1914,8 +1914,13 @@ fn save(buffer: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, path: &Path) {
 /// "x,y,x,y,2" or "...,3" clicks that many times for a word or a paragraph.
 fn select_text(ui: &UiHandle) {
     use slint::platform::{PointerEventButton, WindowEvent};
-    let Ok(spec) = std::env::var("UI_SNAPSHOT_DRAG") else { return };
-    let v: Vec<f32> = spec.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+    let Ok(spec) = std::env::var("UI_SNAPSHOT_DRAG") else {
+        return;
+    };
+    let v: Vec<f32> = spec
+        .split(',')
+        .filter_map(|n| n.trim().parse().ok())
+        .collect();
     if v.len() < 4 {
         return;
     }
@@ -1927,9 +1932,14 @@ fn select_text(ui: &UiHandle) {
     };
     let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
     let button = PointerEventButton::Left;
-    window.dispatch_event(WindowEvent::PointerMoved { position: at(v[0], v[1]) });
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: at(v[0], v[1]),
+    });
     for _ in 0..clicks {
-        window.dispatch_event(WindowEvent::PointerPressed { position: at(v[0], v[1]), button });
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: at(v[0], v[1]),
+            button,
+        });
         if clicks == 1 {
             for step in 1..=8 {
                 let t = step as f32 / 8.0;
@@ -1939,7 +1949,10 @@ fn select_text(ui: &UiHandle) {
                 settle();
             }
         }
-        window.dispatch_event(WindowEvent::PointerReleased { position: at(v[2], v[3]), button });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: at(v[2], v[3]),
+            button,
+        });
     }
     for _ in 0..6 {
         std::thread::sleep(std::time::Duration::from_millis(40));
