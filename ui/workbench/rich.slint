@@ -2,38 +2,83 @@
 // Copyright (C) 2026 AG064
 // Renders the block model shared by chat Markdown and the reader-mode browser.
 import { Theme } from "theme.slint";
-import { App } from "state.slint";
+import { App, Selection } from "state.slint";
 import { CopyBtn, Label } from "kit.slint";
 import { RichBlockView, DiffLineView } from "../view-models.slint";
 
-// Plain text stays selectable. Text with inline formatting uses StyledText, which
-// Slint does not make selectable, so messages also carry a copy action.
+// Read-only text that can be selected with a mouse or a finger. With a mouse:
+// drag, double-click for a word, triple-click for a paragraph. On a phone:
+// hold for the system long-press time to select a word and drag to extend it,
+// or double- and triple-tap. The selection is published to `Selection`, which
+// drives the selection bar.
+export component SelectableText inherits TextInput {
+    read-only: true;
+    single-line: false;
+    wrap: word-wrap;
+    selection-background-color: Theme.accent.with-alpha(0.4);
+    selection-foreground-color: Theme.text;
+    private property <int> sel-id: 0;
+    private property <int> lo: min(self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+    private property <int> hi: max(self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+    private property <string> picked: self.hi > self.lo ? App.selection_text(self.text, self.lo, self.hi) : "";
+    changed picked => {
+        if self.picked != "" {
+            self.sel-id = Selection.claim(self.sel-id);
+            Selection.text = self.picked;
+            Selection.active = true;
+        } else {
+            Selection.release(self.sel-id);
+        }
+    }
+    private property <int> copy-tick: Selection.copy-tick;
+    changed copy-tick => { if self.picked != "" && self.sel-id == Selection.owner { self.copy(); } }
+    private property <int> clear-tick: Selection.clear-tick;
+    changed clear-tick => { if self.sel-id == Selection.owner { self.clear-selection(); } }
+}
+
+// Formatted text (bold, code, links) that can be selected the same way, with a
+// mouse. A click that does not drag still follows a link. Its selected text
+// can't be read back, so the bar offers Copy only.
+component SelectableStyled inherits StyledText {
+    selectable: true;
+    selection-background-color: Theme.accent.with-alpha(0.4);
+    selection-foreground-color: Theme.text;
+    private property <int> sel-id: 0;
+    changed has-selection => {
+        if self.has-selection {
+            self.sel-id = Selection.claim(self.sel-id);
+            Selection.text = "";
+            Selection.active = true;
+        } else {
+            Selection.release(self.sel-id);
+        }
+    }
+    private property <int> copy-tick: Selection.copy-tick;
+    changed copy-tick => { if self.has-selection && self.sel-id == Selection.owner { self.copy(); } }
+    private property <int> clear-tick: Selection.clear-tick;
+    changed clear-tick => { if self.sel-id == Selection.owner { self.clear-selection(); } }
+}
+
+// Every paragraph can be selected in place. Formatted paragraphs keep their
+// formatting while selected.
 component Paragraph inherits VerticalLayout {
     in property <RichBlockView> block;
     in property <length> size: Theme.fs-md;
     in property <color> tint: Theme.text;
     in property <int> weight: Theme.w-normal;
     callback link(string);
-    if block.rich: StyledText {
+    if block.rich: SelectableStyled {
         text: block.styled;
         default-color: root.tint;
         default-font-size: root.size;
         link-color: Theme.accent-ink;
         link-clicked(url) => { root.link(url); }
     }
-    if !block.rich: TextInput {
+    if !block.rich: SelectableText {
         text: block.text;
-        // On a phone a scroll must not start a selection, so reply text is
-        // fixed there; the message's Copy button copies it.
-        enabled: !App.touch_device;
-        read-only: true;
-        single-line: false;
-        wrap: word-wrap;
         color: root.tint;
         font-size: root.size;
         font-weight: root.weight;
-        selection-background-color: Theme.accent.with-alpha(0.4);
-        selection-foreground-color: Theme.text;
     }
 }
 
@@ -63,18 +108,11 @@ component CodeBlock inherits Rectangle {
         }
         VerticalLayout {
             padding: Theme.sp12;
-            TextInput {
+            SelectableText {
                 text: block.text;
-                // Fixed on a phone, like reply text. Copy code copies it.
-                enabled: !App.touch_device;
-                read-only: true;
-                single-line: false;
-                wrap: word-wrap;
                 color: Theme.text;
                 font-family: Theme.font-mono;
                 font-size: Theme.fs-sm;
-                selection-background-color: Theme.accent.with-alpha(0.4);
-                selection-foreground-color: Theme.text;
             }
         }
     }

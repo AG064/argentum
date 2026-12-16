@@ -70,6 +70,7 @@ argentum-workspaces = { path = "crates/argentum-workspaces" }
 
 async-trait = "0.1"
 bytes = "1"
+cc = "1.4"
 android-activity = { version = "0.6", default-features = false, features = ["native-activity"] }
 cap-std = "4.0.3"
 crossterm = "0.29"
@@ -95,7 +96,7 @@ serde_json = "1"
 serde_yaml = "0.9"
 sha2 = "0.11"
 similar = "3"
-slint = "1.18.1"
+slint = "1.19.1"
 # Already in the lock through rustls; used directly for device identity keys.
 ring = "0.17"
 rustls-pki-types = "1"

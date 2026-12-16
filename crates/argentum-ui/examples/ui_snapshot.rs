@@ -1097,6 +1097,22 @@ fn scenes() -> Vec<Scene> {
             modules(ui, "standard");
             conversation(ui);
         }),
+        // Text selected in a reply, with the selection bar. The drag comes from
+        // UI_SNAPSHOT_DRAG (see `select_text`).
+        s("05-select-text", D, |ui| {
+            modules(ui, "standard");
+            conversation(ui);
+        }),
+        s("05-select-text-light", D, |ui| {
+            modules(ui, "standard");
+            conversation(ui);
+            silver(ui);
+        }),
+        s("05-select-text-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "standard");
+            conversation(ui);
+        }),
         s("06-full-git", (1440, 900), |ui| {
             modules(ui, "full");
             conversation(ui);
@@ -1959,6 +1975,57 @@ fn save(buffer: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, path: &Path) {
         .expect("png data");
 }
 
+/// Presses, drags and releases the mouse between the logical points in
+/// UI_SNAPSHOT_DRAG ("x1,y1,x2,y2"). The same point twice is a click, and
+/// "x,y,x,y,2" or "...,3" clicks that many times for a word or a paragraph.
+fn select_text(ui: &UiHandle) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let Ok(spec) = std::env::var("UI_SNAPSHOT_DRAG") else {
+        return;
+    };
+    let v: Vec<f32> = spec
+        .split(',')
+        .filter_map(|n| n.trim().parse().ok())
+        .collect();
+    if v.len() < 4 {
+        return;
+    }
+    let clicks = v.get(4).copied().unwrap_or(1.0) as usize;
+    let window = ui.window().window();
+    let settle = || {
+        slint::platform::update_timers_and_animations();
+        let _ = window.take_snapshot();
+    };
+    let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: at(v[0], v[1]),
+    });
+    for _ in 0..clicks {
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: at(v[0], v[1]),
+            button,
+        });
+        if clicks == 1 {
+            for step in 1..=8 {
+                let t = step as f32 / 8.0;
+                window.dispatch_event(WindowEvent::PointerMoved {
+                    position: at(v[0] + (v[2] - v[0]) * t, v[1] + (v[3] - v[1]) * t),
+                });
+                settle();
+            }
+        }
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: at(v[2], v[3]),
+            button,
+        });
+    }
+    for _ in 0..6 {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        settle();
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = args.next().expect("usage: ui_snapshot OUT_DIR [FILTER]");
@@ -2020,6 +2087,9 @@ fn main() {
                 slint::platform::update_timers_and_animations();
                 let _ = ui.window().window().take_snapshot();
             }
+        }
+        if scene.name.contains("select-text") {
+            select_text(&ui);
         }
         let image = ui.window().window().take_snapshot().expect("snapshot");
         let path = Path::new(&out).join(format!("{}.png", scene.name));

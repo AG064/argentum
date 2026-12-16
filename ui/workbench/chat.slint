@@ -3,10 +3,10 @@
 // Core: the conversation and the composer. Optional modules appear here only
 // through their Mods flags.
 import { Theme } from "theme.slint";
-import { App, Mods } from "state.slint";
+import { App, Mods, Selection } from "state.slint";
 import { Btn, CopyBtn, Chip, Focus, Icon, IconBtn, Label, LiveDot, Ring, Ripple, Row, Scroller, SectionLabel, Spinner, Tooltip } from "kit.slint";
 import { BrandMark } from "../components/brand.slint";
-import { DiffView, RichBlocks } from "rich.slint";
+import { DiffView, RichBlocks, SelectableText } from "rich.slint";
 import { ConversationMessageView, MessageChangeView, ReplyStepView } from "../view-models.slint";
 import { GoalCard } from "panels.slint";
 
@@ -34,11 +34,6 @@ component UserMessage inherits Rectangle {
     body-measure := Text { visible: false; text: root.text; font-size: Theme.fs-md; wrap: no-wrap; }
     note-measure := Text { visible: false; text: root.note; font-size: Theme.fs-sm; wrap: no-wrap; }
 
-    // A sent message is fixed text. On a phone a tap or a scroll selects
-    // nothing; holding the message copies all of it.
-    private property <bool> holding: false;
-    private property <bool> copied: false;
-
     bubble := Rectangle {
         x: root.width - self.width;
         y: 0;
@@ -50,7 +45,7 @@ component UserMessage inherits Rectangle {
         border-radius: Theme.r-lg;
         background: Theme.user-bubbles ? Theme.raised : transparent;
         border-width: Theme.user-bubbles ? 0px : Theme.hair;
-        border-color: root.copied ? Theme.accent : Theme.border;
+        border-color: Theme.border;
 
         if root.note != "": Icon {
             x: root.pad-x;
@@ -69,8 +64,9 @@ component UserMessage inherits Rectangle {
             font-size: Theme.fs-sm;
             wrap: word-wrap;
         }
+        // Measures the wrapped text for the bubble's height.
         body := Text {
-            visible: App.touch_device;
+            visible: false;
             x: root.pad-x;
             y: root.pad-y + root.note-height;
             width: root.inner-width;
@@ -79,62 +75,17 @@ component UserMessage inherits Rectangle {
             font-size: Theme.fs-md;
             wrap: word-wrap;
         }
-        // With a mouse, the text can be selected and copied but not changed.
-        if !App.touch_device: TextInput {
+        // Selectable like reply text, with a mouse or a finger.
+        SelectableText {
             x: root.pad-x;
             y: root.pad-y + root.note-height;
             width: root.inner-width;
             height: body.preferred-height;
             text: root.text;
-            read-only: true;
-            single-line: false;
-            wrap: word-wrap;
             color: Theme.text;
             font-size: Theme.fs-md;
-            selection-background-color: Theme.accent.with-alpha(0.4);
-            selection-foreground-color: Theme.text;
-        }
-        if App.touch_device: TouchArea {
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down {
-                    root.holding = true;
-                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                    root.holding = false;
-                }
-            }
-            moved => {
-                if abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px {
-                    root.holding = false;
-                }
-            }
         }
     }
-    if root.copied: Label {
-        x: bubble.x - self.width - Theme.sp8;
-        y: bubble.height - self.height;
-        text: "Copied";
-        tone: "muted";
-        size: "xs";
-    }
-    Timer {
-        interval: 550ms;
-        running: root.holding;
-        triggered => {
-            root.holding = false;
-            if !App.copy_text(root.text) {
-                buffer.select-all();
-                buffer.copy();
-                buffer.clear-selection();
-            }
-            root.copied = true;
-        }
-    }
-    Timer {
-        interval: 1500ms;
-        running: root.copied;
-        triggered => { root.copied = false; }
-    }
-    buffer := TextInput { visible: false; width: 0px; height: 0px; text: root.text; }
 }
 
 component ReasoningDisclosure inherits VerticalLayout {
@@ -247,20 +198,13 @@ component ReasoningDisclosure inherits VerticalLayout {
             height: max(0px, parent.height - Theme.sp6);
             background: Theme.border;
         }
-        body := TextInput {
+        body := SelectableText {
             x: parent.text-x;
             y: Theme.sp6;
             width: parent.width - self.x;
             text: root.open || root.folding ? root.text : "";
-            // Fixed on a phone, so a scroll over the steps selects nothing.
-            enabled: !App.touch_device;
-            read-only: true;
-            single-line: false;
-            wrap: word-wrap;
             color: Theme.text-2;
             font-size: Theme.fs-sm;
-            selection-background-color: Theme.accent.with-alpha(0.4);
-            selection-foreground-color: Theme.text;
         }
     }
 }
@@ -344,37 +288,6 @@ component ChangedFiles inherits VerticalLayout {
             tone: "muted";
             size: "xs";
         }
-    }
-}
-
-// A reply as one selectable field. Selecting text shows Copy, Clarify, Reply
-// and New chat for that selection.
-component SelectableReply inherits VerticalLayout {
-    in property <string> text;
-    callback done();
-    spacing: Theme.sp6;
-    private property <int> sel-start: min(field.anchor-position-byte-offset, field.cursor-position-byte-offset);
-    private property <int> sel-end: max(field.anchor-position-byte-offset, field.cursor-position-byte-offset);
-    private property <string> selected: root.sel-end > root.sel-start ? App.selection_text(root.text, root.sel-start, root.sel-end) : "";
-    field := TextInput {
-        text: root.text;
-        read-only: true;
-        single-line: false;
-        wrap: word-wrap;
-        color: Theme.text;
-        font-size: Theme.fs-md;
-        selection-background-color: Theme.accent.with-alpha(0.4);
-        selection-foreground-color: Theme.text;
-    }
-    HorizontalLayout {
-        spacing: Theme.sp6;
-        alignment: start;
-        if root.selected != "": Btn { label: "Copy"; small: true; clicked => { if !App.copy_text(root.selected) { field.copy(); } } }
-        if root.selected != "": Btn { label: "Clarify"; small: true; clicked => { App.clarify_quote(root.selected); root.done(); } }
-        if root.selected != "": Btn { label: "Reply"; small: true; clicked => { App.reply_with_quote(root.selected); root.done(); } }
-        if root.selected != "": Btn { label: "New chat"; small: true; clicked => { App.new_chat_with_quote(root.selected); root.done(); } }
-        if root.selected == "": Label { text: "Select text to copy it, ask about it, or reply to it."; tone: "muted"; size: "xs"; }
-        Btn { label: "Done"; small: true; clicked => { root.done(); } }
     }
 }
 
@@ -470,7 +383,6 @@ component WorkBlock inherits VerticalLayout {
 
 component AssistantMessage inherits Rectangle {
     in property <ConversationMessageView> message;
-    private property <bool> selecting: false;
     // Below the content: it only reports hover, and must not take taps.
     hover := TouchArea { enabled: true; mouse-cursor: default; }
     VerticalLayout {
@@ -485,11 +397,10 @@ component AssistantMessage inherits Rectangle {
             key: message.id + "/steps";
         }
         if Mods.reasoning && message.work-title == "" && message.changes.length > 0: ChangedFiles { changes: message.changes; }
-        if !root.selecting: VerticalLayout {
+        VerticalLayout {
             spacing: Theme.sp7;
             for step[index] in message.segments: ReplyStep { step: step; key: message.id + "/s" + index; }
         }
-        if root.selecting: SelectableReply { text: message.text; done => { root.selecting = false; } }
         if message.state == "Interrupted" || message.state == "Failed": Label {
             text: message.state == "Failed" ? "This response failed before it finished." : "This response was interrupted.";
             tone: "warn";
@@ -500,18 +411,9 @@ component AssistantMessage inherits Rectangle {
             height: Theme.control - 6px;
             spacing: Theme.sp4;
             alignment: start;
-            opacity: App.touch_device || hover.has-hover || root.selecting ? 1 : 0;
+            opacity: App.touch_device || hover.has-hover ? 1 : 0;
             animate opacity { duration: Theme.quick; }
             CopyBtn { text: message.text; tip: "Copy response"; }
-            // On a phone replies are copied whole, so there is no select mode.
-            if !root.selecting && !App.touch_device: IconBtn {
-                size: Theme.control - 6px;
-                glyph: Theme.icon-sm;
-                icon: "text-cursor-input";
-                tip: "Select text";
-                tint: Theme.text-3;
-                clicked => { root.selecting = true; }
-            }
             if message.meta != "": Label {
                 text: message.meta;
                 tone: "muted";
@@ -812,7 +714,8 @@ export component Conversation inherits Rectangle {
         opacity: self.shown;
         transform-scale: 0.7 + 0.3 * self.shown;
         x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - 10px + Theme.rise * (1 - self.shown);
+        // Above the selection bar while it shows.
+        y: parent.height - self.height - 10px - (Selection.active ? Theme.control + Theme.sp8 : 0px) + Theme.rise * (1 - self.shown);
         width: 30px;
         height: 30px;
         border-radius: 15px;
@@ -830,6 +733,60 @@ export component Conversation inherits Rectangle {
             activated => { scroller.show-latest(); }
         }
         TouchArea { mouse-cursor: pointer; clicked => { scroller.show-latest(); } }
+    }
+    // Acts on the text selected anywhere in the conversation. Copy works for
+    // any selection. Quoting needs the text itself, which formatted text can't
+    // give back, so those actions show for plain text and code.
+    if Selection.active: sel-bar := Rectangle {
+        private property <float> shown: 0;
+        in-out property <bool> copied: false;
+        init => { self.shown = 1; }
+        animate shown { duration: Theme.quick; easing: ease-out; }
+        opacity: self.shown;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 10px + Theme.rise * (1 - self.shown);
+        width: bar.preferred-width;
+        height: bar.preferred-height;
+        border-radius: Theme.r-lg;
+        background: Theme.overlay;
+        border-width: Theme.hair;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: Theme.shadow;
+        accessible-role: groupbox;
+        accessible-label: "Selected text";
+        bar := HorizontalLayout {
+            padding: Theme.sp4;
+            spacing: Theme.sp4;
+            Btn {
+                label: sel-bar.copied ? "Copied" : "Copy";
+                icon: sel-bar.copied ? "check" : "copy";
+                small: true;
+                clicked => {
+                    if Selection.text == "" || !App.copy_text(Selection.text) { Selection.copy-tick += 1; }
+                    sel-bar.copied = true;
+                }
+            }
+            if Selection.text != "": Btn { label: "Ask about it"; small: true; clicked => { App.clarify_quote(Selection.text); Selection.clear-tick += 1; } }
+            if Selection.text != "": Btn { label: "Reply"; small: true; clicked => { App.reply_with_quote(Selection.text); Selection.clear-tick += 1; } }
+            if Selection.text != "": Btn { label: "New chat"; small: true; clicked => { App.new_chat_with_quote(Selection.text); Selection.clear-tick += 1; } }
+            // Also hides the bar if the selected text left the screen, for example
+            // when the history refreshed under it.
+            IconBtn {
+                icon: "close";
+                tip: "Clear selection";
+                size: Theme.control - 6px;
+                glyph: Theme.icon-sm;
+                tint: Theme.text-3;
+                y: (parent.height - self.height) / 2;
+                clicked => { Selection.clear-tick += 1; Selection.active = false; Selection.text = ""; }
+            }
+        }
+        Timer {
+            interval: 1200ms;
+            running: parent.copied;
+            triggered => { parent.copied = false; Selection.clear-tick += 1; }
+        }
     }
 }
 
