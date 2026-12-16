@@ -118,7 +118,7 @@ component ModelsByTask inherits VerticalLayout {
                     } else {
                         App.tiers_open_step = step.id;
                         if !root.models-shown && !App.provider_models_loading {
-                            App.refresh_provider_models(App.provider_id);
+                            App.ensure_provider_models(App.provider_id);
                         }
                     }
                 }
@@ -218,6 +218,17 @@ component ProvidersPage inherits VerticalLayout {
     }
     VerticalLayout {
         spacing: Theme.sp2;
+        HorizontalLayout {
+            spacing: Theme.sp4;
+            alignment: start;
+            Btn {
+                label: "Refresh models";
+                small: true;
+                kind: "secondary";
+                enabled: !App.running && !App.provider_models_loading && App.provider_id != "";
+                clicked => { App.refresh_provider_models(App.provider_id); }
+            }
+        }
         ProviderCatalog { }
         Row {
             title: "Custom endpoint";

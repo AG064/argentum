@@ -876,10 +876,9 @@ export component Workbench inherits Rectangle {
                                 narrow: root.narrow;
                                 compact: root.height < Theme.hero-compact-below;
                                 open-providers => {
-                                    // Load the list when it belongs to no provider or another one.
-                                    if !App.provider_menu_open && App.provider_id != ""
-                                        && App.provider_models_provider_id != App.provider_id {
-                                        App.refresh_provider_models(App.provider_id);
+                                    // Load the list when the picker opens. The app spaces these loads out.
+                                    if !App.provider_menu_open && App.provider_id != "" {
+                                        App.ensure_provider_models(App.provider_id);
                                     }
                                     App.provider_menu_open = !App.provider_menu_open;
                                 }
@@ -903,10 +902,9 @@ export component Workbench inherits Rectangle {
                                     width: root.column;
                                     narrow: root.narrow;
                                     open-providers => {
-                                    // Load the list when it belongs to no provider or another one.
-                                    if !App.provider_menu_open && App.provider_id != ""
-                                        && App.provider_models_provider_id != App.provider_id {
-                                        App.refresh_provider_models(App.provider_id);
+                                    // Load the list when the picker opens. The app spaces these loads out.
+                                    if !App.provider_menu_open && App.provider_id != "" {
+                                        App.ensure_provider_models(App.provider_id);
                                     }
                                     App.provider_menu_open = !App.provider_menu_open;
                                 }

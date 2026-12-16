@@ -372,6 +372,54 @@ fn finish_host_operation<T>(
     }
 }
 
+/// Whether a command ran with writable host ownership or only read the database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostAccess {
+    Writable,
+    ReadOnly,
+}
+
+impl HostAccess {
+    const fn is_read_only(self) -> bool {
+        matches!(self, Self::ReadOnly)
+    }
+}
+
+const READ_ONLY_NOTICE: &str =
+    "Read-only: another Argentum host owns this database. Nothing was saved.";
+
+/// Runs a command that only reads. When another Argentum host owns the database,
+/// the command reads it read-only instead of failing. Commands that write must
+/// keep using `with_one_shot_host`.
+async fn with_host_or_read_only<T, F>(
+    config: HostConfig,
+    operation: F,
+) -> Result<(T, HostAccess), Box<dyn std::error::Error>>
+where
+    F: for<'host> FnOnce(
+        &'host CommandHost,
+        HostAccess,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<T, Box<dyn std::error::Error>>> + 'host>,
+    >,
+{
+    match start_active_host(config.clone()).await {
+        Ok(mut host) => {
+            host.disconnect_approval_responder();
+            let operation_result = operation(&host, HostAccess::Writable).await;
+            let shutdown_result = host.shutdown().await;
+            finish_host_operation(operation_result, shutdown_result)
+                .map(|value| (value, HostAccess::Writable))
+        }
+        Err(argentum_cli::HostError::Store(argentum_store::StoreError::HostOwnershipLive)) => {
+            let host = CommandHost::inspect_existing(config)?;
+            let value = operation(&host, HostAccess::ReadOnly).await?;
+            Ok((value, HostAccess::ReadOnly))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 enum FinalResultOutput {
     Result(Box<argentum_domain::final_result::FinalRunResult>),
     Error { code: &'static str, message: String },
@@ -1036,7 +1084,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         }
         Arguments::Status { options, json } => {
             let config = options.host_config()?;
-            with_one_shot_host(config, move |host| {
+            let _ = with_host_or_read_only(config, move |host, access| {
                 Box::pin(async move {
                     let statuses = host.provider_statuses();
                     let coding_issue = host.selected_provider_coding_issue()?;
@@ -1047,6 +1095,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                     if json {
                         let value = serde_json::json!({
                             "protocol_version": PROTOCOL_VERSION,
+                            "read_only": access.is_read_only(),
                             "workspace": display_workspace(host.workspace_root()),
                             "providers": statuses,
                             "coding_readiness": {
@@ -1063,6 +1112,9 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                         stdout.write_all(b"\n").await?;
                         stdout.flush().await?;
                     } else {
+                        if access.is_read_only() {
+                            println!("{READ_ONLY_NOTICE}");
+                        }
                         println!("Workspace: {}", display_workspace(host.workspace_root()));
                         if let Some(issue) = coding_issue {
                             println!("Coding setup incomplete: {issue}");
@@ -1437,8 +1489,11 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             json,
         } => {
             let config = options.host_config()?;
-            with_one_shot_host(config, move |host| {
+            with_host_or_read_only(config, move |host, access| {
                 Box::pin(async move {
+                    if access.is_read_only() {
+                        eprintln!("{READ_ONLY_NOTICE}");
+                    }
                     print_session_list(
                         host.list_sessions(&query, filter, limit, cursor.as_deref())?,
                         json,
@@ -5419,8 +5474,24 @@ async fn run_provider_models_command(
     allow_local_runtime: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let config = options.host_config()?;
-    with_one_shot_host(config, move |host| {
+    let _ = with_host_or_read_only(config, move |host, access| {
         Box::pin(async move {
+            if access.is_read_only() {
+                // Another host owns the database: ask the provider and show the
+                // list, but save nothing.
+                let (selected_model, models) =
+                    host.list_provider_models_read_only(&provider_id).await?;
+                print_provider_model_catalog(
+                    &provider_id,
+                    &selected_model,
+                    ProviderCatalogSource::Live,
+                    &models,
+                    json,
+                    true,
+                )
+                .await?;
+                return Ok::<(), Box<dyn std::error::Error>>(());
+            }
             if allow_local_runtime {
                 let mut reader = BufReader::new(tokio::io::stdin());
                 let mut writer = tokio::io::stdout();
@@ -5452,32 +5523,73 @@ async fn run_provider_models_command(
             }
             let (provider_id, models, selected_model, source) =
                 catalog.ok_or("provider command completed without a model catalog")?;
-            if json {
-                let value = serde_json::json!({
-                    "provider_id": provider_id,
-                    "selected_model": selected_model,
-                    "source": provider_catalog_source_label(source),
-                    "models": models,
-                });
-                let mut stdout = tokio::io::stdout();
-                stdout.write_all(&serde_json::to_vec(&value)?).await?;
-                stdout.write_all(b"\n").await?;
-                stdout.flush().await?;
-            } else {
-                println!("source: {}", provider_catalog_source_label(source));
-                for model in models {
-                    let marker = if model.id == selected_model { "*" } else { " " };
-                    let context = model
-                        .context_window_tokens
-                        .map(|tokens| format!("  context {tokens}"))
-                        .unwrap_or_default();
-                    println!("{marker} {}  {}{context}", model.id, model.label);
-                }
-            }
+            print_provider_model_catalog(
+                &provider_id,
+                &selected_model,
+                source,
+                &models,
+                json,
+                false,
+            )
+            .await?;
             Ok(())
         })
     })
-    .await
+    .await?;
+    Ok(())
+}
+
+/// Prints a provider's model list. `read_only` marks a list that was fetched
+/// without saving it, because another host owns the database.
+async fn print_provider_model_catalog(
+    provider_id: &str,
+    selected_model: &str,
+    source: ProviderCatalogSource,
+    models: &[argentum_domain::ProviderModel],
+    json: bool,
+    read_only: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if json {
+        let value = serde_json::json!({
+            "provider_id": provider_id,
+            "selected_model": selected_model,
+            "source": provider_catalog_source_label(source),
+            "read_only": read_only,
+            "models": models,
+        });
+        let mut stdout = tokio::io::stdout();
+        stdout.write_all(&serde_json::to_vec(&value)?).await?;
+        stdout.write_all(b"\n").await?;
+        stdout.flush().await?;
+    } else {
+        if read_only {
+            println!("{READ_ONLY_NOTICE}");
+        }
+        println!("source: {}", provider_catalog_source_label(source));
+        for model in models {
+            let marker = if model.id == selected_model { "*" } else { " " };
+            let context = model
+                .context_window_tokens
+                .map(|tokens| format!("  context {tokens}"))
+                .unwrap_or_default();
+            // The build behind an ID can change while the ID stays, so show it.
+            let build = [
+                model
+                    .release_date
+                    .as_deref()
+                    .map(|date| format!("  released {date}")),
+                model
+                    .canonical_id
+                    .as_deref()
+                    .map(|id| format!("  build {id}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<String>();
+            println!("{marker} {}  {}{context}{build}", model.id, model.label);
+        }
+    }
+    Ok(())
 }
 
 async fn run_provider_profile_command(
@@ -8320,7 +8432,9 @@ where
                     .ok_or_else(|| "provider select requires PROFILE_ID".to_owned())?,
                 json,
             }),
-            Some("models") => Ok(Arguments::ProviderModels {
+            // `refresh` is the name the app's Refresh button uses. The CLI keeps no
+            // model cache, so both forms ask the provider now.
+            Some("models" | "refresh") => Ok(Arguments::ProviderModels {
                 options,
                 provider_id: provider_id
                     .ok_or_else(|| "provider models requires PROFILE_ID".to_owned())?,
@@ -9605,6 +9719,7 @@ argentum provider account chatgpt ACCOUNT_ID [OPTIONS]\n  \
 argentum provider logout chatgpt [OPTIONS]\n  \
 argentum provider select PROFILE_ID [OPTIONS]\n  \
 argentum provider models PROFILE_ID [OPTIONS]\n  \
+argentum provider refresh PROFILE_ID [OPTIONS]\n  \
 argentum provider model PROFILE_ID --model NAME [OPTIONS]\n  \
 argentum provider budget PROFILE_ID --limits TOTAL,INPUT,MAX_OUTPUT,REQUESTED_OUTPUT,UNCERTAINTY [OPTIONS]\n  \
 argentum provider context llama-cpp [--size 8k|16k|32k|64k|128k|256k] [OPTIONS]\n  \
@@ -11907,6 +12022,8 @@ mod tests {
         let models = vec![
             argentum_domain::ProviderModel {
                 accepts_images: None,
+                release_date: None,
+                canonical_id: None,
                 id: "qwen-small".into(),
                 label: "Qwen small".into(),
                 context_window_tokens: None,
@@ -11915,6 +12032,8 @@ mod tests {
             },
             argentum_domain::ProviderModel {
                 accepts_images: None,
+                release_date: None,
+                canonical_id: None,
                 id: "remote-model".into(),
                 label: "Remote model".into(),
                 context_window_tokens: Some(32_768),

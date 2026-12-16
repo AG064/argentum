@@ -127,6 +127,8 @@ fn catalogue_models(
             efforts.insert(id.clone(), listed);
             Ok(ProviderModel {
                 accepts_images: None,
+                release_date: None,
+                canonical_id: None,
                 id,
                 label: m["display_name"]
                     .as_str()
