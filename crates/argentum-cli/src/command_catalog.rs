@@ -360,6 +360,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "provider",
+        &["provider", "refresh"],
+        "Ask a provider for its current model list, with build identity (same as provider models)",
+        Gate::None,
+        false,
+    ),
+    cmd(
+        "provider",
         &["provider", "model"],
         "Select a model for a provider profile",
         Gate::None,

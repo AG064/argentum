@@ -827,6 +827,10 @@ pub struct ProviderModel {
     /// Whether the provider's model list says the model reads images.
     /// `None` when the list does not say.
     pub accepts_images: Option<bool>,
+    /// The release date the provider publishes for the build behind this id.
+    pub release_date: Option<String>,
+    /// The canonical id the provider names for the build behind this id.
+    pub canonical_id: Option<String>,
     /// The largest output the list allows, in tokens. `None` when it does not say.
     pub maximum_output_tokens: Option<u64>,
 }
@@ -5333,6 +5337,39 @@ struct ModelDescriptor {
     metadata: Option<serde_json::Value>,
     #[serde(default)]
     providers: Option<serde_json::Value>,
+    // OpenCode publishes the build behind an id in `release_date` and
+    // `canonical_id`. Loose, so a malformed value cannot lose the catalog.
+    #[serde(default)]
+    release_date: Option<serde_json::Value>,
+    #[serde(default)]
+    canonical_id: Option<serde_json::Value>,
+}
+
+impl ModelDescriptor {
+    fn release_date(&self) -> Option<String> {
+        build_identity_text(self.release_date.as_ref())
+    }
+
+    fn canonical_id(&self) -> Option<String> {
+        build_identity_text(self.canonical_id.as_ref())
+    }
+}
+
+/// Longest build identity text kept from a list. Longer or unusual text is dropped.
+const MAX_BUILD_IDENTITY_BYTES: usize = 128;
+
+/// A short text field the provider publishes about a model build. Only plain,
+/// non-empty strings are kept.
+fn build_identity_text(value: Option<&serde_json::Value>) -> Option<String> {
+    value?
+        .as_str()
+        .map(str::trim)
+        .filter(|text| {
+            !text.is_empty()
+                && text.len() <= MAX_BUILD_IDENTITY_BYTES
+                && !text.chars().any(char::is_control)
+        })
+        .map(str::to_owned)
 }
 
 /// The smallest and largest context size taken from a provider's list. Values
@@ -5526,6 +5563,8 @@ fn parse_lm_studio_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, Pr
         for instance in model.loaded_instances {
             result.push(ProviderModel {
                 accepts_images: None,
+                release_date: None,
+                canonical_id: None,
                 id: instance.id,
                 label: model.display_name.clone(),
                 context_window_tokens: instance
@@ -5538,6 +5577,8 @@ fn parse_lm_studio_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, Pr
         }
         result.push(ProviderModel {
             accepts_images: None,
+            release_date: None,
+            canonical_id: None,
             id: model.key,
             label: model.display_name,
             context_window_tokens: model.max_context_length.filter(|tokens| *tokens > 0),
@@ -5574,6 +5615,8 @@ fn parse_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, ProviderErro
                 thinking_levels: model.thinking_levels(),
                 accepts_images: model.accepts_images(),
                 context_window_tokens: model.listed_context_window(),
+                release_date: model.release_date(),
+                canonical_id: model.canonical_id(),
                 maximum_output_tokens: model.listed_output_limit(),
                 id: model.id,
             })
@@ -5611,6 +5654,8 @@ fn sanitize_provider_models(
             context_window_tokens: model.context_window_tokens,
             thinking_levels: model.thinking_levels,
             accepts_images: model.accepts_images,
+            release_date: model.release_date,
+            canonical_id: model.canonical_id,
             maximum_output_tokens: model.maximum_output_tokens,
         });
     }
@@ -5668,6 +5713,8 @@ pub fn known_provider_models(profile: &ProviderProfile) -> Vec<ProviderModel> {
         .map(|id| {
             let mut model = ProviderModel {
                 accepts_images: None,
+                release_date: None,
+                canonical_id: None,
                 id: id.to_owned(),
                 label: id.to_owned(),
                 context_window_tokens: canonical_context_window(&profile.id, id),
@@ -7757,6 +7804,8 @@ mod tests {
             vec![
                 ProviderModel {
                     accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
                     id: "model-a".into(),
                     label: "model-a".into(),
                     context_window_tokens: None,
@@ -7765,6 +7814,8 @@ mod tests {
                 },
                 ProviderModel {
                     accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
                     id: "model-z".into(),
                     label: "model-z".into(),
                     context_window_tokens: None,
@@ -7808,6 +7859,8 @@ mod tests {
             vec![
                 ProviderModel {
                     accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
                     id: "publisher/model".into(),
                     label: "Model".into(),
                     context_window_tokens: Some(65_536),
@@ -7816,6 +7869,8 @@ mod tests {
                 },
                 ProviderModel {
                     accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
                     id: "publisher/model:loaded".into(),
                     label: "Model".into(),
                     context_window_tokens: Some(32_768),
@@ -8347,6 +8402,8 @@ mod tests {
         let other = Url::parse("https://api.example.com/v1/").unwrap();
         let reported = |id: &str, levels: Vec<argentum_domain::ThinkingMode>| ProviderModel {
             accepts_images: None,
+            release_date: None,
+            canonical_id: None,
             id: id.into(),
             label: id.into(),
             context_window_tokens: None,

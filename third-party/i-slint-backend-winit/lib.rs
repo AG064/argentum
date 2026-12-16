@@ -83,6 +83,9 @@ mod renderer {
         fn as_core_renderer(&self) -> &dyn i_slint_core::renderer::Renderer;
         // Got WindowEvent::Occluded
         fn occluded(&self, _: bool) {}
+        // Argentum change: the next frame must repaint the whole window, because the
+        // operating system may have dropped its contents.
+        fn invalidate_all(&self) {}
 
         fn suspend(&self) -> Result<(), PlatformError>;
 

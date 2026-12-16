@@ -10,7 +10,7 @@ The core is always present and has no switch:
 
 While a run works, the composer queues what you type and sends it when the run
 finishes, up to 16 follow-ups. A failed or stopped run pauses the queue until you
-choose Send next or Clear. Steer adds your text to the running task at its next
+choose Send next or Clear. Clear keeps the follow-ups in the Drafts list, where you can bring each one back to the message box or copy it. A steering note the run never took is kept there too. Steer adds your text to the running task at its next
 model request instead. The note shows in the chat as your message with its state:
 waiting for the next step, added to the run, or not added because the run ended
 first. On a phone, the header shows when a run is working, a goal is paused, or an
@@ -39,22 +39,22 @@ the next is a conversation. Modules are harness surfaces (`SurfaceId`).
 | Module ID | Region | What it adds |
 | --- | --- | --- |
 | `sessions` | Sidebar | Sessions for this workspace, new chat, workspace entry |
-| `context-meter` | Composer | Context use for the latest turn, when reported |
+| `context-meter` | Composer | A ring and the tokens used over the context window, such as 13.8k / 100k. Click it for used, free and the distance to compaction |
 | `reasoning` | Message | Each step's provider reasoning in order with its answer, a one-line step summary, and changed files with diffs on each response |
-| `goal` | Above composer | Session objective, state, progress against limits, Pause, Resume and Clear. Composer tasks run toward an active goal |
+| `goal` | Above composer | Session objective, state, progress against limits, Pause, Resume and Clear. Composer tasks run toward an active goal. The Goal tab in the side panel shows only while a goal is set |
 | `command-palette` | Overlay | Ctrl+K search over commands, modules, themes, sessions |
-| `status-bar` | Bottom | Workspace, run state, changed files, provider. Desktop only |
+| `status-bar` | Bottom | Workspace, run state, changed files, provider. Desktop only. Changed files opens the Changes tab, the provider opens the model chooser, and context, cost, limits and cache open the Usage tab |
 | `changes` | Side panel | Files the agent changed, per-file diff, restore |
 | `git` | Side panel | Working tree status and diff from Git |
 | `browser` | Side panel | Reader-mode pages |
-| `usage` | Side panel | Tokens reported per provider |
-| `plan` | Side panel | Plan stages for the current task |
+| `usage` | Side panel | Tokens reported per provider, and the latest request's context by part, in the same colours as the Requests tab |
+| `plan` | Side panel | The agent's own plan for the current task. The tab shows once the agent has made a plan |
 | `activity` | Side panel | A live list of requests, tools, approvals, and checks |
 | `trajectory` | Side panel | The saved record of one session |
 | `requests` | Side panel | Every model request in this session: when, how long, which endpoint, and what filled its context. Kept for this session only |
 
 `files`, `terminal`, and `preview` are listed in Settings as coming soon. `browser`
-and `plan` work in development builds and are listed as coming soon in release
+works in development builds and is listed as coming soon in release
 builds, as is the `browser.reader` permission. In a release build a link in chat
 shows a notice instead of opening.
 

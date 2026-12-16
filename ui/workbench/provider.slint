@@ -483,6 +483,18 @@ export component ProviderMenu inherits Sheet {
                 clicked => { App.refresh_provider_models(App.provider_id); }
             }
         }
+        if root.models-shown && App.provider_models_cached: Rectangle {
+            height: 30px;
+            HorizontalLayout {
+                padding-left: Theme.sp10;
+                padding-right: Theme.sp10;
+                Label {
+                    text: "Refresh failed. Showing the last list that loaded.";
+                    tone: "secondary";
+                    size: "sm";
+                }
+            }
+        }
         if root.models-shown && App.provider_models_known: Rectangle {
             height: 30px;
             HorizontalLayout {
@@ -523,6 +535,7 @@ export component ProviderMenu inherits Sheet {
                     detail: (model.label != model.id ? model.id : "")
                         + (model.label != model.id && model.context_window_reported ? "  ·  " : "")
                         + (model.context_window_reported ? model.context_window_label + " token context" : "")
+                        + (model.build != "" ? "  ·  " + model.build : "")
                         + (App.session_model != "" && model.selected ? "  ·  default" : "");
                     selected: App.session_model != "" ? model.id == App.session_model : model.selected;
                     enabled: !App.provider_model_selecting && !App.running;

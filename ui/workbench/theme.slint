@@ -45,6 +45,22 @@ export global Theme {
     in-out property <color> meter-ok: silver;
     in-out property <color> meter-warn: warn;
     in-out property <color> meter-full: danger;
+    // One colour for each part of a model request's context. The Requests tab and the
+    // Usage tab both ask here, so a part keeps its colour in both. Free space is the
+    // empty track.
+    public pure function part-color(kind: string) -> color {
+        return kind == "tools" ? accent
+            : kind == "earlier" ? silver
+            : kind == "system" ? ok
+            : kind == "instructions" ? warn
+            : kind == "skill" ? accent-ink
+            : kind == "message" ? text
+            : kind == "catalog" ? text-2
+            : kind == "reserve" ? diff-add-text
+            : kind == "margin" ? danger
+            : kind == "other" ? diff-del-text
+            : border-strong;
+    }
     in-out property <color> diff-add-bg: #8FB9961A;
     in-out property <color> diff-add-text: #A9D0AF;
     in-out property <color> diff-del-bg: #D2202E1F;

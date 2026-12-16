@@ -2624,6 +2624,12 @@ pub struct ProviderModel {
     /// `None` when it does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepts_images: Option<bool>,
+    /// The release date the provider publishes for the build behind this ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    /// The canonical ID the provider names for the build behind this ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_id: Option<String>,
     /// The largest output the provider's list allows for this model, in tokens.
     /// `None` when the list does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4009,6 +4015,8 @@ mod tests {
                 provider_id: "deepseek".into(),
                 models: vec![ProviderModel {
                     accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
                     id: "deepseek-chat".into(),
                     label: "DeepSeek Chat".into(),
                     context_window_tokens: Some(65_536),

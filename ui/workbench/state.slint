@@ -63,6 +63,8 @@ export global App {
     // Text cleared from the composer without being sent, newest first, as
     // `(index, preview)`. Each session's unsent text comes back on its own.
     in-out property <[ChoiceView]> recent_drafts: [];
+    // The full text of each cleared draft, in the same order, for Copy.
+    in-out property <[string]> recent_draft_texts: [];
     in-out property <bool> drafts_open: false;
     callback draft_edited(string);
     callback restore_draft(int);
@@ -83,6 +85,8 @@ export global App {
     in-out property <string> context_detail: "";
     // "86.2k left" for the status bar, or "" before usage is reported.
     in-out property <string> context_left_label: "";
+    // "13.8k / 100k": tokens used and the window, beside the meter ring.
+    in-out property <string> context_meter_label: "";
     // Tokens the working run has used so far, such as "12.4k tokens".
     in-out property <string> run_tokens_label: "";
     // This session's usage by model, with cache hits and an estimated cost
@@ -154,6 +158,8 @@ export global App {
     in-out property <string> provider_models_error: "";
     // The list shown is Argentum's own, because the provider's could not be loaded.
     in-out property <bool> provider_models_known: false;
+    // The list shown is the last one that loaded, because the newest refresh failed.
+    in-out property <bool> provider_models_cached: false;
     in-out property <string> provider_draft_label: "LM Studio";
     in-out property <string> provider_draft_endpoint: "";
     in-out property <string> provider_draft_model: "local-model";
@@ -367,6 +373,8 @@ export global App {
     callback save_provider_profile(string, string, string, string, string, bool);
     callback select_provider_profile(string);
     callback refresh_provider_models(string);
+    // Loads the list only when the last load is older than a few minutes.
+    callback ensure_provider_models(string);
     callback select_provider_model(string, string);
     callback refresh_harness();
     callback select_harness_profile(string);
