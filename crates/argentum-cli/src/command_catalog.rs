@@ -360,6 +360,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "provider",
+        &["provider", "usage"],
+        "Show OpenCode Go allowance windows for a provider profile (network, read-only)",
+        Gate::None,
+        false,
+    ),
+    cmd(
+        "provider",
         &["provider", "refresh"],
         "Ask a provider for its current model list, with build identity (same as provider models)",
         Gate::None,

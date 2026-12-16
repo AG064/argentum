@@ -1368,6 +1368,10 @@ impl UiHandle {
                     if self.window.global::<App>().get_status_limits() {
                         dispatch_now(AppCommand::LoadProviderUsage);
                     }
+                    // OpenCode Go limits change with the run's requests.
+                    if let Some(profile_id) = workbench::go_profile_id(&self.window) {
+                        dispatch_now(AppCommand::LoadGoUsage { profile_id });
+                    }
                 }
                 self.push_activity(
                     lifecycle_activity_title(*lifecycle),
@@ -2459,6 +2463,16 @@ impl UiHandle {
                     )
                     .into(),
                 );
+            }
+            AppEvent::GoUsageLoaded {
+                profile_id,
+                usage,
+                error,
+            } => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs());
+                workbench::apply_go_usage(&self.window, profile_id, usage.as_ref(), error, now);
             }
             AppEvent::UsageSettingsLoaded { settings } => {
                 USAGE_SETTINGS.with(|saved| *saved.borrow_mut() = Some(settings.clone()));

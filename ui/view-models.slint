@@ -545,6 +545,18 @@ export struct RequestRowView {
     timing: [RecordLineView],
 }
 
+// One OpenCode Go allowance window in the Usage panel.
+export struct GoWindowView {
+    label: string,
+    // "40% used", or "Limit reached" when the service refuses requests.
+    value: string,
+    // Share used, 0 to 1.
+    fraction: float,
+    // "Resets in 2d 4h", or "" when the service gave no reset time.
+    reset: string,
+    limited: bool,
+}
+
 export struct UsageDayView {
     day: string,
     model: string,
