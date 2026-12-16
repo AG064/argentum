@@ -865,6 +865,86 @@ pub struct AccountBalance {
     pub detail: String,
 }
 
+/// Which OpenCode Go allowance window a reading belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoUsageWindowKind {
+    Rolling,
+    Weekly,
+    Monthly,
+}
+
+impl GoUsageWindowKind {
+    /// The window's name as the owner reads it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rolling => "Rolling",
+            Self::Weekly => "Weekly",
+            Self::Monthly => "Monthly",
+        }
+    }
+}
+
+/// One OpenCode Go allowance window, as the service reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoUsageWindow {
+    pub kind: GoUsageWindowKind,
+    /// Share of the allowance used, 0 to 100.
+    pub percent: u8,
+    /// True when the service says requests are being refused until the reset.
+    pub limited: bool,
+    /// Unix seconds when the window resets, when the service said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_unix_seconds: Option<u64>,
+}
+
+impl GoUsageWindow {
+    /// "2d 4h", "3h 20m", "12m" or "under a minute" until the reset, read at
+    /// `now_unix_seconds`. `None` when the service gave no reset time. A reset
+    /// already passed reads "now".
+    pub fn resets_in_text(&self, now_unix_seconds: u64) -> Option<String> {
+        let seconds = self
+            .resets_at_unix_seconds?
+            .saturating_sub(now_unix_seconds);
+        let (days, hours, minutes) = (
+            seconds / 86_400,
+            seconds % 86_400 / 3_600,
+            seconds % 3_600 / 60,
+        );
+        Some(if self.resets_at_unix_seconds? <= now_unix_seconds {
+            "now".to_owned()
+        } else if days > 0 {
+            format!("{days}d {hours}h")
+        } else if hours > 0 {
+            format!("{hours}h {minutes}m")
+        } else if minutes > 0 {
+            format!("{minutes}m")
+        } else {
+            "under a minute".to_owned()
+        })
+    }
+
+    /// One line: "Weekly 40% used, resets in 2d 4h" or "Monthly limited, resets in 3h 20m".
+    pub fn summary(&self, now_unix_seconds: u64) -> String {
+        let reset = self
+            .resets_in_text(now_unix_seconds)
+            .map(|text| format!(", resets in {text}"))
+            .unwrap_or_default();
+        if self.limited {
+            format!("{} limit reached{reset}", self.kind.label())
+        } else {
+            format!("{} {}% used{reset}", self.kind.label(), self.percent)
+        }
+    }
+}
+
+/// The OpenCode Go allowance windows the service reported, in the order
+/// rolling, weekly, monthly. A window the service left out is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoUsage {
+    pub windows: Vec<GoUsageWindow>,
+}
+
 /// One rate-limit window a provider reported in its reply headers. Only what
 /// the reply carried is set; nothing is estimated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

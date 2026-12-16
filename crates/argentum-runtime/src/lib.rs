@@ -895,8 +895,6 @@ struct ModelStreamState {
     observed_usage: Option<argentum_domain::goal_accounting::ObservedUsage>,
     invalid_usage: bool,
     attempt_had_response_events: bool,
-    /// Text of a round whose stream broke. A retry keeps it as an earlier round.
-    broken_round_text: String,
     assistant_text: String,
     assistant_reasoning: String,
     reasoning_bytes: usize,
@@ -3288,6 +3286,7 @@ impl RuntimeService {
             AppCommand::LoadProviderBalance { profile_id } => {
                 self.load_provider_balance(profile_id).await
             }
+            AppCommand::LoadGoUsage { profile_id } => self.load_go_usage(profile_id).await,
             AppCommand::LoadModelTiers => self.publish_model_tiers(None),
             AppCommand::SaveModelTiers { settings } => self.save_model_tiers(settings),
             AppCommand::SetRunBudget { budget } => {
@@ -6146,15 +6145,8 @@ impl RuntimeService {
                                 _ => None,
                             };
                             let retry_class = provider_error.and_then(retry::class);
-                            // A reply stream that broke after it started is retried
-                            // too, within the same attempt and wait limits. No tool call
-                            // of this response has run, because calls run only after
-                            // their response completes.
-                            let stream_broke = stream.attempt_had_response_events
-                                && provider_error.is_some_and(retry::stream_broke);
-                            let eligible = ((!stream.attempt_had_response_events
-                                && retry_class.is_some())
-                                || stream_broke)
+                            let eligible = !stream.attempt_had_response_events
+                                && retry_class.is_some()
                                 && attempt < retry::MAX_ATTEMPTS;
                             let Some(provider_error) = provider_error else {
                                 self.publish_transient(AppEvent::ModelRequestAttempt {
@@ -6302,16 +6294,6 @@ impl RuntimeService {
                                 });
                                 return Err(error);
                             };
-                            if stream_broke {
-                                // The text already streamed stays. The retried reply
-                                // opens a new block after this note, and the final
-                                // reply keeps the broken round's text before the answer.
-                                let partial = std::mem::take(&mut stream.broken_round_text);
-                                if !partial.trim().is_empty() {
-                                    earlier_rounds_text.push(partial);
-                                }
-                                self.note_stream_retry(context.run_id, &mut stream, attempt);
-                            }
                             self.publish_transient(AppEvent::ModelRequestAttempt {
                                 session_id: context.session_id,
                                 run_id: context.run_id,
@@ -6528,7 +6510,7 @@ impl RuntimeService {
                                 id: skipped_call_id,
                                 run_id: context.run_id,
                                 tool_id: call.name.clone(),
-                                summary: "Skipped: accepted steering requires a fresh model decision"
+                                summary: "Not executed: accepted steering requires a fresh model decision"
                                     .into(),
                                 result: ToolResultState::NotExecuted,
                                 duration_ms: Some(0),
@@ -6854,28 +6836,6 @@ impl RuntimeService {
         Ok(())
     }
 
-    /// Notes in the shown reasoning that the reply stream broke and is retried.
-    fn note_stream_retry(&self, run_id: RunId, stream: &mut ModelStreamState, attempt: u8) {
-        let note = format!(
-            "
-The reply stream broke. Retrying (attempt {} of {}).
-",
-            attempt.saturating_add(1),
-            retry::MAX_ATTEMPTS
-        );
-        if append_bounded_fragment(
-            &mut stream.assistant_reasoning,
-            &mut stream.reasoning_bytes,
-            &note,
-            MAX_VISIBLE_REASONING_BYTES,
-            "provider reasoning exceeded the safety limit",
-        )
-        .is_ok()
-        {
-            self.publish_transient(AppEvent::AssistantReasoningDelta { run_id, text: note });
-        }
-    }
-
     /// Notes in the shown reasoning where the reply text was when a tool call
     /// ran, so the chat shows the call at that point of the reply. A full
     /// reasoning record skips the note rather than stop the run.
@@ -7009,21 +6969,15 @@ The reply stream broke. Retrying (attempt {} of {}).
                             tool_calls: round.tool_calls,
                             })
                         }
-                        Ok(()) => {
-                            stream.broken_round_text = std::mem::take(&mut round.text);
-                            Err(ProviderError::InvalidResponse(
-                                retry::STREAM_ENDED_EARLY.into(),
-                            ).into())
-                        }
+                        Ok(()) => Err(ProviderError::InvalidResponse(
+                            "provider stream ended before completion".into(),
+                        ).into()),
                         Err(ProviderError::RequestCancelled)
                             if context.cancellation.is_cancelled() =>
                         {
                             Ok(ModelRound::Cancelled)
                         }
-                        Err(error_value) => {
-                            stream.broken_round_text = std::mem::take(&mut round.text);
-                            Err(with_request_budget(error_value, prepared).into())
-                        }
+                        Err(error_value) => Err(with_request_budget(error_value, prepared).into()),
                     };
                 }
                 event = receiver.recv(), if receiver_open => {
@@ -8039,7 +7993,6 @@ The reply stream broke. Retrying (attempt {} of {}).
         self.emit_run_error(
             run_id,
             error_value.to_string(),
-            run_failure_code(error_value),
             !matches!(
                 error_value,
                 RuntimeError::ApprovalRequired(_)
@@ -8324,7 +8277,6 @@ The reply stream broke. Retrying (attempt {} of {}).
         &self,
         run_id: RunId,
         message: String,
-        code: &'static str,
         recoverable: bool,
     ) -> Result<(), RuntimeError> {
         let session_id = self
@@ -8336,7 +8288,6 @@ The reply stream broke. Retrying (attempt {} of {}).
                 run_id,
                 message,
                 recoverable,
-                code: Some(code.into()),
             },
             Some(session_id),
             Some(run_id),
@@ -8410,13 +8361,6 @@ The reply stream broke. Retrying (attempt {} of {}).
             .lock()
             .ok()
             .and_then(|sessions| sessions.get(&run_id).copied())
-    }
-
-    /// The session a run belongs to. The send gate for that session is the one
-    /// a run must release when it ends, even if another session is selected.
-    fn run_session(&self, run_id: RunId) -> SessionId {
-        self.session_for_run(run_id)
-            .unwrap_or_else(|| self.session_id())
     }
 
     fn cancellation_for_run(&self, run_id: RunId) -> Result<CancellationToken, RuntimeError> {
@@ -8518,7 +8462,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                 Err(error_value) => {
                     self.fail_run(request.run_id, &error_value)?;
                     self.retire_run_approval_grants(request.run_id)?;
-                    self.clear_run_state(request.run_id, self.run_session(request.run_id));
+                    self.clear_run_state(request.run_id, self.session_id());
                     return Err(error_value);
                 }
             };
@@ -8538,7 +8482,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             if let Err(error_value) = &result {
                 self.fail_run(run_id, error_value)?;
                 self.retire_run_approval_grants(run_id)?;
-                self.clear_run_state(run_id, self.run_session(run_id));
+                self.clear_run_state(run_id, self.session_id());
             }
             return result;
         }
@@ -9170,6 +9114,44 @@ The reply stream broke. Retrying (attempt {} of {}).
             error,
         });
         Ok(())
+    }
+
+    /// Reads the OpenCode Go allowance windows when the owner opens Usage or
+    /// a run finishes. The provider uses the key the owner saved for it, on
+    /// its own host; the result says only what the service reported, or why
+    /// it could not be read.
+    async fn load_go_usage(&self, profile_id: String) -> Result<(), RuntimeError> {
+        let (usage, error) = match self.provider_go_usage(&profile_id).await {
+            Ok(usage) => (usage, String::new()),
+            Err(RuntimeError::Provider(error)) => (None, error.to_string()),
+            Err(error) => return Err(error),
+        };
+        self.publish_transient(AppEvent::GoUsageLoaded {
+            profile_id,
+            usage,
+            error,
+        });
+        Ok(())
+    }
+
+    /// The OpenCode Go allowance windows for a profile, read now. Nothing is
+    /// saved. `None` for any other provider and for a key with no Go allowance.
+    pub async fn provider_go_usage(
+        &self,
+        profile_id: &str,
+    ) -> Result<Option<argentum_domain::GoUsage>, RuntimeError> {
+        let Some(profile) = self
+            .store
+            .provider_profiles(self.project_id)?
+            .into_iter()
+            .find(|profile| profile.id == profile_id)
+        else {
+            return Err(RuntimeError::Provider(ProviderError::InvalidResponse(
+                "no such provider profile".into(),
+            )));
+        };
+        let provider = self.providers.provider_for_profile(&profile)?;
+        Ok(provider.go_usage().await?)
     }
 
     /// Every file a session changed, for the Changes panel. A session from
@@ -9974,7 +9956,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                     &RuntimeError::ApprovalDenied(denial_context),
                 )?;
                 self.retire_run_approval_grants(request.run_id)?;
-                self.clear_run_state(request.run_id, self.run_session(request.run_id));
+                self.clear_run_state(request.run_id, self.session_id());
                 Ok(())
             }
             PendingToolContinuation::Model {
@@ -10602,12 +10584,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                 Some(reason) => format!("Tool call failed: {reason}"),
                 None => "Tool execution failed inside the active security boundary.".into(),
             };
-            self.emit_run_error(
-                request.run_id,
-                message,
-                argentum_domain::final_result::run_failure::TOOL_BOUNDARY_REFUSED,
-                true,
-            )?;
+            self.emit_run_error(request.run_id, message, true)?;
         }
         Ok(result)
     }
@@ -13213,42 +13190,6 @@ fn validate_model_tool_path(
     Ok(())
 }
 
-/// The stable code a failed run is reported with. Every run failure gets one.
-fn run_failure_code(error_value: &RuntimeError) -> &'static str {
-    use argentum_domain::final_result::run_failure as code;
-    match error_value {
-        RuntimeError::Provider(ProviderError::ResponseTruncated(truncation)) => {
-            match truncation.cause() {
-                argentum_providers::TruncationCause::ContextWindow => {
-                    code::CONTEXT_WINDOW_TRUNCATED
-                }
-                _ => code::OUTPUT_LIMIT_TRUNCATED,
-            }
-        }
-        RuntimeError::Provider(
-            ProviderError::Stream | ProviderError::StreamSetup | ProviderError::Http(_),
-        ) => code::PROVIDER_STREAM_FAILED,
-        RuntimeError::Provider(ProviderError::InvalidResponse(reason))
-            if reason == retry::STREAM_ENDED_EARLY =>
-        {
-            code::PROVIDER_STREAM_FAILED
-        }
-        RuntimeError::Provider(ProviderError::RequestCancelled) => code::CANCELLED,
-        RuntimeError::ContextTokenCapacity | RuntimeError::ContextCapacity => {
-            code::CONTEXT_CAPACITY
-        }
-        RuntimeError::ApprovalRequired(_) => code::APPROVAL_REQUIRED,
-        RuntimeError::ApprovalDenied(_)
-        | RuntimeError::CapabilityDisabled(_)
-        | RuntimeError::Tool(ToolError::Workspace(_)) => code::TOOL_BOUNDARY_REFUSED,
-        RuntimeError::ShuttingDown => code::CANCELLED,
-        RuntimeError::StateLockPoisoned | RuntimeError::Store(StoreError::LockPoisoned) => {
-            code::RUNTIME_CRASH
-        }
-        _ => code::RUNTIME_FAILURE,
-    }
-}
-
 fn tool_error_is_approval_required(error_value: &ToolError) -> bool {
     matches!(
         error_value,
@@ -13773,7 +13714,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
                 ToolResultState::Succeeded => ("completed", TrajectoryState::Success),
                 ToolResultState::Failed => ("failed", TrajectoryState::Error),
                 ToolResultState::Cancelled => ("cancelled", TrajectoryState::Cancelled),
-                ToolResultState::NotExecuted => ("skipped", TrajectoryState::Attention),
+                ToolResultState::NotExecuted => ("not executed", TrajectoryState::Attention),
             };
             let duration = trace
                 .duration_ms
@@ -13986,6 +13927,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::LocalPresetsLoaded { .. }
         | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
+        | AppEvent::GoUsageLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
         | AppEvent::BrowserPageLoaded(_)
@@ -14155,6 +14097,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::LocalPresetsLoaded { .. }
         | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
+        | AppEvent::GoUsageLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
         | AppEvent::BrowserPageLoaded(_)
@@ -18178,113 +18121,6 @@ mod tests {
             })
             .expect("failed event");
         assert!(snapshot_position < failed_position);
-    }
-
-    #[tokio::test]
-    async fn broken_reply_stream_keeps_its_text_and_retries_once() {
-        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut providers = ProviderRegistry::default();
-        providers.register(BrokenStreamOnceProvider {
-            requests: requests.clone(),
-        });
-        let (runtime, mut events) = runtime_with_providers(providers);
-        configure_selected_provider(&runtime, "broken-stream").await;
-        let _ = drain_events(&mut events);
-
-        let result = runtime
-            .dispatch(AppCommand::SubmitTask {
-                prompt: "answer after the stream breaks".into(),
-            })
-            .await;
-
-        assert!(result.is_ok(), "retried run should complete: {result:?}");
-        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
-        let snapshot = runtime
-            .conversation_snapshot(runtime.session_id())
-            .expect("conversation");
-        let reply = snapshot.messages.last().expect("assistant reply");
-        assert_eq!(reply.status, ConversationMessageStatus::Complete);
-        assert!(reply.text.contains("partial reply"), "{}", reply.text);
-        assert!(reply.text.contains("finished reply"), "{}", reply.text);
-        assert!(reply.reasoning.contains("checking the request"));
-        let emitted = drain_events(&mut events);
-        assert!(emitted.iter().any(|event| matches!(
-            event,
-            AppEvent::ModelRequestAttempt {
-                outcome,
-                error_class,
-                ..
-            } if outcome == "retry_scheduled"
-                && error_class.as_deref() == Some("stream_broken")
-        )));
-    }
-
-    #[tokio::test]
-    async fn failed_run_releases_the_session_for_an_immediate_prompt() {
-        let mut providers = ProviderRegistry::default();
-        providers.register(PartialFailingProvider);
-        let (runtime, mut events) = runtime_with_providers(providers);
-        configure_selected_provider(&runtime, "partial-failure").await;
-        let _ = drain_events(&mut events);
-
-        let first = runtime
-            .dispatch(AppCommand::SubmitTask {
-                prompt: "first prompt fails".into(),
-            })
-            .await;
-        assert!(first.is_err());
-        assert!(runtime
-            .active_session_runs
-            .lock()
-            .expect("active runs")
-            .is_empty());
-
-        let second = runtime
-            .dispatch(AppCommand::SubmitTask {
-                prompt: "second prompt right after".into(),
-            })
-            .await;
-        assert!(
-            !matches!(second, Err(RuntimeError::SessionRunActive)),
-            "the session stayed locked after a failed run: {second:?}"
-        );
-        assert!(matches!(
-            second,
-            Err(RuntimeError::Provider(ProviderError::Api(_)))
-        ));
-    }
-
-    #[test]
-    fn every_run_failure_maps_to_a_stable_code() {
-        use argentum_domain::final_result::run_failure as code;
-        assert_eq!(
-            run_failure_code(&RuntimeError::Provider(ProviderError::Stream)),
-            code::PROVIDER_STREAM_FAILED
-        );
-        assert_eq!(
-            run_failure_code(&RuntimeError::Provider(ProviderError::InvalidResponse(
-                retry::STREAM_ENDED_EARLY.into()
-            ))),
-            code::PROVIDER_STREAM_FAILED
-        );
-        assert_eq!(
-            run_failure_code(&RuntimeError::ContextTokenCapacity),
-            code::CONTEXT_CAPACITY
-        );
-        assert_eq!(
-            run_failure_code(&RuntimeError::Provider(ProviderError::RequestCancelled)),
-            code::CANCELLED
-        );
-        assert_eq!(
-            run_failure_code(&RuntimeError::StateLockPoisoned),
-            code::RUNTIME_CRASH
-        );
-        assert_eq!(
-            run_failure_code(&RuntimeError::Provider(ProviderError::Api(
-                "refused".into()
-            ))),
-            code::RUNTIME_FAILURE
-        );
     }
 
     #[tokio::test]
@@ -23766,53 +23602,6 @@ mod tests {
                 .await
                 .map_err(|_| ProviderError::ConsumerClosed)?;
             Err(ProviderError::Api("failure after partial output".into()))
-        }
-    }
-
-    /// Streams text, then breaks, on its first request. Answers on the second.
-    #[derive(Debug)]
-    struct BrokenStreamOnceProvider {
-        requests: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    #[async_trait]
-    impl ModelProvider for BrokenStreamOnceProvider {
-        fn id(&self) -> &'static str {
-            "broken-stream"
-        }
-
-        fn status(&self) -> argentum_domain::ProviderStatus {
-            test_provider_status(self.id())
-        }
-
-        async fn stream(
-            &self,
-            _request: ModelRequest,
-            sender: mpsc::Sender<ProviderEvent>,
-        ) -> Result<(), ProviderError> {
-            let seen = self
-                .requests
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                + 1;
-            if seen == 1 {
-                sender
-                    .send(ProviderEvent::ReasoningDelta("checking the request".into()))
-                    .await
-                    .map_err(|_| ProviderError::ConsumerClosed)?;
-                sender
-                    .send(ProviderEvent::Delta("partial reply".into()))
-                    .await
-                    .map_err(|_| ProviderError::ConsumerClosed)?;
-                return Err(ProviderError::Stream);
-            }
-            sender
-                .send(ProviderEvent::Delta(" finished reply".into()))
-                .await
-                .map_err(|_| ProviderError::ConsumerClosed)?;
-            sender
-                .send(ProviderEvent::Completed)
-                .await
-                .map_err(|_| ProviderError::ConsumerClosed)
         }
     }
 

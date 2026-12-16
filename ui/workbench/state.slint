@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AG064
 // Generated once from the previous MainWindow. Shared application state and
 // command callbacks. Rust reaches these through the aliases on MainWindow.
-import { UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView, TierStepView } from "../view-models.slint";
+import { GoWindowView, UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView, TierStepView } from "../view-models.slint";
 
 export global App {
     in-out property <string> draft: "";
@@ -128,6 +128,16 @@ export global App {
     in-out property <bool> status_limits: false;
     in-out property <bool> status_cache: false;
     in-out property <string> status_limits_label: "";
+    // OpenCode Go limits: the profile they belong to ("" when none), the three
+    // windows, a note when they could not be read, and the status bar's text.
+    in-out property <string> go_usage_profile_id: "";
+    in-out property <[GoWindowView]> go_usage_windows: [];
+    in-out property <string> go_usage_note: "";
+    in-out property <string> go_status_label: "";
+    in-out property <string> go_status_tip: "";
+    // The most used window, 0 to 1; 1 and limited when requests are refused.
+    in-out property <float> go_status_fraction: 0;
+    in-out property <bool> go_status_limited: false;
     in-out property <string> status_cost_label: "";
     in-out property <string> status_cache_label: "";
     callback set_status_item(string, bool);

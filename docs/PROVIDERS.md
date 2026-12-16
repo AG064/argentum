@@ -156,6 +156,20 @@ written to the store, logged or sent. A new process shows nothing until a reply
 arrives. Argentum does not read subscription usage windows, and a provider that
 sends no rate-limit headers shows none.
 
+### OpenCode Go limits
+
+OpenCode Go reports three allowance windows: rolling, weekly and monthly. Argentum reads them
+from `https://opencode.ai/zen/go/v1/usage` with the OpenCode Go profile's saved key, and shows
+the percent used, when each window resets, and a clear "Limit reached" state. The app reads them
+when the Usage tab opens or reloads and after each run finishes, never on a timer. The status
+bar shows a small ring and the most used window when the Limits item is on, and only while an
+OpenCode Go profile is selected. The CLI prints the same with `argentum provider usage PROFILE_ID`.
+
+A key with no Go allowance gets HTTP 403, and Argentum then shows nothing. The reply is size
+bounded and read strictly: each percent is clamped to 0 to 100, and a reset time that is not a
+valid date is refused. The key goes only in the request's authorization header. Nothing is sent
+to anyone but opencode.ai, and there is no telemetry.
+
 ### Usage limits during a run
 
 A run uses the same values before each request:

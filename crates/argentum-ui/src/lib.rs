@@ -1114,12 +1114,7 @@ impl UiHandle {
                         result
                             .failure
                             .as_ref()
-                            .and_then(|failure| {
-                                failure
-                                    .message
-                                    .as_deref()
-                                    .map(|message| failure_text(message, failure.code.as_deref()))
-                            })
+                            .and_then(|failure| failure.message.clone())
                             .unwrap_or_default()
                             .into(),
                     );
@@ -1368,6 +1363,10 @@ impl UiHandle {
                     if self.window.global::<App>().get_status_limits() {
                         dispatch_now(AppCommand::LoadProviderUsage);
                     }
+                    // OpenCode Go limits change with the run's requests.
+                    if let Some(profile_id) = workbench::go_profile_id(&self.window) {
+                        dispatch_now(AppCommand::LoadGoUsage { profile_id });
+                    }
                 }
                 self.push_activity(
                     lifecycle_activity_title(*lifecycle),
@@ -1529,7 +1528,6 @@ impl UiHandle {
                 session_id,
                 run_id,
                 message,
-                code,
                 ..
             } => {
                 {
@@ -1545,12 +1543,10 @@ impl UiHandle {
                 self.window.set_submission_pending(false);
                 self.window.set_approval_response_pending(false);
                 self.window.set_active_run_id(run_id.to_string().into());
-                let failure = failure_text(message, code.as_deref());
-                self.window
-                    .set_error_message(present_error(&failure).into());
+                self.window.set_error_message(present_error(message).into());
                 self.window.set_run_state("Could not continue".into());
                 self.window.set_running(false);
-                self.push_activity("Run failed", present_error(&failure), "error");
+                self.push_activity("Run failed", present_error(message), "error");
             }
             AppEvent::ProviderStatus(status) => {
                 let profile_id = provider_status_id(status);
@@ -2459,6 +2455,16 @@ impl UiHandle {
                     )
                     .into(),
                 );
+            }
+            AppEvent::GoUsageLoaded {
+                profile_id,
+                usage,
+                error,
+            } => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs());
+                workbench::apply_go_usage(&self.window, profile_id, usage.as_ref(), error, now);
             }
             AppEvent::UsageSettingsLoaded { settings } => {
                 USAGE_SETTINGS.with(|saved| *saved.borrow_mut() = Some(settings.clone()));
@@ -6275,7 +6281,7 @@ fn tool_result_presentation(result: &ToolResultState) -> (&'static str, &'static
         ToolResultState::Succeeded => ("completed", "success"),
         ToolResultState::Failed => ("failed", "error"),
         ToolResultState::Cancelled => ("cancelled", "neutral"),
-        ToolResultState::NotExecuted => ("skipped", "neutral"),
+        ToolResultState::NotExecuted => ("not executed", "neutral"),
     }
 }
 
@@ -6440,15 +6446,6 @@ fn tool_label(tool_id: &str) -> &str {
 
 /// The most follow-ups that can wait behind a run, as in the terminal.
 const MAX_QUEUED_PROMPTS: usize = 16;
-
-/// The message of a failed run with its stable code in front, so the cause
-/// is visible without reading the wording. A message without a code stays as it is.
-fn failure_text(message: &str, code: Option<&str>) -> String {
-    match code {
-        Some(code) if !code.is_empty() => format!("[{code}] {message}"),
-        _ => message.to_owned(),
-    }
-}
 
 fn present_error(message: &str) -> String {
     if message == "no provider is configured" {
@@ -12301,7 +12298,6 @@ Second grows
                 run_id: error_run_id,
                 message: "background failure".into(),
                 recoverable: true,
-                code: None,
             });
         }
         assert_eq!(ui.window().get_run_state(), "Approval needed");
@@ -12312,7 +12308,6 @@ Second grows
             run_id: active_run_id,
             message: "provider request failed".into(),
             recoverable: true,
-            code: None,
         });
         assert_eq!(ui.window().get_run_state(), "Could not continue");
         assert!(!ui.window().get_running());

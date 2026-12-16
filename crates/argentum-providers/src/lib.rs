@@ -13,6 +13,7 @@ mod chatgpt;
 pub mod chatgpt_auth;
 mod chatgpt_identity;
 mod chatgpt_vault;
+mod go_usage;
 use async_trait::async_trait;
 use bytes::Bytes;
 pub use chatgpt::ChatGptAssistantState;
@@ -1765,6 +1766,12 @@ pub trait ModelProvider: Send + Sync {
         Ok(None)
     }
 
+    /// The OpenCode Go allowance windows. `None` for every other provider, and
+    /// for a key that has no Go allowance.
+    async fn go_usage(&self) -> Result<Option<argentum_domain::GoUsage>, ProviderError> {
+        Ok(None)
+    }
+
     /// Validate an assembled request and any required already-active runtime
     /// state without beginning inference. A contained sidecar may use its
     /// authenticated local metadata/token-count IPC, never a hosted inference call.
@@ -2319,6 +2326,38 @@ impl OpenAiCompatibleProvider {
         route.parse(&self.read_probe_body(response).await?)
     }
 
+    /// Reads the OpenCode Go allowance windows with the probe client, its
+    /// timeout and its bounded body. The key goes only into the authorization
+    /// header. HTTP 403 means this key has no Go allowance: no windows, no error.
+    async fn fetch_go_usage(
+        &self,
+        url: Url,
+    ) -> Result<Option<argentum_domain::GoUsage>, ProviderError> {
+        let Some(api_key) = &self.api_key else {
+            return Err(ProviderError::InvalidResponse(
+                "no key is saved for this provider".into(),
+            ));
+        };
+        let response = self
+            .probe_client
+            .get(url)
+            .timeout(self.probe_timeout)
+            .bearer_auth(api_key.expose())
+            .send()
+            .await
+            .map_err(|error| self.map_probe_request_error(error))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::FORBIDDEN {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(ProviderError::ProbeHttpStatus {
+                status: status.as_u16(),
+            });
+        }
+        go_usage::parse(&self.read_probe_body(response).await?).map(Some)
+    }
+
     async fn list_openai_models(&self) -> Result<Vec<ProviderModel>, ProviderError> {
         let mut request = self
             .probe_client
@@ -2859,6 +2898,13 @@ impl ModelProvider for OpenAiCompatibleProvider {
 
     async fn list_models(&self) -> Result<Vec<ProviderModel>, ProviderError> {
         self.list_openai_models().await
+    }
+
+    async fn go_usage(&self) -> Result<Option<argentum_domain::GoUsage>, ProviderError> {
+        if !is_opencode_go_route(&self.endpoint) {
+            return Ok(None);
+        }
+        self.fetch_go_usage(go_usage::url(&self.endpoint)?).await
     }
 
     async fn account_balance(
@@ -6136,6 +6182,99 @@ mod tests {
                 balance::BalanceRoute::DeepSeek,
                 Url::parse("http://127.0.0.1:9/user/balance").unwrap()
             )
+            .await
+            .is_err());
+    }
+
+    fn go_provider(endpoint: &str, key: Option<&str>) -> OpenAiCompatibleProvider {
+        OpenAiCompatibleProvider::new(
+            endpoint,
+            "deepseek-v4.1-flash",
+            key.map(SecretValue::new),
+            ProviderKind::OpenAiCompatible,
+            "OpenCode Go",
+        )
+        .unwrap()
+    }
+
+    fn json_reply(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn go_usage_is_fetched_with_the_key_in_the_header_only() {
+        let body = r#"{"usage":{"rolling":{"status":"ok","percent":10,"resetsAt":"2026-12-16T15:00:00Z"},"weekly":{"status":"rate-limited","percent":100,"resetsAt":"2026-12-20T00:00:00Z"}}}"#;
+        let server = spawn_observed_server(json_reply("200 OK", body));
+        let provider = go_provider(&server.endpoint, Some("fixture-go-key"));
+        // The fake server is not OpenCode's host, so the public call offers nothing.
+        assert_eq!(provider.go_usage().await.unwrap(), None);
+        let url = Url::parse(&server.endpoint)
+            .unwrap()
+            .join("/zen/go/v1/usage")
+            .unwrap();
+        let usage = provider.fetch_go_usage(url).await.unwrap().unwrap();
+        assert_eq!(usage.windows.len(), 2);
+        assert!(usage.windows[1].limited);
+        let request = server.finish().expect("usage request");
+        assert!(request.starts_with("GET /zen/go/v1/usage "), "{request}");
+        let lower = request.to_ascii_lowercase();
+        assert!(lower.contains("authorization: bearer fixture-go-key"));
+        assert!(!lower.contains("x-opencode-org-id"));
+    }
+
+    #[tokio::test]
+    async fn go_usage_403_is_no_allowance_and_other_failures_are_errors() {
+        let server = spawn_observed_server(json_reply("403 Forbidden", "{}"));
+        let provider = go_provider(&server.endpoint, Some("fixture-go-key"));
+        let url = Url::parse(&server.endpoint)
+            .unwrap()
+            .join("/zen/go/v1/usage")
+            .unwrap();
+        assert_eq!(provider.fetch_go_usage(url.clone()).await.unwrap(), None);
+        drop(server.finish());
+
+        let server = spawn_observed_server(json_reply("401 Unauthorized", "{}"));
+        let provider = go_provider(&server.endpoint, Some("fixture-go-key"));
+        let url = Url::parse(&server.endpoint)
+            .unwrap()
+            .join("/zen/go/v1/usage")
+            .unwrap();
+        assert!(provider.fetch_go_usage(url).await.is_err());
+        drop(server.finish());
+
+        let server = spawn_observed_server(json_reply("200 OK", "{\"usage\":5}"));
+        let provider = go_provider(&server.endpoint, Some("fixture-go-key"));
+        let url = Url::parse(&server.endpoint)
+            .unwrap()
+            .join("/zen/go/v1/usage")
+            .unwrap();
+        assert!(provider.fetch_go_usage(url).await.is_err());
+        drop(server.finish());
+
+        let big = format!("{{\"pad\":\"{}\"}}", "x".repeat(MAX_PROBE_BODY_BYTES + 10));
+        let server = spawn_observed_server(json_reply("200 OK", &big));
+        let provider = go_provider(&server.endpoint, Some("fixture-go-key"));
+        let url = Url::parse(&server.endpoint)
+            .unwrap()
+            .join("/zen/go/v1/usage")
+            .unwrap();
+        assert!(matches!(
+            provider.fetch_go_usage(url).await,
+            Err(ProviderError::ProbeResponseTooLarge { .. })
+        ));
+        drop(server.finish());
+
+        let keyless = go_provider("http://127.0.0.1:9/v1", None);
+        assert!(keyless
+            .fetch_go_usage(Url::parse("http://127.0.0.1:9/zen/go/v1/usage").unwrap())
             .await
             .is_err());
     }

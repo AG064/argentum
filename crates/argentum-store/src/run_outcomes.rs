@@ -3,17 +3,12 @@
 
 //! Bounded host facts for subsequent model requests. No raw error bodies escape.
 use super::*;
-use argentum_domain::final_result::run_failure;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RunOutcome {
     pub run_id: RunId,
     pub state: FinalRunState,
-    /// Set only when the run did not complete. A `complete` run has no reason or code.
     pub reason: Option<&'static str>,
-    /// A stable failure code from `argentum_domain::final_result::run_failure`.
-    /// Set only when the run did not complete.
-    pub code: Option<String>,
     pub recorded_file_changes: u64,
 }
 
@@ -59,33 +54,12 @@ impl Store {
                 continue;
             };
             let error:Option<String>=db.query_row("SELECT CASE WHEN length(CAST(payload AS BLOB))<=8192 THEN payload ELSE NULL END FROM event_log WHERE project_id=?1 AND session_id=?2 AND run_id=?3 AND event_type='run_error' ORDER BY id DESC LIMIT 1",params![project.to_string(),session.to_string(),run.to_string()],|r|r.get(0)).optional()?.flatten();
-            let recorded = error
+            let reason = error
                 .and_then(|e| serde_json::from_str::<AppEvent>(&e).ok())
                 .and_then(|e| match e {
                     AppEvent::RunError {
-                        run_id,
-                        message,
-                        code,
-                        ..
-                    } if run_id == run => Some((message, code)),
-                    _ => None,
-                });
-            let code = match state {
-                FinalRunState::Complete | FinalRunState::NotFinal => None,
-                FinalRunState::Cancelled => Some(run_failure::CANCELLED.to_owned()),
-                FinalRunState::Interrupted => Some(run_failure::INTERRUPTED.to_owned()),
-                FinalRunState::Failed => Some(
-                    recorded
-                        .as_ref()
-                        .and_then(|(_, code)| code.clone())
-                        .unwrap_or_else(|| run_failure::RUNTIME_FAILURE.to_owned()),
-                ),
-            };
-            let reason = if code.is_none() {
-                None
-            } else {
-                recorded.map(|(message, _)| {
-                    if message.contains("repeated_tool_rejection") {
+                        run_id, message, ..
+                    } if run_id == run => Some(if message.contains("repeated_tool_rejection") {
                         "repeated_tool_rejection"
                     } else if message.contains("tool loop exceeded") {
                         "tool_loop_limit"
@@ -109,15 +83,14 @@ impl Store {
                         "access_denied"
                     } else {
                         "runtime_failure"
-                    }
-                })
-            };
+                    }),
+                    _ => None,
+                });
             let recorded_file_changes=db.query_row("SELECT COUNT(*) FROM file_changes WHERE project_id=?1 AND session_id=?2 AND run_id=?3",params![project.to_string(),session.to_string(),run.to_string()],|r|r.get(0))?;
             outcomes.push(RunOutcome {
                 run_id: run,
                 state,
                 reason,
-                code,
                 recorded_file_changes,
             });
         }

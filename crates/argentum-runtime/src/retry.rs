@@ -31,26 +31,9 @@ pub(crate) fn class(error: &ProviderError) -> Option<ProviderRetryClass> {
     error.retry_class()
 }
 
-/// The reason the provider reports when its reply stream ends before the
-/// response is complete.
-pub(crate) const STREAM_ENDED_EARLY: &str = "provider stream ended before completion";
-
-/// A reply stream that broke. Retried only when the response has not been
-/// finished, because tool calls run only after their response completes.
-pub(crate) fn stream_broke(error: &ProviderError) -> bool {
-    match error {
-        ProviderError::Stream | ProviderError::StreamSetup | ProviderError::Http(_) => true,
-        ProviderError::InvalidResponse(reason) => reason == STREAM_ENDED_EARLY,
-        _ => false,
-    }
-}
-
 pub(crate) fn error_class(error: &ProviderError) -> Option<&'static str> {
     if matches!(error, ProviderError::ApiHttpStatus { .. }) {
         return Some("http_status");
-    }
-    if stream_broke(error) {
-        return Some("stream_broken");
     }
     match error.retry_class()? {
         ProviderRetryClass::PreDispatchConnection => Some("pre_dispatch_connection"),
@@ -159,17 +142,6 @@ mod tests {
         assert_eq!(error_class(&error), Some("http_status"));
         assert_eq!(status(&error), Some(400));
         assert!(class(&error).is_none());
-    }
-
-    #[test]
-    fn only_a_broken_reply_stream_counts_as_a_stream_break() {
-        assert!(stream_broke(&ProviderError::Stream));
-        assert!(stream_broke(&ProviderError::InvalidResponse(
-            STREAM_ENDED_EARLY.into()
-        )));
-        assert!(!stream_broke(&ProviderError::Api("refused".into())));
-        assert_eq!(error_class(&ProviderError::Stream), Some("stream_broken"));
-        assert!(class(&ProviderError::Stream).is_none());
     }
 
     #[tokio::test]

@@ -3126,6 +3126,11 @@ pub enum AppCommand {
     LoadProviderBalance {
         profile_id: String,
     },
+    /// Reads the OpenCode Go allowance windows for a provider profile, when
+    /// the owner opens Usage or a run finishes. Only OpenCode Go reports them.
+    LoadGoUsage {
+        profile_id: String,
+    },
     /// Sets a provider profile's monthly token limit, or clears it with
     /// `None`. New requests stop once the month's reported tokens reach it.
     SetProviderSpendLimit {
@@ -3633,6 +3638,16 @@ pub enum AppEvent {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         error: String,
     },
+    /// A provider's OpenCode Go allowance windows, `None` when it reports
+    /// none (not OpenCode Go, or no Go allowance for the key), or why they
+    /// could not be read.
+    GoUsageLoaded {
+        profile_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<GoUsage>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        error: String,
+    },
     UsageSettingsLoaded {
         settings: usage_settings::UsageSettings,
     },
@@ -3697,9 +3712,6 @@ pub enum AppEvent {
         run_id: RunId,
         message: String,
         recoverable: bool,
-        /// A stable run failure code (see `final_result::run_failure`). Absent on older records.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<String>,
     },
 }
 
@@ -3760,6 +3772,7 @@ impl AppEvent {
             Self::DraftsLoaded { .. } => "drafts_loaded",
             Self::LocalPresetsLoaded { .. } => "local_presets_loaded",
             Self::ProviderBalanceLoaded { .. } => "provider_balance_loaded",
+            Self::GoUsageLoaded { .. } => "go_usage_loaded",
             Self::GitStatusLoaded(_) => "git_status_loaded",
             Self::GitDiffLoaded(_) => "git_diff_loaded",
             Self::BrowserPageLoaded(_) => "browser_page_loaded",
@@ -3999,7 +4012,6 @@ mod tests {
                 run_id,
                 message: "bounded failure".into(),
                 recoverable: true,
-                code: Some("runtime_failure".into()),
             },
         ];
 

@@ -942,6 +942,15 @@ impl CommandHost {
             .await?)
     }
 
+    /// The OpenCode Go allowance windows for a profile, read from the service
+    /// now. Nothing is saved, so it also works for a read-only host.
+    pub async fn go_usage(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<argentum_domain::GoUsage>, HostError> {
+        Ok(self.runtime.provider_go_usage(provider_id).await?)
+    }
+
     pub fn start(config: HostConfig) -> Result<Self, HostError> {
         let secret_store = config.secret_store.clone();
         let tool_limits = tool_limit_overrides_for(config.database.as_deref())?;
