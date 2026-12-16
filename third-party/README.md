@@ -1,12 +1,12 @@
 # Vendored third-party code
 
-## i-slint-backend-winit 1.18.1 (patched)
+## i-slint-backend-winit 1.19.1 (patched)
 
 Folder: `i-slint-backend-winit/`
 
-- Upstream: crates.io `i-slint-backend-winit` 1.18.1, registry source
+- Upstream: crates.io `i-slint-backend-winit` 1.19.1, registry source
   `registry+https://github.com/rust-lang/crates.io-index`, checksum
-  `dae4fcf1b19e9cb109984d2af87d2b9485388c619265bff71dd523133888bee2` (from `Cargo.lock`).
+  `2d170c0918bd38f3afd3dcced2056f8741b8652867ab2554d58a47ad870eab09` (from `Cargo.lock`).
 - Upstream license: `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0`.
   Argentum uses the `GPL-3.0-only` option. The `LICENSES/` folder and file headers are unchanged.
 - Wired in through `[patch.crates-io]` in the workspace `Cargo.toml`.
@@ -17,11 +17,11 @@ Folder: `i-slint-backend-winit/`
 To see the exact change, run from the repo root:
 
 ```powershell
-diff -ru --strip-trailing-cr <registry copy of i-slint-backend-winit-1.18.1> third-party/i-slint-backend-winit
+diff -ru --strip-trailing-cr <registry copy of i-slint-backend-winit-1.19.1> third-party/i-slint-backend-winit
 ```
 
 The patch touches `renderer/sw.rs` (about 76 changed lines, mostly the re-indented render block),
-`winitwindowadapter.rs` (5 lines), `lib.rs` (one module line) and the new `redraw_log.rs`. Nothing
+`winitwindowadapter.rs` (two hooks), `lib.rs` (one module line) and the new `redraw_log.rs`. Nothing
 else in the copy differs. Upstream formatting is kept: the files are rustfmt-clean with
 `use_small_heuristics = "Max"`, which is the setting that matches the upstream copy. The
 workspace `cargo fmt --all` run does not format this folder, because it is not a workspace member.
@@ -51,6 +51,13 @@ Changes, all marked `Argentum change` or `Added by Argentum` in the source:
    the operating system asked for (Slint had not armed `pending_redraw`) and a focus gain both
    call `invalidate_all`, which makes the next software frame a full repaint. `occluded` uses the
    same flag, because `render()` used to overwrite the repaint mode it set on every frame.
+
+### Port to 1.19.1
+
+The same four changes were carried from 1.18.1 to 1.19.1. In 1.19.1 the focus handler moved, so
+the alt-tab repaint is placed before `activation_changed` in the new `Focused` arm by hand. The
+1.19.1 notes list repaint fixes (text not repainting with partial rendering, every change rendered
+twice on Windows and X11), but not this bug, so the patch stays.
 
 ### Status
 

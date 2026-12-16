@@ -28,4 +28,4 @@ uuid.workspace = true
 live-preview = ["slint/live-preview"]
 
 [build-dependencies]
-slint-build = "1.18.1"
+slint-build = "1.19.1"
