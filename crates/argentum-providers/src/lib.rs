@@ -2447,15 +2447,27 @@ impl OpenAiCompatibleProvider {
         let mut served_model_sent = false;
         let deepseek_thinking =
             self.supports_deepseek_protocol() && deepseek_reasoning_effort().is_some();
-        let mut continuation = if self.supports_minimax_reasoning_protocol() || deepseek_thinking {
+        let mut continuation = if self.supports_minimax_reasoning_protocol() {
             Some(minimax_continuation::Accumulator::new(
                 self.endpoint.as_str(),
                 &self.model,
                 self.preparation_binding,
             )?)
+        } else if deepseek_thinking {
+            Some(
+                minimax_continuation::Accumulator::new(
+                    self.endpoint.as_str(),
+                    &self.model,
+                    self.preparation_binding,
+                )?
+                .for_deepseek(),
+            )
         } else {
             None
         };
+        // Reasoning state is only read back when a reply ends in tool calls.
+        // Keep the first reason it could not be kept, and decide at the end.
+        let mut continuation_error = None;
         while let Some(event) =
             request_compression::next_event(&mut pending_event, &mut source).await
         {
@@ -2543,12 +2555,15 @@ impl OpenAiCompatibleProvider {
                         }
                     }
                     for choice in chunk.choices {
-                        if let Some(state) = &mut continuation {
+                        if let Some(Err(error)) = continuation.as_mut().map(|state| {
                             state.push(
                                 chunk.id.as_deref(),
                                 &choice.delta,
                                 choice.finish_reason.as_deref(),
-                            )?;
+                            )
+                        }) {
+                            continuation = None;
+                            continuation_error = Some(error);
                         }
                         if let Some(finish_reason) = choice.finish_reason.as_deref() {
                             match finish_reason {
@@ -2687,7 +2702,7 @@ impl OpenAiCompatibleProvider {
                 .map_err(|_| ProviderError::ConsumerClosed)?;
         }
         let calls = tool_calls.finish()?;
-        let completed_continuation = continuation.map(|state| state.finish(&calls)).transpose()?;
+        let completed_continuation = settle_continuation(continuation, continuation_error, &calls)?;
         for call in calls {
             sender
                 .send(ProviderEvent::ToolCall(call))
@@ -2716,6 +2731,26 @@ impl OpenAiCompatibleProvider {
             .send(ProviderEvent::Completed)
             .await
             .map_err(|_| ProviderError::ConsumerClosed)
+    }
+}
+
+/// The reasoning state of a finished reply. A reply that ends in tool calls
+/// needs it, because the next request must send it back, so a problem with it
+/// fails the run with the reason. A final answer never sends it back, so a
+/// problem only drops the state and the answer is kept.
+fn settle_continuation(
+    continuation: Option<minimax_continuation::Accumulator>,
+    error: Option<ProviderError>,
+    calls: &[ModelToolCall],
+) -> Result<Option<MinimaxAssistantState>, ProviderError> {
+    let result = match (continuation, error) {
+        (_, Some(error)) => Err(error),
+        (Some(state), None) => state.finish(calls).map(Some),
+        (None, None) => Ok(None),
+    };
+    match result {
+        Err(_) if calls.is_empty() => Ok(None),
+        result => result,
     }
 }
 
