@@ -1414,6 +1414,13 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             );
             run_provider_models_command(options, provider_id, json, allow_local_runtime).await?;
         }
+        Arguments::ProviderUsage {
+            options,
+            provider_id,
+            json,
+        } => {
+            run_provider_usage_command(options, provider_id, json).await?;
+        }
         Arguments::ProviderModelSelect {
             options,
             provider_id,
@@ -5539,6 +5546,46 @@ async fn run_provider_models_command(
     Ok(())
 }
 
+/// `argentum provider usage PROFILE_ID`: the OpenCode Go allowance windows,
+/// read now from the service with the profile's saved key. Nothing is saved,
+/// so it also works while another host owns the database.
+async fn run_provider_usage_command(
+    options: CommonOptions,
+    provider_id: String,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let config = options.host_config()?;
+    let _ = with_host_or_read_only(config, move |host, _access| {
+        Box::pin(async move {
+            let usage = host.go_usage(&provider_id).await?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs());
+            if json {
+                let value = serde_json::json!({
+                    "provider_id": provider_id,
+                    "available": usage.is_some(),
+                    "windows": usage.as_ref().map_or(&[][..], |usage| &usage.windows[..]),
+                });
+                let mut stdout = tokio::io::stdout();
+                stdout.write_all(&serde_json::to_vec(&value)?).await?;
+                stdout.write_all(b"\n").await?;
+                stdout.flush().await?;
+            } else if let Some(usage) = usage {
+                println!("OpenCode Go limits for {provider_id}");
+                for window in &usage.windows {
+                    println!("  {}", window.summary(now));
+                }
+            } else {
+                println!("No OpenCode Go limits to show for {provider_id}: this is not an OpenCode Go profile, or its key has no Go allowance.");
+            }
+            Ok::<(), Box<dyn std::error::Error>>(())
+        })
+    })
+    .await?;
+    Ok(())
+}
+
 /// Prints a provider's model list. `read_only` marks a list that was fetched
 /// without saving it, because another host owns the database.
 async fn print_provider_model_catalog(
@@ -6532,6 +6579,11 @@ enum Arguments {
         json: bool,
     },
     ProviderModels {
+        options: CommonOptions,
+        provider_id: String,
+        json: bool,
+    },
+    ProviderUsage {
         options: CommonOptions,
         provider_id: String,
         json: bool,
@@ -7946,6 +7998,7 @@ where
                                 | "save"
                                 | "select"
                                 | "models"
+                                | "usage"
                                 | "model"
                                 | "budget"
                                 | "context"
@@ -8438,6 +8491,12 @@ where
                 options,
                 provider_id: provider_id
                     .ok_or_else(|| "provider models requires PROFILE_ID".to_owned())?,
+                json,
+            }),
+            Some("usage") => Ok(Arguments::ProviderUsage {
+                options,
+                provider_id: provider_id
+                    .ok_or_else(|| "provider usage requires PROFILE_ID".to_owned())?,
                 json,
             }),
             Some("model") => Ok(Arguments::ProviderModelSelect {
@@ -9720,6 +9779,7 @@ argentum provider logout chatgpt [OPTIONS]\n  \
 argentum provider select PROFILE_ID [OPTIONS]\n  \
 argentum provider models PROFILE_ID [OPTIONS]\n  \
 argentum provider refresh PROFILE_ID [OPTIONS]\n  \
+argentum provider usage PROFILE_ID [OPTIONS]  (OpenCode Go limits)\n  \
 argentum provider model PROFILE_ID --model NAME [OPTIONS]\n  \
 argentum provider budget PROFILE_ID --limits TOTAL,INPUT,MAX_OUTPUT,REQUESTED_OUTPUT,UNCERTAINTY [OPTIONS]\n  \
 argentum provider context llama-cpp [--size 8k|16k|32k|64k|128k|256k] [OPTIONS]\n  \
@@ -11949,6 +12009,11 @@ mod tests {
             Arguments::ProviderSelect { provider_id, .. }
                 if provider_id == "local-secondary"
         ));
+        assert!(matches!(
+            parse_args(["provider", "usage", "opencode-go", "--json"]).expect("provider usage"),
+            Arguments::ProviderUsage { provider_id, json: true, .. } if provider_id == "opencode-go"
+        ));
+        assert!(parse_args(["provider", "usage"]).is_err());
         assert!(matches!(
             parse_args(["provider", "models", "deepseek", "--json"])
                 .expect("provider models"),

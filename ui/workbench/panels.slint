@@ -741,13 +741,13 @@ export component UsagePanel inherits Rectangle {
         }
         Divider { }
         if App.usage_state == "error": EmptyState { vertical-stretch: 1; icon: "triangle-alert"; title: "Usage could not load"; detail: App.usage_message; }
-        if App.usage_state != "error" && App.usage_rows.length == 0 && App.session_usage_rows.length == 0: EmptyState {
+        if App.usage_state != "error" && App.usage_rows.length == 0 && App.session_usage_rows.length == 0 && App.go_usage_windows.length == 0 && App.go_usage_note == "": EmptyState {
             vertical-stretch: 1;
             icon: "activity";
             title: "No usage reported";
             detail: "Totals appear after a provider reports tokens for a completed turn.";
         }
-        if App.usage_rows.length > 0 || App.session_usage_rows.length > 0: Scroller {
+        if App.usage_rows.length > 0 || App.session_usage_rows.length > 0 || App.go_usage_windows.length > 0 || App.go_usage_note != "": Scroller {
             vertical-stretch: 1;
             content-height: rows.preferred-height + 20px;
             rows := VerticalLayout {
@@ -756,6 +756,24 @@ export component UsagePanel inherits Rectangle {
                 y: 10px;
                 width: root.width - 28px;
                 spacing: Theme.sp16;
+                if App.go_usage_windows.length > 0 || App.go_usage_note != "": VerticalLayout {
+                    spacing: Theme.sp8;
+                    SectionLabel { text: "OPENCODE GO LIMITS"; height: 22px; }
+                    if App.go_usage_note != "": Label { text: App.go_usage_note; tone: "muted"; size: "xs"; wrap: word-wrap; }
+                    for window in App.go_usage_windows: VerticalLayout {
+                        spacing: Theme.sp6;
+                        HorizontalLayout {
+                            spacing: Theme.sp8;
+                            Label { text: window.label; horizontal-stretch: 1; }
+                            Label { text: window.value; mono: true; size: "sm"; tone: window.limited ? "danger" : "secondary"; }
+                        }
+                        Meter {
+                            fraction: window.limited ? 1 : window.fraction;
+                            fill: window.limited || window.fraction >= 0.9 ? Theme.meter-full : window.fraction >= 0.7 ? Theme.meter-warn : Theme.silver;
+                        }
+                        if window.reset != "": Label { text: window.reset; tone: window.limited ? "danger" : "muted"; size: "xs"; }
+                    }
+                }
                 if App.session_usage_rows.length > 0: SessionUsage { }
                 if App.session_usage_rows.length > 0 && App.usage_rows.length > 0: SectionLabel { text: "ALL SESSIONS, BY PROVIDER"; height: 22px; }
                 for row in App.usage_rows: VerticalLayout {

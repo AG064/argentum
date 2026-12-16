@@ -528,6 +528,42 @@ fn session_usage(ui: &UiHandle) {
         .set_status_limits_label("Requests 497 of 500 left".into());
 }
 
+/// An OpenCode Go profile selected, with its three allowance windows. With
+/// `limited`, the weekly window refuses requests until it resets.
+fn go_usage(ui: &UiHandle, limited: bool) {
+    ui.window().set_provider_id("opencode-go".into());
+    ui.window().set_provider_label("OpenCode Go".into());
+    ui.window().set_provider_model("deepseek-v4.1-flash".into());
+    ui.window()
+        .global::<App>()
+        .set_status_limits_label("".into());
+    let window = |kind, percent, limited, resets_in: Option<u64>| argentum_domain::GoUsageWindow {
+        kind,
+        percent,
+        limited,
+        resets_at_unix_seconds: resets_in.map(|seconds| unix_now() + seconds),
+    };
+    use argentum_domain::GoUsageWindowKind::{Monthly, Rolling, Weekly};
+    let windows = if limited {
+        vec![
+            window(Rolling, 62, false, Some(2 * 3600 + 1500)),
+            window(Weekly, 100, true, Some(2 * 86_400 + 5 * 3600)),
+            window(Monthly, 71, false, Some(14 * 86_400)),
+        ]
+    } else {
+        vec![
+            window(Rolling, 18, false, Some(3 * 3600 + 1200)),
+            window(Weekly, 74, false, Some(4 * 86_400 + 7200)),
+            window(Monthly, 33, false, Some(19 * 86_400)),
+        ]
+    };
+    ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
+        profile_id: "opencode-go".into(),
+        usage: Some(argentum_domain::GoUsage { windows }),
+        error: String::new(),
+    });
+}
+
 /// A run stopped at the provider's request limit, with a known reset.
 fn limit_stop(ui: &UiHandle, waiting: bool) {
     let session_id = uuid::Uuid::new_v4();
@@ -1106,6 +1142,36 @@ fn scenes() -> Vec<Scene> {
             session_usage(ui);
             open_panel(ui, SurfaceId::Usage);
             usage(ui);
+            silver(ui);
+        }),
+        s("go-usage", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            go_usage(ui, false);
+        }),
+        s("go-usage-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            go_usage(ui, false);
+            silver(ui);
+        }),
+        s("go-usage-limited", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            go_usage(ui, true);
+        }),
+        s("go-usage-limited-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            go_usage(ui, true);
             silver(ui);
         }),
         s("08-full-usage-session-phone", (430, 880), |ui| {

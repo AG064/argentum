@@ -3288,6 +3288,7 @@ impl RuntimeService {
             AppCommand::LoadProviderBalance { profile_id } => {
                 self.load_provider_balance(profile_id).await
             }
+            AppCommand::LoadGoUsage { profile_id } => self.load_go_usage(profile_id).await,
             AppCommand::LoadModelTiers => self.publish_model_tiers(None),
             AppCommand::SaveModelTiers { settings } => self.save_model_tiers(settings),
             AppCommand::SetRunBudget { budget } => {
@@ -9172,6 +9173,44 @@ The reply stream broke. Retrying (attempt {} of {}).
         Ok(())
     }
 
+    /// Reads the OpenCode Go allowance windows when the owner opens Usage or
+    /// a run finishes. The provider uses the key the owner saved for it, on
+    /// its own host; the result says only what the service reported, or why
+    /// it could not be read.
+    async fn load_go_usage(&self, profile_id: String) -> Result<(), RuntimeError> {
+        let (usage, error) = match self.provider_go_usage(&profile_id).await {
+            Ok(usage) => (usage, String::new()),
+            Err(RuntimeError::Provider(error)) => (None, error.to_string()),
+            Err(error) => return Err(error),
+        };
+        self.publish_transient(AppEvent::GoUsageLoaded {
+            profile_id,
+            usage,
+            error,
+        });
+        Ok(())
+    }
+
+    /// The OpenCode Go allowance windows for a profile, read now. Nothing is
+    /// saved. `None` for any other provider and for a key with no Go allowance.
+    pub async fn provider_go_usage(
+        &self,
+        profile_id: &str,
+    ) -> Result<Option<argentum_domain::GoUsage>, RuntimeError> {
+        let Some(profile) = self
+            .store
+            .provider_profiles(self.project_id)?
+            .into_iter()
+            .find(|profile| profile.id == profile_id)
+        else {
+            return Err(RuntimeError::Provider(ProviderError::InvalidResponse(
+                "no such provider profile".into(),
+            )));
+        };
+        let provider = self.providers.provider_for_profile(&profile)?;
+        Ok(provider.go_usage().await?)
+    }
+
     /// Every file a session changed, for the Changes panel. A session from
     /// another project is refused, like every other session command.
     fn load_session_changes(&self, session_id: SessionId) -> Result<(), RuntimeError> {
@@ -13986,6 +14025,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::LocalPresetsLoaded { .. }
         | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
+        | AppEvent::GoUsageLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
         | AppEvent::BrowserPageLoaded(_)
@@ -14155,6 +14195,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::LocalPresetsLoaded { .. }
         | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
+        | AppEvent::GoUsageLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
         | AppEvent::BrowserPageLoaded(_)

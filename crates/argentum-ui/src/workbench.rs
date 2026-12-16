@@ -526,6 +526,71 @@ fn reports_balance(endpoint: &str) -> bool {
     })
 }
 
+/// True for the OpenCode Go endpoint, over HTTPS on its own host.
+pub(crate) fn is_opencode_go_endpoint(endpoint: &str) -> bool {
+    url::Url::parse(endpoint).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("opencode.ai")
+            && url.path().trim_end_matches('/') == "/inference/go/openai/v1"
+    })
+}
+
+/// The saved profile that uses OpenCode Go, if any. The first one is used.
+pub(crate) fn go_profile_id(window: &MainWindow) -> Option<String> {
+    let profiles = window.get_provider_profiles();
+    (0..profiles.row_count())
+        .filter_map(|index| profiles.row_data(index))
+        .find(|profile| is_opencode_go_endpoint(profile.endpoint.as_str()))
+        .map(|profile| profile.id.to_string())
+}
+
+/// Shows the OpenCode Go windows in the Usage panel and the status bar, or
+/// clears both when the service reported none.
+pub(crate) fn apply_go_usage(
+    window: &MainWindow,
+    profile_id: &str,
+    usage: Option<&argentum_domain::GoUsage>,
+    error: &str,
+    now_unix_seconds: u64,
+) {
+    let app = window.global::<crate::App>();
+    let Some(usage) = usage else {
+        app.set_go_usage_profile_id("".into());
+        app.set_go_usage_windows(ModelRc::new(VecModel::from(
+            Vec::<crate::GoWindowView>::new(),
+        )));
+        app.set_go_status_label("".into());
+        app.set_go_status_tip("".into());
+        app.set_go_usage_note(
+            if error.is_empty() {
+                ""
+            } else {
+                "The OpenCode Go limits could not be read. Check the key in Settings > Providers."
+            }
+            .into(),
+        );
+        return;
+    };
+    let rows = crate::usage::go_window_rows(usage, now_unix_seconds)
+        .into_iter()
+        .map(|row| crate::GoWindowView {
+            label: row.label.into(),
+            value: row.value.into(),
+            fraction: row.fraction,
+            reset: row.reset.into(),
+            limited: row.limited,
+        })
+        .collect::<Vec<_>>();
+    let (label, tip, fraction, limited) = crate::usage::go_status(usage, now_unix_seconds);
+    app.set_go_usage_profile_id(profile_id.into());
+    app.set_go_usage_windows(ModelRc::new(VecModel::from(rows)));
+    app.set_go_usage_note("".into());
+    app.set_go_status_label(label.into());
+    app.set_go_status_tip(tip.into());
+    app.set_go_status_fraction(fraction);
+    app.set_go_status_limited(limited);
+}
+
 /// The Usage panel's balance line.
 pub(crate) fn balance_text(
     balance: Option<&argentum_domain::AccountBalance>,
@@ -1173,10 +1238,16 @@ where
         let dispatch = dispatch.clone();
         let weak = window.as_weak();
         app.on_usage_refresh(move || {
+            let mut go_profile = None;
             if let Some(window) = weak.upgrade() {
                 window.set_usage_state("loading".into());
+                go_profile = go_profile_id(&window);
             }
             dispatch(AppCommand::LoadProviderUsage);
+            // OpenCode Go limits are read when Usage opens or is reloaded.
+            if let Some(profile_id) = go_profile {
+                dispatch(AppCommand::LoadGoUsage { profile_id });
+            }
         });
     }
 

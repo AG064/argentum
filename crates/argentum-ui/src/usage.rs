@@ -318,6 +318,66 @@ pub(crate) fn status_limits_label(limits: Option<&ProviderRateLimits>) -> String
     .unwrap_or_default()
 }
 
+/// The OpenCode Go windows as the Usage panel shows them: label, value text,
+/// share used, reset text and whether requests are refused.
+pub(crate) struct GoWindowRow {
+    pub label: String,
+    pub value: String,
+    pub fraction: f32,
+    pub reset: String,
+    pub limited: bool,
+}
+
+pub(crate) fn go_window_rows(usage: &argentum_domain::GoUsage, now: u64) -> Vec<GoWindowRow> {
+    usage
+        .windows
+        .iter()
+        .map(|window| GoWindowRow {
+            label: window.kind.label().to_owned(),
+            value: if window.limited {
+                "Limit reached".to_owned()
+            } else {
+                format!("{}% used", window.percent)
+            },
+            fraction: f32::from(window.percent) / 100.0,
+            reset: window
+                .resets_in_text(now)
+                .map(|text| format!("Resets in {text}"))
+                .unwrap_or_default(),
+            limited: window.limited,
+        })
+        .collect()
+}
+
+/// The status bar's OpenCode Go reading: the text, a tooltip with every window,
+/// the most used share (0 to 1) and whether any window refuses requests. Empty
+/// text when there are no windows.
+pub(crate) fn go_status(usage: &argentum_domain::GoUsage, now: u64) -> (String, String, f32, bool) {
+    let tip = usage
+        .windows
+        .iter()
+        .map(|window| window.summary(now))
+        .collect::<Vec<_>>()
+        .join(". ");
+    // While limited, the owner can send again once the last limited window resets.
+    let blocking = usage
+        .windows
+        .iter()
+        .filter(|window| window.limited)
+        .max_by_key(|window| window.resets_at_unix_seconds.unwrap_or(0));
+    if let Some(window) = blocking {
+        let label = window.resets_in_text(now).map_or_else(
+            || "Go limited".to_owned(),
+            |text| format!("Go limited, resets in {text}"),
+        );
+        return (label, tip, 1.0, true);
+    }
+    let Some(most) = usage.windows.iter().map(|window| window.percent).max() else {
+        return (String::new(), String::new(), 0.0, false);
+    };
+    (format!("Go {most}%"), tip, f32::from(most) / 100.0, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,5 +517,52 @@ mod tests {
         };
         assert_eq!(status_limits_label(Some(&limits)), "Tokens 5k of 100k left");
         assert_eq!(status_limits_label(None), "");
+    }
+
+    #[test]
+    fn go_status_shows_the_most_used_window_or_when_the_limit_lifts() {
+        use argentum_domain::{GoUsage, GoUsageWindow, GoUsageWindowKind};
+        let window = |kind, percent, limited, resets| GoUsageWindow {
+            kind,
+            percent,
+            limited,
+            resets_at_unix_seconds: resets,
+        };
+        let ok = GoUsage {
+            windows: vec![
+                window(
+                    GoUsageWindowKind::Rolling,
+                    12,
+                    false,
+                    Some(1_000 + 3 * 3600 + 1200),
+                ),
+                window(GoUsageWindowKind::Weekly, 41, false, None),
+            ],
+        };
+        let (label, tip, fraction, limited) = go_status(&ok, 1_000);
+        assert_eq!(label, "Go 41%");
+        assert_eq!(tip, "Rolling 12% used, resets in 3h 20m. Weekly 41% used");
+        assert!(!limited && (fraction - 0.41).abs() < 1e-6);
+        let rows = go_window_rows(&ok, 1_000);
+        assert_eq!(rows[0].value, "12% used");
+        assert_eq!(rows[0].reset, "Resets in 3h 20m");
+        assert_eq!(rows[1].reset, "");
+        let blocked = GoUsage {
+            windows: vec![
+                window(GoUsageWindowKind::Rolling, 100, true, Some(1_000 + 600)),
+                window(
+                    GoUsageWindowKind::Weekly,
+                    100,
+                    true,
+                    Some(1_000 + 2 * 86_400 + 3600),
+                ),
+                window(GoUsageWindowKind::Monthly, 30, false, None),
+            ],
+        };
+        let (label, _, fraction, limited) = go_status(&blocked, 1_000);
+        assert_eq!(label, "Go limited, resets in 2d 1h");
+        assert!(limited && fraction == 1.0);
+        assert_eq!(go_window_rows(&blocked, 1_000)[0].value, "Limit reached");
+        assert_eq!(go_status(&GoUsage { windows: vec![] }, 0).0, "");
     }
 }

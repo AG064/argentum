@@ -4,7 +4,7 @@
 // Only the conversation, the provider chooser, and approvals are always present.
 import { Theme, TrustTheme } from "theme.slint";
 import { App, Mods } from "state.slint";
-import { Badge, Btn, Chip, Divider, EmptyState, Field, Focus, Icon, IconBtn, Label, LiveDot, ResizeHandle, Ripple, Row, Scrim, Scroller, SectionLabel, Sheet, Tooltip } from "kit.slint";
+import { Badge, Btn, Chip, Divider, EmptyState, Field, Focus, Icon, IconBtn, Label, LiveDot, ResizeHandle, Ripple, Row, Scrim, Scroller, SectionLabel, Ring, Sheet, Tooltip } from "kit.slint";
 import { SessionItemView } from "../view-models.slint";
 import { BrandMark } from "../components/brand.slint";
 import { Composer, Conversation, EmptyHero } from "chat.slint";
@@ -362,6 +362,45 @@ component StatusItem inherits Rectangle {
     }
 }
 
+component GoStatusItem inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+    in property <float> fraction;
+    callback clicked();
+    width: row.preferred-width;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: root.tip != "" ? root.text + ". " + root.tip : root.text;
+    accessible-action-default => { root.clicked(); }
+    row := HorizontalLayout {
+        padding-left: Theme.sp8;
+        padding-right: Theme.sp8;
+        spacing: Theme.sp6;
+        Ring {
+            y: (parent.height - self.height) / 2;
+            fraction: root.fraction;
+            size: 14px;
+            stroke: 2px;
+        }
+        Label {
+            text: root.text;
+            tone: touch.has-hover ? "secondary" : "muted";
+            size: "xs";
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if touch.has-hover && root.tip != "": Tooltip {
+        x: 0;
+        y: -self.height - 4px;
+        text: root.tip;
+    }
+}
+
 component StatusBar inherits Rectangle {
     callback open-providers();
     height: 24px;
@@ -416,6 +455,14 @@ component StatusBar inherits Rectangle {
         if App.status_limits && App.status_limits_label != "": StatusItem {
             text: App.status_limits_label;
             tip: "Open usage and limits";
+            clicked => { root.show-panel("usage"); }
+        }
+        // OpenCode Go limits: a small ring like the context ring, and the most used
+        // window as text. Only while an OpenCode Go profile is the selected one.
+        if App.status_limits && App.go_status_label != "" && App.provider_id == App.go_usage_profile_id: GoStatusItem {
+            text: App.go_status_label;
+            tip: App.go_status_tip;
+            fraction: App.go_status_limited ? 1 : App.go_status_fraction;
             clicked => { root.show-panel("usage"); }
         }
         if App.status_cache && App.status_cache_label != "": StatusItem {
