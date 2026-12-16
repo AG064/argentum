@@ -70,6 +70,7 @@ argentum-workspaces = { path = "crates/argentum-workspaces" }
 
 async-trait = "0.1"
 bytes = "1"
+cc = "1.4"
 android-activity = { version = "0.6", default-features = false, features = ["native-activity"] }
 cap-std = "4.0.3"
 crossterm = "0.29"

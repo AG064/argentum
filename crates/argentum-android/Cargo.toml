@@ -12,6 +12,9 @@ name = "main"
 path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
+[build-dependencies]
+cc.workspace = true
+
 [features]
 default = []
 # Builds the on-device llama.cpp engine into the app.

@@ -294,6 +294,7 @@ dependencies = [
  "argentum-security",
  "argentum-store",
  "argentum-ui",
+ "cc",
  "jni 0.22.4",
  "slint",
  "tokio",

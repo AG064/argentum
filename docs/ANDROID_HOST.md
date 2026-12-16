@@ -22,7 +22,7 @@ below) and are not in the release APK.
 
 ## Build
 
-You need a JDK 17, the Android SDK with NDK 30.0.16248370, `cargo-ndk`, and the
+You need a JDK 17, the Android SDK with NDK 27.0.12077973, `cargo-ndk`, and the
 Rust targets `aarch64-linux-android` and `x86_64-linux-android`. Set `ANDROID_HOME`.
 `GRADLE_USER_HOME`, `ANDROID_USER_HOME` and `ANDROID_AVD_HOME` move the Gradle and
 Android user folders if you want them elsewhere.
