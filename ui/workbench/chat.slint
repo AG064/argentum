@@ -1052,11 +1052,8 @@ export component Composer inherits Rectangle {
                 clicked => { root.steer(); }
             }
             if Mods.context-meter: ctx-meter := Rectangle {
-                // The ring and, beside it, the tokens used over the window, so the
-                // reading needs no hover. A tap or click opens the details: used,
+                // Only the ring shows. A tap or click opens the details: used,
                 // free and how far compaction is.
-                private property <bool> with-number: root.context-fraction >= 0 && App.context_meter_label != "";
-                private property <color> tone: root.context-fraction >= 0.9 ? Theme.meter-full : root.context-fraction >= 0.7 ? Theme.meter-warn : Theme.text-2;
                 width: meter-row.preferred-width;
                 y: 0;
                 private property <bool> show-numbers: false;
@@ -1071,14 +1068,6 @@ export component Composer inherits Rectangle {
                     spacing: Theme.sp4;
                     padding-left: Theme.sp4;
                     padding-right: Theme.sp6;
-                    if ctx-meter.with-number: Text {
-                        text: App.context_meter_label;
-                        color: ctx-meter.tone;
-                        font-size: Theme.fs-xs;
-                        font-family: Theme.font-mono;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
                     Ring {
                         y: (parent.height - self.height) / 2;
                         fraction: root.context-fraction;

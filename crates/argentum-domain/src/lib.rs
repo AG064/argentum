@@ -2579,7 +2579,11 @@ const OPENAI_EFFORT_LEVELS: [ThinkingMode; 4] = [
 /// `deepseek-v4-flash` names are served by the same model
 /// (<https://api-docs.deepseek.com/quick_start/pricing>). OpenCode Go keeps the
 /// two levels Argentum offered before, because its documentation for DeepSeek
-/// effort levels has not been checked. OpenAI's `GET /models` reports no
+/// effort levels has not been checked. Its model list reports no levels, so every
+/// `deepseek-` model there gets them, the same rule that decides whether the
+/// reasoning field is sent. New IDs such as `deepseek-v4.1-flash-fast` then work
+/// without a code change; OpenCode's model data lists all of them as reasoning
+/// models (<https://models.dev/api.json>, provider `opencode-go`). OpenAI's `GET /models` reports no
 /// levels; each GPT-5.6 model page lists `none`, `low`, `medium`, `high`,
 /// `xhigh` and `max` (<https://developers.openai.com/api/docs/models/gpt-5.6>).
 /// `none` is the Off mode, and `xhigh` is not offered. The endpoint must match
@@ -2600,7 +2604,7 @@ pub fn known_thinking_levels(endpoint: &str, model: &str) -> &'static [ThinkingM
             | "deepseek-v4-flash"
             | "deepseek-v4-flash-vision-exp",
         ) => &DEEPSEEK_EFFORT_LEVELS,
-        ("opencode.ai", "inference/go/openai/v1", "deepseek-v4.1-flash" | "deepseek-v4-pro") => {
+        ("opencode.ai", "inference/go/openai/v1", model) if model.starts_with("deepseek-") => {
             &OPENCODE_GO_DEEPSEEK_EFFORT_LEVELS
         }
         ("api.openai.com", "v1", "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna") => {
@@ -4499,7 +4503,12 @@ mod model_name_tests {
                 [Low, High, Max]
             );
         }
-        for model in ["deepseek-v4.1-flash", "deepseek-v4-pro"] {
+        for model in [
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-fast",
+            "deepseek-v4.1-flash-ultra-fast",
+            "deepseek-v4-pro",
+        ] {
             assert_eq!(
                 known_thinking_levels("https://opencode.ai/inference/go/openai/v1/", model),
                 [High, Max]
