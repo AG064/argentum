@@ -144,6 +144,35 @@ pub struct FinalFailure {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recoverable: Option<bool>,
+    /// A stable code from [`run_failure`]. Absent on records written before codes existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// Stable codes for why a run did not complete. They appear in the app,
+/// `argentum chat`, `argentum run` and the JSON output. Never rename one:
+/// scripts match on these strings.
+pub mod run_failure {
+    /// The provider stream broke or could not be set up.
+    pub const PROVIDER_STREAM_FAILED: &str = "provider_stream_failed";
+    /// The request was larger than the context the run can send.
+    pub const CONTEXT_CAPACITY: &str = "context_capacity_exceeded";
+    /// The reply hit the output token limit before it finished.
+    pub const OUTPUT_LIMIT_TRUNCATED: &str = "output_limit_truncated";
+    /// The reply hit the context window before it finished.
+    pub const CONTEXT_WINDOW_TRUNCATED: &str = "context_window_truncated";
+    /// A tool call was refused at the execution or policy boundary.
+    pub const TOOL_BOUNDARY_REFUSED: &str = "tool_boundary_refused";
+    /// The run stopped to wait for an approval that was not given.
+    pub const APPROVAL_REQUIRED: &str = "approval_required";
+    /// The owner or the host cancelled the run.
+    pub const CANCELLED: &str = "cancelled";
+    /// An internal component failed (for example a poisoned lock after a panic).
+    pub const RUNTIME_CRASH: &str = "runtime_crash";
+    /// The run stopped because the host stopped before it finished.
+    pub const INTERRUPTED: &str = "interrupted";
+    /// Any other failure.
+    pub const RUNTIME_FAILURE: &str = "runtime_failure";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
