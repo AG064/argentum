@@ -749,6 +749,19 @@ fn local_requests(ui: &UiHandle) {
     }
 }
 
+/// The conversation with the context meter set to `percent` of a 100k window.
+fn ring_at(ui: &UiHandle, percent: i32) {
+    modules(ui, "full");
+    session_usage(ui);
+    ui.window().set_usage_reported(true);
+    ui.window().set_context_window_reported(true);
+    ui.window().set_context_window_tokens(100_000);
+    ui.window().set_usage_total_tokens(percent * 1_000);
+    ui.window()
+        .global::<App>()
+        .set_context_meter_label(format!("{percent}k").into());
+}
+
 fn silver(ui: &UiHandle) {
     workbench::apply_preferences(
         ui.window(),
@@ -1082,6 +1095,31 @@ fn scenes() -> Vec<Scene> {
             modules(ui, "full");
             session_usage(ui);
             running_with_tokens(ui);
+        }),
+        s("ring-25", (1440, 900), |ui| ring_at(ui, 25)),
+        s("ring-25-light", (1440, 900), |ui| {
+            ring_at(ui, 25);
+            silver(ui);
+        }),
+        s("ring-50", (1440, 900), |ui| ring_at(ui, 50)),
+        s("ring-50-light", (1440, 900), |ui| {
+            ring_at(ui, 50);
+            silver(ui);
+        }),
+        s("ring-75", (1440, 900), |ui| ring_at(ui, 75)),
+        s("ring-75-light", (1440, 900), |ui| {
+            ring_at(ui, 75);
+            silver(ui);
+        }),
+        s("ring-95", (1440, 900), |ui| ring_at(ui, 95)),
+        s("ring-95-light", (1440, 900), |ui| {
+            ring_at(ui, 95);
+            silver(ui);
+        }),
+        s("ring-100", (1440, 900), |ui| ring_at(ui, 100)),
+        s("ring-100-light", (1440, 900), |ui| {
+            ring_at(ui, 100);
+            silver(ui);
         }),
         s("08-model-picker", (1440, 900), |ui| {
             modules(ui, "full");
