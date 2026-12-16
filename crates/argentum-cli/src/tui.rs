@@ -1003,10 +1003,15 @@ impl TuiState {
             AppEvent::RunError {
                 session_id,
                 message,
+                code,
                 ..
             } if self.active_session_id == Some(session_id) => {
-                self.status = format!("Run failed: {}", bounded_text(&message));
-                self.append_system(&format!("Run failed: {message}"));
+                let failure = match code.as_deref() {
+                    Some(code) if !code.is_empty() => format!("[{code}] {message}"),
+                    _ => message,
+                };
+                self.status = format!("Run failed: {}", bounded_text(&failure));
+                self.append_system(&format!("Run failed: {failure}"));
             }
             _ => {}
         }
@@ -2240,7 +2245,7 @@ fn tool_result_label(result: ToolResultState) -> &'static str {
         ToolResultState::Succeeded => "succeeded",
         ToolResultState::Failed => "failed",
         ToolResultState::Cancelled => "cancelled",
-        ToolResultState::NotExecuted => "not executed",
+        ToolResultState::NotExecuted => "skipped",
     }
 }
 

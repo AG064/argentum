@@ -329,10 +329,8 @@ fn lines_for(entry: &TimelineEntry) -> Vec<Line> {
                 .unwrap_or((entry.text.as_str(), ""));
             let mut summary_lines = summary.split('\n').map(|line| line.trim_end_matches('\r'));
             let first_summary = summary_lines.next().unwrap_or("");
-            let failed = matches!(
-                entry.state.as_str(),
-                "failed" | "cancelled" | "not executed"
-            );
+            // "skipped" is a call that did not run because of steering, not a failure.
+            let failed = matches!(entry.state.as_str(), "failed" | "cancelled");
             let running = entry.state == "running";
             let mut segments = vec![(tool.to_owned(), Tone::Strong)];
             if !first_summary.is_empty() {

@@ -3712,6 +3712,9 @@ pub enum AppEvent {
         run_id: RunId,
         message: String,
         recoverable: bool,
+        /// A stable run failure code (see `final_result::run_failure`). Absent on older records.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
 }
 
@@ -4012,6 +4015,7 @@ mod tests {
                 run_id,
                 message: "bounded failure".into(),
                 recoverable: true,
+                code: Some("runtime_failure".into()),
             },
         ];
 
