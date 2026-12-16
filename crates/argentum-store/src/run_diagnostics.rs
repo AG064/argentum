@@ -1753,6 +1753,7 @@ mod tests {
                 run_id: run,
                 message: canaries[7].into(),
                 recoverable: false,
+                code: None,
             },
         );
         append(

@@ -678,3 +678,170 @@ async fn minimax_split_continuation_retains_documented_blocks_on_actual_next_htt
             .expect("synthetic-only evidence");
     }
 }
+
+fn deepseek_go_accumulator() -> minimax_continuation::Accumulator {
+    minimax_continuation::Accumulator::new(
+        "https://opencode.ai/inference/go/openai/v1/",
+        "deepseek-v4.1-flash-fast",
+        uuid::Uuid::new_v4(),
+    )
+    .unwrap()
+    .for_deepseek()
+}
+
+#[test]
+fn minimax_state_still_rejects_the_reasoning_alias_with_a_named_reason() {
+    let mut assembly = minimax_continuation::Accumulator::new(
+        "https://api.minimax.io/v1/",
+        "test-model",
+        uuid::Uuid::new_v4(),
+    )
+    .unwrap();
+    let error = push_json(
+        &mut assembly,
+        serde_json::json!({"reasoning":"synthetic"}),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("`reasoning` field"), "{error}");
+    assert!(!error.contains("over-capacity"), "{error}");
+}
+
+#[test]
+fn deepseek_state_keeps_reasoning_sent_in_the_alias_field() {
+    // OpenCode Go streams DeepSeek's thinking as `reasoning`, not
+    // `reasoning_content`. A run with thinking on failed on the first reply.
+    let mut assembly = deepseek_go_accumulator();
+    push_json(
+        &mut assembly,
+        serde_json::json!({"reasoning":"SYNTHETIC "}),
+        None,
+    )
+    .unwrap();
+    push_json(
+        &mut assembly,
+        serde_json::json!({"reasoning":"THOUGHT"}),
+        None,
+    )
+    .unwrap();
+    let call = synthetic_call("call");
+    push_json(
+        &mut assembly,
+        serde_json::json!({"tool_calls":[{"index":0,"id":"call","type":"function",
+            "function":{"name":"read_text","arguments":"{\"path\":\"notes.txt\"}"}}]}),
+        Some("tool_calls"),
+    )
+    .unwrap();
+    let state = assembly.finish(&[call]).unwrap();
+    assert_eq!(
+        state.reasoning_content.as_deref(),
+        Some("SYNTHETIC THOUGHT")
+    );
+}
+
+#[test]
+fn deepseek_state_accepts_matching_fields_and_rejects_conflicting_ones() {
+    let mut same = deepseek_go_accumulator();
+    push_json(
+        &mut same,
+        serde_json::json!({"reasoning":"one","reasoning_content":"one"}),
+        Some("stop"),
+    )
+    .unwrap();
+    assert_eq!(
+        same.finish(&[]).unwrap().reasoning_content.as_deref(),
+        Some("one")
+    );
+
+    let mut conflicting = deepseek_go_accumulator();
+    let error = push_json(
+        &mut conflicting,
+        serde_json::json!({"reasoning":"one","reasoning_content":"two"}),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("different reasoning"), "{error}");
+}
+
+#[test]
+fn deepseek_state_ignores_minimax_reasoning_blocks() {
+    // DeepSeek never reads `reasoning_details` back, so blocks a gateway adds
+    // are neither validated nor replayed.
+    let mut assembly = deepseek_go_accumulator();
+    push_json(
+        &mut assembly,
+        serde_json::json!({"reasoning":"kept","reasoning_details":[
+            {"type":"reasoning.encrypted","data":"synthetic"}
+        ]}),
+        Some("stop"),
+    )
+    .unwrap();
+    let state = assembly.finish(&[]).unwrap();
+    assert_eq!(state.reasoning_content.as_deref(), Some("kept"));
+    assert!(state.reasoning_details.is_empty());
+}
+
+async fn stream_minimax_mock(body: &str) -> (Result<(), ProviderError>, Vec<ProviderEvent>) {
+    let response = event_stream_response(body);
+    let (endpoint, requests, worker) = spawn_mock_server_sequence(vec![response]);
+    let mut provider = test_provider("https://api.minimax.io/v1/", None);
+    provider.test_completion_endpoint = Some(Url::parse(&endpoint).unwrap());
+    let (sender, mut receiver) = mpsc::channel(64);
+    let result = provider
+        .stream(crate::tests::empty_model_request(), sender)
+        .await;
+    let mut events = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        events.push(event);
+    }
+    requests.recv_timeout(Duration::from_secs(2)).unwrap();
+    worker.join().unwrap();
+    (result, events)
+}
+
+#[tokio::test]
+async fn a_final_answer_survives_reasoning_state_that_cannot_be_kept() {
+    // The state is only sent back after tool calls. A final answer whose state
+    // breaks a rule keeps its text and completes without the state.
+    let (result, events) = stream_minimax_mock(concat!(
+        "data: {\"id\":\"synthetic\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning\":\"SYNTHETIC\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"synthetic\",\"choices\":[{\"delta\":{\"content\":\"synthetic answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    ))
+    .await;
+    result.expect("final answer completes");
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::Delta(delta) => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "synthetic answer");
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, ProviderEvent::Completed)));
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, ProviderEvent::AssistantContinuation(_))));
+}
+
+#[tokio::test]
+async fn tool_calls_still_fail_with_the_named_reason_when_state_cannot_be_kept() {
+    let (result, events) = stream_minimax_mock(concat!(
+        "data: {\"id\":\"synthetic\",\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning\":\"SYNTHETIC\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"synthetic\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call\",\"type\":\"function\",\"function\":{\"name\":\"read_text\",\"arguments\":\"{\\\"path\\\":\\\"notes.txt\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    ))
+    .await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("`reasoning` field"), "{error}");
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        ProviderEvent::ToolCall(_)
+            | ProviderEvent::AssistantContinuation(_)
+            | ProviderEvent::Completed
+    )));
+}
