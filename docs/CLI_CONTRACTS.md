@@ -79,3 +79,35 @@ budget cannot run. Usage that was never reported stays unknown. Argentum does no
 or make up a number. Retries and summaries count against the allowance. Recovery after a
 crash does not repeat work or quietly resume a goal. Argentum has no background service, and the
 model cannot give itself new permissions.
+
+## Run failure codes
+
+Every run that does not complete has a stable `code`. The app shows it in front of the
+error message as `[code] message`, `argentum chat` shows it in the "Run failed" line, and
+`argentum run` puts it in the JSON as `failure.code`. A run that is `complete` has no
+`failure` and no code. Scripts can match on these values. They do not change between
+releases.
+
+| Code | Meaning |
+|---|---|
+| `provider_stream_failed` | The provider's reply stream broke or could not be set up. |
+| `context_capacity_exceeded` | The request was larger than the context the run can send. |
+| `output_limit_truncated` | The reply hit the output token limit before it finished. |
+| `context_window_truncated` | The reply hit the context window before it finished. |
+| `tool_boundary_refused` | A tool call was refused at the execution or policy boundary. |
+| `approval_required` | The run stopped to wait for an approval that was not given. |
+| `cancelled` | The owner or the host cancelled the run. |
+| `interrupted` | The host stopped before the run finished. |
+| `runtime_crash` | An internal component failed, for example a poisoned lock after a panic. |
+| `runtime_failure` | Any other failure. |
+
+A reply that stops early keeps the text and reasoning streamed before the stop. The saved
+message is marked `failed` or `interrupted`, so it reads as incomplete. A reply stream that
+breaks before any tool call of that reply has run is retried, within the same attempt and
+wait limits as other provider retries. The retry shows as "Retrying", and the text
+streamed before the break stays in the reply, followed by the retried answer.
+
+A skipped tool call is one that accepted steering stopped before it ran. The model's tool
+result keeps its stored `not_executed` value with the reason
+`accepted_steering_requires_fresh_model_decision`. The CLI and desktop app show such calls
+as "skipped", and they are not counted as failures.
