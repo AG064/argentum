@@ -2624,6 +2624,10 @@ pub struct ProviderModel {
     /// `None` when it does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepts_images: Option<bool>,
+    /// The largest output the provider's list allows for this model, in tokens.
+    /// `None` when the list does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum_output_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4009,6 +4013,7 @@ mod tests {
                     label: "DeepSeek Chat".into(),
                     context_window_tokens: Some(65_536),
                     thinking_levels: Vec::new(),
+                    maximum_output_tokens: None,
                 }],
                 selected_model: "deepseek-chat".into(),
                 source: ProviderCatalogSource::Live,

@@ -134,6 +134,7 @@ fn catalogue_models(
                     .into(),
                 context_window_tokens: None,
                 thinking_levels,
+                maximum_output_tokens: None,
             })
         })
         .collect::<Result<Vec<_>, ProviderError>>()?;

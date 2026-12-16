@@ -3,21 +3,25 @@
 
 //! The first, free step of compaction: shorten old tool output.
 //!
-//! When a request is close to the context window, the output of tool calls
-//! from earlier turns is cut to its first lines before anything else happens.
-//! This needs no model call and changes nothing that is stored: the full
-//! output stays in the session's records, and the agent can run the tool
-//! again for its current content. The newest exchanges and this run's own
-//! tool results are never shortened. A request that does not fit at all goes
-//! to the model summary as before.
+//! When a request is close to the context window, or close to its byte or
+//! message bound, the output of tool calls from earlier turns is cut to its
+//! first lines before anything else happens. This needs no model call and
+//! changes nothing that is stored: the full output stays in the session's
+//! records, and the agent can run the tool again for its current content. The
+//! newest exchanges are kept whole, and so is the short output of any
+//! exchange. A request that does not fit at all goes to the model summary as
+//! before.
 
 use argentum_domain::context_budget::RequestAccounting;
-use argentum_providers::ModelRequest;
+use argentum_providers::{ModelRequest, ModelToolExchange};
 use serde_json::json;
 
 /// Share of the usable context, in percent, at which old tool output starts
 /// to be shortened, before the window is full.
 pub(super) const TRIM_START_PERCENT: u64 = 85;
+/// Share of a request byte or message bound, in percent, at which old tool
+/// output is shortened and compaction starts, before the bound is reached.
+pub(super) const BOUND_NEAR_PERCENT: u64 = 85;
 /// Earlier exchanges, newest first, whose output is kept whole.
 pub(super) const KEEP_WHOLE_EXCHANGES: usize = 2;
 /// Output longer than this is shortened.
@@ -32,8 +36,25 @@ pub(super) fn near_full(accounting: &RequestAccounting) -> bool {
             >= accounting.usable_context.saturating_mul(TRIM_START_PERCENT)
 }
 
+/// True when the request bytes or the message count are at least
+/// [`BOUND_NEAR_PERCENT`] of their bounds. Token accounting cannot see these
+/// bounds, so a long tool-heavy session would otherwise hit them first.
+pub(super) fn near_byte_or_message_bound(
+    request_bytes: usize,
+    byte_bound: usize,
+    messages: usize,
+    message_bound: usize,
+) -> bool {
+    (request_bytes as u64).saturating_mul(100)
+        >= (byte_bound as u64).saturating_mul(BOUND_NEAR_PERCENT)
+        || (messages as u64).saturating_mul(100)
+            >= (message_bound as u64).saturating_mul(BOUND_NEAR_PERCENT)
+}
+
 /// The request with old tool output shortened, or `None` when nothing in it
-/// is old and long enough to shorten.
+/// is old and long enough to shorten. Only the history is shortened: this
+/// run's own tool results stay whole, because the model must see what it did
+/// in this run.
 pub(super) fn trim_old_tool_output(request: &ModelRequest) -> Option<(ModelRequest, usize)> {
     let mut trimmed = request.clone();
     let exchange_positions = trimmed
@@ -51,14 +72,20 @@ pub(super) fn trim_old_tool_output(request: &ModelRequest) -> Option<(ModelReque
         let Some(exchange) = trimmed.history[index].tool_exchange.as_mut() else {
             continue;
         };
-        for result in &mut exchange.results {
-            if result.content.len() > TRIM_ABOVE_BYTES {
-                result.content = shortened_output(&result.content);
-                shortened += 1;
-            }
-        }
+        shortened += shorten_results(exchange);
     }
     (shortened > 0).then_some((trimmed, shortened))
+}
+
+fn shorten_results(exchange: &mut ModelToolExchange) -> usize {
+    let mut shortened = 0;
+    for result in &mut exchange.results {
+        if result.content.len() > TRIM_ABOVE_BYTES {
+            result.content = shortened_output(&result.content);
+            shortened += 1;
+        }
+    }
+    shortened
 }
 
 /// A placeholder that keeps the start of the output and says what happened.
@@ -188,5 +215,14 @@ mod tests {
         assert!(near_full(&accounting));
         accounting.usable_context = 0;
         assert!(!near_full(&accounting));
+    }
+
+    #[test]
+    fn byte_and_message_bounds_start_compaction_at_eighty_five_percent() {
+        // 85 percent of 524,288 bytes is 445,644.8 bytes.
+        assert!(!near_byte_or_message_bound(445_644, 524_288, 0, 128));
+        assert!(near_byte_or_message_bound(445_645, 524_288, 0, 128));
+        assert!(!near_byte_or_message_bound(0, 524_288, 108, 128));
+        assert!(near_byte_or_message_bound(0, 524_288, 109, 128));
     }
 }
