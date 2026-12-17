@@ -232,6 +232,19 @@ pub struct TuiState {
     progress_tick: u8,
     progress_since: std::cell::Cell<Option<std::time::Instant>>,
     context_use: Option<(argentum_domain::SessionId, u64, u64)>,
+    /// The selected profile when it uses OpenCode Go, whose limit windows the
+    /// footer shows.
+    go_profile: Option<String>,
+    /// The windows as one short line, and whether any refuses requests.
+    go_usage: Option<(String, bool)>,
+    /// The account balance as one short amount, "$12.40", for DeepSeek and
+    /// OpenRouter.
+    usage_balance: Option<String>,
+    /// The windows should be read again from the service.
+    go_usage_wanted: bool,
+    /// When the windows were last read, and the owner's refresh time in minutes.
+    go_refresh: argentum_domain::usage_refresh::UsageRefresh,
+    refresh_minutes: u32,
     interrupt_armed: bool,
     terminal_width: u16,
     coding_preflight_issue: Option<String>,
@@ -302,6 +315,12 @@ impl TuiState {
             progress_tick: 0,
             progress_since: std::cell::Cell::new(None),
             context_use: None,
+            go_profile: None,
+            go_usage: None,
+            usage_balance: None,
+            go_usage_wanted: false,
+            go_refresh: argentum_domain::usage_refresh::UsageRefresh::new(),
+            refresh_minutes: argentum_domain::usage_refresh::DEFAULT_REFRESH_MINUTES,
             interrupt_armed: false,
             terminal_width: DEFAULT_TERMINAL_WIDTH,
             coding_preflight_issue: None,
@@ -770,6 +789,8 @@ impl TuiState {
                     || self.active_run_id == Some(run_id)
                     || self.active_session_id.is_none();
                 if lifecycle.is_terminal() {
+                    // The run's requests change the OpenCode Go limits.
+                    self.go_usage_wanted |= self.go_profile.is_some();
                     self.followups.terminal(run_id, lifecycle);
                     self.observed_runs.retain(|_, active| *active != run_id);
                     if self.active_run_id == Some(run_id) {
@@ -1027,6 +1048,34 @@ impl TuiState {
             }
             AppEvent::ProviderProfilesSnapshot { profiles } => {
                 self.apply_provider_profiles(&profiles);
+            }
+            AppEvent::GoUsageLoaded {
+                profile_id,
+                usage,
+                balance,
+                error,
+            } => {
+                if self.go_profile.as_deref() == Some(profile_id.as_str()) {
+                    self.go_refresh.finish(now_seconds(), error.is_empty());
+                    // A failed read keeps the last windows and balance.
+                    if error.is_empty() {
+                        self.usage_balance = balance
+                            .map(|balance| balance.short)
+                            .filter(|short| !short.is_empty());
+                        self.go_usage =
+                            usage
+                                .filter(|usage| !usage.windows.is_empty())
+                                .map(|usage| {
+                                    (
+                                        usage.compact(),
+                                        usage.windows.iter().any(|window| window.limited),
+                                    )
+                                });
+                    }
+                }
+            }
+            AppEvent::UsageSettingsLoaded { settings } => {
+                self.refresh_minutes = settings.refresh_minutes;
             }
             AppEvent::HarnessSnapshotLoaded(snapshot) => {
                 self.permission_mode = snapshot
@@ -2126,7 +2175,32 @@ impl TuiState {
             self.model = model;
             self.model_endpoint.clone_from(&profile.endpoint);
             self.refresh_model_name();
+            // Only the selected profile, and only on its official host.
+            let go = (!self.local_text_mode
+                && argentum_domain::usage_refresh::usage_source(&profile.endpoint).is_some())
+            .then(|| profile.id.clone());
+            if go != self.go_profile {
+                self.go_usage = None;
+                self.usage_balance = None;
+                self.go_refresh.reset();
+                self.go_usage_wanted = go.is_some();
+                self.go_profile = go;
+            }
         }
+    }
+
+    /// The command that reads the OpenCode Go limits again, once, when the
+    /// footer needs them: after the profile is selected, after a run ends and
+    /// when the owner's refresh time has passed. Never while a read is waiting.
+    fn take_go_usage_command(&mut self, now: u64) -> Option<AppCommand> {
+        self.go_usage_wanted |=
+            self.go_profile.is_some() && self.go_refresh.due(now, self.refresh_minutes);
+        if !std::mem::take(&mut self.go_usage_wanted) || !self.go_refresh.begin(now) {
+            return None;
+        }
+        self.go_profile
+            .clone()
+            .map(|profile_id| AppCommand::LoadGoUsage { profile_id })
     }
 
     fn refresh_model_name(&mut self) {
@@ -2267,6 +2341,12 @@ impl TuiState {
             }
         }
     }
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn command_kind(command: &AppCommand) -> CommandKind {
@@ -2660,6 +2740,13 @@ async fn run_tty_session(host: &mut CommandHost, options: TuiOptions) -> Result<
     let (mut input_receiver, stop_input, input_thread) = spawn_input_reader(None);
 
     let mut command_tasks = JoinSet::new();
+    // The owner's refresh time for the limit windows.
+    dispatch_tui_action(
+        &mut state,
+        &local,
+        &mut command_tasks,
+        TuiAction::Dispatch(AppCommand::LoadUsageSettings),
+    );
 
     let session_result = run_tty_event_loop(
         &mut state,
@@ -2705,6 +2792,12 @@ where
     progress_clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = false;
     let mut next_frame = tokio::time::Instant::now() + frame_period;
+    // The first read of the limit windows, if a Go profile is selected.
+    let mut refresh_clock = tokio::time::interval(Duration::from_secs(30));
+    refresh_clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    if let Some(command) = state.take_go_usage_command(now_seconds()) {
+        dispatch_tui_action(state, local, command_tasks, TuiAction::Dispatch(command));
+    }
     loop {
         if dirty && tokio::time::Instant::now() >= next_frame {
             review::revalidate(state, local);
@@ -2713,6 +2806,12 @@ where
             next_frame = tokio::time::Instant::now() + frame_period;
         }
         tokio::select! {
+            _ = refresh_clock.tick() => {
+                // The schedule: read the limit windows again when due.
+                if let Some(command) = state.take_go_usage_command(now_seconds()) {
+                    dispatch_tui_action(state, local, command_tasks, TuiAction::Dispatch(command));
+                }
+            }
             _ = progress_clock.tick(), if state.progress_active() => {
                 state.progress_tick = state.progress_tick.wrapping_add(1);
                 dirty = true;
@@ -2763,6 +2862,14 @@ where
                         }
                         if review::take_refresh(state) {
                             review::schedule(state, local, command_tasks);
+                        }
+                        if let Some(command) = state.take_go_usage_command(now_seconds()) {
+                            dispatch_tui_action(
+                                state,
+                                local,
+                                command_tasks,
+                                TuiAction::Dispatch(command),
+                            );
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -3590,6 +3697,183 @@ mod tests {
         assert_eq!(state.served_model, None);
         assert_eq!(state.model_name, "DeepSeek-V4-Pro");
     }
+    #[test]
+    fn the_footer_shows_the_go_limit_windows_for_an_opencode_go_profile() {
+        use argentum_domain::{GoUsage, GoUsageWindow, GoUsageWindowKind};
+        let go = argentum_domain::ProviderProfile {
+            id: "opencode-go".into(),
+            label: "OpenCode Go".into(),
+            kind: argentum_domain::ProviderKind::OpenAiCompatible,
+            endpoint: "https://opencode.ai/inference/go/openai/v1/".into(),
+            model: "deepseek-v4.1-flash".into(),
+            selected: true,
+        };
+        let window = |kind, percent| GoUsageWindow {
+            kind,
+            percent,
+            limited: false,
+            resets_at_unix_seconds: None,
+        };
+        let mut state = TuiState::new(PathBuf::from("workspace"), true);
+        // Nothing to read, and nothing shown, for a provider without windows.
+        let mut local = deepseek_profile("deepseek-flash");
+        local.endpoint = "http://127.0.0.1:1234/v1/".into();
+        state.apply_provider_profiles(&[local]);
+        assert!(state.take_go_usage_command(now_seconds()).is_none());
+        assert!(!screen::frame(&state, 120, 30)
+            .rows
+            .join("\n")
+            .contains("5h"));
+
+        // Selecting the Go profile asks once for the windows.
+        state.apply_provider_profiles(std::slice::from_ref(&go));
+        assert!(matches!(
+            state.take_go_usage_command(now_seconds()),
+            Some(AppCommand::LoadGoUsage { profile_id }) if profile_id == "opencode-go"
+        ));
+        assert!(state.take_go_usage_command(now_seconds()).is_none());
+        state.apply_event(AppEvent::GoUsageLoaded {
+            profile_id: "opencode-go".into(),
+            usage: Some(GoUsage {
+                windows: vec![
+                    window(GoUsageWindowKind::Rolling, 42),
+                    window(GoUsageWindowKind::Weekly, 18),
+                    window(GoUsageWindowKind::Monthly, 6),
+                ],
+            }),
+            balance: None,
+            error: String::new(),
+        });
+        assert!(
+            screen::frame(&state, 120, 30)
+                .rows
+                .join("\n")
+                .contains("5h 42% \u{b7} wk 18% \u{b7} mo 6%"),
+            "{}",
+            screen::frame(&state, 120, 30).rows.join("\n")
+        );
+        // A narrow terminal keeps the model and drops the windows.
+        assert!(!screen::frame(&state, 30, 30)
+            .rows
+            .join("\n")
+            .contains("5h 42%"));
+
+        // A finished run asks again.
+        state.apply_event(AppEvent::RunStatusChanged {
+            run_id: uuid::Uuid::new_v4(),
+            lifecycle: TaskLifecycle::Complete,
+        });
+        assert!(state.take_go_usage_command(now_seconds()).is_some());
+
+        // Leaving the Go profile clears the windows.
+        state.apply_provider_profiles(&[deepseek_profile("deepseek-flash")]);
+        assert!(state.go_usage.is_none());
+        assert!(!screen::frame(&state, 120, 30)
+            .rows
+            .join("\n")
+            .contains("5h"));
+    }
+
+    #[test]
+    fn the_footer_shows_the_balance_when_it_fits_and_keeps_it_on_failure() {
+        let profile = |id: &str, endpoint: &str| argentum_domain::ProviderProfile {
+            id: id.into(),
+            label: id.into(),
+            kind: argentum_domain::ProviderKind::OpenAiCompatible,
+            endpoint: endpoint.into(),
+            model: "deepseek-v4-pro".into(),
+            selected: true,
+        };
+        let loaded = |error: &str| AppEvent::GoUsageLoaded {
+            profile_id: "deepseek".into(),
+            usage: None,
+            balance: error.is_empty().then(|| argentum_domain::AccountBalance {
+                remaining: "12.40 USD".into(),
+                short: "$12.40".into(),
+                ..Default::default()
+            }),
+            error: error.into(),
+        };
+        let mut state = TuiState::new(PathBuf::from("workspace"), true);
+        // A custom endpoint is never asked for a balance.
+        state.apply_provider_profiles(&[profile("deepseek", "https://proxy.example/v1/")]);
+        assert!(state.take_go_usage_command(now_seconds()).is_none());
+        state.apply_provider_profiles(&[profile("deepseek", "https://api.deepseek.com/")]);
+        assert!(matches!(
+            state.take_go_usage_command(now_seconds()),
+            Some(AppCommand::LoadGoUsage { profile_id }) if profile_id == "deepseek"
+        ));
+        state.apply_event(loaded(""));
+        assert!(screen::frame(&state, 120, 30)
+            .rows
+            .join("\n")
+            .contains("bal $12.40"));
+        // A narrow terminal drops it; a failed read keeps it.
+        assert!(!screen::frame(&state, 30, 30)
+            .rows
+            .join("\n")
+            .contains("bal $12.40"));
+        state.apply_event(loaded("timed out"));
+        assert_eq!(state.usage_balance.as_deref(), Some("$12.40"));
+        // Leaving the provider clears it.
+        state.apply_provider_profiles(&[profile("local", "http://127.0.0.1:1234/v1/")]);
+        assert!(state.usage_balance.is_none());
+    }
+
+    #[test]
+    fn the_footer_reads_the_go_limits_on_the_owners_schedule_and_keeps_them_on_failure() {
+        use argentum_domain::{GoUsage, GoUsageWindow, GoUsageWindowKind};
+        let go = argentum_domain::ProviderProfile {
+            id: "opencode-go".into(),
+            label: "OpenCode Go".into(),
+            kind: argentum_domain::ProviderKind::OpenAiCompatible,
+            endpoint: "https://opencode.ai/inference/go/openai/v1/".into(),
+            model: "deepseek-v4.1-flash".into(),
+            selected: true,
+        };
+        let loaded = |error: &str| AppEvent::GoUsageLoaded {
+            profile_id: "opencode-go".into(),
+            usage: (error.is_empty()).then(|| GoUsage {
+                windows: vec![GoUsageWindow {
+                    kind: GoUsageWindowKind::Weekly,
+                    percent: 18,
+                    limited: false,
+                    resets_at_unix_seconds: None,
+                }],
+            }),
+            balance: None,
+            error: error.into(),
+        };
+        let mut state = TuiState::new(PathBuf::from("workspace"), true);
+        state.apply_provider_profiles(std::slice::from_ref(&go));
+        let start = now_seconds();
+        assert!(state.take_go_usage_command(start).is_some());
+        // The read is still waiting: no second one, even when due.
+        assert!(state.take_go_usage_command(start + 60).is_none());
+        state.apply_event(loaded(""));
+        assert_eq!(state.go_usage.as_ref().unwrap().0, "wk 18%");
+        // The default is every 15 minutes.
+        assert!(state.take_go_usage_command(start + 14 * 60).is_none());
+        assert!(state.take_go_usage_command(start + 15 * 60 + 1).is_some());
+        // A failed read keeps the last windows.
+        state.apply_event(loaded("timed out"));
+        assert_eq!(state.go_usage.as_ref().unwrap().0, "wk 18%");
+        // Off never reads on its own.
+        state.apply_event(AppEvent::UsageSettingsLoaded {
+            settings: argentum_domain::usage_settings::UsageSettings {
+                refresh_minutes: 0,
+                ..Default::default()
+            },
+        });
+        assert!(state.take_go_usage_command(start + 10 * 3_600).is_none());
+        // A run that ends still asks once.
+        state.apply_event(AppEvent::RunStatusChanged {
+            run_id: uuid::Uuid::new_v4(),
+            lifecycle: TaskLifecycle::Complete,
+        });
+        assert!(state.take_go_usage_command(start + 10 * 3_600).is_some());
+    }
+
     use crate::HostConfig;
 
     fn key(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> KeyEvent {

@@ -9439,6 +9439,26 @@ The reply stream broke. Retrying (attempt {} of {}).
     /// uses the key the owner saved for it, on its own host; the result says
     /// only what the provider reported, or why it could not be read.
     async fn load_provider_balance(&self, profile_id: String) -> Result<(), RuntimeError> {
+        let (balance, error) = match self.provider_balance(&profile_id).await {
+            Ok(balance) => (balance, String::new()),
+            Err(RuntimeError::Provider(error)) => (None, error.to_string()),
+            Err(error) => return Err(error),
+        };
+        self.publish_transient(AppEvent::ProviderBalanceLoaded {
+            profile_id,
+            balance,
+            error,
+        });
+        Ok(())
+    }
+
+    /// The account balance for a profile, read now. Nothing is saved. `None`
+    /// for a provider that reports no balance, including any endpoint that is
+    /// not the provider's official host.
+    pub async fn provider_balance(
+        &self,
+        profile_id: &str,
+    ) -> Result<Option<argentum_domain::AccountBalance>, RuntimeError> {
         let Some(profile) = self
             .store
             .provider_profiles(self.project_id)?
@@ -9449,19 +9469,8 @@ The reply stream broke. Retrying (attempt {} of {}).
                 "no such provider profile".into(),
             )));
         };
-        let (balance, error) = match self.providers.provider_for_profile(&profile) {
-            Ok(provider) => match provider.account_balance().await {
-                Ok(balance) => (balance, String::new()),
-                Err(error) => (None, error.to_string()),
-            },
-            Err(error) => (None, error.to_string()),
-        };
-        self.publish_transient(AppEvent::ProviderBalanceLoaded {
-            profile_id,
-            balance,
-            error,
-        });
-        Ok(())
+        let provider = self.providers.provider_for_profile(&profile)?;
+        Ok(provider.account_balance().await?)
     }
 
     /// Reads the OpenCode Go allowance windows when the owner opens Usage or
@@ -9469,14 +9478,21 @@ The reply stream broke. Retrying (attempt {} of {}).
     /// its own host; the result says only what the service reported, or why
     /// it could not be read.
     async fn load_go_usage(&self, profile_id: String) -> Result<(), RuntimeError> {
-        let (usage, error) = match self.provider_go_usage(&profile_id).await {
-            Ok(usage) => (usage, String::new()),
-            Err(RuntimeError::Provider(error)) => (None, error.to_string()),
+        // A provider has windows or a balance, never both: the other read
+        // answers `None` without any request.
+        let (usage, balance, error) = match self.provider_go_usage(&profile_id).await {
+            Ok(usage) => match self.provider_balance(&profile_id).await {
+                Ok(balance) => (usage, balance, String::new()),
+                Err(RuntimeError::Provider(error)) => (usage, None, error.to_string()),
+                Err(error) => return Err(error),
+            },
+            Err(RuntimeError::Provider(error)) => (None, None, error.to_string()),
             Err(error) => return Err(error),
         };
         self.publish_transient(AppEvent::GoUsageLoaded {
             profile_id,
             usage,
+            balance,
             error,
         });
         Ok(())

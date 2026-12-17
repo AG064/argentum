@@ -56,12 +56,21 @@ and it saves nothing. The JSON output has `"read_only": true`. `provider refresh
 the other commands that change the database are refused in that case, with the message
 `another writable Argentum host owns this database`. Refresh the list in the app instead.
 
-`provider usage PROFILE_ID` shows the OpenCode Go allowance windows (rolling, weekly and
+`provider usage PROFILE_ID` shows the OpenCode Go allowance windows (5-hour, weekly and
 monthly): the percent used and when each resets, or that the limit is reached. It asks
 `opencode.ai` with the profile's saved key, only when you run it, and saves nothing, so it
 also works while the desktop app owns the database. A profile that is not OpenCode Go, or a
 key with no Go allowance, prints that there is nothing to show. With `--json` the output is
 `{"provider_id", "available", "windows": [{"kind", "percent", "limited", "resets_at_unix_seconds"}]}`.
+In the terminal chat, the footer shows the same windows on one line while an OpenCode Go
+profile is selected, for example `5h 42% · wk 18% · mo 6%`, and updates after each run.
+
+`provider usage` also prints the account balance of a DeepSeek or OpenRouter profile, read
+from the provider's own host with the profile's saved key, for example `Balance for deepseek: 12.40 USD`
+with the total, granted and topped-up amounts under it. A custom endpoint is never asked. In
+`--json` the balance is `"balance": {"remaining", "detail", "short", "lines"}` or null, and
+`available` is true when there are windows or a balance. In the terminal chat the footer adds
+`bal $12.40` after the windows when it fits.
 
 Every model needs a token budget before it can run. For a model whose context limit is
 built into Argentum, the budget is set from that limit automatically, unless you already
@@ -551,7 +560,7 @@ few suggest. Shell completion is not included.
 | `provider select` | provider | Select a provider profile |  |
 | `provider models` | provider | List models for a provider profile, with build identity. Read-only while another host owns the database |  |
 | `provider refresh` | provider | Same as provider models: ask the provider for its current model list |  |
-| `provider usage` | provider | Show OpenCode Go allowance windows for a provider profile (network, read-only) |  |
+| `provider usage` | provider | Show OpenCode Go allowance windows and the DeepSeek or OpenRouter balance for a provider profile (network, read-only) |  |
 | `provider model` | provider | Select a model for a provider profile |  |
 | `provider budget` | provider | Declare model budget limits. A maximum output above the limit the provider's model list gives is refused, and the request is not sent. |  |
 | `provider context` | provider | Configure local llama.cpp context |  |

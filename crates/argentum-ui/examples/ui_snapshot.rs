@@ -569,8 +569,116 @@ fn go_usage(ui: &UiHandle, limited: bool) {
     ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
         profile_id: "opencode-go".into(),
         usage: Some(argentum_domain::GoUsage { windows }),
+        balance: None,
         error: String::new(),
     });
+}
+
+/// OpenCode Go selected with the 5-hour, weekly and monthly shares given in
+/// percent. A share of 100 is a window that refuses requests. The windows reset
+/// in 2h 10m, 4d 3h and 21d.
+fn go_rings(ui: &UiHandle, percents: [u8; 3]) {
+    ui.window().set_provider_id("opencode-go".into());
+    ui.window().set_provider_label("OpenCode Go".into());
+    ui.window().set_provider_model("deepseek-v4.1-flash".into());
+    ui.window()
+        .global::<App>()
+        .set_status_limits_label("".into());
+    use argentum_domain::GoUsageWindowKind::{Monthly, Rolling, Weekly};
+    let resets = [
+        (Rolling, 2 * 3600 + 600 + 30),
+        (Weekly, 4 * 86_400 + 3 * 3600 + 30),
+        (Monthly, 21 * 86_400 + 30),
+    ];
+    let windows = resets
+        .into_iter()
+        .zip(percents)
+        .map(
+            |((kind, seconds), percent)| argentum_domain::GoUsageWindow {
+                kind,
+                percent,
+                limited: percent >= 100,
+                resets_at_unix_seconds: Some(unix_now() + seconds),
+            },
+        )
+        .collect();
+    ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
+        profile_id: "opencode-go".into(),
+        usage: Some(argentum_domain::GoUsage { windows }),
+        balance: None,
+        error: String::new(),
+    });
+}
+
+/// A conversation with the usage rings on the sidebar foot, or in the status bar
+/// when the sidebar is hidden.
+fn rings_scene(ui: &UiHandle, percents: [u8; 3], status_bar: bool) {
+    modules(ui, "full");
+    session_usage(ui);
+    go_rings(ui, percents);
+    if status_bar {
+        ui.window().global::<App>().set_sidebar_open(false);
+    }
+}
+/// DeepSeek selected with an account balance and no allowance windows, as
+/// read on the owner's schedule. `openrouter` shows OpenRouter credits instead.
+fn balance_rings(ui: &UiHandle, openrouter: bool) {
+    let (id, label, model, balance) = if openrouter {
+        (
+            "openrouter",
+            "OpenRouter",
+            "deepseek/deepseek-v4-pro",
+            argentum_domain::AccountBalance {
+                remaining: "22.25 USD".into(),
+                detail: "3.25 of 25.50 USD in credits used".into(),
+                short: "$22.25".into(),
+                lines: vec![
+                    "Credits: $25.50".into(),
+                    "Used: $3.25".into(),
+                    "Remaining: $22.25".into(),
+                ],
+            },
+        )
+    } else {
+        (
+            "deepseek",
+            "DeepSeek",
+            "deepseek-v4-pro",
+            argentum_domain::AccountBalance {
+                remaining: "12.40 USD".into(),
+                detail: String::new(),
+                short: "$12.40".into(),
+                lines: vec![
+                    "Total: $12.40".into(),
+                    "Granted: $2.40".into(),
+                    "Topped up: $10.00".into(),
+                ],
+            },
+        )
+    };
+    ui.window().set_provider_id(id.into());
+    ui.window().set_provider_label(label.into());
+    ui.window().set_provider_model(model.into());
+    ui.window()
+        .global::<App>()
+        .set_status_limits_label("".into());
+    ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
+        profile_id: id.into(),
+        usage: None,
+        balance: Some(balance),
+        error: String::new(),
+    });
+}
+
+/// A conversation with a balance and no windows on the sidebar foot, or in the
+/// status bar when the sidebar is hidden.
+fn balance_scene(ui: &UiHandle, openrouter: bool, status_bar: bool) {
+    modules(ui, "full");
+    session_usage(ui);
+    balance_rings(ui, openrouter);
+    if status_bar {
+        ui.window().global::<App>().set_sidebar_open(false);
+    }
 }
 
 /// A run stopped at the provider's request limit, with a known reset.
@@ -1703,6 +1811,114 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
             usage(ui);
             silver(ui);
         }),
+        s("rings-sidebar-low", D, |ui| {
+            rings_scene(ui, [12, 18, 6], false)
+        }),
+        s("rings-sidebar-warn", D, |ui| {
+            rings_scene(ui, [34, 85, 41], false)
+        }),
+        s("rings-sidebar-limited", D, |ui| {
+            rings_scene(ui, [62, 100, 71], false)
+        }),
+        s("rings-sidebar-low-light", D, |ui| {
+            rings_scene(ui, [12, 18, 6], false);
+            silver(ui);
+        }),
+        s("rings-sidebar-warn-light", D, |ui| {
+            rings_scene(ui, [34, 85, 41], false);
+            silver(ui);
+        }),
+        s("rings-sidebar-limited-light", D, |ui| {
+            rings_scene(ui, [62, 100, 71], false);
+            silver(ui);
+        }),
+        s("rings-status-low", D, |ui| {
+            rings_scene(ui, [12, 18, 6], true)
+        }),
+        s("rings-status-warn", D, |ui| {
+            rings_scene(ui, [34, 85, 41], true)
+        }),
+        s("rings-status-limited", D, |ui| {
+            rings_scene(ui, [62, 100, 71], true)
+        }),
+        s("rings-status-warn-light", D, |ui| {
+            rings_scene(ui, [34, 85, 41], true);
+            silver(ui);
+        }),
+        s("rings-hover-sidebar-warn", D, |ui| {
+            rings_scene(ui, [34, 85, 41], false)
+        }),
+        s("rings-hover-sidebar-failed", D, |ui| {
+            rings_scene(ui, [34, 85, 41], false);
+            ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
+                profile_id: "opencode-go".into(),
+                usage: None,
+                balance: None,
+                error: "timed out".into(),
+            });
+        }),
+        s("rings-hover-sidebar-limited-light", D, |ui| {
+            rings_scene(ui, [62, 100, 71], false);
+            silver(ui);
+        }),
+        s("rings-hover-status-warn", D, |ui| {
+            rings_scene(ui, [34, 85, 41], true)
+        }),
+        s("rings-hover-status-limited-light", D, |ui| {
+            rings_scene(ui, [62, 100, 71], true);
+            silver(ui);
+        }),
+        s("rings-drawer-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            rings_scene(ui, [34, 85, 41], false);
+            ui.window().set_drawer_open(true);
+        }),
+        s("balance-sidebar-deepseek", D, |ui| {
+            balance_scene(ui, false, false)
+        }),
+        s("balance-sidebar-openrouter", D, |ui| {
+            balance_scene(ui, true, false)
+        }),
+        s("balance-sidebar-deepseek-light", D, |ui| {
+            balance_scene(ui, false, false);
+            silver(ui);
+        }),
+        s("balance-status-deepseek", D, |ui| {
+            balance_scene(ui, false, true)
+        }),
+        s("balance-status-openrouter-light", D, |ui| {
+            balance_scene(ui, true, true);
+            silver(ui);
+        }),
+        s("rings-hover-sidebar-balance-deepseek", D, |ui| {
+            balance_scene(ui, false, false)
+        }),
+        s("rings-hover-sidebar-balance-openrouter-light", D, |ui| {
+            balance_scene(ui, true, false);
+            silver(ui);
+        }),
+        s("rings-hover-status-balance-deepseek", D, |ui| {
+            balance_scene(ui, false, true)
+        }),
+        s("balance-usage-deepseek", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            balance_rings(ui, false);
+        }),
+        s("balance-usage-openrouter-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            balance_rings(ui, true);
+            silver(ui);
+        }),
+        s("rings-none-sidebar", D, |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+        }),
         s("go-usage", (1440, 900), |ui| {
             modules(ui, "full");
             session_usage(ui);
@@ -2667,6 +2883,27 @@ fn select_text(ui: &UiHandle) {
     }
 }
 
+/// Where the mouse rests for the scenes that show a tooltip, in logical
+/// pixels, found by looking at the scene once.
+fn hover_point(name: &str, size: (u32, u32)) -> Option<(f32, f32)> {
+    let (width, height) = (size.0 as f32, size.1 as f32);
+    if !name.starts_with("rings-hover") {
+        return None;
+    }
+    Some(if name.contains("sidebar") {
+        (SIDEBAR_RINGS_X, height - 57.0)
+    } else {
+        let x = if name.contains("balance") {
+            STATUS_BALANCE_X
+        } else {
+            STATUS_RINGS_X
+        };
+        (width - x, height - 12.0)
+    })
+}
+const SIDEBAR_RINGS_X: f32 = 215.0;
+const STATUS_RINGS_X: f32 = 150.0;
+const STATUS_BALANCE_X: f32 = 122.0;
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = args.next().expect("usage: ui_snapshot OUT_DIR [FILTER]");
@@ -2734,6 +2971,17 @@ fn main() {
         }
         if scene.name.contains("select-text") {
             select_text(&ui);
+        }
+        if let Some((x, y)) = hover_point(scene.name, scene.size) {
+            let window = ui.window().window();
+            window.dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(x, y),
+            });
+            for _ in 0..6 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                slint::platform::update_timers_and_animations();
+                let _ = window.take_snapshot();
+            }
         }
         let image = ui.window().window().take_snapshot().expect("snapshot");
         let path = Path::new(&out).join(format!("{}.png", scene.name));

@@ -2347,6 +2347,7 @@ impl OpenAiCompatibleProvider {
         &self,
         route: balance::BalanceRoute,
         url: Url,
+        fallback_reply: bool,
     ) -> Result<argentum_domain::AccountBalance, ProviderError> {
         let Some(api_key) = &self.api_key else {
             return Err(ProviderError::InvalidResponse(
@@ -2367,7 +2368,12 @@ impl OpenAiCompatibleProvider {
                 status: status.as_u16(),
             });
         }
-        route.parse(&self.read_probe_body(response).await?)
+        let body = self.read_probe_body(response).await?;
+        if fallback_reply {
+            route.parse_fallback(&body)
+        } else {
+            route.parse(&body)
+        }
     }
 
     /// Reads the OpenCode Go allowance windows with the probe client, its
@@ -2981,7 +2987,17 @@ impl ModelProvider for OpenAiCompatibleProvider {
             return Ok(None);
         };
         let url = route.url(&self.endpoint)?;
-        self.fetch_balance(route, url).await.map(Some)
+        match self.fetch_balance(route, url, false).await {
+            // A key that cannot read the account credits can still read its own
+            // spending limit and use.
+            Err(ProviderError::ProbeHttpStatus {
+                status: 401 | 403 | 404,
+            }) => match route.fallback_url(&self.endpoint)? {
+                Some(fallback) => self.fetch_balance(route, fallback, true).await.map(Some),
+                None => Err(ProviderError::ProbeHttpStatus { status: 403 }),
+            },
+            other => other.map(Some),
+        }
     }
 
     async fn stream(
@@ -6318,10 +6334,11 @@ mod tests {
             .join("/user/balance")
             .unwrap();
         let balance = provider
-            .fetch_balance(balance::BalanceRoute::DeepSeek, url)
+            .fetch_balance(balance::BalanceRoute::DeepSeek, url, false)
             .await
             .unwrap();
         assert_eq!(balance.remaining, "42.50 USD");
+        assert_eq!(balance.short, "$42.50");
         let request = server.finish().expect("balance request");
         assert!(request.starts_with("GET /user/balance "), "{request}");
         assert!(request
@@ -6339,10 +6356,62 @@ mod tests {
         assert!(keyless
             .fetch_balance(
                 balance::BalanceRoute::DeepSeek,
-                Url::parse("http://127.0.0.1:9/user/balance").unwrap()
+                Url::parse("http://127.0.0.1:9/user/balance").unwrap(),
+                false
             )
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn an_openrouter_key_that_cannot_read_credits_reads_its_own_limit() {
+        let body = r#"{"data":{"label":"k","limit":20,"limit_remaining":12.4,"usage":7.6,"is_free_tier":false}}"#;
+        let server = spawn_observed_server(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        let provider = OpenAiCompatibleProvider::new(
+            &server.endpoint,
+            "deepseek/deepseek-v4-pro",
+            Some(SecretValue::new("fixture-router-key")),
+            ProviderKind::OpenAiCompatible,
+            "OpenRouter",
+        )
+        .unwrap();
+        let url = Url::parse(&server.endpoint)
+            .unwrap()
+            .join("/api/v1/key")
+            .unwrap();
+        let balance = provider
+            .fetch_balance(balance::BalanceRoute::OpenRouter, url, true)
+            .await
+            .unwrap();
+        assert_eq!(balance.short, "$12.40");
+        let request = server.finish().expect("key request");
+        assert!(request.starts_with("GET /api/v1/key "), "{request}");
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer fixture-router-key"));
+        // A refused or failing read is an error, so callers keep the last value.
+        let refused = spawn_observed_server(json_reply("401 Unauthorized", "{}"));
+        let provider = OpenAiCompatibleProvider::new(
+            &refused.endpoint,
+            "m",
+            Some(SecretValue::new("fixture-router-key")),
+            ProviderKind::OpenAiCompatible,
+            "OpenRouter",
+        )
+        .unwrap();
+        let url = Url::parse(&refused.endpoint)
+            .unwrap()
+            .join("/api/v1/credits")
+            .unwrap();
+        assert!(matches!(
+            provider
+                .fetch_balance(balance::BalanceRoute::OpenRouter, url, false)
+                .await,
+            Err(ProviderError::ProbeHttpStatus { status: 401 })
+        ));
     }
 
     fn go_provider(endpoint: &str, key: Option<&str>) -> OpenAiCompatibleProvider {
