@@ -280,6 +280,11 @@ The JSON report has these fields:
 - `ready`: true only when required and advisory checks all pass.
 - `checks`: an ordered list. Each entry has `id`, `required`, `ok` and `detail`.
 - `local_probe`: the local report, or `null`.
+- `local_runtime`: whether the optional llama.cpp runtime is installed
+  (`installed`), whether Argentum offers a build for this platform (`installable`),
+  and the command that installs it (`install_command`). The text report prints one line:
+  when it is missing it says so and names `argentum local install-runtime`. The runtime is
+  optional, so a missing one never changes `healthy`, `ready` or the exit code.
 
 Required checks: `database_exists`, `database_openable`, `schema_current`,
 `schema_columns`. `schema_columns` fails when a database at the expected schema
@@ -299,6 +304,43 @@ changes `healthy` or the exit code.
 The exit code is `0` only when all required checks pass. The full report is printed first,
 including with `--json`. A failed advisory check leaves the exit code at `0` and sets
 `ready` to false.
+
+## Local models
+
+The llama.cpp runtime and each model quantization are separate, optional downloads. Nothing
+downloads unless you run the command that downloads it, and each command shows its source,
+size, checks and destination first. The files, pins and checks are the same as in the
+desktop app's Settings > Providers (see `docs/LOCAL_MODEL_ADDON.md`).
+
+```powershell
+& $exe local status [--json]
+& $exe local install-runtime [--yes]
+& $exe local models [--json]
+& $exe local download MODEL_ID [--yes]
+```
+
+- `local status` says whether the runtime is installed. When it is not, it prints its
+  download size and `argentum local install-runtime`.
+- `local models` lists every model and quantization with its size, how it would run on
+  this computer, and whether it is installed. The fit comes from the memory and GPU that
+  Windows reports, read locally and never sent: `Fits on GPU`, `Needs offload`, `CPU only`
+  or `Too large`. The rule is printed under the list.
+- `local install-runtime` shows the build it chose and why (for example a Vulkan build for
+  an NVIDIA, AMD or Intel GPU, which needs no CUDA install), its size, what it needs, the
+  official `github.com/ggml-org/llama.cpp` release address, the pinned SHA-256, and the
+  folder it goes to. It checks the publisher's signed attestation and the archive, and
+  extracts nothing into system folders. It runs no installer and changes no PATH or
+  registry entry.
+- `local download MODEL_ID` does the same for one model file set, using the id from
+  `local models`, such as `Qwen3.5-4B-Q4_K_M.gguf`. It refuses a model marked `Too large`.
+
+Both download commands ask `Start this download now? [y/N]` on a terminal. Without a
+terminal they do nothing and exit with `2`, unless you pass `--yes`, which is your
+confirmation. Progress is one line with a percentage that updates in place on a terminal
+(a line every 10 percent otherwise). Press Ctrl+C to cancel: the transfer stops, the
+partial file is removed, and nothing is counted as installed. A failed or cancelled
+download can simply be run again. Exit codes: `0` done, `1` failed, `2` not confirmed,
+`130` cancelled.
 
 ## JSON errors
 
@@ -554,6 +596,10 @@ few suggest. Shell completion is not included.
 | `device forget` | core | Forget a paired device |  |
 | `device serve` | core | Serve this device's command protocol to one paired device |  |
 | `device connect` | core | Send command protocol requests to a paired device |  |
+| `local status` | local | Show whether the optional llama.cpp runtime is installed and how to install it |  |
+| `local install-runtime` | local | Download and install the llama.cpp runtime after you confirm it |  |
+| `local models` | local | List local models and quantizations with this computer's fit estimate |  |
+| `local download` | local | Download one model and quantization after you confirm it, with a percentage |  |
 | `recovery inspect` | recovery | Inspect abandoned local owner state |  |
 | `recovery reconcile` | recovery | Reconcile abandoned local owner state |  |
 | `recovery review` | recovery | Review one recovery revision |  |
