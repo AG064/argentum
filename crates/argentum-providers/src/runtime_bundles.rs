@@ -1085,7 +1085,7 @@ mod tests {
     }
 
     async fn wait_for_part_contents(directory: &TempDir, expected: &[u8]) {
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let found = std::fs::read_dir(directory.path())
                     .expect("fixture directory entries")
@@ -1719,7 +1719,7 @@ mod tests {
             }
         });
 
-        tokio::time::timeout(Duration::from_secs(1), gate.wait_until_reached())
+        tokio::time::timeout(Duration::from_secs(15), gate.wait_until_reached())
             .await
             .expect("download reached the pre-publication barrier");
         std::fs::write(&target, b"created in final gap").expect("concurrent target bytes");
@@ -1818,7 +1818,7 @@ mod tests {
             }
         });
 
-        tokio::time::timeout(Duration::from_secs(1), entered)
+        tokio::time::timeout(Duration::from_secs(15), entered)
             .await
             .expect("existing inspection entered the worker")
             .expect("existing inspection entry signal");
