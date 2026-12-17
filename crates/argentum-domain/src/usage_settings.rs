@@ -91,6 +91,9 @@ pub struct UsageSettings {
     pub prices: Vec<ModelPrice>,
     /// What the status bar shows, in this order.
     pub status_bar: Vec<StatusBarItem>,
+    /// How often the limit windows of the selected provider are read again, in
+    /// minutes: 0 (Off), 5, 15 or 60. They are also read after each run.
+    pub refresh_minutes: u32,
 }
 
 impl Default for UsageSettings {
@@ -103,6 +106,7 @@ impl Default for UsageSettings {
                 StatusBarItem::Thinking,
                 StatusBarItem::ContextLeft,
             ],
+            refresh_minutes: crate::usage_refresh::DEFAULT_REFRESH_MINUTES,
         }
     }
 }
@@ -141,6 +145,9 @@ impl UsageSettings {
             {
                 return Err("each model can have one price");
             }
+        }
+        if !crate::usage_refresh::REFRESH_CHOICES.contains(&self.refresh_minutes) {
+            return Err("the refresh time must be Off, 5, 15 or 60 minutes");
         }
         let mut seen = std::collections::BTreeSet::new();
         if !self.status_bar.iter().all(|item| seen.insert(*item)) {
@@ -297,6 +304,20 @@ mod tests {
     fn settings_are_bounded() {
         let mut settings = UsageSettings::default();
         assert!(settings.validate().is_ok());
+        assert_eq!(settings.refresh_minutes, 15);
+        for minutes in [0, 5, 15, 60] {
+            settings.refresh_minutes = minutes;
+            assert!(settings.validate().is_ok());
+        }
+        settings.refresh_minutes = 7;
+        assert!(
+            settings.validate().is_err(),
+            "only the listed refresh times"
+        );
+        settings.refresh_minutes = 15;
+        // Settings saved before the refresh time existed read as the default.
+        let old: UsageSettings = serde_json::from_str(r#"{"currency":"$"}"#).unwrap();
+        assert_eq!(old.refresh_minutes, 15);
         settings.set_price(
             "m",
             Some(ModelPrice {

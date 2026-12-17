@@ -550,7 +550,8 @@ pub(crate) fn go_profile_id(window: &MainWindow) -> Option<String> {
 }
 
 /// Shows the allowance windows in the Usage panel and the usage rings, or
-/// clears both when the service reported none.
+/// clears both when the service reported none. When a read fails and earlier
+/// values are on screen, they stay and the read note says the read failed.
 pub(crate) fn apply_go_usage(
     window: &MainWindow,
     profile_id: &str,
@@ -559,12 +560,21 @@ pub(crate) fn apply_go_usage(
     now_unix_seconds: u64,
 ) {
     let app = window.global::<crate::App>();
+    let ok = error.is_empty();
+    let same_profile = app.get_go_usage_profile_id().as_str() == profile_id;
+    // A failed read keeps the last values and says so in the note.
+    if !ok && same_profile && app.get_go_usage_windows().row_count() > 0 {
+        crate::finish_go_read(window, profile_id, false, now_unix_seconds);
+        return;
+    }
+    crate::finish_go_read(window, profile_id, ok, now_unix_seconds);
     let Some(usage) = usage else {
         app.set_go_usage_profile_id("".into());
         app.set_go_usage_windows(ModelRc::new(VecModel::from(
             Vec::<crate::GoWindowView>::new(),
         )));
         app.set_go_usage_summary("".into());
+        app.set_go_usage_read_note("".into());
         app.set_go_usage_note(
             if error.is_empty() {
                 ""
@@ -1246,9 +1256,10 @@ where
                 go_profile = go_profile_id(&window);
             }
             dispatch(AppCommand::LoadProviderUsage);
-            // OpenCode Go limits are read when Usage opens or is reloaded.
+            // OpenCode Go limits are read when Usage opens or is reloaded, unless
+            // a read is already waiting for its answer.
             if let Some(profile_id) = go_profile {
-                dispatch(AppCommand::LoadGoUsage { profile_id });
+                crate::request_go_usage(&profile_id);
             }
         });
     }
@@ -1401,6 +1412,14 @@ where
                 Err(message) => window
                     .global::<crate::App>()
                     .set_usage_settings_error(message.into()),
+            }
+        });
+        let refresh_dispatch = dispatch.clone();
+        app.on_set_usage_refresh(move |minutes| {
+            let mut settings = crate::current_usage_settings();
+            settings.refresh_minutes = u32::try_from(minutes).unwrap_or(0);
+            if settings.validate().is_ok() {
+                refresh_dispatch(AppCommand::SaveUsageSettings { settings });
             }
         });
         let status_dispatch = dispatch.clone();

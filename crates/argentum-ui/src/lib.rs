@@ -70,6 +70,8 @@ thread_local! {
     /// When the provider limit that stopped the run resets, in Unix seconds, or 0.
     static LIMIT_RESET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The wait for that reset, while the owner chose to wait.
+    static GO_REFRESH: RefCell<argentum_domain::usage_refresh::UsageRefresh> = const { RefCell::new(argentum_domain::usage_refresh::UsageRefresh::new()) };
+    static GO_REFRESH_TIMER: slint::Timer = slint::Timer::default();
     static LIMIT_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     static USAGE_SETTINGS: RefCell<Option<argentum_domain::usage_settings::UsageSettings>> = const { RefCell::new(None) };
     /// Where wide tables sit on screen, by table text, for the swipe axis lock.
@@ -1456,7 +1458,7 @@ impl UiHandle {
                     }
                     // OpenCode Go limits change with the run's requests.
                     if let Some(profile_id) = workbench::go_profile_id(&self.window) {
-                        dispatch_now(AppCommand::LoadGoUsage { profile_id });
+                        request_go_usage(&profile_id);
                     }
                 }
                 self.push_activity(
@@ -3039,9 +3041,7 @@ impl UiHandle {
                     .as_str()
                     != profile.id
             {
-                dispatch_now(AppCommand::LoadGoUsage {
-                    profile_id: profile.id.clone(),
-                });
+                request_go_usage(&profile.id);
             }
             if profile_changed {
                 self.window.set_provider_connected(false);
@@ -5349,6 +5349,71 @@ fn limit_wait_tick(window: &MainWindow) {
 }
 
 /// The owner's usage settings as last loaded, or the defaults before then.
+/// How often the Go limit windows are checked for being due.
+const GO_REFRESH_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Asks for a read of the OpenCode Go limits, unless one is already waiting for
+/// its answer. Reads go only to the profile's own endpoint, through the host.
+pub(crate) fn request_go_usage(profile_id: &str) {
+    let started = GO_REFRESH.with(|refresh| refresh.borrow_mut().begin(unix_now()));
+    if started {
+        dispatch_now(AppCommand::LoadGoUsage {
+            profile_id: profile_id.to_owned(),
+        });
+    }
+}
+
+/// Records the answer of a read and updates the "Read 3 min ago" note. A read
+/// of another profile starts the record again.
+pub(crate) fn finish_go_read(window: &MainWindow, profile_id: &str, ok: bool, now: u64) {
+    let app = window.global::<App>();
+    GO_REFRESH.with(|refresh| {
+        let mut refresh = refresh.borrow_mut();
+        if ok && app.get_go_usage_profile_id().as_str() != profile_id {
+            refresh.reset();
+        }
+        refresh.finish(now, ok);
+        app.set_go_usage_read_note(refresh.note(now).into());
+    });
+}
+
+/// One check of the schedule: reads again when the owner's refresh time has
+/// passed, for the selected OpenCode Go profile only, and keeps the age in the
+/// note current.
+fn go_refresh_tick(window: &MainWindow) {
+    let app = window.global::<App>();
+    let now = unix_now();
+    if app.get_usage_rings_shown() {
+        app.set_go_usage_read_note(GO_REFRESH.with(|refresh| refresh.borrow().note(now)).into());
+    }
+    let Some(profile_id) = workbench::go_profile_id(window) else {
+        return;
+    };
+    if window.get_provider_id().as_str() != profile_id
+        || !window.get_provider_credential_configured()
+    {
+        return;
+    }
+    let minutes = current_usage_settings().refresh_minutes;
+    let due = GO_REFRESH.with(|refresh| refresh.borrow().due(now, minutes));
+    if due {
+        request_go_usage(&profile_id);
+    }
+}
+
+/// Starts the background check of the refresh schedule. It never blocks the
+/// window: it only asks the host for a read, and answers arrive as events.
+fn start_go_refresh_timer(window: &MainWindow) {
+    let weak = window.as_weak();
+    GO_REFRESH_TIMER.with(|timer| {
+        timer.start(slint::TimerMode::Repeated, GO_REFRESH_TICK, move || {
+            if let Some(window) = weak.upgrade() {
+                go_refresh_tick(&window);
+            }
+        });
+    });
+}
+
 fn current_usage_settings() -> argentum_domain::usage_settings::UsageSettings {
     USAGE_SETTINGS.with(|saved| saved.borrow().clone().unwrap_or_default())
 }
@@ -5363,6 +5428,7 @@ fn apply_usage_settings(app: &App<'_>, settings: &argentum_domain::usage_setting
     app.set_status_limits(shows(StatusBarItem::Limits));
     app.set_status_cache(shows(StatusBarItem::CacheHits));
     app.set_usage_currency(settings.currency.clone().into());
+    app.set_usage_refresh_minutes(i32::try_from(settings.refresh_minutes).unwrap_or(0));
     app.set_usage_settings_error(SharedString::default());
 }
 
@@ -6847,6 +6913,7 @@ where
         .global::<App>()
         .set_execution_environment(argentum_domain::environment::execution_environment().into());
     tiers::connect(window, dispatch.clone());
+    start_go_refresh_timer(window);
     {
         let files_dispatch = dispatch.clone();
         let files_window = window.as_weak();
@@ -9869,6 +9936,65 @@ mod tests {
         ui.window().set_submission_pending(false);
         ui.window().set_active_session_id(SharedString::default());
     }
+    fn go_limits_keep_their_values_when_a_read_fails(ui: &UiHandle) {
+        use argentum_domain::{GoUsage, GoUsageWindow, GoUsageWindowKind};
+        let app = ui.window().global::<App>();
+        ui.window().set_provider_id("opencode-go".into());
+        let load = |percent: u8| AppEvent::GoUsageLoaded {
+            profile_id: "opencode-go".into(),
+            usage: Some(GoUsage {
+                windows: vec![GoUsageWindow {
+                    kind: GoUsageWindowKind::Weekly,
+                    percent,
+                    limited: false,
+                    resets_at_unix_seconds: None,
+                }],
+            }),
+            error: String::new(),
+        };
+        ui.apply_event(&load(18));
+        assert!(app.get_usage_rings_shown());
+        assert_eq!(app.get_go_usage_read_note(), "Read just now");
+        // A failed read keeps the values on screen and says so.
+        ui.apply_event(&AppEvent::GoUsageLoaded {
+            profile_id: "opencode-go".into(),
+            usage: None,
+            error: "timed out".into(),
+        });
+        assert!(app.get_usage_rings_shown());
+        assert_eq!(app.get_go_usage_windows().row_count(), 1);
+        assert_eq!(
+            app.get_go_usage_read_note(),
+            "Last read just now. The latest read failed."
+        );
+        // The next good read replaces them.
+        ui.apply_event(&load(30));
+        assert_eq!(
+            app.get_go_usage_windows().row_data(0).unwrap().detail,
+            "30% used"
+        );
+        assert_eq!(app.get_go_usage_read_note(), "Read just now");
+        // A key with no allowance clears them without calling it a failure.
+        ui.apply_event(&AppEvent::GoUsageLoaded {
+            profile_id: "opencode-go".into(),
+            usage: None,
+            error: String::new(),
+        });
+        assert!(!app.get_usage_rings_shown());
+        // The refresh choice is saved as a setting.
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        app.invoke_set_usage_refresh(60);
+        let Some(AppCommand::SaveUsageSettings { settings }) = commands.borrow_mut().pop() else {
+            panic!("the refresh time is saved");
+        };
+        assert_eq!(settings.refresh_minutes, 60);
+        app.invoke_set_usage_refresh(7);
+        assert!(commands.borrow().is_empty());
+    }
     fn session_usage_and_status_bar_follow_the_owner_settings(ui: &UiHandle) {
         use argentum_domain::usage_settings::{StatusBarItem, UsageSettings};
         let commands = Rc::new(RefCell::new(Vec::new()));
@@ -11240,6 +11366,7 @@ Second grows
         failed_commands_report_their_error_in_the_right_place(&ui);
         steering_and_the_queue_follow_the_run(&ui);
         session_usage_and_status_bar_follow_the_owner_settings(&ui);
+        go_limits_keep_their_values_when_a_read_fails(&ui);
         a_usage_limit_offers_wait_switch_and_stop(&ui);
         ui.window().set_error_message(SharedString::default());
         ui.window().set_draft(SharedString::default());

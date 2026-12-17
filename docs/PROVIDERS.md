@@ -162,7 +162,12 @@ OpenCode Go reports three allowance windows: a rolling 5-hour window, a weekly w
 monthly window. Argentum reads them from `https://opencode.ai/zen/go/v1/usage` with the
 OpenCode Go profile's saved key, and shows the percent used, when each window resets, and a
 clear "Limit reached" state. The app reads them when an OpenCode Go profile is selected, when
-the Usage tab opens or reloads, and after each run finishes, never on a timer.
+the Usage tab opens or reloads, after each run finishes, and on a schedule you set in the
+Usage tab under "Read again": Off, every 5, 15 or 60 minutes (the default is 15). Reads run in
+the background, never two at once, only for the selected OpenCode Go profile and only to
+opencode.ai. The tooltip and the Usage tab say when the values were last read, for example
+"Read 3 min ago". If a read fails, the last values stay and the note says "Last read 20 min
+ago. The latest read failed." The terminal chat follows the same setting while it runs.
 
 The usage rings show the same windows at a glance. There is one small ring for each window,
 with a label that is always visible under it: 5h, Wk and Mo. A ring fills as the window is

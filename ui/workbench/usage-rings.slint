@@ -14,6 +14,8 @@ export component UsageRings inherits Rectangle {
     in property <[GoWindowView]> windows;
     // The windows in one text, for screen readers.
     in property <string> summary;
+    // When the windows were read, as the last line of the tooltip.
+    in property <string> note;
     // Label beside the ring, for the status bar. Without it the label sits
     // under the ring, for the sidebar.
     in property <bool> inline: false;
@@ -99,6 +101,12 @@ export component UsageRings inherits Rectangle {
             for window in root.windows: Text {
                 text: window.label + ": " + window.detail;
                 color: window.limited ? Theme.danger : Theme.text;
+                font-size: Theme.fs-xs;
+                overflow: elide;
+            }
+            if root.note != "": Text {
+                text: root.note;
+                color: Theme.text-3;
                 font-size: Theme.fs-xs;
                 overflow: elide;
             }

@@ -234,6 +234,7 @@ component Sidebar inherits Rectangle {
             if App.usage_rings_shown: UsageRings {
                 windows: App.go_usage_windows;
                 summary: App.go_usage_summary;
+            note: App.go_usage_read_note;
                 activated => { App.set_inspector_surface("usage"); App.set_panel_visible(true); root.close-if-overlay(); }
             }
         }
@@ -433,6 +434,7 @@ component StatusBar inherits Rectangle {
         if App.usage_rings_shown && !root.sidebar-visible: UsageRings {
             windows: App.go_usage_windows;
             summary: App.go_usage_summary;
+            note: App.go_usage_read_note;
             inline: true;
             activated => { root.show-panel("usage"); }
         }

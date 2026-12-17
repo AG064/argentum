@@ -227,6 +227,9 @@ pub struct TuiState {
     go_usage: Option<(String, bool)>,
     /// The windows should be read again from the service.
     go_usage_wanted: bool,
+    /// When the windows were last read, and the owner's refresh time in minutes.
+    go_refresh: argentum_domain::usage_refresh::UsageRefresh,
+    refresh_minutes: u32,
     interrupt_armed: bool,
     terminal_width: u16,
     coding_preflight_issue: Option<String>,
@@ -294,6 +297,8 @@ impl TuiState {
             go_profile: None,
             go_usage: None,
             go_usage_wanted: false,
+            go_refresh: argentum_domain::usage_refresh::UsageRefresh::new(),
+            refresh_minutes: argentum_domain::usage_refresh::DEFAULT_REFRESH_MINUTES,
             interrupt_armed: false,
             terminal_width: DEFAULT_TERMINAL_WIDTH,
             coding_preflight_issue: None,
@@ -1001,18 +1006,28 @@ impl TuiState {
                 self.apply_provider_profiles(&profiles);
             }
             AppEvent::GoUsageLoaded {
-                profile_id, usage, ..
+                profile_id,
+                usage,
+                error,
             } => {
                 if self.go_profile.as_deref() == Some(profile_id.as_str()) {
-                    self.go_usage = usage
-                        .filter(|usage| !usage.windows.is_empty())
-                        .map(|usage| {
-                            (
-                                usage.compact(),
-                                usage.windows.iter().any(|window| window.limited),
-                            )
-                        });
+                    self.go_refresh.finish(now_seconds(), error.is_empty());
+                    // A failed read keeps the last windows.
+                    if error.is_empty() {
+                        self.go_usage =
+                            usage
+                                .filter(|usage| !usage.windows.is_empty())
+                                .map(|usage| {
+                                    (
+                                        usage.compact(),
+                                        usage.windows.iter().any(|window| window.limited),
+                                    )
+                                });
+                    }
                 }
+            }
+            AppEvent::UsageSettingsLoaded { settings } => {
+                self.refresh_minutes = settings.refresh_minutes;
             }
             AppEvent::HarnessSnapshotLoaded(snapshot) => {
                 self.permission_mode = snapshot
@@ -2099,6 +2114,7 @@ impl TuiState {
                 .then(|| profile.id.clone());
             if go != self.go_profile {
                 self.go_usage = None;
+                self.go_refresh.reset();
                 self.go_usage_wanted = go.is_some();
                 self.go_profile = go;
             }
@@ -2106,9 +2122,12 @@ impl TuiState {
     }
 
     /// The command that reads the OpenCode Go limits again, once, when the
-    /// footer needs them: after the profile is selected and after a run ends.
-    fn take_go_usage_command(&mut self) -> Option<AppCommand> {
-        if !std::mem::take(&mut self.go_usage_wanted) {
+    /// footer needs them: after the profile is selected, after a run ends and
+    /// when the owner's refresh time has passed. Never while a read is waiting.
+    fn take_go_usage_command(&mut self, now: u64) -> Option<AppCommand> {
+        self.go_usage_wanted |=
+            self.go_profile.is_some() && self.go_refresh.due(now, self.refresh_minutes);
+        if !std::mem::take(&mut self.go_usage_wanted) || !self.go_refresh.begin(now) {
             return None;
         }
         self.go_profile
@@ -2263,6 +2282,12 @@ fn is_opencode_go_endpoint(endpoint: &str) -> bool {
             && url.host_str() == Some("opencode.ai")
             && url.path().trim_end_matches('/') == "/inference/go/openai/v1"
     })
+}
+
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn command_kind(command: &AppCommand) -> CommandKind {
@@ -2651,6 +2676,13 @@ async fn run_tty_session(host: &mut CommandHost, options: TuiOptions) -> Result<
     let (mut input_receiver, stop_input, input_thread) = spawn_input_reader(None);
 
     let mut command_tasks = JoinSet::new();
+    // The owner's refresh time for the limit windows.
+    dispatch_tui_action(
+        &mut state,
+        &local,
+        &mut command_tasks,
+        TuiAction::Dispatch(AppCommand::LoadUsageSettings),
+    );
 
     let session_result = run_tty_event_loop(
         &mut state,
@@ -2696,7 +2728,10 @@ where
     progress_clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = false;
     let mut next_frame = tokio::time::Instant::now() + frame_period;
-    if let Some(command) = state.take_go_usage_command() {
+    // The first read of the limit windows, if a Go profile is selected.
+    let mut refresh_clock = tokio::time::interval(Duration::from_secs(30));
+    refresh_clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    if let Some(command) = state.take_go_usage_command(now_seconds()) {
         dispatch_tui_action(state, local, command_tasks, TuiAction::Dispatch(command));
     }
     loop {
@@ -2707,6 +2742,12 @@ where
             next_frame = tokio::time::Instant::now() + frame_period;
         }
         tokio::select! {
+            _ = refresh_clock.tick() => {
+                // The schedule: read the limit windows again when due.
+                if let Some(command) = state.take_go_usage_command(now_seconds()) {
+                    dispatch_tui_action(state, local, command_tasks, TuiAction::Dispatch(command));
+                }
+            }
             _ = progress_clock.tick(), if state.progress_active() => {
                 state.progress_tick = state.progress_tick.wrapping_add(1);
                 dirty = true;
@@ -2751,7 +2792,7 @@ where
                         if review::take_refresh(state) {
                             review::schedule(state, local, command_tasks);
                         }
-                        if let Some(command) = state.take_go_usage_command() {
+                        if let Some(command) = state.take_go_usage_command(now_seconds()) {
                             dispatch_tui_action(
                                 state,
                                 local,
@@ -3590,7 +3631,7 @@ mod tests {
         let mut state = TuiState::new(PathBuf::from("workspace"), true);
         // Nothing to read, and nothing shown, for a provider without windows.
         state.apply_provider_profiles(&[deepseek_profile("deepseek-flash")]);
-        assert!(state.take_go_usage_command().is_none());
+        assert!(state.take_go_usage_command(now_seconds()).is_none());
         assert!(!screen::frame(&state, 120, 30)
             .rows
             .join("\n")
@@ -3599,10 +3640,10 @@ mod tests {
         // Selecting the Go profile asks once for the windows.
         state.apply_provider_profiles(std::slice::from_ref(&go));
         assert!(matches!(
-            state.take_go_usage_command(),
+            state.take_go_usage_command(now_seconds()),
             Some(AppCommand::LoadGoUsage { profile_id }) if profile_id == "opencode-go"
         ));
-        assert!(state.take_go_usage_command().is_none());
+        assert!(state.take_go_usage_command(now_seconds()).is_none());
         state.apply_event(AppEvent::GoUsageLoaded {
             profile_id: "opencode-go".into(),
             usage: Some(GoUsage {
@@ -3633,7 +3674,7 @@ mod tests {
             run_id: uuid::Uuid::new_v4(),
             lifecycle: TaskLifecycle::Complete,
         });
-        assert!(state.take_go_usage_command().is_some());
+        assert!(state.take_go_usage_command(now_seconds()).is_some());
 
         // Leaving the Go profile clears the windows.
         state.apply_provider_profiles(&[deepseek_profile("deepseek-flash")]);
@@ -3642,6 +3683,59 @@ mod tests {
             .rows
             .join("\n")
             .contains("5h"));
+    }
+
+    #[test]
+    fn the_footer_reads_the_go_limits_on_the_owners_schedule_and_keeps_them_on_failure() {
+        use argentum_domain::{GoUsage, GoUsageWindow, GoUsageWindowKind};
+        let go = argentum_domain::ProviderProfile {
+            id: "opencode-go".into(),
+            label: "OpenCode Go".into(),
+            kind: argentum_domain::ProviderKind::OpenAiCompatible,
+            endpoint: "https://opencode.ai/inference/go/openai/v1/".into(),
+            model: "deepseek-v4.1-flash".into(),
+            selected: true,
+        };
+        let loaded = |error: &str| AppEvent::GoUsageLoaded {
+            profile_id: "opencode-go".into(),
+            usage: (error.is_empty()).then(|| GoUsage {
+                windows: vec![GoUsageWindow {
+                    kind: GoUsageWindowKind::Weekly,
+                    percent: 18,
+                    limited: false,
+                    resets_at_unix_seconds: None,
+                }],
+            }),
+            error: error.into(),
+        };
+        let mut state = TuiState::new(PathBuf::from("workspace"), true);
+        state.apply_provider_profiles(std::slice::from_ref(&go));
+        let start = now_seconds();
+        assert!(state.take_go_usage_command(start).is_some());
+        // The read is still waiting: no second one, even when due.
+        assert!(state.take_go_usage_command(start + 60).is_none());
+        state.apply_event(loaded(""));
+        assert_eq!(state.go_usage.as_ref().unwrap().0, "wk 18%");
+        // The default is every 15 minutes.
+        assert!(state.take_go_usage_command(start + 14 * 60).is_none());
+        assert!(state.take_go_usage_command(start + 15 * 60 + 1).is_some());
+        // A failed read keeps the last windows.
+        state.apply_event(loaded("timed out"));
+        assert_eq!(state.go_usage.as_ref().unwrap().0, "wk 18%");
+        // Off never reads on its own.
+        state.apply_event(AppEvent::UsageSettingsLoaded {
+            settings: argentum_domain::usage_settings::UsageSettings {
+                refresh_minutes: 0,
+                ..Default::default()
+            },
+        });
+        assert!(state.take_go_usage_command(start + 10 * 3_600).is_none());
+        // A run that ends still asks once.
+        state.apply_event(AppEvent::RunStatusChanged {
+            run_id: uuid::Uuid::new_v4(),
+            lifecycle: TaskLifecycle::Complete,
+        });
+        assert!(state.take_go_usage_command(start + 10 * 3_600).is_some());
     }
 
     use crate::HostConfig;

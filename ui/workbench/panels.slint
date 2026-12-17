@@ -722,6 +722,13 @@ component SessionUsage inherits VerticalLayout {
 
 export component UsagePanel inherits Rectangle {
     init => { App.usage_refresh(); }
+    private property <bool> refresh-open: false;
+    private property <[{minutes: int, title: string}]> refresh-choices: [
+        { minutes: 0, title: "Off" },
+        { minutes: 5, title: "Every 5 minutes" },
+        { minutes: 15, title: "Every 15 minutes" },
+        { minutes: 60, title: "Every hour" },
+    ];
     VerticalLayout {
         HorizontalLayout {
             height: 38px;
@@ -759,6 +766,29 @@ export component UsagePanel inherits Rectangle {
                 if App.go_usage_windows.length > 0 || App.go_usage_note != "": VerticalLayout {
                     spacing: Theme.sp8;
                     SectionLabel { text: "OPENCODE GO LIMITS"; height: 22px; }
+                    if App.go_usage_read_note != "": Label { text: App.go_usage_read_note; tone: "muted"; size: "xs"; }
+                    HorizontalLayout {
+                        spacing: Theme.sp6;
+                        Label { text: "Read again"; tone: "muted"; size: "xs"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Chip {
+                            y: (parent.height - self.height) / 2;
+                            label: App.usage_refresh_minutes == 0 ? "Off" : App.usage_refresh_minutes == 60 ? "Every hour" : "Every " + App.usage_refresh_minutes + " minutes";
+                            trailing-chevron: true;
+                            active: root.refresh-open;
+                            clicked => { root.refresh-open = !root.refresh-open; }
+                        }
+                    }
+                    if root.refresh-open: VerticalLayout {
+                        spacing: Theme.sp1;
+                        for option in root.refresh-choices: Row {
+                            title: option.title;
+                            selected: App.usage_refresh_minutes == option.minutes;
+                            clicked => {
+                                App.set_usage_refresh(option.minutes);
+                                root.refresh-open = false;
+                            }
+                        }
+                    }
                     if App.go_usage_note != "": Label { text: App.go_usage_note; tone: "muted"; size: "xs"; wrap: word-wrap; }
                     for window in App.go_usage_windows: VerticalLayout {
                         spacing: Theme.sp6;

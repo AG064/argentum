@@ -135,6 +135,12 @@ export global App {
     in-out property <string> go_usage_note: "";
     // All windows in one sentence, for screen readers: "5-hour: 42% used, ...".
     in-out property <string> go_usage_summary: "";
+    // When the windows were read: "Read 3 min ago", or "Last read 20 min ago. The
+    // latest read failed." Empty before the first read.
+    in-out property <string> go_usage_read_note: "";
+    // How often the windows are read again, in minutes: 0 is Off.
+    in-out property <int> usage_refresh_minutes: 15;
+    callback set_usage_refresh(int);
     // True when the selected provider reports limit windows. The usage rings show
     // then and only then.
     out property <bool> usage_rings_shown: go_usage_windows.length > 0 && provider_id == go_usage_profile_id;

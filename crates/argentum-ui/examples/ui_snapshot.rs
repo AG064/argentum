@@ -1374,6 +1374,14 @@ fn scenes() -> Vec<Scene> {
         s("rings-hover-sidebar-warn", D, |ui| {
             rings_scene(ui, [34, 85, 41], false)
         }),
+        s("rings-hover-sidebar-failed", D, |ui| {
+            rings_scene(ui, [34, 85, 41], false);
+            ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
+                profile_id: "opencode-go".into(),
+                usage: None,
+                error: "timed out".into(),
+            });
+        }),
         s("rings-hover-sidebar-limited-light", D, |ui| {
             rings_scene(ui, [62, 100, 71], false);
             silver(ui);
