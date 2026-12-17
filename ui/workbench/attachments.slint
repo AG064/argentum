@@ -18,7 +18,7 @@ export component AttachmentCard inherits Rectangle {
     // card's own height.
     in property <length> cell-height: 0px;
     private property <length> tile: 36px;
-    height: root.cell-height > 0px ? root.cell-height : col.preferred-height;
+    height: max(root.cell-height, col.preferred-height);
     border-radius: Theme.r-md;
     background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : Theme.surface;
     border-width: Theme.hair;
@@ -126,7 +126,8 @@ export component AttachmentStrip inherits Rectangle {
     callback opened(int);
     callback removed(int);
     private property <length> gap: Theme.sp8;
-    private property <int> cols: self.width >= 2 * 216px + root.gap ? max(1, floor((self.width + root.gap) / (216px + root.gap))) : self.width >= 2 * 150px + root.gap ? 2 : 1;
+    private property <length> min-card: 180px;
+    private property <int> cols: max(1, floor((self.width + root.gap) / (root.min-card + root.gap)));
     private property <length> card-w: min(216px, (self.width - (root.cols - 1) * root.gap) / root.cols);
     private property <int> rows: ceil(root.files.length / root.cols);
     // Tall enough for the tallest kind of card present: first lines of text,

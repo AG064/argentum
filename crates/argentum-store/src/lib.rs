@@ -6600,10 +6600,10 @@ mod tests {
         // The message search index is one FTS5 table with four shadow tables,
         // file changes have an index by session, spend limits a table, and
         // imported MCP server drafts, memory notes, agent module settings, owner
-        // hooks, model tiers, run budgets, usage settings and composer drafts a table each, with an index for the
+        // hooks, model tiers, run budgets, usage settings, composer drafts and message attachments a table each, with an index for the
         // notes. Local runtime settings, the owner's preset and sampler choices,
         // are one table, and listed model windows another.
-        assert_eq!((tables, indexes), (49, 31));
+        assert_eq!((tables, indexes), (50, 31));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection
