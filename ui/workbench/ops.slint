@@ -970,11 +970,11 @@ export component LocalModelSection inherits VerticalLayout {
     if App.addon_supported: Label { text: "MODELS"; size: "xs"; tone: "muted"; }
     // Inset on the right so the text wraps before the dialog's close button.
     if App.addon_supported && App.addon_hardware != "": HorizontalLayout {
-        padding-right: 28px;
+        padding-right: Theme.sp20 + Theme.sp8;
         Label { text: App.addon_hardware; size: "sm"; tone: "muted"; wrap: word-wrap; }
     }
     if App.addon_supported && App.addon_fit_rule != "": HorizontalLayout {
-        padding-right: 28px;
+        padding-right: Theme.sp20 + Theme.sp8;
         Label { text: App.addon_fit_rule; size: "xs"; tone: "muted"; wrap: word-wrap; }
     }
     if App.addon_supported: VerticalLayout {
