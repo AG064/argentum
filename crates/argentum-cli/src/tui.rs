@@ -225,6 +225,9 @@ pub struct TuiState {
     go_profile: Option<String>,
     /// The windows as one short line, and whether any refuses requests.
     go_usage: Option<(String, bool)>,
+    /// The account balance as one short amount, "$12.40", for DeepSeek and
+    /// OpenRouter.
+    usage_balance: Option<String>,
     /// The windows should be read again from the service.
     go_usage_wanted: bool,
     /// When the windows were last read, and the owner's refresh time in minutes.
@@ -296,6 +299,7 @@ impl TuiState {
             context_use: None,
             go_profile: None,
             go_usage: None,
+            usage_balance: None,
             go_usage_wanted: false,
             go_refresh: argentum_domain::usage_refresh::UsageRefresh::new(),
             refresh_minutes: argentum_domain::usage_refresh::DEFAULT_REFRESH_MINUTES,
@@ -1008,12 +1012,16 @@ impl TuiState {
             AppEvent::GoUsageLoaded {
                 profile_id,
                 usage,
+                balance,
                 error,
             } => {
                 if self.go_profile.as_deref() == Some(profile_id.as_str()) {
                     self.go_refresh.finish(now_seconds(), error.is_empty());
-                    // A failed read keeps the last windows.
+                    // A failed read keeps the last windows and balance.
                     if error.is_empty() {
+                        self.usage_balance = balance
+                            .map(|balance| balance.short)
+                            .filter(|short| !short.is_empty());
                         self.go_usage =
                             usage
                                 .filter(|usage| !usage.windows.is_empty())
@@ -2110,10 +2118,13 @@ impl TuiState {
             self.model = model;
             self.model_endpoint.clone_from(&profile.endpoint);
             self.refresh_model_name();
-            let go = (!self.local_text_mode && is_opencode_go_endpoint(&profile.endpoint))
-                .then(|| profile.id.clone());
+            // Only the selected profile, and only on its official host.
+            let go = (!self.local_text_mode
+                && argentum_domain::usage_refresh::usage_source(&profile.endpoint).is_some())
+            .then(|| profile.id.clone());
             if go != self.go_profile {
                 self.go_usage = None;
+                self.usage_balance = None;
                 self.go_refresh.reset();
                 self.go_usage_wanted = go.is_some();
                 self.go_profile = go;
@@ -2273,15 +2284,6 @@ impl TuiState {
             }
         }
     }
-}
-
-/// True for the OpenCode Go endpoint, over HTTPS on its own host.
-fn is_opencode_go_endpoint(endpoint: &str) -> bool {
-    url::Url::parse(endpoint).is_ok_and(|url| {
-        url.scheme() == "https"
-            && url.host_str() == Some("opencode.ai")
-            && url.path().trim_end_matches('/') == "/inference/go/openai/v1"
-    })
 }
 
 fn now_seconds() -> u64 {
@@ -3630,7 +3632,9 @@ mod tests {
         };
         let mut state = TuiState::new(PathBuf::from("workspace"), true);
         // Nothing to read, and nothing shown, for a provider without windows.
-        state.apply_provider_profiles(&[deepseek_profile("deepseek-flash")]);
+        let mut local = deepseek_profile("deepseek-flash");
+        local.endpoint = "http://127.0.0.1:1234/v1/".into();
+        state.apply_provider_profiles(&[local]);
         assert!(state.take_go_usage_command(now_seconds()).is_none());
         assert!(!screen::frame(&state, 120, 30)
             .rows
@@ -3653,6 +3657,7 @@ mod tests {
                     window(GoUsageWindowKind::Monthly, 6),
                 ],
             }),
+            balance: None,
             error: String::new(),
         });
         assert!(
@@ -3686,6 +3691,52 @@ mod tests {
     }
 
     #[test]
+    fn the_footer_shows_the_balance_when_it_fits_and_keeps_it_on_failure() {
+        let profile = |id: &str, endpoint: &str| argentum_domain::ProviderProfile {
+            id: id.into(),
+            label: id.into(),
+            kind: argentum_domain::ProviderKind::OpenAiCompatible,
+            endpoint: endpoint.into(),
+            model: "deepseek-v4-pro".into(),
+            selected: true,
+        };
+        let loaded = |error: &str| AppEvent::GoUsageLoaded {
+            profile_id: "deepseek".into(),
+            usage: None,
+            balance: error.is_empty().then(|| argentum_domain::AccountBalance {
+                remaining: "12.40 USD".into(),
+                short: "$12.40".into(),
+                ..Default::default()
+            }),
+            error: error.into(),
+        };
+        let mut state = TuiState::new(PathBuf::from("workspace"), true);
+        // A custom endpoint is never asked for a balance.
+        state.apply_provider_profiles(&[profile("deepseek", "https://proxy.example/v1/")]);
+        assert!(state.take_go_usage_command(now_seconds()).is_none());
+        state.apply_provider_profiles(&[profile("deepseek", "https://api.deepseek.com/")]);
+        assert!(matches!(
+            state.take_go_usage_command(now_seconds()),
+            Some(AppCommand::LoadGoUsage { profile_id }) if profile_id == "deepseek"
+        ));
+        state.apply_event(loaded(""));
+        assert!(screen::frame(&state, 120, 30)
+            .rows
+            .join("\n")
+            .contains("bal $12.40"));
+        // A narrow terminal drops it; a failed read keeps it.
+        assert!(!screen::frame(&state, 30, 30)
+            .rows
+            .join("\n")
+            .contains("bal $12.40"));
+        state.apply_event(loaded("timed out"));
+        assert_eq!(state.usage_balance.as_deref(), Some("$12.40"));
+        // Leaving the provider clears it.
+        state.apply_provider_profiles(&[profile("local", "http://127.0.0.1:1234/v1/")]);
+        assert!(state.usage_balance.is_none());
+    }
+
+    #[test]
     fn the_footer_reads_the_go_limits_on_the_owners_schedule_and_keeps_them_on_failure() {
         use argentum_domain::{GoUsage, GoUsageWindow, GoUsageWindowKind};
         let go = argentum_domain::ProviderProfile {
@@ -3706,6 +3757,7 @@ mod tests {
                     resets_at_unix_seconds: None,
                 }],
             }),
+            balance: None,
             error: error.into(),
         };
         let mut state = TuiState::new(PathBuf::from("workspace"), true);

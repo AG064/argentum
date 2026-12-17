@@ -563,6 +563,7 @@ fn go_usage(ui: &UiHandle, limited: bool) {
     ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
         profile_id: "opencode-go".into(),
         usage: Some(argentum_domain::GoUsage { windows }),
+        balance: None,
         error: String::new(),
     });
 }
@@ -598,6 +599,7 @@ fn go_rings(ui: &UiHandle, percents: [u8; 3]) {
     ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
         profile_id: "opencode-go".into(),
         usage: Some(argentum_domain::GoUsage { windows }),
+        balance: None,
         error: String::new(),
     });
 }
@@ -612,6 +614,67 @@ fn rings_scene(ui: &UiHandle, percents: [u8; 3], status_bar: bool) {
         ui.window().global::<App>().set_sidebar_open(false);
     }
 }
+/// DeepSeek selected with an account balance and no allowance windows, as
+/// read on the owner's schedule. `openrouter` shows OpenRouter credits instead.
+fn balance_rings(ui: &UiHandle, openrouter: bool) {
+    let (id, label, model, balance) = if openrouter {
+        (
+            "openrouter",
+            "OpenRouter",
+            "deepseek/deepseek-v4-pro",
+            argentum_domain::AccountBalance {
+                remaining: "22.25 USD".into(),
+                detail: "3.25 of 25.50 USD in credits used".into(),
+                short: "$22.25".into(),
+                lines: vec![
+                    "Credits: $25.50".into(),
+                    "Used: $3.25".into(),
+                    "Remaining: $22.25".into(),
+                ],
+            },
+        )
+    } else {
+        (
+            "deepseek",
+            "DeepSeek",
+            "deepseek-v4-pro",
+            argentum_domain::AccountBalance {
+                remaining: "12.40 USD".into(),
+                detail: String::new(),
+                short: "$12.40".into(),
+                lines: vec![
+                    "Total: $12.40".into(),
+                    "Granted: $2.40".into(),
+                    "Topped up: $10.00".into(),
+                ],
+            },
+        )
+    };
+    ui.window().set_provider_id(id.into());
+    ui.window().set_provider_label(label.into());
+    ui.window().set_provider_model(model.into());
+    ui.window()
+        .global::<App>()
+        .set_status_limits_label("".into());
+    ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
+        profile_id: id.into(),
+        usage: None,
+        balance: Some(balance),
+        error: String::new(),
+    });
+}
+
+/// A conversation with a balance and no windows on the sidebar foot, or in the
+/// status bar when the sidebar is hidden.
+fn balance_scene(ui: &UiHandle, openrouter: bool, status_bar: bool) {
+    modules(ui, "full");
+    session_usage(ui);
+    balance_rings(ui, openrouter);
+    if status_bar {
+        ui.window().global::<App>().set_sidebar_open(false);
+    }
+}
+
 /// A run stopped at the provider's request limit, with a known reset.
 fn limit_stop(ui: &UiHandle, waiting: bool) {
     let session_id = uuid::Uuid::new_v4();
@@ -1379,6 +1442,7 @@ fn scenes() -> Vec<Scene> {
             ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
                 profile_id: "opencode-go".into(),
                 usage: None,
+                balance: None,
                 error: "timed out".into(),
             });
         }),
@@ -1397,6 +1461,48 @@ fn scenes() -> Vec<Scene> {
             ui.window().set_touch_device(true);
             rings_scene(ui, [34, 85, 41], false);
             ui.window().set_drawer_open(true);
+        }),
+        s("balance-sidebar-deepseek", D, |ui| {
+            balance_scene(ui, false, false)
+        }),
+        s("balance-sidebar-openrouter", D, |ui| {
+            balance_scene(ui, true, false)
+        }),
+        s("balance-sidebar-deepseek-light", D, |ui| {
+            balance_scene(ui, false, false);
+            silver(ui);
+        }),
+        s("balance-status-deepseek", D, |ui| {
+            balance_scene(ui, false, true)
+        }),
+        s("balance-status-openrouter-light", D, |ui| {
+            balance_scene(ui, true, true);
+            silver(ui);
+        }),
+        s("rings-hover-sidebar-balance-deepseek", D, |ui| {
+            balance_scene(ui, false, false)
+        }),
+        s("rings-hover-sidebar-balance-openrouter-light", D, |ui| {
+            balance_scene(ui, true, false);
+            silver(ui);
+        }),
+        s("rings-hover-status-balance-deepseek", D, |ui| {
+            balance_scene(ui, false, true)
+        }),
+        s("balance-usage-deepseek", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            balance_rings(ui, false);
+        }),
+        s("balance-usage-openrouter-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            balance_rings(ui, true);
+            silver(ui);
         }),
         s("rings-none-sidebar", D, |ui| {
             modules(ui, "full");
@@ -2344,11 +2450,17 @@ fn hover_point(name: &str, size: (u32, u32)) -> Option<(f32, f32)> {
     Some(if name.contains("sidebar") {
         (SIDEBAR_RINGS_X, height - 57.0)
     } else {
-        (width - STATUS_RINGS_X, height - 12.0)
+        let x = if name.contains("balance") {
+            STATUS_BALANCE_X
+        } else {
+            STATUS_RINGS_X
+        };
+        (width - x, height - 12.0)
     })
 }
 const SIDEBAR_RINGS_X: f32 = 215.0;
 const STATUS_RINGS_X: f32 = 150.0;
+const STATUS_BALANCE_X: f32 = 122.0;
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = args.next().expect("usage: ui_snapshot OUT_DIR [FILTER]");

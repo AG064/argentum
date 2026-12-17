@@ -2555,12 +2555,20 @@ impl UiHandle {
             AppEvent::GoUsageLoaded {
                 profile_id,
                 usage,
+                balance,
                 error,
             } => {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_secs());
-                workbench::apply_go_usage(&self.window, profile_id, usage.as_ref(), error, now);
+                workbench::apply_go_usage(
+                    &self.window,
+                    profile_id,
+                    usage.as_ref(),
+                    balance.as_ref(),
+                    error,
+                    now,
+                );
             }
             AppEvent::UsageSettingsLoaded { settings } => {
                 USAGE_SETTINGS.with(|saved| *saved.borrow_mut() = Some(settings.clone()));
@@ -3033,7 +3041,7 @@ impl UiHandle {
             // selected, so they are read here and not only when Usage opens.
             if credential_supported
                 && credentials.get(&profile.id).copied().unwrap_or(false)
-                && workbench::is_opencode_go_endpoint(&profile.endpoint)
+                && argentum_domain::usage_refresh::usage_source(&profile.endpoint).is_some()
                 && self
                     .window
                     .global::<App>()
@@ -9950,6 +9958,7 @@ mod tests {
                     resets_at_unix_seconds: None,
                 }],
             }),
+            balance: None,
             error: String::new(),
         };
         ui.apply_event(&load(18));
@@ -9959,6 +9968,7 @@ mod tests {
         ui.apply_event(&AppEvent::GoUsageLoaded {
             profile_id: "opencode-go".into(),
             usage: None,
+            balance: None,
             error: "timed out".into(),
         });
         assert!(app.get_usage_rings_shown());
@@ -9978,9 +9988,48 @@ mod tests {
         ui.apply_event(&AppEvent::GoUsageLoaded {
             profile_id: "opencode-go".into(),
             usage: None,
+            balance: None,
             error: String::new(),
         });
         assert!(!app.get_usage_rings_shown());
+        // A provider with a balance and no windows shows the balance alone, keeps
+        // it when a read fails, and drops it when the provider reports none.
+        ui.window().set_provider_id("deepseek".into());
+        let balance = |short: &str, error: &str| AppEvent::GoUsageLoaded {
+            profile_id: "deepseek".into(),
+            usage: None,
+            balance: (error.is_empty()).then(|| argentum_domain::AccountBalance {
+                remaining: "12.40 USD".into(),
+                short: short.into(),
+                lines: vec!["Total: $12.40".into()],
+                ..Default::default()
+            }),
+            error: error.into(),
+        };
+        ui.apply_event(&balance("$12.40", ""));
+        assert!(app.get_usage_rings_shown());
+        assert_eq!(app.get_go_usage_windows().row_count(), 0);
+        assert_eq!(app.get_usage_balance_short(), "$12.40");
+        assert_eq!(app.get_usage_balance_lines().row_count(), 1);
+        assert_eq!(app.get_go_usage_read_note(), "Read just now");
+        ui.apply_event(&balance("", "timed out"));
+        assert_eq!(app.get_usage_balance_short(), "$12.40");
+        assert_eq!(
+            app.get_go_usage_read_note(),
+            "Last read just now. The latest read failed."
+        );
+        // The balance belongs to its profile: another provider shows nothing.
+        ui.window().set_provider_id("lm-studio".into());
+        assert!(!app.get_usage_rings_shown());
+        ui.window().set_provider_id("deepseek".into());
+        ui.apply_event(&AppEvent::GoUsageLoaded {
+            profile_id: "deepseek".into(),
+            usage: None,
+            balance: None,
+            error: String::new(),
+        });
+        assert!(!app.get_usage_rings_shown());
+        assert_eq!(app.get_usage_balance_short(), "");
         // The refresh choice is saved as a setting.
         let commands = Rc::new(RefCell::new(Vec::new()));
         let dispatched = commands.clone();

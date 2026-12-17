@@ -856,13 +856,20 @@ pub enum UiChangeSource {
 }
 
 /// What a provider says is left on the owner's account, as it reports it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountBalance {
     /// "110.00 USD".
     pub remaining: String,
     /// More the provider said, such as how much of the credit was used.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// The amount in the currency's own symbol for a small place: "$12.40".
+    /// Several currencies are joined with a middle dot.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub short: String,
+    /// The full breakdown, one line each: "Total: $110.00", "Granted: $10.00".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
 }
 
 /// Which OpenCode Go allowance window a reading belongs to.

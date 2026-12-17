@@ -58,6 +58,13 @@ key with no Go allowance, prints that there is nothing to show. With `--json` th
 In the terminal chat, the footer shows the same windows on one line while an OpenCode Go
 profile is selected, for example `5h 42% · wk 18% · mo 6%`, and updates after each run.
 
+`provider usage` also prints the account balance of a DeepSeek or OpenRouter profile, read
+from the provider's own host with the profile's saved key, for example `Balance for deepseek: 12.40 USD`
+with the total, granted and topped-up amounts under it. A custom endpoint is never asked. In
+`--json` the balance is `"balance": {"remaining", "detail", "short", "lines"}` or null, and
+`available` is true when there are windows or a balance. In the terminal chat the footer adds
+`bal $12.40` after the windows when it fits.
+
 Every model needs a token budget before it can run. For a model whose context limit is
 built into Argentum, the budget is set from that limit automatically, unless you already
 saved one. If the provider's model list reports a context size and there is no built-in
@@ -494,7 +501,7 @@ few suggest. Shell completion is not included.
 | `provider select` | provider | Select a provider profile |  |
 | `provider models` | provider | List models for a provider profile, with build identity. Read-only while another host owns the database |  |
 | `provider refresh` | provider | Same as provider models: ask the provider for its current model list |  |
-| `provider usage` | provider | Show OpenCode Go allowance windows for a provider profile (network, read-only) |  |
+| `provider usage` | provider | Show OpenCode Go allowance windows and the DeepSeek or OpenRouter balance for a provider profile (network, read-only) |  |
 | `provider model` | provider | Select a model for a provider profile |  |
 | `provider budget` | provider | Declare model budget limits. A maximum output above the limit the provider's model list gives is refused, and the request is not sent. |  |
 | `provider context` | provider | Configure local llama.cpp context |  |

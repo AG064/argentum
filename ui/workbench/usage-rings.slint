@@ -4,7 +4,9 @@
 // as the 5-hour, weekly and monthly windows of OpenCode Go. Each ring has a
 // short label that is always visible. Hovering, clicking or tapping shows the
 // exact numbers for every window. The component only reads a list of windows,
-// so any provider that reports windows can use it.
+// so any provider that reports windows can use it. A provider that reports an
+// account balance shows it as a compact amount after the rings, with the
+// breakdown in the tooltip; one with only a balance shows only the amount.
 import { Theme } from "theme.slint";
 import { App } from "state.slint";
 import { Ring } from "kit.slint";
@@ -16,6 +18,9 @@ export component UsageRings inherits Rectangle {
     in property <string> summary;
     // When the windows were read, as the last line of the tooltip.
     in property <string> note;
+    // The account balance for a small place ("$12.40"), and its breakdown.
+    in property <string> balance;
+    in property <[string]> balance-lines;
     // Label beside the ring, for the status bar. Without it the label sits
     // under the ring, for the sidebar.
     in property <bool> inline: false;
@@ -32,7 +37,7 @@ export component UsageRings inherits Rectangle {
     background: touch.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.quick; }
     accessible-role: button;
-    accessible-label: root.summary != "" ? "Usage limits. " + root.summary : "Usage limits";
+    accessible-label: root.summary != "" ? "Usage. " + root.summary : "Usage";
     accessible-action-default => { root.press(); }
     function press() {
         if App.touch_device {
@@ -71,6 +76,19 @@ export component UsageRings inherits Rectangle {
                 horizontal-alignment: center;
             }
         }
+        if root.balance != "": Rectangle {
+            width: amount.preferred-width;
+            height: root.inline ? max(root.ring-size, amount.preferred-height) : root.ring-size + root.gap + amount.preferred-height;
+            amount := Text {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                text: root.balance;
+                color: touch.has-hover ? Theme.text : Theme.text-2;
+                font-size: Theme.fs-xs;
+                font-weight: Theme.w-medium;
+            }
+        }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -101,6 +119,12 @@ export component UsageRings inherits Rectangle {
             for window in root.windows: Text {
                 text: window.label + ": " + window.detail;
                 color: window.limited ? Theme.danger : Theme.text;
+                font-size: Theme.fs-xs;
+                overflow: elide;
+            }
+            for line in root.balance-lines: Text {
+                text: line;
+                color: Theme.text;
                 font-size: Theme.fs-xs;
                 overflow: elide;
             }

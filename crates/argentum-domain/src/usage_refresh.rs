@@ -16,6 +16,35 @@ pub const DEFAULT_REFRESH_MINUTES: u32 = 15;
 /// A read that has not answered after this long no longer blocks the next one.
 pub const STALE_READ_SECONDS: u64 = 120;
 
+/// What a provider reports about usage, by its endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageSource {
+    /// OpenCode Go: allowance windows.
+    GoWindows,
+    /// DeepSeek and OpenRouter: an account balance.
+    Balance,
+}
+
+/// What the provider at `endpoint` reports, judged by its official host only.
+/// A custom endpoint, another port, embedded credentials or plain HTTP report
+/// nothing, so no key is ever sent to them. The provider code checks again
+/// before it sends anything.
+pub fn usage_source(endpoint: &str) -> Option<UsageSource> {
+    let rest = endpoint.strip_prefix("https://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if authority.contains(['@', ':', '\\']) {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    match authority.to_ascii_lowercase().as_str() {
+        "api.deepseek.com" | "openrouter.ai" => Some(UsageSource::Balance),
+        "opencode.ai" if path.trim_end_matches('/') == "inference/go/openai/v1" => {
+            Some(UsageSource::GoWindows)
+        }
+        _ => None,
+    }
+}
+
 /// "Off" or "Every 15 minutes".
 pub fn refresh_choice_label(minutes: u32) -> String {
     match minutes {
@@ -177,6 +206,35 @@ mod tests {
         assert_eq!(never.note(6), "The latest read failed.");
         never.reset();
         assert_eq!(never.note(6), "");
+    }
+
+    #[test]
+    fn only_official_hosts_have_a_usage_source() {
+        let source = usage_source;
+        assert_eq!(
+            source("https://api.deepseek.com/"),
+            Some(UsageSource::Balance)
+        );
+        assert_eq!(
+            source("https://openrouter.ai/api/v1/"),
+            Some(UsageSource::Balance)
+        );
+        assert_eq!(
+            source("https://opencode.ai/inference/go/openai/v1/"),
+            Some(UsageSource::GoWindows)
+        );
+        for refused in [
+            "http://api.deepseek.com/",
+            "https://opencode.ai/zen/v1/",
+            "https://api.deepseek.com.evil.example/",
+            "https://api.deepseek.com:8443/",
+            "https://user@openrouter.ai/",
+            "https://evil.example/openrouter.ai/",
+            "http://127.0.0.1:1234/v1/",
+            "",
+        ] {
+            assert_eq!(source(refused), None, "{refused}");
+        }
     }
 
     #[test]

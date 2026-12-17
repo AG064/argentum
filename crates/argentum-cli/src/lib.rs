@@ -953,6 +953,15 @@ impl CommandHost {
         Ok(self.runtime.provider_go_usage(provider_id).await?)
     }
 
+    /// The account balance of a provider profile, read now with its saved key
+    /// from the provider's own host. Nothing is saved.
+    pub async fn balance(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<argentum_domain::AccountBalance>, HostError> {
+        Ok(self.runtime.provider_balance(provider_id).await?)
+    }
+
     pub fn start(config: HostConfig) -> Result<Self, HostError> {
         let secret_store = config.secret_store.clone();
         let tool_limits = tool_limit_overrides_for(config.database.as_deref())?;

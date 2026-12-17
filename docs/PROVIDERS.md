@@ -187,6 +187,40 @@ bounded and read strictly: each percent is clamped to 0 to 100, and a reset time
 valid date is refused. The key goes only in the request's authorization header. Nothing is sent
 to anyone but opencode.ai, and there is no telemetry.
 
+### Account balance
+
+DeepSeek and OpenRouter report an account balance, and Argentum reads it the same way it reads
+the Go windows: for the selected provider only, when it is selected, when the Usage tab opens
+or reloads, after each run and on the "Read again" schedule, in the background and never two
+reads at once. A failed read keeps the last value and the note says so.
+
+- DeepSeek: `GET https://api.deepseek.com/user/balance` with the saved key. The reply lists a
+  total, a granted and a topped-up amount for each currency (CNY or USD). The desktop app shows
+  the total with the currency symbol, for example `$12.40` or `¥110.00`, and the tooltip lists
+  total, granted and topped up. When the account holds two currencies both are shown.
+- OpenRouter: `GET https://openrouter.ai/api/v1/credits` with the saved key shows credits
+  bought, credits used and what remains. A key that is not allowed to read credits falls back
+  to `GET https://openrouter.ai/api/v1/key`, which shows the key's own spending limit and
+  use. A key without a limit shows only what it has used, and a free tier key says so.
+- OpenCode Go: its usage reply has windows and no balance, so only the rings show.
+
+The balance shows beside the usage rings at the foot of the sidebar (in the status bar when
+the sidebar is hidden), in the Usage tab, and as `bal $12.40` in the terminal chat footer when
+it fits. A provider with a balance and no windows shows only the amount. Hover, click or tap it
+for the breakdown and when it was read. `argentum provider usage PROFILE_ID` prints it too.
+
+The key is sent only to the provider's official host over HTTPS: `api.deepseek.com` or
+`openrouter.ai`, on the default port and without credentials in the address. A custom or proxy
+endpoint, even one named like DeepSeek, is never asked for a balance and never receives the
+key at these paths. The key goes only in the authorization header, is never logged or shown,
+and nothing is sent anywhere else. There is no telemetry. Replies are size bounded and read
+strictly: an amount that is not a plain decimal is refused.
+
+The request shapes and reply fields follow the providers' current API documents
+(DeepSeek "Get User Balance", OpenRouter "Get Credits" and "Get Current API Key"). Argentum's
+tests use local fixtures only. They never call the real services, so a live read with a real
+key is not covered by them.
+
 ### Usage limits during a run
 
 A run uses the same values before each request:
