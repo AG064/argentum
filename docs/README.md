@@ -17,6 +17,7 @@
 ## Using Argentum
 
 - [CLI guide](CLI_GUIDE.md): setup, chat, headless runs, inspection, and recovery
+- [Attaching files to a message](FILE_ATTACHMENTS.md): pictures, text, code and PDFs, in the app and the CLI
 - [Argentum on pull requests](CI_PULL_REQUESTS.md): the GitHub Action that reviews a pull request or fixes a failing check
 - [Interface modules](UI_MODULES.md): modules, customization, and updates
 - [Goals](GOAL_ACCOUNTING.md)

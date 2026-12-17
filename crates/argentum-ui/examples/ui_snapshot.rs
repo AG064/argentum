@@ -136,6 +136,8 @@ fn conversation_with_tools(
 
 fn base(ui: &UiHandle) {
     let window = ui.window();
+    // Files attached in an earlier scene must not carry over.
+    argentum_ui::set_pending_files(window, Vec::new());
     window.set_update_current("0.1.0".into());
     window.set_project_name(workbench::display_project_name("argentum").into());
     window.set_workspace_label("C:\\Projects\\argentum".into());
@@ -469,6 +471,7 @@ fn session_usage(ui: &UiHandle) {
             session_id,
             tool_traces: Vec::new(),
             steering: Vec::new(),
+            attachments: Vec::new(),
             usage_totals: usage_totals.into_values().collect(),
             has_older: false,
             messages,
@@ -675,6 +678,151 @@ fn model_picker(ui: &UiHandle, local: bool) {
     window.set_provider_menu_open(true);
 }
 /// Cleared drafts listed above the composer, ready to bring back.
+/// A PNG of a soft diagonal gradient, for picture cards.
+fn gradient_png(width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            pixels.push((40 + x * 180 / width) as u8);
+            pixels.push((60 + y * 120 / height) as u8);
+            pixels.push((150 + (x + y) * 90 / (width + height)) as u8);
+        }
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .expect("png header")
+        .write_image_data(&pixels)
+        .expect("png data");
+    out
+}
+
+const SOURCE_FILE: &str = "use std::path::Path;\n\npub fn import_sessions(rows: &[Row]) -> Result<()> {\n    let connection = open()?;\n    let tx = connection.transaction()?;\n    for row in rows {\n        insert_session(&tx, row)?;\n    }\n    tx.commit()?;\n    Ok(())\n}\n\nfn open() -> Result<Connection> {\n    Connection::open(Path::new(\"sessions.db\"))\n}\n";
+const REPORT_TEXT: &str = "Quarterly storage report\nImport latency by file size\n\nSmall files finish in under a second. Files above 40 MB spend most of their time waiting on the disk, one commit per row.\n\nRecommendation: batch the inserts in one transaction.";
+
+fn file(
+    name: &str,
+    bytes: &[u8],
+    pdf_text: Option<&str>,
+    pdf_pages: Option<u32>,
+) -> argentum_domain::attachments::FileAttachment {
+    use base64::Engine;
+    argentum_domain::attachments::FileAttachment {
+        name: name.into(),
+        data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        pdf_text: pdf_text.map(str::to_owned),
+        pdf_pages,
+    }
+}
+
+fn sample_files() -> Vec<argentum_domain::attachments::FileAttachment> {
+    vec![
+        file("error-screenshot.png", &gradient_png(640, 400), None, None),
+        file("import.rs", SOURCE_FILE.as_bytes(), None, None),
+        file(
+            "storage-report.pdf",
+            b"%PDF-1.7\n",
+            Some(REPORT_TEXT),
+            Some(3),
+        ),
+        file(
+            "session-export.zip",
+            &[0x50, 0x4B, 3, 4, 0, 0, 0, 0],
+            None,
+            None,
+        ),
+    ]
+}
+
+/// The composer with one file of each kind attached.
+fn composer_with_files(ui: &UiHandle) {
+    ui.window().global::<App>().set_file_picker_available(true);
+    ui.window().global::<App>().set_images_module_on(true);
+    argentum_ui::set_pending_files(ui.window(), sample_files());
+    ui.window()
+        .set_draft("Why is this import slow? The report and the screenshot are attached.".into());
+}
+
+/// A sent message with its files, read back from the store as after a restart.
+fn sent_with_files(ui: &UiHandle) {
+    use argentum_domain::attachments::{describe, MessageAttachment};
+    use argentum_domain::{ConversationMessage, ConversationMessageStatus, ConversationRole};
+    let project_id = uuid::Uuid::new_v4();
+    let session_id = uuid::Uuid::new_v4();
+    ui.window()
+        .set_active_session_id(session_id.to_string().into());
+    let user = ConversationMessage {
+        id: uuid::Uuid::new_v4(),
+        project_id,
+        session_id,
+        run_id: uuid::Uuid::new_v4(),
+        role: ConversationRole::User,
+        status: ConversationMessageStatus::Complete,
+        created_at: argentum_domain::now(),
+        text: "Why is this import slow? The report and the screenshot are attached.\n\n[attached files: error-screenshot.png, import.rs, storage-report.pdf]".into(),
+        reasoning: String::new(),
+        usage: None,
+        profile_id: String::new(),
+        model: String::new(),
+    };
+    let reply = ConversationMessage {
+        id: uuid::Uuid::new_v4(),
+        role: ConversationRole::Assistant,
+        text: "The report and `import_sessions` agree: every row commits on its own. Wrapping the loop in one transaction removes the per-row fsync.".into(),
+        model: "qwen3-coder-next".into(),
+        profile_id: "lm-studio".into(),
+        created_at: user.created_at + time::Duration::seconds(18),
+        ..user.clone()
+    };
+    let png = gradient_png(640, 400);
+    let stored = [
+        ("error-screenshot.png", png.clone(), None, None),
+        ("import.rs", SOURCE_FILE.as_bytes().to_vec(), None, None),
+        (
+            "storage-report.pdf",
+            b"%PDF-1.7\n".to_vec(),
+            Some(REPORT_TEXT.to_owned()),
+            Some(3),
+        ),
+    ];
+    let contents = stored
+        .iter()
+        .map(
+            |(name, bytes, text, pages)| argentum_domain::attachments::AttachmentContent {
+                meta: describe(name, bytes, text.as_deref(), *pages),
+                bytes: bytes.clone(),
+                text: text.clone(),
+            },
+        )
+        .collect::<Vec<_>>();
+    let attachments = contents
+        .iter()
+        .enumerate()
+        .map(|(ordinal, content)| MessageAttachment {
+            message_id: user.id,
+            ordinal: ordinal as u32,
+            meta: content.meta.clone(),
+        })
+        .collect();
+    ui.set_attachment_loader(move |_, _, ordinal| contents.get(ordinal as usize).cloned());
+    ui.apply_event(&argentum_domain::AppEvent::ConversationSnapshotLoaded(
+        argentum_domain::ConversationSnapshot {
+            project_id,
+            session_id,
+            messages: vec![user, reply],
+            tool_traces: Vec::new(),
+            steering: Vec::new(),
+            attachments,
+            usage_totals: Vec::new(),
+            has_older: false,
+        },
+    ));
+    ui.window().set_session_title("Slow session import".into());
+}
+
 fn cleared_drafts(ui: &UiHandle) {
     let mut drafts = argentum_domain::drafts::ComposerDrafts::default();
     drafts.remember_cleared("Check whether the import still holds the write lock while it parses");
@@ -1232,6 +1380,52 @@ fn scenes() -> Vec<Scene> {
             modules(ui, "full");
             conversation(ui);
             model_picker(ui, false);
+        }),
+        s("09-attach-composer", D, |ui| {
+            modules(ui, "standard");
+            conversation(ui);
+            composer_with_files(ui);
+        }),
+        s("09-attach-composer-narrow", (420, 820), |ui| {
+            modules(ui, "standard");
+            conversation(ui);
+            composer_with_files(ui);
+        }),
+        s("09-attach-sent", D, |ui| {
+            modules(ui, "standard");
+            sent_with_files(ui);
+        }),
+        s("09-attach-sent-narrow", (420, 820), |ui| {
+            modules(ui, "standard");
+            sent_with_files(ui);
+        }),
+        s("09-attach-preview-text", D, |ui| {
+            modules(ui, "standard");
+            composer_with_files(ui);
+            ui.window()
+                .global::<App>()
+                .invoke_open_attachment("".into(), 1);
+        }),
+        s("09-attach-preview-image", D, |ui| {
+            modules(ui, "standard");
+            composer_with_files(ui);
+            ui.window()
+                .global::<App>()
+                .invoke_open_attachment("".into(), 0);
+        }),
+        s("09-attach-preview-pdf", (420, 820), |ui| {
+            modules(ui, "standard");
+            composer_with_files(ui);
+            ui.window()
+                .global::<App>()
+                .invoke_open_attachment("".into(), 2);
+        }),
+        s("09-attach-preview-other", D, |ui| {
+            modules(ui, "standard");
+            composer_with_files(ui);
+            ui.window()
+                .global::<App>()
+                .invoke_open_attachment("".into(), 3);
         }),
         s("08-drafts", (1440, 900), |ui| {
             modules(ui, "full");

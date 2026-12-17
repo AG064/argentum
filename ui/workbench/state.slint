@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AG064
 // Generated once from the previous MainWindow. Shared application state and
 // command callbacks. Rust reaches these through the aliases on MainWindow.
-import { GoWindowView, UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView, TierStepView } from "../view-models.slint";
+import { AttachmentView, GoWindowView, UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView, TierStepView } from "../view-models.slint";
 
 export global App {
     in-out property <string> draft: "";
@@ -449,15 +449,34 @@ export global App {
     in-out property <string> workspace_draft: "";
     // True where the host can show the system folder picker.
     in-out property <bool> workspace_picker_available: false;
-    // Images in messages: the host can show a picture picker, and the module
-    // is on in the policy. Both must hold for the composer to offer Attach.
-    in-out property <bool> image_picker_available: false;
+    // Files on messages. The host can show a file picker, and pictures need
+    // the Images module on in the policy. Text, code and PDF files do not.
+    in-out property <bool> file_picker_available: false;
     in-out property <bool> images_module_on: false;
-    // Names of the pictures attached to the next message, or empty.
-    in-out property <string> attached_images_label: "";
-    // Shows the picture picker. The host fills attached_images_label.
-    callback attach_images();
-    callback clear_attached_images();
+    // The files attached to the next message, in order.
+    in-out property <[AttachmentView]> pending_attachments: [];
+    // The files of the message just sent, shown on its bubble until the
+    // stored message replaces it.
+    in-out property <[AttachmentView]> live_attachments: [];
+    // Why a file was not attached, or empty.
+    in-out property <string> attachment_notice: "";
+    // Shows the file picker. The host adds the files it reads.
+    callback attach_files();
+    // Reads files from the clipboard. True when it held files or a picture,
+    // so the paste is not also typed as text.
+    callback paste_attachments() -> bool;
+    callback remove_attachment(int);
+    // Opens the larger preview of a stored file (message id and position), or
+    // of a pending one when the id is empty.
+    callback open_attachment(string, int);
+    callback close_attachment_preview();
+    in-out property <bool> attachment_preview_open: false;
+    in-out property <string> attachment_preview_name: "";
+    in-out property <string> attachment_preview_detail: "";
+    in-out property <string> attachment_preview_text: "";
+    in-out property <string> attachment_preview_note: "";
+    in-out property <image> attachment_preview_image;
+    in-out property <bool> attachment_preview_has_image: false;
     // Shows the system folder picker. The host puts a checked path in
     // workspace_draft, or a reason in workspace_notice. Nothing opens until
     // the owner confirms with open_workspace.

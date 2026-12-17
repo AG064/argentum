@@ -825,6 +825,7 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::SubmitTask { .. }
         | AppCommand::SubmitTaskWithSkill { .. }
         | AppCommand::SubmitTaskWithImages { .. }
+        | AppCommand::SubmitTaskWithFiles { .. }
         | AppCommand::SubmitTaskWithAnswerSchema { .. }
         | AppCommand::CancelRun { .. }
         | AppCommand::ToggleSurface { .. }
@@ -928,6 +929,7 @@ fn protected_command_kind(command: &AppCommand) -> Option<&'static str> {
         AppCommand::SubmitTask { .. }
         | AppCommand::SubmitTaskWithSkill { .. }
         | AppCommand::SubmitTaskWithImages { .. }
+        | AppCommand::SubmitTaskWithFiles { .. }
         | AppCommand::SubmitTaskWithAnswerSchema { .. } => Some("submit_task"),
         AppCommand::CancelRun { .. } => Some("cancel_run"),
         AppCommand::ToggleSurface { .. } => Some("toggle_surface"),
@@ -1487,6 +1489,7 @@ fn is_long_running(command: &AppCommand) -> bool {
         AppCommand::SubmitTask { .. }
             | AppCommand::SubmitTaskWithSkill { .. }
             | AppCommand::SubmitTaskWithImages { .. }
+            | AppCommand::SubmitTaskWithFiles { .. }
             | AppCommand::SubmitTaskWithAnswerSchema { .. }
             | AppCommand::ProbeProvider { .. }
             | AppCommand::ListProviderModels { .. }

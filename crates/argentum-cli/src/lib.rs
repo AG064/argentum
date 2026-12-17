@@ -2,6 +2,8 @@
 // Copyright (C) 2026 AG064
 
 pub mod onboarding;
+pub mod pdf_attach;
+pub use pdf_attach::read_pdf_text;
 pub mod protocol;
 pub mod remote;
 pub mod remote_app;
@@ -2330,6 +2332,18 @@ impl LocalCommandHandle {
         before: argentum_domain::MessageId,
     ) -> Result<argentum_domain::ConversationSnapshot, HostError> {
         Ok(self.runtime.conversation_page_before(session, before)?)
+    }
+
+    /// One file attached to a stored message, for its larger preview.
+    pub fn message_attachment_content(
+        &self,
+        session: argentum_domain::SessionId,
+        message: argentum_domain::MessageId,
+        ordinal: u32,
+    ) -> Result<Option<argentum_domain::attachments::AttachmentContent>, HostError> {
+        Ok(self
+            .runtime
+            .message_attachment_content(session, message, ordinal)?)
     }
 
     pub fn history_page(

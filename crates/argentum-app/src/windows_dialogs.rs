@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! The standard Windows folder picker, picture picker and Save dialog, shown
+//! The standard Windows folder picker, file picker and Save dialog, shown
 //! over the Argentum window. They return only what the owner chose; they read
 //! and write nothing.
 
@@ -101,15 +101,26 @@ pub fn pick_folder(title: &str) -> Result<PathBuf, DialogError> {
     }
 }
 
-/// Shows the Open dialog for PNG and JPEG pictures. Several can be chosen.
-pub fn pick_images(title: &str) -> Result<Vec<PathBuf>, DialogError> {
+/// Shows the Open dialog for files to attach. Several can be chosen. Pictures,
+/// text and code, and PDFs are listed first; any file can be chosen.
+pub fn pick_files(title: &str) -> Result<Vec<PathBuf>, DialogError> {
     let _com = ComScope::enter();
-    let label = HSTRING::from("Pictures (PNG, JPEG)");
-    let pattern = HSTRING::from("*.png;*.jpg;*.jpeg");
-    let filters = [COMDLG_FILTERSPEC {
-        pszName: windows::core::PCWSTR(label.as_ptr()),
-        pszSpec: windows::core::PCWSTR(pattern.as_ptr()),
-    }];
+    let all_label = HSTRING::from("All files");
+    let all_pattern = HSTRING::from("*.*");
+    let readable_label = HSTRING::from("Pictures, text, code and PDF");
+    let readable_pattern = HSTRING::from(
+        "*.png;*.jpg;*.jpeg;*.pdf;*.txt;*.md;*.json;*.toml;*.yaml;*.yml;*.csv;*.log;*.rs;*.py;*.js;*.ts;*.tsx;*.jsx;*.c;*.h;*.cpp;*.hpp;*.cs;*.java;*.kt;*.go;*.html;*.css;*.xml;*.sql;*.sh;*.ps1;*.slint",
+    );
+    let filters = [
+        COMDLG_FILTERSPEC {
+            pszName: windows::core::PCWSTR(all_label.as_ptr()),
+            pszSpec: windows::core::PCWSTR(all_pattern.as_ptr()),
+        },
+        COMDLG_FILTERSPEC {
+            pszName: windows::core::PCWSTR(readable_label.as_ptr()),
+            pszSpec: windows::core::PCWSTR(readable_pattern.as_ptr()),
+        },
+    ];
     // SAFETY: standard COM use of the shell's file dialog on the UI thread.
     // The filter strings outlive the dialog.
     unsafe {

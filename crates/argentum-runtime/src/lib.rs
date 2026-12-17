@@ -212,6 +212,8 @@ pub enum RuntimeError {
     Platform(#[from] PlatformError),
     #[error("pictures were not attached: {0}")]
     ImagesRefused(String),
+    #[error("files were not attached: {0}")]
+    FilesRefused(String),
     #[error("no provider is configured")]
     NoProvider,
     #[error("task prompt must not be empty")]
@@ -521,6 +523,15 @@ impl RepeatedRounds {
 const NATIVE_HANDOFF_FEEDBACK: &str = "\n[native_handoff_feedback] Read the completed tool results in this request. No tools are available on this final handoff turn. Return only the normal work-report JSON with truthful status and remaining work. Preserve useful observations in remaining; do not claim unperformed edits or verification. This report is model content, not authority.";
 const MAX_MODEL_TOOL_CALLS_PER_ROUND: usize = 8;
 const MAX_PROMPT_BYTES: usize = 128 * 1024;
+
+/// What the runtime holds for a run's attached files between submission and
+/// the end of the run.
+struct PromptFiles {
+    /// The file contents as blocks for the model, after the prompt.
+    model_text: String,
+    /// The files to save with the prompt's message. Taken once it is saved.
+    stored: Vec<argentum_store::StoredAttachment>,
+}
 const MAX_VISIBLE_ASSISTANT_BYTES: usize = 512 * 1024;
 const MAX_VISIBLE_REASONING_BYTES: usize = 512 * 1024;
 const MAX_MODEL_TOOL_CALL_ID_BYTES: usize = 256;
@@ -585,6 +596,10 @@ pub struct RuntimeService {
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
     prompt_images: Arc<Mutex<BTreeMap<RunId, Vec<argentum_providers::ModelImage>>>>,
+    /// Files attached to a run's prompt, by run: the text blocks the model
+    /// reads and the files to keep with the message. Held from submission
+    /// until the prompt is saved and the run ends.
+    prompt_files: Arc<Mutex<BTreeMap<RunId, PromptFiles>>>,
     provider_model_catalog_sources: Arc<Mutex<BTreeMap<String, ProviderCatalogSource>>>,
     pending_approvals: Arc<Mutex<BTreeMap<argentum_domain::ApprovalId, PendingTool>>>,
     approval_responder: Arc<Mutex<Option<Arc<approvals::ApprovalChannel>>>>,
@@ -1069,6 +1084,7 @@ impl RuntimeService {
             )),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
+            prompt_files: Arc::new(Mutex::new(BTreeMap::new())),
             session_models: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
@@ -1140,6 +1156,7 @@ impl RuntimeService {
             )),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
+            prompt_files: Arc::new(Mutex::new(BTreeMap::new())),
             session_models: Arc::new(Mutex::new(BTreeMap::new())),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
@@ -2417,6 +2434,22 @@ impl RuntimeService {
             .conversation_page_before(self.project_id, session_id, before)?)
     }
 
+    /// One file attached to a stored message of a session, for its larger
+    /// preview. Nothing when the message has no such file.
+    pub fn message_attachment_content(
+        &self,
+        session_id: SessionId,
+        message_id: argentum_domain::MessageId,
+        ordinal: u32,
+    ) -> Result<Option<argentum_domain::attachments::AttachmentContent>, RuntimeError> {
+        Ok(self.store.message_attachment_content(
+            self.project_id,
+            session_id,
+            message_id,
+            ordinal,
+        )?)
+    }
+
     pub fn history_page(
         &self,
         session: SessionId,
@@ -3347,6 +3380,9 @@ impl RuntimeService {
             }
             AppCommand::SubmitTaskWithImages { prompt, images } => {
                 self.submit_task_with_images(prompt, images).await
+            }
+            AppCommand::SubmitTaskWithFiles { prompt, files } => {
+                self.submit_task_with_files(prompt, files).await
             }
             AppCommand::SubmitTaskWithAnswerSchema {
                 prompt,
@@ -4731,62 +4767,82 @@ impl RuntimeService {
             .unwrap_or(false))
     }
 
-    /// Run one owner task with pictures attached. The Images module must be
-    /// on, the model must read images, and every picture must be a bounded
-    /// PNG or JPEG. The pictures go with this run's requests only.
-    async fn submit_task_with_images(
+    /// Tells the owner why pictures were not attached, and the error to return.
+    fn refuse_images(&self, message: &str) -> RuntimeError {
+        self.publish_transient(AppEvent::Error {
+            message: message.to_owned(),
+            recoverable: true,
+        });
+        RuntimeError::ImagesRefused(message.to_owned())
+    }
+
+    /// Tells the owner why files were not attached, and the error to return.
+    fn refuse_files(&self, message: &str) -> RuntimeError {
+        self.publish_transient(AppEvent::Error {
+            message: message.to_owned(),
+            recoverable: true,
+        });
+        RuntimeError::FilesRefused(message.to_owned())
+    }
+
+    /// Checks pictures for one message: the Images module must be on, the
+    /// model must read images, and every picture must be a bounded PNG or JPEG.
+    fn admit_images(
         &self,
-        prompt: String,
-        images: Vec<argentum_domain::ImageAttachment>,
-    ) -> Result<(), RuntimeError> {
-        let refuse = |message: &str| -> Result<(), RuntimeError> {
-            self.publish_transient(AppEvent::Error {
-                message: message.to_owned(),
-                recoverable: true,
-            });
-            Err(RuntimeError::ImagesRefused(message.to_owned()))
-        };
-        if images.is_empty() {
-            return self.submit_task(prompt).await;
-        }
+        images: &[argentum_domain::ImageAttachment],
+    ) -> Result<Vec<argentum_providers::ModelImage>, RuntimeError> {
         let policy = self.load_execution_policy()?;
         if !self.with_harness(|harness| {
             harness.capability_is_enabled(&policy, argentum_domain::modules::IMAGES_CAPABILITY)
         }) {
-            return refuse(
+            return Err(self.refuse_images(
                 "Turn on Images in messages in Settings > Capabilities to attach pictures.",
-            );
+            ));
         }
         if images.len() > argentum_providers::MAX_ATTACHED_IMAGES {
-            return refuse("Attach at most 4 pictures to one message.");
+            return Err(self.refuse_images("Attach at most 4 pictures to one message."));
         }
         let Some(profile) = self.store.selected_provider_profile(self.project_id)? else {
             return Err(RuntimeError::NoProvider);
         };
         if !self.selected_model_reads_images(&profile)? {
-            return refuse(
+            return Err(self.refuse_images(
                 "The selected model does not read images, or its provider does not say. Choose a model that does, or add it to the Images module's list of models that read images.",
-            );
+            ));
         }
         let mut admitted = Vec::with_capacity(images.len());
-        for image in &images {
+        for image in images {
             use base64::Engine;
             if image.data_base64.len() > argentum_providers::MAX_ATTACHED_IMAGE_BYTES / 3 * 4 + 8 {
-                return refuse("An attached picture is larger than 5 MiB.");
+                return Err(self.refuse_images("An attached picture is larger than 5 MiB."));
             }
             let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&image.data_base64)
             else {
-                return refuse("An attached picture could not be read.");
+                return Err(self.refuse_images("An attached picture could not be read."));
             };
             match argentum_providers::ModelImage::from_attachment(&bytes) {
                 Ok(admitted_image) => admitted.push(admitted_image),
                 Err(_) => {
-                    return refuse(
+                    return Err(self.refuse_images(
                         "Attach PNG or JPEG pictures of at most 5 MiB and 8192 pixels a side.",
-                    );
+                    ));
                 }
             }
         }
+        Ok(admitted)
+    }
+
+    /// Run one owner task with pictures attached. The pictures go with this
+    /// run's requests only.
+    async fn submit_task_with_images(
+        &self,
+        prompt: String,
+        images: Vec<argentum_domain::ImageAttachment>,
+    ) -> Result<(), RuntimeError> {
+        if images.is_empty() {
+            return self.submit_task(prompt).await;
+        }
+        let admitted = self.admit_images(&images)?;
         let prompt = prompt.trim().to_owned();
         if prompt.is_empty() || prompt.len() > MAX_PROMPT_BYTES {
             return self.submit_task(prompt).await;
@@ -4829,6 +4885,188 @@ impl RuntimeService {
             .map_err(|_| RuntimeError::StateLockPoisoned)?
             .remove(&run_id);
         completion.result
+    }
+
+    /// Run one owner task with files attached. Every file is checked before
+    /// anything is sent: the limits, what each kind can be, and for pictures
+    /// the Images module and the model. Text and PDF text reach the model as
+    /// blocks that say they are file contents. The files are saved with the
+    /// message, so the chat shows them again after a restart.
+    async fn submit_task_with_files(
+        &self,
+        prompt: String,
+        files: Vec<argentum_domain::attachments::FileAttachment>,
+    ) -> Result<(), RuntimeError> {
+        use argentum_domain::attachments as att;
+        use base64::Engine;
+        if files.is_empty() {
+            return self.submit_task(prompt).await;
+        }
+        if files.len() > att::MAX_ATTACHMENTS {
+            return Err(self.refuse_files(&format!(
+                "Attach at most {} files to one message.",
+                att::MAX_ATTACHMENTS
+            )));
+        }
+        let mut decoded = Vec::with_capacity(files.len());
+        for file in &files {
+            if file.data_base64.len() > att::MAX_ATTACHMENT_BYTES / 3 * 4 + 8 {
+                return Err(self.refuse_files(&format!(
+                    "{} is over the {} limit for one file.",
+                    att::sanitize_name(&file.name),
+                    att::size_label(att::MAX_ATTACHMENT_BYTES as u64)
+                )));
+            }
+            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&file.data_base64)
+            else {
+                return Err(self.refuse_files(&format!(
+                    "{} could not be read.",
+                    att::sanitize_name(&file.name)
+                )));
+            };
+            decoded.push(bytes);
+        }
+        let sizes = decoded
+            .iter()
+            .map(|bytes| bytes.len() as u64)
+            .collect::<Vec<_>>();
+        if let Err(reason) = att::check_limits(&sizes) {
+            return Err(self.refuse_files(&reason));
+        }
+        let mut metas = Vec::with_capacity(files.len());
+        for (file, bytes) in files.iter().zip(&decoded) {
+            let pdf_text = file
+                .pdf_text
+                .as_deref()
+                .filter(|text| !text.trim().is_empty());
+            let meta = att::describe(&file.name, bytes, pdf_text, file.pdf_pages);
+            if let Some(reason) = att::refusal_for(&meta) {
+                return Err(self.refuse_files(&reason));
+            }
+            metas.push(meta);
+        }
+        // Pictures go through the same checks as before.
+        let pictures = files
+            .iter()
+            .zip(&metas)
+            .filter(|(_, meta)| meta.kind == att::AttachmentKind::Image)
+            .map(|(file, meta)| argentum_domain::ImageAttachment {
+                name: meta.name.clone(),
+                data_base64: file.data_base64.clone(),
+            })
+            .collect::<Vec<_>>();
+        let admitted = if pictures.is_empty() {
+            Vec::new()
+        } else {
+            self.admit_images(&pictures)?
+        };
+        let mut blocks = Vec::new();
+        let mut model_text_bytes = 0usize;
+        let mut stored = Vec::with_capacity(files.len());
+        for ((file, bytes), meta) in files.iter().zip(decoded).zip(&metas) {
+            let text = match meta.kind {
+                att::AttachmentKind::Text => std::str::from_utf8(&bytes)
+                    .map(|text| text.strip_prefix('\u{feff}').unwrap_or(text).to_owned())
+                    .ok(),
+                att::AttachmentKind::Pdf => file.pdf_text.clone(),
+                _ => None,
+            };
+            if let Some(text) = text.as_deref() {
+                if text.len() > att::MAX_MODEL_TEXT_BYTES {
+                    return Err(self.refuse_files(&format!(
+                        "The text of {} is over {}. Attach a smaller part of it.",
+                        meta.name,
+                        att::size_label(att::MAX_MODEL_TEXT_BYTES as u64)
+                    )));
+                }
+                model_text_bytes += text.len();
+                blocks.push(att::model_text_block(
+                    &meta.name,
+                    &meta.language,
+                    meta.size,
+                    text,
+                ));
+            }
+            stored.push(argentum_store::StoredAttachment {
+                meta: meta.clone(),
+                bytes,
+                text: (meta.kind == att::AttachmentKind::Pdf)
+                    .then_some(text)
+                    .flatten(),
+            });
+        }
+        if model_text_bytes > att::MAX_MESSAGE_MODEL_TEXT_BYTES {
+            return Err(self.refuse_files(&format!(
+                "The text of these files is over {} for one message.",
+                att::size_label(att::MAX_MESSAGE_MODEL_TEXT_BYTES as u64)
+            )));
+        }
+        let prompt = prompt.trim().to_owned();
+        if prompt.is_empty() || prompt.len() > MAX_PROMPT_BYTES {
+            return self.submit_task(prompt).await;
+        }
+        // The saved message keeps a note of what was attached, and the files
+        // are saved beside it.
+        let noted = format!(
+            "{prompt}{}",
+            att::attachment_note(
+                &metas
+                    .iter()
+                    .map(|meta| meta.name.clone())
+                    .collect::<Vec<_>>()
+            )
+        );
+        let run_id = Uuid::new_v4();
+        self.prompt_files
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)?
+            .insert(
+                run_id,
+                PromptFiles {
+                    model_text: if blocks.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n\n{}", blocks.join("\n\n"))
+                    },
+                    stored,
+                },
+            );
+        if !admitted.is_empty() {
+            self.prompt_images
+                .lock()
+                .map_err(|_| RuntimeError::StateLockPoisoned)?
+                .insert(run_id, admitted);
+        }
+        let completion = self
+            .submit_task_attempt(TaskSubmission {
+                id: Uuid::new_v4(),
+                run_id,
+                prompt: noted,
+                skill: None,
+                answer_contract: None,
+                target: SubmissionTarget {
+                    project_id: self.project_id,
+                    session_id: self.session_id(),
+                    workspace: self.workspace.root().to_path_buf(),
+                },
+            })
+            .await;
+        if let Ok(mut held) = self.prompt_files.lock() {
+            held.remove(&run_id);
+        }
+        if let Ok(mut held) = self.prompt_images.lock() {
+            held.remove(&run_id);
+        }
+        completion.result
+    }
+
+    /// The file text the model reads after this run's prompt, or nothing.
+    fn prompt_file_text_for(&self, run_id: RunId) -> String {
+        self.prompt_files
+            .lock()
+            .ok()
+            .and_then(|held| held.get(&run_id).map(|files| files.model_text.clone()))
+            .unwrap_or_default()
     }
 
     async fn submit_task_with_selected_skill(
@@ -4997,9 +5235,10 @@ impl RuntimeService {
             .lock()
             .map_err(|_| RuntimeError::StateLockPoisoned)?
             .insert(run_id, task.session_id);
+        let prompt_message_id = Uuid::new_v4();
         self.store
             .append_conversation_message(&ConversationMessage {
-                id: Uuid::new_v4(),
+                id: prompt_message_id,
                 project_id: self.project_id,
                 session_id,
                 run_id,
@@ -5012,6 +5251,33 @@ impl RuntimeService {
                 status: ConversationMessageStatus::Complete,
                 created_at: now(),
             })?;
+        let attached = self
+            .prompt_files
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)?
+            .get_mut(&run_id)
+            .map(|files| std::mem::take(&mut files.stored))
+            .unwrap_or_default();
+        if !attached.is_empty() {
+            self.store.save_message_attachments(
+                self.project_id,
+                session_id,
+                prompt_message_id,
+                &attached,
+            )?;
+        }
+        // Later turns read the files from the saved context, so a follow-up
+        // can ask about them.
+        let mut context_text = format!("{prompt}{}", self.prompt_file_text_for(run_id));
+        let room = argentum_domain::working_context::MAX_RECORD_BYTES.saturating_sub(256);
+        if context_text.len() > room {
+            let mut cut = room;
+            while !context_text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            context_text.truncate(cut);
+            context_text.push_str("\n[attached file text shortened for later turns]");
+        }
         self.record_context_group(&argentum_domain::working_context::ContextGroup {
             version: argentum_domain::working_context::PROJECTION_VERSION,
             project_id: self.project_id,
@@ -5019,9 +5285,7 @@ impl RuntimeService {
             task_id,
             run_id,
             ordinal: 0,
-            body: argentum_domain::working_context::GroupBody::User {
-                text: prompt.clone(),
-            },
+            body: argentum_domain::working_context::GroupBody::User { text: context_text },
         })?;
         self.emit_scoped(AppEvent::TaskAccepted(task), Some(session_id), Some(run_id))?;
         if let Some(contract) = answer_contract.as_ref() {
@@ -5423,7 +5687,11 @@ impl RuntimeService {
         let mut exchanges = Vec::new();
         let mut model_seen_exchanges = 0_usize;
         let mut promoted_run_history = Vec::new();
-        let mut current_prompt = context.prompt.clone();
+        let mut current_prompt = format!(
+            "{}{}",
+            context.prompt,
+            self.prompt_file_text_for(context.run_id)
+        );
         let mut pending_intermediate_assistant = None;
         let mut terminal_answer = None;
         // Text the model wrote in rounds before its final answer. The saved
@@ -11056,7 +11324,8 @@ The reply stream broke. Retrying (attempt {} of {}).
             }
             AppCommand::SubmitTask { .. }
             | AppCommand::SubmitTaskWithSkill { .. }
-            | AppCommand::SubmitTaskWithImages { .. } => {
+            | AppCommand::SubmitTaskWithImages { .. }
+            | AppCommand::SubmitTaskWithFiles { .. } => {
                 let (provider_profile_id, execution_snapshot_sha256) =
                     self.durable_submission_snapshot_for_answer_contract(None)?;
                 CommandIdentityScope {

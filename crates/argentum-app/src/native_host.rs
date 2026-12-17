@@ -908,6 +908,15 @@ fn wire_host_to_ui(
     ui.set_history_loader(move |session, before| {
         history.conversation_page_before(session, before).ok()
     });
+    // A sent file's thumbnail and larger preview come from the store, one
+    // file at a time, when its message is shown or opened.
+    let files = host.local_handle();
+    ui.set_attachment_loader(move |session, message, ordinal| {
+        files
+            .message_attachment_content(session, message, ordinal)
+            .ok()
+            .flatten()
+    });
     host.lifecycle_observer()
         .publish_ui_state()
         .map_err(|error| host_failure("publish-ui-state", &error))?;

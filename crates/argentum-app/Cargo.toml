@@ -34,10 +34,19 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 
+# Files dropped on the window arrive as winit events, which Slint does not
+# pass on by itself.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+slint = { workspace = true, features = ["unstable-winit-030"] }
+
 [target.'cfg(windows)'.dependencies]
+png.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

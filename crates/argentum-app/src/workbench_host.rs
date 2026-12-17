@@ -28,7 +28,7 @@ pub(crate) fn connect(
     });
 
     connect_folder_picker(ui);
-    connect_image_picker(ui);
+    connect_file_attach(ui);
 
     // Settings > Workspace and the first-start project step open a folder the
     // same way.
@@ -132,27 +132,96 @@ fn connect_folder_picker(ui: &UiHandle) {
 #[cfg(not(windows))]
 fn connect_folder_picker(_ui: &UiHandle) {}
 
-/// The composer's Attach button, shown while the Images module is on. The
-/// chosen files are read here, bounded, and checked again by the runtime.
-#[cfg(windows)]
-fn connect_image_picker(ui: &UiHandle) {
-    use argentum_app::windows_dialogs::pick_images;
-    let app = ui.window().global::<App>();
-    app.set_image_picker_available(true);
-    let weak = ui.weak_window();
-    app.on_attach_images(move || {
-        let Some(window) = weak.upgrade() else {
-            return;
-        };
-        let Ok(paths) = pick_images("Attach pictures") else {
-            return;
-        };
-        argentum_ui::set_pending_images(&window, argentum_app::read_image_attachments(&paths));
+/// Files reach the composer three ways: the Attach button, a drop on the
+/// window, and a paste. Each is the owner's own action. The files are read here,
+/// off the UI thread because a PDF can take a moment, bounded, and checked
+/// again by the runtime.
+fn connect_file_attach(ui: &UiHandle) {
+    connect_file_drop(ui);
+    #[cfg(windows)]
+    connect_file_picker_and_paste(ui);
+}
+
+/// Reads the paths in the background, then adds them to the next message.
+fn attach_paths(weak: slint::Weak<argentum_ui::MainWindow>, paths: Vec<PathBuf>) {
+    std::thread::spawn(move || {
+        let read = argentum_app::read_file_attachments(&paths);
+        let _ = weak.upgrade_in_event_loop(move |window| {
+            argentum_ui::add_pending_files(&window, read.files);
+            if !read.notice.is_empty() {
+                let app = window.global::<App>();
+                let shown = app.get_attachment_notice();
+                let notice = if shown.is_empty() {
+                    read.notice
+                } else {
+                    format!("{shown} {}", read.notice)
+                };
+                app.set_attachment_notice(notice.into());
+            }
+        });
     });
 }
 
-#[cfg(not(windows))]
-fn connect_image_picker(_ui: &UiHandle) {}
+/// Files dropped on the window join the next message. The drop events of one
+/// gesture arrive one file at a time, so they are gathered for a moment.
+#[cfg(not(target_os = "android"))]
+fn connect_file_drop(ui: &UiHandle) {
+    use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+    let dropped = std::rc::Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
+    let weak = ui.weak_window();
+    ui.window().window().on_winit_window_event(move |_, event| {
+        if let WindowEvent::DroppedFile(path) = event {
+            let first = {
+                let mut held = dropped.borrow_mut();
+                held.push(path.clone());
+                held.len() == 1
+            };
+            if first {
+                let (dropped, weak) = (dropped.clone(), weak.clone());
+                slint::Timer::single_shot(std::time::Duration::from_millis(80), move || {
+                    let paths = std::mem::take(&mut *dropped.borrow_mut());
+                    attach_paths(weak.clone(), paths);
+                });
+            }
+        }
+        EventResult::Propagate
+    });
+}
+
+#[cfg(target_os = "android")]
+fn connect_file_drop(_ui: &UiHandle) {}
+
+#[cfg(windows)]
+fn connect_file_picker_and_paste(ui: &UiHandle) {
+    use argentum_app::clipboard_files::{read, Clipboard};
+    use argentum_app::windows_dialogs::pick_files;
+    let app = ui.window().global::<App>();
+    app.set_file_picker_available(true);
+    let weak = ui.weak_window();
+    app.on_attach_files(move || {
+        let Ok(paths) = pick_files("Attach files") else {
+            return;
+        };
+        attach_paths(weak.clone(), paths);
+    });
+    let weak = ui.weak_window();
+    app.on_paste_attachments(move || match read() {
+        Clipboard::Nothing => false,
+        Clipboard::Files(paths) => {
+            attach_paths(weak.clone(), paths);
+            true
+        }
+        Clipboard::Picture(png) => {
+            if let Some(window) = weak.upgrade() {
+                argentum_ui::add_pending_files(
+                    &window,
+                    vec![argentum_app::clipboard_picture(&png)],
+                );
+            }
+            true
+        }
+    });
+}
 
 /// The Windows Save dialog for an in-app session export. The file is written
 /// only after the owner chooses where.

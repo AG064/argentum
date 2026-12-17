@@ -97,6 +97,23 @@ export struct ReplyStepView {
     tools_running: bool,
 }
 
+// One file attached to a message, in the composer or in the chat.
+export struct AttachmentView {
+    name: string,
+    // image, text, pdf or other.
+    kind: string,
+    // The language or page count and the size, such as "Rust  ·  4.2 KB".
+    detail: string,
+    // The first lines of a text file or PDF.
+    preview: string,
+    thumb: image,
+    has_thumb: bool,
+    // Position on its message, or in the composer.
+    ordinal: int,
+    // Why the file cannot be sent, or empty.
+    warning: string,
+}
+
 export struct ConversationMessageView {
     // The stored message, naming what the reader opened in its row.
     id: string,
@@ -130,6 +147,8 @@ export struct ConversationMessageView {
     // Time received and tokens, shown under a reply.
     meta: string,
     blocks: [RichBlockView],
+    // Files attached to a user message.
+    attachments: [AttachmentView],
 }
 
 export struct SessionItemView {
