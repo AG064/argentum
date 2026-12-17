@@ -29,7 +29,10 @@ slint::include_modules!();
 
 mod activity;
 mod attachments;
-pub use attachments::{add_pending_files, pending_count, set_pending_files, AttachmentLoader};
+pub use attachments::{
+    add_pending_files, begin_preparing, finish_preparing, pending_count, preparing_count,
+    set_pending_files, AttachmentLoader,
+};
 mod drafts;
 mod limits;
 mod markdown;
@@ -355,6 +358,9 @@ impl UiHandle {
         let Ok(ordinal) = usize::try_from(ordinal) else {
             return;
         };
+        if message.is_empty() && attachments::is_preparing(ordinal) {
+            return;
+        }
         let content = match message {
             "" => attachments::local_content(false, ordinal),
             "live" => attachments::local_content(true, ordinal),
@@ -6901,6 +6907,10 @@ where
             return;
         };
         if window.get_submission_pending() {
+            return;
+        }
+        if attachments::preparing_count() > 0 {
+            // A message waits for its files; the composer keeps the text.
             return;
         }
         window.set_submission_pending(true);

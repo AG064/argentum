@@ -115,6 +115,9 @@ export struct AttachmentView {
     // Height shared by every card of one list: tall enough for the first lines
     // of text and for a whole refusal reason.
     card_h: length,
+    // True while the file is still being read and prepared. The card shows a
+    // muted tile and its name; the remove button still works.
+    preparing: bool,
 }
 
 export struct ConversationMessageView {

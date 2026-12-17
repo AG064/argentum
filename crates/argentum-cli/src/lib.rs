@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
+pub mod attach_input;
+pub mod clipboard;
 pub mod local_setup;
 pub mod onboarding;
 pub mod pdf_attach;

@@ -4,7 +4,7 @@
 // larger preview a click opens.
 import { Theme } from "theme.slint";
 import { App } from "state.slint";
-import { Focus, Icon, IconBtn, Label, Ripple, Scrim, Scroller, Sheet } from "kit.slint";
+import { Focus, Icon, IconBtn, Label, Ripple, Scrim, Scroller, Sheet, Spinner } from "kit.slint";
 import { AttachmentView } from "../view-models.slint";
 
 // One attached file. A picture shows its thumbnail, a text file its first
@@ -25,7 +25,7 @@ export component AttachmentCard inherits Rectangle {
     border-color: file.warning != "" ? Theme.danger.with-alpha(0.6) : Theme.border;
     animate background { duration: Theme.quick; }
     accessible-role: button;
-    accessible-label: file.name + ", " + file.detail + (file.warning != "" ? ". " + file.warning : "");
+    accessible-label: file.name + ", " + (file.preparing ? "preparing" : file.detail) + (file.warning != "" ? ". " + file.warning : "");
     accessible-action-default => { root.opened(); }
 
     ink := Ripple { border-radius: root.border-radius; }
@@ -49,13 +49,19 @@ export component AttachmentCard inherits Rectangle {
                 border-radius: Theme.r-sm;
                 background: Theme.hover;
                 clip: true;
+                if root.file.preparing: Spinner {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    size: Theme.icon-md;
+                    tint: Theme.text-3;
+                }
                 if root.file.has_thumb: Image {
                     width: parent.width;
                     height: parent.height;
                     source: root.file.thumb;
                     image-fit: cover;
                 }
-                if !root.file.has_thumb: Icon {
+                if !root.file.has_thumb && !root.file.preparing: Icon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     name: root.file.kind == "text" ? "code" : root.file.kind == "other" ? "paperclip" : "file";
@@ -69,7 +75,7 @@ export component AttachmentCard inherits Rectangle {
                 spacing: Theme.sp2;
                 Text {
                     text: root.file.name;
-                    color: Theme.text;
+                    color: root.file.preparing ? Theme.text-2 : Theme.text;
                     font-size: Theme.fs-sm;
                     font-weight: Theme.w-medium;
                     overflow: elide;
