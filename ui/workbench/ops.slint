@@ -5,7 +5,7 @@
 // what Rust reports and offers only the commands Rust owns.
 import { Theme } from "theme.slint";
 import { App } from "state.slint";
-import { Badge, Btn, Divider, EmptyState, Field, Focus, Icon, Label, Row, Scroller, SectionLabel, Sheet, Spinner, Switch } from "kit.slint";
+import { Badge, Btn, Divider, EmptyState, Field, Focus, Icon, Label, Meter, Row, Scroller, SectionLabel, Sheet, Spinner, Switch } from "kit.slint";
 import { RecordLineView, ProviderPresetView } from "../view-models.slint";
 
 // A heading with its refresh action and loading state.
@@ -568,6 +568,14 @@ export component CapabilitiesPage inherits VerticalLayout {
         title: "Capabilities";
         detail: "Optional parts of Argentum and whether this build and project can use them.";
     }
+    // A refresh never locks this page. It shows here while it waits, and a failure
+    // shows here too, with the last known state kept below.
+    if App.harness_loading: HorizontalLayout {
+        spacing: Theme.sp6;
+        Spinner { size: 13px; y: (parent.height - self.height) / 2; }
+        Label { text: "Checking..."; tone: "muted"; size: "sm"; }
+    }
+    if App.harness_error != "": Notice { text: App.harness_error; tone: "danger"; }
     VerticalLayout {
         spacing: Theme.sp4;
         SectionHead {
@@ -700,7 +708,9 @@ component CatalogGroup inherits VerticalLayout {
         visible: preset.tested == root.tested;
         height: self.visible ? self.preferred-height : 0px;
         title: preset.label;
-        detail: preset.supported ? preset.credential : "Not supported yet. " + preset.notes;
+        detail: !preset.supported ? "Not supported yet. " + preset.notes
+            : (preset.id == "llama-cpp" && App.addon_supported && App.addon_runtime_available && !App.addon_runtime_installed) ? "Needs the llama.cpp runtime. Install it with the offer at the top of this page."
+            : preset.credential;
         icon: preset.icon;
         selected: App.provider_preset_detail.id == preset.id;
         clicked => { App.select_provider_preset(preset.id); }
@@ -865,30 +875,11 @@ export component BudgetSection inherits VerticalLayout {
     }
 }
 
-export component LocalModelSection inherits VerticalLayout {
+// The review of one download, then its percentage and a Cancel that stops the
+// transfer. Shared by Settings and the first-run offer.
+export component AddonProgress inherits VerticalLayout {
     spacing: Theme.sp6;
-    if App.addon_supported: SectionLabel { text: "LOCAL MODEL ADD-ON"; height: 22px; }
-    if App.addon_supported && App.addon_detail != "": Notice {
-        text: App.addon_detail;
-        tone: App.addon_state == "error" ? "danger" : "secondary";
-    }
-    if App.addon_supported && (App.addon_state == "not-installed" || App.addon_state == "error"): VerticalLayout {
-        spacing: Theme.sp4;
-        for model in App.addon_models: HorizontalLayout {
-            spacing: Theme.sp8;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                Label { text: model.label; }
-                Label { text: model.detail; size: "sm"; tone: "muted"; wrap: word-wrap; }
-            }
-            Btn {
-                label: "Review";
-                small: true;
-                clicked => { App.addon_choose(model.id); }
-            }
-        }
-    }
-    if App.addon_supported && App.addon_state == "confirm": VerticalLayout {
+    if App.addon_state == "confirm": VerticalLayout {
         spacing: Theme.sp6;
         Notice { text: App.addon_confirm_text; tone: "secondary"; }
         HorizontalLayout {
@@ -898,18 +889,133 @@ export component LocalModelSection inherits VerticalLayout {
             Btn { label: "Download and install"; kind: "primary"; small: true; clicked => { App.addon_install(); } }
         }
     }
-    if App.addon_supported && App.addon_state == "installing": HorizontalLayout {
-        alignment: end;
-        Btn { label: "Cancel download"; small: true; clicked => { App.addon_cancel(); } }
+    if App.addon_state == "installing": HorizontalLayout {
+        spacing: Theme.sp8;
+        height: max(28px, Theme.chip);
+        if App.addon_percent >= 0: Rectangle {
+            horizontal-stretch: 1;
+            Meter {
+                y: (parent.height - self.height) / 2;
+                fraction: App.addon_percent / 100;
+                fill: Theme.accent;
+            }
+        }
+        if App.addon_percent < 0: Rectangle {
+            horizontal-stretch: 1;
+            Spinner { size: 13px; x: 0px; y: (parent.height - self.height) / 2; }
+        }
+        Label {
+            text: App.addon_percent >= 0 ? App.addon_percent + "%" : "";
+            size: "sm";
+            tone: "secondary";
+            width: 36px;
+            horizontal-alignment: right;
+            y: (parent.height - self.height) / 2;
+        }
+        Btn { label: "Cancel download"; small: true; y: (parent.height - self.height) / 2; clicked => { App.addon_cancel(); } }
     }
-    if App.addon_supported && (App.addon_state == "installed" || App.addon_state == "removing"): HorizontalLayout {
+}
+
+// The offer to install llama.cpp, shown where local models are set up. It
+// states the size and what the runtime needs, and downloads nothing until the
+// owner reviews it and presses "Download and install".
+export component RuntimeOffer inherits VerticalLayout {
+    spacing: Theme.sp6;
+    if App.addon_supported && !App.addon_runtime_installed && App.addon_runtime_available: VerticalLayout {
+        spacing: Theme.sp6;
+        HorizontalLayout {
+            spacing: Theme.sp10;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Theme.sp2;
+                Label { text: "Run models on this computer"; strong: true; }
+                Label { text: App.addon_runtime_offer; size: "sm"; tone: "secondary"; wrap: word-wrap; }
+            }
+            if App.addon_state == "idle": Btn {
+                label: "Install llama.cpp";
+                kind: "primary";
+                small: true;
+                clicked => { App.addon_choose("runtime"); }
+            }
+        }
+        if App.addon_active_id == "runtime" && (App.addon_state == "confirm" || App.addon_state == "installing"): AddonProgress { }
+    }
+}
+
+export component LocalModelSection inherits VerticalLayout {
+    spacing: Theme.sp6;
+    if App.addon_supported: SectionLabel { text: "LOCAL MODELS"; height: 22px; }
+    if App.addon_supported && App.addon_detail != "": Notice {
+        text: App.addon_detail;
+        tone: App.addon_error ? "danger" : "secondary";
+    }
+    // The runtime comes first: nothing local runs without it. Installing it is
+    // offered at the top of Providers, with its review and progress.
+    if App.addon_supported: HorizontalLayout {
+        spacing: Theme.sp8;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Label { text: "llama.cpp runtime"; }
+            Label {
+                text: App.addon_runtime_installed ? "Installed. Models below run on it after you approve a start."
+                    : App.addon_runtime_available ? "Not installed. Use Install llama.cpp at the top of this page."
+                    : App.addon_runtime_offer;
+                size: "sm";
+                tone: "muted";
+                wrap: word-wrap;
+            }
+        }
+        if App.addon_runtime_installed: Badge { y: 0px; text: "Installed"; tint: Theme.ok; }
+    }
+    if App.addon_supported: Label { text: "MODELS"; size: "xs"; tone: "muted"; }
+    // Inset on the right so the text wraps before the dialog's close button.
+    if App.addon_supported && App.addon_hardware != "": HorizontalLayout {
+        padding-right: Theme.sp20 + Theme.sp8;
+        Label { text: App.addon_hardware; size: "sm"; tone: "muted"; wrap: word-wrap; }
+    }
+    if App.addon_supported && App.addon_fit_rule != "": HorizontalLayout {
+        padding-right: Theme.sp20 + Theme.sp8;
+        Label { text: App.addon_fit_rule; size: "xs"; tone: "muted"; wrap: word-wrap; }
+    }
+    if App.addon_supported: VerticalLayout {
+        spacing: Theme.sp4;
+        for model in App.addon_models: VerticalLayout {
+            spacing: Theme.sp4;
+            if model.show_family: Label { text: model.family; strong: true; size: "sm"; }
+            HorizontalLayout {
+                spacing: Theme.sp8;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Label { text: model.quant + "  " + model.size; }
+                    Label { text: model.detail; size: "xs"; tone: "muted"; wrap: word-wrap; }
+                }
+                Badge {
+                    y: 0px;
+                    text: model.fit;
+                    tint: model.fit_tone == "ok" ? Theme.ok : model.fit_tone == "danger" ? Theme.danger : Theme.text-2;
+                }
+                if model.installed: Badge { y: 0px; text: "Installed"; tint: Theme.ok; }
+                if !model.installed: Btn {
+                    label: "Download";
+                    small: true;
+                    enabled: App.addon_state == "idle" && model.fit != "Too large";
+                    clicked => { App.addon_choose(model.id); }
+                }
+            }
+            if App.addon_state != "idle" && App.addon_state != "removing" && App.addon_active_id == model.id: AddonProgress { }
+        }
+    }
+    if App.addon_supported && App.addon_any_installed && App.addon_state == "idle": HorizontalLayout {
         alignment: end;
         Btn {
-            label: "Remove add-on";
+            label: "Remove runtime and listed models";
             small: true;
-            busy: App.addon_state == "removing";
             clicked => { App.addon_remove(); }
         }
+    }
+    if App.addon_supported && App.addon_state == "removing": HorizontalLayout {
+        alignment: end;
+        Btn { label: "Removing"; small: true; busy: true; enabled: false; }
     }
     if App.market_supported: SectionLabel { text: "MODEL MARKETPLACE (HUGGING FACE)"; height: 22px; }
     if App.market_supported && App.market_hardware != "": Label { text: App.market_hardware; size: "sm"; tone: "muted"; wrap: word-wrap; }

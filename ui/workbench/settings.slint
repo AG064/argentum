@@ -7,7 +7,7 @@ import { App, Mods } from "state.slint";
 import { Badge, Btn, Divider, VDivider, Field, Focus, Icon, IconBtn, Label, Meter, Row, Scroller, SectionLabel, Sheet, Spinner, Switch } from "kit.slint";
 import { BrandMark } from "../components/brand.slint";
 import { RichBlocks } from "rich.slint";
-import { BudgetSection, CapabilitiesPage, CredentialSection, DiagnosticsPage, GrantsSection, LocalModelSection, MemorySection, Notice, PresetChips, ProviderCatalog, ToolsPage, VerificationPage } from "ops.slint";
+import { BudgetSection, CapabilitiesPage, CredentialSection, DiagnosticsPage, GrantsSection, LocalModelSection, MemorySection, Notice, RuntimeOffer, PresetChips, ProviderCatalog, ToolsPage, VerificationPage } from "ops.slint";
 
 component Heading inherits VerticalLayout {
     in property <string> title;
@@ -178,6 +178,7 @@ component ModelsByTask inherits VerticalLayout {
 component ProvidersPage inherits VerticalLayout {
     spacing: Theme.sp16;
     Heading { title: "Providers"; detail: "Choose where Argentum sends this workspace's conversations."; }
+    RuntimeOffer { }
     VerticalLayout {
         spacing: Theme.sp2;
         for profile in App.provider_profiles: Rectangle {
@@ -224,13 +225,17 @@ component ProvidersPage inherits VerticalLayout {
             spacing: Theme.sp4;
             alignment: start;
             Btn {
-                label: "Refresh models";
+                label: App.provider_models_loading ? "Checking..." : "Refresh models";
                 small: true;
                 kind: "secondary";
+                busy: App.provider_models_loading;
                 enabled: !App.running && !App.provider_models_loading && App.provider_id != "";
                 clicked => { App.refresh_provider_models(App.provider_id); }
             }
         }
+        // Where the refresh failed, in place. The list from before stays.
+        if App.provider_models_error != "": Label { text: App.provider_models_error; tone: "danger"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        if App.provider_models_error != "": Rectangle { height: Theme.sp6; }
         ProviderCatalog { }
         Row {
             title: "Custom endpoint";

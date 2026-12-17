@@ -681,9 +681,25 @@ export global App {
     // The optional llama.cpp add-on on Windows. Nothing downloads until the
     // owner reviews the files and presses "Download and install".
     in-out property <bool> addon_supported: false;
-    in-out property <string> addon_state: "not-installed"; // not-installed | confirm | installing | installed | removing | error
+    // idle | confirm | installing | removing. A failure is shown in place with
+    // addon_error, and the lists below keep their last state.
+    in-out property <string> addon_state: "idle";
     in-out property <string> addon_detail: "";
+    in-out property <bool> addon_error: false;
     in-out property <string> addon_confirm_text: "";
+    // The runtime or the model being reviewed or downloaded: "runtime" or a model id.
+    in-out property <string> addon_active_id: "";
+    // Whole percent of the file being downloaded, or -1 when it is not known.
+    in-out property <int> addon_percent: -1;
+    in-out property <bool> addon_runtime_installed: false;
+    // The runtime or any listed model is on disk, so there is something to remove.
+    in-out property <bool> addon_any_installed: false;
+    in-out property <bool> addon_runtime_available: false;
+    in-out property <string> addon_runtime_offer: "";
+    // Download size of the runtime, such as "38.9 MB".
+    in-out property <string> addon_runtime_size: "";
+    in-out property <string> addon_hardware: "";
+    in-out property <string> addon_fit_rule: "";
     in-out property <[AddonModelView]> addon_models: [];
     // The model marketplace: GGUF models from Hugging Face. Each request starts
     // from a button, and a download only after the owner has seen its files.
@@ -869,6 +885,7 @@ export global App {
     callback clear_provider_credential(string);
     callback install_and_load_local_model();
     callback unload_local_model();
+    // "runtime" reviews the llama.cpp install, a model id reviews that model.
     callback addon_choose(string);
     callback addon_install();
     callback addon_cancel();

@@ -37,6 +37,7 @@ mod drafts;
 mod limits;
 mod markdown;
 mod paged;
+mod refresh;
 mod requests;
 mod tiers;
 mod usage;
@@ -6941,6 +6942,21 @@ fn parse_goal_runner(value: &str) -> Option<VerificationRunnerId> {
     }
 }
 
+/// Stop waiting for a model list that has not come. The last list stays, and the
+/// failure shows beside the Refresh button.
+fn expire_models_refresh(window: &MainWindow) {
+    window.set_provider_models_loading(false);
+    window.set_provider_models_pending(SharedString::default());
+    window.set_provider_models_error(refresh::REFRESH_TIMED_OUT.into());
+}
+
+/// Stop waiting for a capability snapshot, and release the controls that waited.
+fn expire_harness_refresh(window: &MainWindow) {
+    window.set_harness_loading(false);
+    window.set_harness_pending(SharedString::default());
+    window.set_harness_error(refresh::REFRESH_TIMED_OUT.into());
+}
+
 pub fn connect_commands<F>(window: &MainWindow, dispatch: F)
 where
     F: Fn(AppCommand) + 'static,
@@ -8109,6 +8125,39 @@ where
             refresh_models_dispatch(AppCommand::ListProviderModels { provider_id });
         });
 
+    // A refresh that the host never answers must not hold Settings. Once a
+    // second this checks how long the loading flags have been set, and past the
+    // limit releases them and says so in place. The old lists stay.
+    {
+        let watch_window = window.as_weak();
+        let mut models_watch = refresh::BusyWatch::default();
+        let mut harness_watch = refresh::BusyWatch::default();
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            move || {
+                let Some(window) = watch_window.upgrade() else {
+                    return;
+                };
+                let now = std::time::Instant::now();
+                let models_busy = window.get_provider_models_loading()
+                    && window.get_provider_models_pending().as_str() == "list";
+                if models_watch.observe(now, models_busy, refresh::REFRESH_LIMIT) {
+                    expire_models_refresh(&window);
+                }
+                let harness_busy =
+                    window.get_harness_loading() || !window.get_harness_pending().is_empty();
+                if harness_watch.observe(now, harness_busy, refresh::REFRESH_LIMIT) {
+                    expire_harness_refresh(&window);
+                }
+            },
+        );
+        // The timer lives as long as the window, which lives as long as the
+        // program.
+        std::mem::forget(timer);
+    }
+
     let ensure_models_window = window.as_weak();
     window
         .global::<App>()
@@ -8321,8 +8370,9 @@ where
         if window.get_harness_loading() || !window.get_harness_pending().is_empty() {
             return;
         }
+        // Only the loading flag: a refresh is a read, so it must not lock the
+        // module and capability controls while it waits.
         window.set_harness_loading(true);
-        window.set_harness_pending("list".into());
         window.set_harness_error(SharedString::default());
         refresh_harness_dispatch(AppCommand::ListHarnessState);
     });
@@ -8646,7 +8696,6 @@ where
             window.set_provider_draft_endpoint(window.get_provider_endpoint());
             window.set_provider_draft_model(window.get_provider_model());
             window.set_harness_loading(true);
-            window.set_harness_pending("list".into());
             window.set_harness_error(SharedString::default());
             window.set_approval_grants_loading(true);
             window.set_approval_grants_error(SharedString::default());
@@ -9507,6 +9556,81 @@ mod tests {
         ui.window().set_draft(SharedString::default());
         ui.window().set_error_message(SharedString::default());
         ui.window().set_run_state(run_state);
+    }
+
+    fn a_refresh_never_holds_settings(ui: &UiHandle) {
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command)
+        });
+        let w = ui.window();
+        let app = w.global::<App>();
+        w.set_harness_loading(false);
+        w.set_harness_pending(SharedString::default());
+        w.set_harness_error(SharedString::default());
+
+        // Refresh asks the host and returns at once. It shows "loading", but the
+        // controls that wait on `harness_pending` stay usable.
+        app.invoke_refresh_harness();
+        assert!(w.get_harness_loading());
+        assert_eq!(w.get_harness_pending(), "");
+        assert!(matches!(
+            commands.borrow().last(),
+            Some(AppCommand::ListHarnessState)
+        ));
+        // Pressing it again while it waits asks nothing more.
+        let asked = commands.borrow().len();
+        app.invoke_refresh_harness();
+        assert_eq!(commands.borrow().len(), asked);
+        // Opening Settings refreshes the same way and locks nothing.
+        w.set_harness_loading(false);
+        app.invoke_open_settings();
+        assert!(w.get_harness_loading());
+        assert_eq!(w.get_harness_pending(), "");
+        w.set_settings_open(false);
+
+        // A host that never answers: the screen stops waiting, says so in place,
+        // and a later answer still lands.
+        expire_harness_refresh(w);
+        assert!(!w.get_harness_loading());
+        assert_eq!(w.get_harness_pending(), "");
+        assert_eq!(w.get_harness_error().as_str(), refresh::REFRESH_TIMED_OUT);
+
+        w.set_provider_models_provider_id("llama-cpp".into());
+        w.set_provider_models_loading(true);
+        w.set_provider_models_pending("list".into());
+        expire_models_refresh(w);
+        assert!(!w.get_provider_models_loading());
+        assert_eq!(w.get_provider_models_pending(), "");
+        assert_eq!(
+            w.get_provider_models_error().as_str(),
+            refresh::REFRESH_TIMED_OUT
+        );
+        w.set_provider_models_loading(true);
+        w.set_provider_models_pending("list".into());
+        ui.apply_event(&AppEvent::ProviderModelsSnapshot {
+            provider_id: "llama-cpp".into(),
+            models: vec![ProviderModel {
+                accepts_images: None,
+                release_date: None,
+                canonical_id: None,
+                id: "late-model".into(),
+                label: "Late model".into(),
+                context_window_tokens: Some(8_192),
+                thinking_levels: Vec::new(),
+                maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
+            }],
+            selected_model: "late-model".into(),
+            source: ProviderCatalogSource::Live,
+        });
+        assert!(!w.get_provider_models_loading());
+        assert_eq!(w.get_provider_models_error(), "");
+        assert_eq!(w.get_provider_models().row_count(), 1);
+        w.set_harness_error(SharedString::default());
+        w.set_provider_models_provider_id(SharedString::default());
     }
 
     fn failed_commands_report_their_error_in_the_right_place(ui: &UiHandle) {
@@ -11517,6 +11641,7 @@ Second grows
         the_limits_page_checks_and_saves_the_owner_limits(&ui);
         older_history_joins_the_conversation_and_outlives_a_refresh(&ui);
         workbench_callbacks_send_the_expected_commands(&ui);
+        a_refresh_never_holds_settings(&ui);
         failed_commands_report_their_error_in_the_right_place(&ui);
         steering_and_the_queue_follow_the_run(&ui);
         session_usage_and_status_bar_follow_the_owner_settings(&ui);

@@ -1320,12 +1320,171 @@ fn provider_catalog(ui: &UiHandle) {
     window.set_provider_presets_unsupported(ModelRc::new(VecModel::from(unsupported)));
 }
 
+/// The local models section of Settings > Providers and the first-run offer, with
+/// fixture rows. `state` is the add-on state: idle, confirm or installing.
+fn local_models(ui: &UiHandle, state: &str) {
+    let app = ui.window().global::<App>();
+    app.set_addon_supported(true);
+    app.set_addon_runtime_available(true);
+    app.set_addon_runtime_installed(false);
+    app.set_addon_any_installed(false);
+    app.set_addon_runtime_size("38.9 MB".into());
+    app.set_addon_runtime_offer(
+        "llama.cpp runs models on this computer. It is optional, and Argentum works without it. 38.9 MB download from github.com/ggml-org/llama.cpp. NVIDIA GeForce RTX 4060 found. The Vulkan build uses NVIDIA GPUs with the normal graphics driver and needs no CUDA install. The CUDA build needs separate CUDA files and is not offered yet. Needs: Windows 10 or 11 on x64. For GPU use, a graphics driver with Vulkan support. Argentum extracts it into its own data folder and changes no system files, PATH or registry.".into(),
+    );
+    app.set_addon_hardware("This computer: 34 GB of system memory, NVIDIA GeForce RTX 4060 with 8.6 GB of GPU memory. Read locally and never sent.".into());
+    app.set_addon_fit_rule("Fit estimate: the model file plus an estimated 8,192-token cache, compared with this computer's GPU and system memory. The review shows the full rule.".into());
+    app.set_addon_detail("llama.cpp is not installed. Local models are optional. Install it to run one on this computer.".into());
+    app.set_addon_error(false);
+    app.set_addon_percent(-1);
+    app.set_addon_active_id("".into());
+    app.set_addon_state(state.into());
+    #[allow(clippy::type_complexity)]
+    let rows: [(&str, &str, &str, &str, &str, &str, &str, bool); 11] = [
+        (
+            "Qwen3.5 0.8B",
+            "Q8_0",
+            "833.6 MB",
+            "Fits on GPU",
+            "Fits fully on GPU",
+            "ok",
+            "Qwen3.5-0.8B-Q8_0.gguf",
+            true,
+        ),
+        (
+            "Qwen3.5 0.8B",
+            "Q4_0",
+            "563.0 MB",
+            "Fits on GPU",
+            "Fits fully on GPU",
+            "ok",
+            "Qwen3.5-0.8B-Q4_0.gguf",
+            false,
+        ),
+        (
+            "Qwen3.5 2B",
+            "Q4_K_M",
+            "1.28 GB",
+            "Fits on GPU",
+            "Fits fully on GPU",
+            "ok",
+            "Qwen3.5-2B-Q4_K_M.gguf",
+            false,
+        ),
+        (
+            "Qwen3.5 2B",
+            "Q5_K_M",
+            "1.44 GB",
+            "Fits on GPU",
+            "Fits fully on GPU",
+            "ok",
+            "Qwen3.5-2B-Q5_K_M.gguf",
+            false,
+        ),
+        (
+            "Qwen3.5 2B",
+            "Q8_0",
+            "2.01 GB",
+            "Fits on GPU",
+            "Fits fully on GPU",
+            "ok",
+            "Qwen3.5-2B-Q8_0.gguf",
+            false,
+        ),
+        (
+            "Qwen3.5 4B",
+            "Q4_K_M",
+            "2.74 GB",
+            "Fits on GPU",
+            "Fits fully on GPU",
+            "ok",
+            "Qwen3.5-4B-Q4_K_M.gguf",
+            false,
+        ),
+        (
+            "Qwen3.5 4B",
+            "Q8_0",
+            "4.48 GB",
+            "Fits on GPU",
+            "Fits fully on GPU",
+            "ok",
+            "Qwen3.5-4B-Q8_0.gguf",
+            false,
+        ),
+        (
+            "Inkling-2-Mini",
+            "AD-Q4_K",
+            "17.21 GB",
+            "Needs offload",
+            "Fits with offload to system memory",
+            "secondary",
+            "Inkling-2-Mini-AD-Q4_K.gguf",
+            false,
+        ),
+        (
+            "Example 70B",
+            "Q4_K_M",
+            "42.5 GB",
+            "Too large",
+            "Will not fit",
+            "danger",
+            "Example-70B-Q4_K_M.gguf",
+            false,
+        ),
+        (
+            "Example 7B",
+            "Q4_K_M",
+            "4.37 GB",
+            "CPU only",
+            "Runs on the CPU",
+            "secondary",
+            "Example-7B-Q4_K_M.gguf",
+            false,
+        ),
+        (
+            "Example 7B",
+            "Q8_0",
+            "7.70 GB",
+            "Needs offload",
+            "Fits with offload to system memory",
+            "secondary",
+            "Example-7B-Q8_0.gguf",
+            false,
+        ),
+    ];
+    let mut previous = "";
+    let views = rows
+        .iter()
+        .map(
+            |(family, quant, size, fit, fit_detail, tone, id, installed)| {
+                let first = *family != previous;
+                previous = family;
+                argentum_ui::AddonModelView {
+                    id: (*id).into(),
+                    label: format!("{family} {quant}").into(),
+                    family: (*family).into(),
+                    quant: (*quant).into(),
+                    show_family: first,
+                    detail: "1 model file, Apache-2.0, Hugging Face, example/GGUF".into(),
+                    size: (*size).into(),
+                    fit: (*fit).into(),
+                    fit_detail: (*fit_detail).into(),
+                    fit_tone: (*tone).into(),
+                    installed: *installed,
+                }
+            },
+        )
+        .collect::<Vec<_>>();
+    app.set_addon_models(ModelRc::new(VecModel::from(views)));
+}
+
 /// The model marketplace in Settings > Providers, with fixture search results.
 fn marketplace(ui: &UiHandle, state: &str) {
     let app = ui.window().global::<App>();
-    app.set_addon_supported(true);
-    app.set_addon_state("installed".into());
-    app.set_addon_detail("Installed: llama.cpp runtime with Qwen3.5 4B Q4_K_M.".into());
+    local_models(ui, "idle");
+    app.set_addon_runtime_installed(true);
+    app.set_addon_any_installed(true);
+    app.set_addon_detail("llama.cpp and your listed models are installed.".into());
     app.set_market_supported(true);
     app.set_market_query("qwen coder".into());
     app.set_market_hardware("This computer: 34 GB of system memory, Example GPU with 8.6 GB of GPU memory. Read locally and never sent. Fit marks use the launcher's own memory rules at a 8192-token context, with an estimated KV cache; llama.cpp measures again at launch.".into());
@@ -1486,6 +1645,91 @@ fn scenes() -> Vec<Scene> {
     }
     const D: (u32, u32) = (1280, 820);
     vec![
+        s("70-first-run-local-offer", D, |ui| {
+            provider_catalog(ui);
+            local_models(ui, "idle");
+            ui.window().set_first_run_open(true);
+            ui.window().set_first_run_stage("provider".into());
+        }),
+        s("71-first-run-runtime-review", D, |ui| {
+            local_models(ui, "confirm");
+            let app = ui.window().global::<App>();
+            app.set_addon_active_id("runtime".into());
+            app.set_addon_confirm_text("Install the llama.cpp runtime, the engine that runs local models.
+
+Build: llama.cpp b12650, Windows x64, Vulkan prerelease (38.9 MB download, MIT license).
+Why this build: NVIDIA GeForce RTX 4060 found. The Vulkan build uses NVIDIA GPUs with the normal graphics driver and needs no CUDA install.
+Needs: Windows 10 or 11 on x64. For GPU use, a graphics driver with Vulkan support.
+Source: https://github.com/ggml-org/llama.cpp/releases/download/b12650/llama-b12650-bin-win-vulkan-x64.zip
+Checks: its SHA-256 (6dea3c0a...b6876) is pinned in Argentum, and it must also be listed in llama.cpp's signed build attestation. A file that does not match is deleted.
+Destination: C:\\Users\\you\\AppData\\Roaming\\Argentum\\runtimes\\llama-cpp
+
+Only this one file is downloaded, over HTTPS. If a check fails or the download stops, the partial file is removed. Nothing runs until you start a local model, which asks for approval. No installer runs and no system settings change.".into());
+            ui.window().set_first_run_open(true);
+            ui.window().set_first_run_stage("runtime".into());
+        }),
+        s("72-settings-providers-no-runtime", D, |ui| {
+            modules(ui, "standard");
+            local_models(ui, "idle");
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("providers".into());
+        }),
+        s("73-settings-local-models-fit", (1280, 1500), |ui| {
+            modules(ui, "standard");
+            local_models(ui, "idle");
+            let app = ui.window().global::<App>();
+            app.set_addon_runtime_installed(true);
+            app.set_addon_any_installed(true);
+            app.set_addon_detail("llama.cpp and your listed models are installed.".into());
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("providers".into());
+        }),
+        s(
+            "74-settings-local-models-downloading-42",
+            (1280, 1500),
+            |ui| {
+                modules(ui, "standard");
+                local_models(ui, "installing");
+                let app = ui.window().global::<App>();
+                app.set_addon_runtime_installed(true);
+                app.set_addon_any_installed(true);
+                app.set_addon_active_id("Qwen3.5-4B-Q4_K_M.gguf".into());
+                app.set_addon_percent(42);
+                app.set_addon_detail("Downloading Qwen3.5-4B-Q4_K_M.gguf, 42%.".into());
+                ui.window().set_settings_open(true);
+                ui.window().set_settings_section("providers".into());
+            },
+        ),
+        s("75-settings-local-models-review", (1280, 1500), |ui| {
+            modules(ui, "standard");
+            local_models(ui, "confirm");
+            let app = ui.window().global::<App>();
+            app.set_addon_runtime_installed(true);
+            app.set_addon_any_installed(true);
+            app.set_addon_active_id("Qwen3.5-4B-Q4_K_M.gguf".into());
+            app.set_addon_confirm_text("Download Qwen3.5 4B Q4_K_M (Apache-2.0 license, Hugging Face, unsloth/Qwen3.5-4B-GGUF).
+This computer: Fits fully on GPU. Fit estimate: the model file plus an estimated KV cache for an 8,192-token context. Fits on the GPU when that is within GPU memory minus a 1 GiB margin.
+
+Qwen3.5-4B-Q4_K_M.gguf: 2.74 GB, from huggingface.co
+  https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf
+  SHA-256 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
+
+Each file's SHA-256 is pinned in Argentum, and a file that does not match is deleted. Model files have no publisher signature to check. The files go to C:\\Users\\you\\AppData\\Roaming\\Argentum\\models and are written to a temporary file first.".into());
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("providers".into());
+        }),
+        s("76-settings-refresh-failed", D, |ui| {
+            modules(ui, "standard");
+            ui.window().set_provider_models_error("Checking is taking longer than 20 seconds. Showing the last known state. Press Refresh to try again.".into());
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("providers".into());
+        }),
+        s("77-settings-refresh-checking-phone", (360, 760), |ui| {
+            modules(ui, "standard");
+            ui.window().set_provider_models_loading(true);
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("providers".into());
+        }),
         s("00-first-run-project", D, |ui| {
             first_run_project(ui);
         }),
@@ -2708,7 +2952,10 @@ fn main() {
         }
         // The marketplace sits at the bottom of Settings > Providers, so these
         // scenes scroll the page with the mouse wheel before capturing.
-        if scene.name.contains("marketplace") || scene.name.contains("tiers") {
+        if scene.name.contains("marketplace")
+            || scene.name.contains("tiers")
+            || scene.name.contains("local-models")
+        {
             let (width, height) = (scene.size.0 as f32, scene.size.1 as f32);
             for _ in 0..12 {
                 ui.window().window().dispatch_event(

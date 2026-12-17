@@ -15,7 +15,7 @@ renderer, or remove it to go back to the default.
 ## "The local model add-on is not installed"
 
 llama.cpp is selected, but the add-on is not installed. Install it in
-Settings > Providers > Local model add-on, or pick another provider. See
+Settings > Providers > Local models, or run `argentum local install-runtime`, or pick another provider. See
 [run a local model](local-models.md).
 
 ## Requests stop with `spend_limit_reached`
