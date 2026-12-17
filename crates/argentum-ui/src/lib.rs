@@ -9529,6 +9529,8 @@ mod tests {
                 context_window_tokens: Some(8_192),
                 thinking_levels: Vec::new(),
                 maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
             }],
             selected_model: "late-model".into(),
             source: ProviderCatalogSource::Live,

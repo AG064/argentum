@@ -23873,6 +23873,8 @@ mod tests {
                     label: "Live model".into(),
                     context_window_tokens: None,
                     thinking_levels: Vec::new(),
+                    free: None,
+                    supports_tools: None,
                 }])
             } else {
                 std::future::pending().await
