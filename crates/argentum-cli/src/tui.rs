@@ -742,8 +742,7 @@ impl TuiState {
                 }
                 let incoming: Vec<_> = snapshot
                     .messages
-                    .iter()
-                    .cloned()
+                    .into_iter()
                     .map(|message| TimelineEntry {
                         view_id: message.id,
                         message_id: Some(message.id),
@@ -1486,7 +1485,7 @@ impl TuiState {
             .followups
             .pending_list(&target)
             .into_iter()
-            .map(|prompt| queue_preview(prompt))
+            .map(queue_preview)
             .collect::<Vec<_>>();
         if pending.is_empty() {
             self.append_system("No follow-ups are waiting.");

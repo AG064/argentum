@@ -42,96 +42,97 @@ component UserMessage inherits Rectangle {
 
     // Holds the content, so it sees the pointer over the text too, and takes no taps.
     hover := TouchArea {
-    mouse-cursor: default;
-    width: root.width;
-    height: root.height;
+        mouse-cursor: default;
+        width: root.width;
+        height: root.height;
 
-    strip := AttachmentStrip {
-        x: root.width - root.strip-width;
-        y: 0;
-        width: root.strip-width;
-        opacity: root.shown;
-        files: root.attachments;
-        opened(index) => { root.open-attachment(index); }
-    }
+        strip := AttachmentStrip {
+            x: root.width - root.strip-width;
+            y: 0;
+            width: root.strip-width;
+            opacity: root.shown;
+            files: root.attachments;
+            opened(index) => { root.open-attachment(index); }
+        }
 
-    body-measure := Text { visible: false; text: root.text; font-size: Theme.fs-md; wrap: no-wrap; }
-    note-measure := Text { visible: false; text: root.note; font-size: Theme.fs-sm; wrap: no-wrap; }
+        body-measure := Text { visible: false; text: root.text; font-size: Theme.fs-md; wrap: no-wrap; }
+        note-measure := Text { visible: false; text: root.note; font-size: Theme.fs-sm; wrap: no-wrap; }
 
-    bubble := Rectangle {
-        x: root.width - self.width;
-        y: root.strip-height;
-        width: root.inner-width + 2 * root.pad-x;
-        height: root.pad-y + root.note-height + body.preferred-height + root.pad-y;
-        opacity: root.shown;
-        transform-scale: Theme.enter-scale + (1 - Theme.enter-scale) * root.shown;
-        transform-origin: { x: self.width, y: self.height };
-        border-radius: Theme.r-lg;
-        background: Theme.user-bubbles ? Theme.raised : transparent;
-        border-width: Theme.user-bubbles ? 0px : Theme.hair;
-        border-color: Theme.border;
+        bubble := Rectangle {
+            x: root.width - self.width;
+            y: root.strip-height;
+            width: root.inner-width + 2 * root.pad-x;
+            height: root.pad-y + root.note-height + body.preferred-height + root.pad-y;
+            opacity: root.shown;
+            transform-scale: Theme.enter-scale + (1 - Theme.enter-scale) * root.shown;
+            transform-origin: { x: self.width, y: self.height };
+            border-radius: Theme.r-lg;
+            background: Theme.user-bubbles ? Theme.raised : transparent;
+            border-width: Theme.user-bubbles ? 0px : Theme.hair;
+            border-color: Theme.border;
 
-        if root.note != "": Icon {
-            x: root.pad-x;
-            y: root.pad-y + (max(note-text.preferred-height, Theme.icon-sm) - Theme.icon-sm) / 2;
-            name: "chevron-right";
-            size: Theme.icon-sm;
-            tint: Theme.accent;
+            if root.note != "": Icon {
+                x: root.pad-x;
+                y: root.pad-y + (max(note-text.preferred-height, Theme.icon-sm) - Theme.icon-sm) / 2;
+                name: "chevron-right";
+                size: Theme.icon-sm;
+                tint: Theme.accent;
+            }
+            note-text := Text {
+                visible: root.note != "";
+                x: root.pad-x + root.note-indent;
+                y: root.pad-y;
+                width: root.inner-width - root.note-indent;
+                text: root.note;
+                color: Theme.text-2;
+                font-size: Theme.fs-sm;
+                wrap: word-wrap;
+            }
+            // Measures the wrapped text for the bubble's height.
+            body := Text {
+                visible: false;
+                x: root.pad-x;
+                y: root.pad-y + root.note-height;
+                width: root.inner-width;
+                text: root.text;
+                color: Theme.text;
+                font-size: Theme.fs-md;
+                wrap: word-wrap;
+            }
+            // Selectable like reply text, with a mouse or a finger.
+            SelectableText {
+                x: root.pad-x;
+                y: root.pad-y + root.note-height;
+                width: root.inner-width;
+                height: body.preferred-height;
+                text: root.text;
+                color: Theme.text;
+                font-size: Theme.fs-md;
+            }
         }
-        note-text := Text {
-            visible: root.note != "";
-            x: root.pad-x + root.note-indent;
-            y: root.pad-y;
-            width: root.inner-width - root.note-indent;
-            text: root.note;
-            color: Theme.text-2;
-            font-size: Theme.fs-sm;
-            wrap: word-wrap;
-        }
-        // Measures the wrapped text for the bubble's height.
-        body := Text {
-            visible: false;
-            x: root.pad-x;
-            y: root.pad-y + root.note-height;
-            width: root.inner-width;
-            text: root.text;
-            color: Theme.text;
-            font-size: Theme.fs-md;
-            wrap: word-wrap;
-        }
-        // Selectable like reply text, with a mouse or a finger.
-        SelectableText {
-            x: root.pad-x;
-            y: root.pad-y + root.note-height;
-            width: root.inner-width;
-            height: body.preferred-height;
-            text: root.text;
-            color: Theme.text;
-            font-size: Theme.fs-md;
-        }
-    }
 
-    // Copy the text, or put it in the composer to send again. Editing does not
-    // change the message that was sent.
-    HorizontalLayout {
-        x: root.width - self.width;
-        y: root.strip-height + bubble.height + Theme.sp2;
-        height: root.actions-height;
-        spacing: Theme.sp4;
-        accessible-role: groupbox;
-        accessible-label: "Message actions";
-        opacity: App.touch_device || hover.has-hover ? 1 : 0;
-        animate opacity { duration: Theme.quick; }
-        IconBtn {
-            size: parent.height;
-            glyph: Theme.icon-sm;
-            icon: "edit-3";
-            tip: "Edit and send again";
-            tint: Theme.text-3;
-            clicked => { App.reuse_text(root.text); }
+        // Copy the text, or put it in the composer to send again. Editing does not
+        // change the message that was sent.
+        HorizontalLayout {
+            width: self.preferred-width;
+            x: root.width - self.width;
+            y: root.strip-height + bubble.height + Theme.sp2;
+            height: root.actions-height;
+            spacing: Theme.sp4;
+            accessible-role: groupbox;
+            accessible-label: "Message actions";
+            opacity: App.touch_device || hover.has-hover ? 1 : 0;
+            animate opacity { duration: Theme.quick; }
+            IconBtn {
+                size: parent.height;
+                glyph: Theme.icon-sm;
+                icon: "edit-3";
+                tip: "Edit and send again";
+                tint: Theme.text-3;
+                clicked => { App.reuse_text(root.text); }
+            }
+            CopyBtn { y: (parent.height - self.height) / 2; text: root.text; tip: "Copy message"; }
         }
-        CopyBtn { y: (parent.height - self.height) / 2; text: root.text; tip: "Copy message"; }
-    }
     }
 }
 
