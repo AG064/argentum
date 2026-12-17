@@ -1421,6 +1421,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             options,
             provider_id,
             json,
+            free_only,
         } => {
             let allow_local_runtime = direct_local_user_interaction(
                 options.non_interactive,
@@ -1428,7 +1429,8 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                 io::stdin().is_terminal(),
                 io::stdout().is_terminal(),
             );
-            run_provider_models_command(options, provider_id, json, allow_local_runtime).await?;
+            run_provider_models_command(options, provider_id, json, allow_local_runtime, free_only)
+                .await?;
         }
         Arguments::ProviderUsage {
             options,
@@ -2806,14 +2808,29 @@ where
                     .context_window_tokens
                     .map(|tokens| format!("; context {tokens}"))
                     .unwrap_or_else(|| "; context unknown".into());
+                let notes = model_picker::model_notes(model)
+                    .into_iter()
+                    .map(|note| format!(" [{note}]"))
+                    .collect::<String>();
                 write_setup_text(
                     writer,
                     &format!(
-                        "  {}. {}  {}{}\n",
+                        "  {}. {}  {}{}{}\n",
                         index + 1,
                         model.id,
                         model.label,
-                        context
+                        context,
+                        notes
+                    ),
+                )
+                .await?;
+            }
+            if models.iter().any(argentum_domain::ProviderModel::is_free) {
+                write_setup_text(
+                    writer,
+                    &format!(
+                        "Free models are listed first. {}\n",
+                        model_picker::FREE_MODELS_NOTE
                     ),
                 )
                 .await?;
@@ -2840,6 +2857,17 @@ where
                 };
                 match model_picker::select_model(&models, &value, false) {
                     Ok(model) => {
+                        if models
+                            .iter()
+                            .any(|entry| entry.id == model && entry.lacks_tools())
+                        {
+                            write_setup_text(
+                                writer,
+                                "The provider's list says that model cannot call tools, so it cannot run coding tools. Choose another displayed model.\n",
+                            )
+                            .await?;
+                            continue;
+                        }
                         let mut candidate = profile.clone();
                         candidate.model = model.clone();
                         if let Some(issue) = coding_capability_issue(host, &candidate)? {
@@ -5535,6 +5563,7 @@ async fn run_provider_models_command(
     provider_id: String,
     json: bool,
     allow_local_runtime: bool,
+    free_only: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let config = options.host_config()?;
     let _ = with_host_or_read_only(config, move |host, access| {
@@ -5551,6 +5580,7 @@ async fn run_provider_models_command(
                     &models,
                     json,
                     true,
+                    free_only,
                 )
                 .await?;
                 return Ok::<(), Box<dyn std::error::Error>>(());
@@ -5593,6 +5623,7 @@ async fn run_provider_models_command(
                 &models,
                 json,
                 false,
+                free_only,
             )
             .await?;
             Ok(())
@@ -5651,7 +5682,16 @@ async fn print_provider_model_catalog(
     models: &[argentum_domain::ProviderModel],
     json: bool,
     read_only: bool,
+    free_only: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // JSON keeps the provider's order. Text puts free models first.
+    let models = &if free_only {
+        model_picker::only_free(models)
+    } else if json {
+        models.to_vec()
+    } else {
+        model_picker::free_first(models)
+    };
     if json {
         let value = serde_json::json!({
             "provider_id": provider_id,
@@ -5669,8 +5709,21 @@ async fn print_provider_model_catalog(
             println!("{READ_ONLY_NOTICE}");
         }
         println!("source: {}", provider_catalog_source_label(source));
+        let free_count = models.iter().filter(|model| model.is_free()).count();
+        if free_count > 0 {
+            println!(
+                "{free_count} free models, listed first. {}",
+                model_picker::FREE_MODELS_NOTE
+            );
+        } else if free_only {
+            println!("No free models in this list.");
+        }
         for model in models {
             let marker = if model.id == selected_model { "*" } else { " " };
+            let notes = model_picker::model_notes(model)
+                .into_iter()
+                .map(|note| format!("  [{note}]"))
+                .collect::<String>();
             let context = model
                 .context_window_tokens
                 .map(|tokens| format!("  context {tokens}"))
@@ -5689,7 +5742,10 @@ async fn print_provider_model_catalog(
             .into_iter()
             .flatten()
             .collect::<String>();
-            println!("{marker} {}  {}{context}{build}", model.id, model.label);
+            println!(
+                "{marker} {}  {}{context}{build}{notes}",
+                model.id, model.label
+            );
         }
     }
     Ok(())
@@ -6643,6 +6699,7 @@ enum Arguments {
         options: CommonOptions,
         provider_id: String,
         json: bool,
+        free_only: bool,
     },
     ProviderUsage {
         options: CommonOptions,
@@ -7403,6 +7460,7 @@ where
     let mut provider_preset_changes: Vec<(String, String)> = Vec::new();
     let mut deactivate_summary = false;
     let mut select_saved_provider = false;
+    let mut provider_free_only = false;
     let mut goal_action = None;
     let mut goal_limits = None;
     let mut goal_remove_aggregate = false;
@@ -7703,6 +7761,7 @@ where
                 )?)?);
             }
             "--select" if command == "provider" => select_saved_provider = true,
+            "--free" if command == "provider" => provider_free_only = true,
             "--prompt" => {
                 index += 1;
                 prompt = Some(required_value(&values, index, "--prompt")?.to_owned());
@@ -8450,6 +8509,11 @@ where
             })
         }
         "provider" if prompt.is_some() => Err("provider does not accept a prompt".into()),
+        "provider"
+            if provider_free_only && !matches!(provider_action.as_deref(), Some("models" | "refresh")) =>
+        {
+            Err("--free applies only to provider models".into())
+        }
         "provider" => match provider_action.as_deref() {
             Some(action @ ("login" | "login-new" | "logout" | "accounts" | "account")) => {
                 if provider_id.as_deref()!=Some("chatgpt") || json || values.iter().any(|value|matches!(value.as_str(),"--endpoint"|"--model"|"--label"|"--kind"|"--select"|"--limits")) || provider_model.is_some() || provider_endpoint.is_some() || provider_kind.is_some() || select_saved_provider {
@@ -8565,6 +8629,7 @@ where
                 provider_id: provider_id
                     .ok_or_else(|| "provider models requires PROFILE_ID".to_owned())?,
                 json,
+                free_only: provider_free_only,
             }),
             Some("usage") => Ok(Arguments::ProviderUsage {
                 options,
@@ -12254,6 +12319,8 @@ mod tests {
                 context_window_tokens: None,
                 thinking_levels: Vec::new(),
                 maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
             },
             argentum_domain::ProviderModel {
                 accepts_images: None,
@@ -12264,6 +12331,8 @@ mod tests {
                 context_window_tokens: Some(32_768),
                 thinking_levels: Vec::new(),
                 maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
             },
         ];
 

@@ -147,8 +147,10 @@ component ModelsByTask inherits VerticalLayout {
                     spacing: Theme.sp1;
                     for model in App.provider_models: Row {
                         title: model.label;
+                        badge: model.free ? "Free" : "";
+                        detail: model.lacks_tools ? "Cannot run coding tools" : "";
                         selected: step.model == model.id;
-                        enabled: root.live;
+                        enabled: root.live && !model.lacks_tools;
                         clicked => {
                             App.set_step_model(step.id, model.id);
                             App.tiers_open_step = "";

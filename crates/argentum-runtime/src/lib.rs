@@ -230,6 +230,10 @@ pub enum RuntimeError {
     InvalidProviderId,
     #[error("provider model must use 1 to 256 printable characters")]
     InvalidProviderModel,
+    #[error(
+        "the provider's list says that model cannot call tools, so it cannot run coding tools"
+    )]
+    ProviderModelWithoutTools,
     #[error("this session already has an active run")]
     SessionRunActive,
     #[error("submission destination is no longer the selected project/workspace/session")]
@@ -4135,6 +4139,16 @@ impl RuntimeService {
                     .is_some_and(|models| !models.iter().any(|entry| entry.id == model))
                 {
                     return Err(RuntimeError::InvalidProviderModel);
+                }
+                if self
+                    .cached_profile_model_catalog(provider_id)?
+                    .is_some_and(|models| {
+                        models
+                            .iter()
+                            .any(|entry| entry.id == model && entry.lacks_tools())
+                    })
+                {
+                    return Err(RuntimeError::ProviderModelWithoutTools);
                 }
                 let profiles =
                     self.store
@@ -13891,6 +13905,8 @@ fn domain_provider_model(model: argentum_providers::ProviderModel) -> DomainProv
         release_date: model.release_date,
         canonical_id: model.canonical_id,
         maximum_output_tokens: model.maximum_output_tokens,
+        free: model.free,
+        supports_tools: model.supports_tools,
     }
 }
 
@@ -16919,6 +16935,8 @@ mod tests {
                     maximum_output_tokens: Some(65_536),
                     release_date: None,
                     canonical_id: None,
+                    free: None,
+                    supports_tools: None,
                 }],
             )
             .unwrap();
@@ -17057,6 +17075,8 @@ mod tests {
                     context_window_tokens: Some(500_000),
                     thinking_levels: Vec::new(),
                     maximum_output_tokens: None,
+                    free: None,
+                    supports_tools: None,
                 }],
             )
             .unwrap();
@@ -17107,6 +17127,8 @@ mod tests {
                     context_window_tokens: Some(500_000),
                     thinking_levels: Vec::new(),
                     maximum_output_tokens: None,
+                    free: None,
+                    supports_tools: None,
                 }],
             )
             .unwrap();
@@ -17251,6 +17273,57 @@ mod tests {
                 .expect("events after profile command"),
             before
         );
+    }
+
+    #[tokio::test]
+    async fn a_model_the_list_says_cannot_call_tools_is_refused() {
+        let mut providers = ProviderRegistry::default();
+        providers.register(CatalogProvider);
+        let (runtime, mut events) = runtime_with_providers(providers);
+        runtime
+            .dispatch(AppCommand::SaveProviderProfile {
+                profile: ProviderProfile {
+                    id: "catalog".into(),
+                    label: "Catalog".into(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: "https://catalog.example.test/v1/".into(),
+                    model: "model-b".into(),
+                    selected: true,
+                },
+            })
+            .await
+            .expect("saved catalog profile");
+        runtime
+            .dispatch(AppCommand::ListProviderModels {
+                provider_id: "catalog".into(),
+            })
+            .await
+            .expect("model catalog");
+        let _ = drain_events(&mut events);
+        let error = runtime
+            .dispatch(AppCommand::SelectProviderModel {
+                provider_id: "catalog".into(),
+                model: "model-c".into(),
+            })
+            .await
+            .expect_err("tool-less model is refused");
+        assert!(matches!(error, RuntimeError::ProviderModelWithoutTools));
+        let error = runtime
+            .dispatch(AppCommand::SetSessionModel {
+                session_id: SessionId::new_v4(),
+                model: Some("model-c".into()),
+            })
+            .await
+            .expect_err("tool-less session model is refused");
+        assert!(matches!(error, RuntimeError::ProviderModelWithoutTools));
+        // A model whose list is silent about tools stays selectable.
+        runtime
+            .dispatch(AppCommand::SelectProviderModel {
+                provider_id: "catalog".into(),
+                model: "model-a".into(),
+            })
+            .await
+            .expect("model without a tools flag");
     }
 
     #[tokio::test]
@@ -19589,6 +19662,8 @@ mod tests {
             context_window_tokens: Some(20_000),
             thinking_levels: Vec::new(),
             maximum_output_tokens: None,
+            free: None,
+            supports_tools: None,
         }];
         runtime
             .replace_profile_model_catalog(&profile.id, &models, ProviderCatalogSource::Live)
@@ -23666,6 +23741,8 @@ mod tests {
                     label: "Model A".into(),
                     context_window_tokens: Some(32_768),
                     thinking_levels: Vec::new(),
+                    free: None,
+                    supports_tools: None,
                 },
                 ProviderCatalogModel {
                     maximum_output_tokens: None,
@@ -23676,6 +23753,20 @@ mod tests {
                     label: "Model B".into(),
                     context_window_tokens: None,
                     thinking_levels: Vec::new(),
+                    free: None,
+                    supports_tools: None,
+                },
+                ProviderCatalogModel {
+                    maximum_output_tokens: None,
+                    accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
+                    id: "model-c".into(),
+                    label: "Model C".into(),
+                    context_window_tokens: Some(32_768),
+                    thinking_levels: Vec::new(),
+                    free: Some(true),
+                    supports_tools: Some(false),
                 },
             ])
         }
@@ -23737,6 +23828,8 @@ mod tests {
                     label: "Live model".into(),
                     context_window_tokens: None,
                     thinking_levels: Vec::new(),
+                    free: None,
+                    supports_tools: None,
                 }])
             } else {
                 Err(ProviderError::Api("catalog service unavailable".into()))
@@ -23816,6 +23909,8 @@ mod tests {
             release_date: Some(release_date.into()),
             canonical_id: canonical_id.map(str::to_owned),
             maximum_output_tokens: None,
+            free: None,
+            supports_tools: None,
         }
     }
 

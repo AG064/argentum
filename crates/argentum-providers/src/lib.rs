@@ -572,6 +572,35 @@ fn openai_chat_effort_for(
     .then(|| openai_effort(mode))
 }
 
+/// The `reasoning` field for a request on OpenRouter, or `None` on any other
+/// route. Off sends nothing, so the model keeps its own default. A request that
+/// asks for no thinking, such as a compaction summary, sends effort `none`.
+fn openrouter_reasoning(endpoint: &Url, disable_thinking: bool) -> Option<OpenRouterReasoning> {
+    if !is_openrouter_route(endpoint) {
+        return None;
+    }
+    openrouter_reasoning_for(if disable_thinking {
+        None
+    } else {
+        Some(thinking_mode())
+    })
+}
+
+fn openrouter_reasoning_for(
+    mode: Option<argentum_domain::ThinkingMode>,
+) -> Option<OpenRouterReasoning> {
+    use argentum_domain::ThinkingMode;
+    let effort = match mode {
+        None => "none",
+        Some(ThinkingMode::Off) => return None,
+        Some(ThinkingMode::Low) => "low",
+        Some(ThinkingMode::Medium) => "medium",
+        Some(ThinkingMode::High) => "high",
+        Some(ThinkingMode::Max) => "max",
+    };
+    Some(OpenRouterReasoning { effort })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelMessage {
     pub role: ModelMessageRole,
@@ -834,6 +863,11 @@ pub struct ProviderModel {
     pub canonical_id: Option<String>,
     /// The largest output the list allows, in tokens. `None` when it does not say.
     pub maximum_output_tokens: Option<u64>,
+    /// `Some(true)` only when the list prices input and output at zero.
+    /// `None` when the list gives no usable price.
+    pub free: Option<bool>,
+    /// Whether the list says the model accepts tool calls. `None` when it does not say.
+    pub supports_tools: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1544,7 +1578,7 @@ pub fn provider_preset(id: &str) -> Option<ProviderPresetInfo> {
 
 /// Providers a real Argentum session has been run against. Everything else is in the
 /// catalog but untested, and the app keeps it on a separate Testing tab.
-pub const TESTED_PROVIDER_IDS: [&str; 2] = ["deepseek", "opencode-go"];
+pub const TESTED_PROVIDER_IDS: [&str; 3] = ["deepseek", "opencode-go", "openrouter"];
 
 #[must_use]
 pub fn provider_tested(id: &str) -> bool {
@@ -1992,6 +2026,14 @@ impl OpenAiCompatibleProvider {
             client = client.user_agent(ARGENTUM_USER_AGENT);
             probe_client = probe_client.user_agent(ARGENTUM_USER_AGENT);
         }
+        if is_openrouter_route(&endpoint) {
+            // The attribution headers go to openrouter.ai only. A redirect is
+            // not permission to send them, or the key, to another host.
+            client = client
+                .default_headers(openrouter_attribution_headers())
+                .redirect(reqwest::redirect::Policy::none());
+            probe_client = probe_client.default_headers(openrouter_attribution_headers());
+        }
         if is_minimax_continuation_origin(&endpoint) {
             // Returned private provider state is bound to this origin. A
             // redirect is not permission to disclose it at a different one.
@@ -2163,6 +2205,7 @@ impl OpenAiCompatibleProvider {
         };
         let openai_effort =
             openai_chat_reasoning_effort(&self.endpoint, &selected_model, request.disable_thinking);
+        let routed_reasoning = openrouter_reasoning(&self.endpoint, request.disable_thinking);
         let mut body = build_chat_request_inner(
             ModelRequest {
                 model: selected_model,
@@ -2173,6 +2216,7 @@ impl OpenAiCompatibleProvider {
             self.sidecar_protocol,
         )?;
         body.reasoning_effort = body.reasoning_effort.or(openai_effort);
+        body.reasoning = routed_reasoning;
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         let built = self
@@ -2395,6 +2439,7 @@ impl OpenAiCompatibleProvider {
         let session_id = request.continuation_scope.map(|scope| scope.session_id);
         let openai_effort =
             openai_chat_reasoning_effort(&self.endpoint, &selected_model, request.disable_thinking);
+        let routed_reasoning = openrouter_reasoning(&self.endpoint, request.disable_thinking);
         let mut body = build_chat_request_inner(
             ModelRequest {
                 model: selected_model,
@@ -2405,6 +2450,7 @@ impl OpenAiCompatibleProvider {
             self.sidecar_protocol,
         )?;
         body.reasoning_effort = body.reasoning_effort.or(openai_effort);
+        body.reasoning = routed_reasoning;
         let body = Bytes::from(
             serde_json::to_vec(&body)
                 .map_err(|_| ProviderError::InvalidRequest("wire encoding failed"))?,
@@ -2795,6 +2841,27 @@ fn settle_continuation(
 
 const ARGENTUM_USER_AGENT: &str = concat!("argentum/", env!("CARGO_PKG_VERSION"));
 const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+
+/// OpenRouter's API. Only this host gets the app attribution headers.
+fn is_openrouter_route(endpoint: &Url) -> bool {
+    endpoint.scheme() == "https"
+        && endpoint.host_str() == Some("openrouter.ai")
+        && endpoint.port_or_known_default() == Some(443)
+        && endpoint.path().trim_end_matches('/') == "/api/v1"
+}
+
+/// The two optional attribution headers OpenRouter documents
+/// (<https://openrouter.ai/docs/api-reference/overview>). They name the app and
+/// nothing about the user, the machine or the conversation.
+fn openrouter_attribution_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-title", HeaderValue::from_static("Argentum"));
+    headers.insert(
+        "http-referer",
+        HeaderValue::from_static("https://ag064.eu/argentum"),
+    );
+    headers
+}
 
 fn is_opencode_go_route(endpoint: &Url) -> bool {
     endpoint.scheme() == "https"
@@ -4148,11 +4215,20 @@ struct ChatCompletionRequest {
     reasoning_effort: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<DeepSeekThinking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning: Option<OpenRouterReasoning>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_template_kwargs: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parallel_tool_calls: Option<bool>,
+}
+
+/// OpenRouter's request field for reasoning effort.
+/// See <https://openrouter.ai/docs/use-cases/reasoning-tokens>.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct OpenRouterReasoning {
+    effort: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -4253,6 +4329,7 @@ fn build_chat_request_with_effort(
             },
         }),
         reasoning_effort: effort,
+        reasoning: None,
         stream: true,
         chat_template_kwargs: sidecar.then(|| serde_json::json!({"enable_thinking":false})),
         parallel_tool_calls: sidecar.then_some(false),
@@ -4448,6 +4525,7 @@ fn prepare_compatible_wire(
         ));
     }
     let mut body = build_chat_request_inner(request.clone(), minimax, deepseek, false)?;
+    body.reasoning = openrouter_reasoning(&endpoint, request.disable_thinking);
     body.reasoning_effort = body.reasoning_effort.or(openai_chat_reasoning_effort(
         &endpoint,
         &profile.model,
@@ -5389,6 +5467,15 @@ struct ModelDescriptor {
     release_date: Option<serde_json::Value>,
     #[serde(default)]
     canonical_id: Option<serde_json::Value>,
+    // OpenRouter: `pricing` holds decimal strings in USD per token and
+    // `supported_parameters` names what the model accepts, such as `tools` and
+    // `reasoning`. Loose, so a malformed field cannot lose the catalog.
+    #[serde(default)]
+    pricing: Option<serde_json::Value>,
+    #[serde(default)]
+    supported_parameters: Option<serde_json::Value>,
+    #[serde(default)]
+    supported_efforts: Option<serde_json::Value>,
 }
 
 impl ModelDescriptor {
@@ -5416,6 +5503,25 @@ fn build_identity_text(value: Option<&serde_json::Value>) -> Option<String> {
                 && !text.chars().any(char::is_control)
         })
         .map(str::to_owned)
+}
+
+/// The effort levels offered for an OpenRouter model that lists `reasoning`
+/// but names no levels of its own.
+const OPENROUTER_REASONING_LEVELS: [argentum_domain::ThinkingMode; 3] = [
+    argentum_domain::ThinkingMode::Low,
+    argentum_domain::ThinkingMode::Medium,
+    argentum_domain::ThinkingMode::High,
+];
+
+/// A price in USD per token from a decimal string (or a number). Only finite
+/// values of zero or more are prices; `-1` marks a router and is not one.
+fn price_per_token(value: &serde_json::Value) -> Option<f64> {
+    let price = match value {
+        serde_json::Value::String(text) => text.trim().parse::<f64>().ok()?,
+        serde_json::Value::Number(number) => number.as_f64()?,
+        _ => return None,
+    };
+    (price.is_finite() && price >= 0.0).then_some(price)
 }
 
 /// The smallest and largest context size taken from a provider's list. Values
@@ -5512,12 +5618,41 @@ impl ModelDescriptor {
         )
     }
 
+    /// Whether the list prices input and output at zero. A price that is
+    /// missing, malformed, negative (OpenRouter uses `-1` for routers) or
+    /// non-zero is not free. A missing price is unknown, not free.
+    fn listed_free(&self) -> Option<bool> {
+        let pricing = self.pricing.as_ref()?.as_object()?;
+        let prompt = price_per_token(pricing.get("prompt")?)?;
+        let completion = price_per_token(pricing.get("completion")?)?;
+        Some(prompt == 0.0 && completion == 0.0)
+    }
+
+    /// The names in `supported_parameters`, or `None` if the list has none.
+    fn supported_parameter_names(&self) -> Option<Vec<&str>> {
+        let list = self.supported_parameters.as_ref()?.as_array()?;
+        Some(
+            list.iter()
+                .take(128)
+                .filter_map(serde_json::Value::as_str)
+                .collect(),
+        )
+    }
+
+    /// Whether the list says the model accepts tool calls. Only a list that
+    /// reports `supported_parameters` can say so.
+    fn listed_tool_support(&self) -> Option<bool> {
+        let names = self.supported_parameter_names()?;
+        Some(names.contains(&"tools"))
+    }
+
     /// The effort levels the server reports, lowest first. Unknown values are dropped.
     fn thinking_levels(&self) -> Vec<argentum_domain::ThinkingMode> {
         let mut levels = self
             .effort
             .as_ref()
             .and_then(|effort| effort.get("supported_levels"))
+            .or(self.supported_efforts.as_ref())
             .and_then(serde_json::Value::as_array)
             .map(|levels| {
                 levels
@@ -5528,6 +5663,15 @@ impl ModelDescriptor {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        // OpenRouter lists `reasoning` among the supported parameters. Its
+        // effort words are low, medium and high.
+        if levels.is_empty()
+            && self
+                .supported_parameter_names()
+                .is_some_and(|names| names.contains(&"reasoning"))
+        {
+            levels = OPENROUTER_REASONING_LEVELS.to_vec();
+        }
         levels.sort();
         levels.dedup();
         levels
@@ -5619,6 +5763,8 @@ fn parse_lm_studio_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, Pr
                     .filter(|tokens| *tokens > 0),
                 thinking_levels: Vec::new(),
                 maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
             });
         }
         result.push(ProviderModel {
@@ -5630,6 +5776,8 @@ fn parse_lm_studio_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, Pr
             context_window_tokens: model.max_context_length.filter(|tokens| *tokens > 0),
             thinking_levels: Vec::new(),
             maximum_output_tokens: None,
+            free: None,
+            supports_tools: None,
         });
     }
     sanitize_provider_models(result)
@@ -5664,6 +5812,8 @@ fn parse_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, ProviderErro
                 release_date: model.release_date(),
                 canonical_id: model.canonical_id(),
                 maximum_output_tokens: model.listed_output_limit(),
+                free: model.listed_free(),
+                supports_tools: model.listed_tool_support(),
                 id: model.id,
             })
             .collect(),
@@ -5703,6 +5853,8 @@ fn sanitize_provider_models(
             release_date: model.release_date,
             canonical_id: model.canonical_id,
             maximum_output_tokens: model.maximum_output_tokens,
+            free: model.free,
+            supports_tools: model.supports_tools,
         });
     }
     Ok(normalized.into_values().collect())
@@ -5717,6 +5869,11 @@ fn sendable_thinking_levels(
     endpoint_text: &str,
     model: &ProviderModel,
 ) -> Vec<argentum_domain::ThinkingMode> {
+    if endpoint.is_some_and(is_openrouter_route) {
+        // OpenRouter takes `reasoning.effort`. Only what its list reports for the
+        // model is offered; nothing is guessed from the model ID.
+        return model.thinking_levels.clone();
+    }
     if !endpoint
         .is_some_and(|endpoint| is_deepseek_route(endpoint, &model.id) || is_openai_route(endpoint))
     {
@@ -5766,6 +5923,8 @@ pub fn known_provider_models(profile: &ProviderProfile) -> Vec<ProviderModel> {
                 context_window_tokens: canonical_context_window(&profile.id, id),
                 thinking_levels: Vec::new(),
                 maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
             };
             model.thinking_levels =
                 sendable_thinking_levels(endpoint.as_ref(), &profile.endpoint, &model);
@@ -7950,6 +8109,8 @@ Connection: close
                     context_window_tokens: None,
                     thinking_levels: Vec::new(),
                     maximum_output_tokens: None,
+                    free: None,
+                    supports_tools: None,
                 },
                 ProviderModel {
                     accepts_images: None,
@@ -7960,6 +8121,8 @@ Connection: close
                     context_window_tokens: None,
                     thinking_levels: Vec::new(),
                     maximum_output_tokens: None,
+                    free: None,
+                    supports_tools: None,
                 },
             ]
         );
@@ -8005,6 +8168,8 @@ Connection: close
                     context_window_tokens: Some(65_536),
                     thinking_levels: Vec::new(),
                     maximum_output_tokens: None,
+                    free: None,
+                    supports_tools: None,
                 },
                 ProviderModel {
                     accepts_images: None,
@@ -8015,6 +8180,8 @@ Connection: close
                     context_window_tokens: Some(32_768),
                     thinking_levels: Vec::new(),
                     maximum_output_tokens: None,
+                    free: None,
+                    supports_tools: None,
                 },
             ]
         );
@@ -8108,7 +8275,11 @@ Connection: close
                 "{id}"
             );
         }
-        assert!(provider_tested("deepseek") && provider_tested("opencode-go"));
+        assert!(
+            provider_tested("deepseek")
+                && provider_tested("opencode-go")
+                && provider_tested("openrouter")
+        );
     }
 
     #[test]
@@ -8548,6 +8719,8 @@ Connection: close
             context_window_tokens: None,
             thinking_levels: levels,
             maximum_output_tokens: None,
+            free: None,
+            supports_tools: None,
         };
         // A reported list wins, even when it narrows the known one.
         assert_eq!(
@@ -9589,7 +9762,10 @@ Connection: close
 
     #[test]
     fn new_presets_are_supported_but_stay_untested() {
-        assert_eq!(TESTED_PROVIDER_IDS, ["deepseek", "opencode-go"]);
+        assert_eq!(
+            TESTED_PROVIDER_IDS,
+            ["deepseek", "opencode-go", "openrouter"]
+        );
         for (id, endpoint, variable) in [
             (
                 "anthropic",
@@ -9667,5 +9843,205 @@ Connection: close
             Err(ProviderError::ProviderNotConfigured { provider_id })
                 if provider_id == "llama-cpp"
         ));
+    }
+
+    #[cfg(test)]
+    mod openrouter_tests {
+        use super::*;
+        use argentum_domain::ThinkingMode::{High, Low, Medium};
+
+        // Local fixture shaped like OpenRouter's `GET /api/v1/models`. Prices are
+        // decimal strings in USD per token. No real response and no key is used.
+        const LIST: &str = r#"{"data":[
+            {"id":"vendor/free-model:free","name":"Vendor: Free Model (free)",
+             "context_length":65536,
+             "pricing":{"prompt":"0","completion":"0","request":"0","image":"0"},
+             "architecture":{"input_modalities":["text"]},
+             "top_provider":{"context_length":32768},
+             "supported_parameters":["tools","reasoning","include_reasoning","temperature"]},
+            {"id":"vendor/suffix-only:free","name":"Suffix Only",
+             "pricing":{"prompt":"0.000001","completion":"0.000002"},
+             "supported_parameters":["tools"]},
+            {"id":"vendor/zero-no-suffix","name":"Zero Price",
+             "pricing":{"prompt":"0.0","completion":"0.000"},
+             "supported_parameters":["temperature","max_tokens"]},
+            {"id":"vendor/no-pricing","name":"No Pricing"},
+            {"id":"openrouter/auto","name":"Auto Router",
+             "pricing":{"prompt":"-1","completion":"-1"}},
+            {"id":"vendor/half-priced","name":"Half",
+             "pricing":{"prompt":"0"}},
+            {"id":"vendor/bad-price","name":"Bad",
+             "pricing":{"prompt":"free","completion":"0"}},
+            {"id":"vendor/efforts","name":"Efforts",
+             "supported_parameters":["tools","reasoning"],
+             "supported_efforts":["none","low","high"]},
+            {"id":"vendor/odd-params","name":"Odd","supported_parameters":"tools"}
+        ]}"#;
+
+        fn listed() -> Vec<ProviderModel> {
+            parse_models_response(LIST.as_bytes()).expect("fixture list")
+        }
+
+        fn model<'a>(models: &'a [ProviderModel], id: &str) -> &'a ProviderModel {
+            models.iter().find(|model| model.id == id).expect(id)
+        }
+
+        #[test]
+        fn free_is_decided_by_price_and_not_by_the_id_suffix() {
+            let models = listed();
+            assert_eq!(model(&models, "vendor/free-model:free").free, Some(true));
+            // A `:free` id with a non-zero price is not free.
+            assert_eq!(model(&models, "vendor/suffix-only:free").free, Some(false));
+            // Zero prices make a model free whatever its id says.
+            assert_eq!(model(&models, "vendor/zero-no-suffix").free, Some(true));
+            // Missing, negative, partial or malformed prices are unknown, not free.
+            for id in [
+                "vendor/no-pricing",
+                "openrouter/auto",
+                "vendor/half-priced",
+                "vendor/bad-price",
+            ] {
+                assert_eq!(model(&models, id).free, None, "{id}");
+            }
+        }
+
+        #[test]
+        fn tool_support_comes_from_supported_parameters() {
+            let models = listed();
+            assert_eq!(
+                model(&models, "vendor/free-model:free").supports_tools,
+                Some(true)
+            );
+            assert_eq!(
+                model(&models, "vendor/zero-no-suffix").supports_tools,
+                Some(false)
+            );
+            // No list, or a malformed one, says nothing.
+            assert_eq!(model(&models, "vendor/no-pricing").supports_tools, None);
+            assert_eq!(model(&models, "vendor/odd-params").supports_tools, None);
+        }
+
+        #[test]
+        fn reasoning_levels_come_from_the_list_and_are_not_guessed() {
+            let models = listed();
+            assert_eq!(
+                model(&models, "vendor/free-model:free").thinking_levels,
+                [Low, Medium, High]
+            );
+            // Levels the model itself names win, and `none` is not a level.
+            assert_eq!(
+                model(&models, "vendor/efforts").thinking_levels,
+                [Low, High]
+            );
+            for id in [
+                "vendor/suffix-only:free",
+                "vendor/zero-no-suffix",
+                "vendor/no-pricing",
+            ] {
+                assert!(model(&models, id).thinking_levels.is_empty(), "{id}");
+            }
+        }
+
+        #[test]
+        fn the_rest_of_the_openrouter_list_is_still_read() {
+            let models = listed();
+            let free = model(&models, "vendor/free-model:free");
+            // `top_provider.context_length` is read before `context_length`.
+            assert_eq!(free.context_window_tokens, Some(32_768));
+            assert_eq!(free.accepts_images, Some(false));
+            assert_eq!(free.label, "Vendor: Free Model (free)");
+        }
+
+        #[test]
+        fn only_the_openrouter_route_offers_the_levels_its_list_reports() {
+            let models = listed();
+            let free = model(&models, "vendor/free-model:free");
+            let route = Url::parse("https://openrouter.ai/api/v1/").unwrap();
+            assert_eq!(
+                sendable_thinking_levels(Some(&route), route.as_str(), free),
+                [Low, Medium, High]
+            );
+            let other = Url::parse("https://example.test/v1/").unwrap();
+            assert!(sendable_thinking_levels(Some(&other), other.as_str(), free).is_empty());
+            assert!(sendable_thinking_levels(None, "", free).is_empty());
+        }
+
+        #[test]
+        fn openrouter_routes_are_matched_exactly() {
+            for good in [
+                "https://openrouter.ai/api/v1/",
+                "https://openrouter.ai/api/v1",
+            ] {
+                assert!(is_openrouter_route(&Url::parse(good).unwrap()), "{good}");
+            }
+            for bad in [
+                "http://openrouter.ai/api/v1/",
+                "https://openrouter.ai.example.test/api/v1/",
+                "https://example.test/openrouter.ai/api/v1/",
+                "https://openrouter.ai:8443/api/v1/",
+                "https://openrouter.ai/other/v1/",
+                "https://api.openai.com/v1/",
+                "http://127.0.0.1:1234/v1/",
+            ] {
+                assert!(!is_openrouter_route(&Url::parse(bad).unwrap()), "{bad}");
+            }
+        }
+
+        #[test]
+        fn attribution_headers_name_the_app_and_nothing_else() {
+            let headers = openrouter_attribution_headers();
+            assert_eq!(headers.len(), 2);
+            assert_eq!(headers["x-title"], "Argentum");
+            assert_eq!(headers["http-referer"], "https://ag064.eu/argentum");
+        }
+
+        #[tokio::test]
+        async fn other_hosts_never_receive_the_attribution_headers() {
+            let server = spawn_mock_server(
+                json_response("200 OK", r#"{"data":[{"id":"local/m"}]}"#),
+                Duration::ZERO,
+            );
+            let provider = super::test_provider(&server.endpoint, None);
+            provider.list_models().await.expect("list");
+            let request = server.finish().to_ascii_lowercase();
+            assert!(request.starts_with("get /v1/models"));
+            assert!(!request.contains("x-title"), "{request}");
+            assert!(!request.contains("http-referer"), "{request}");
+        }
+
+        #[test]
+        fn reasoning_is_sent_only_on_openrouter_and_never_for_off() {
+            use argentum_domain::ThinkingMode::{Max, Off};
+            assert_eq!(openrouter_reasoning_for(Some(Off)), None);
+            assert_eq!(openrouter_reasoning_for(Some(Low)).unwrap().effort, "low");
+            assert_eq!(
+                openrouter_reasoning_for(Some(Medium)).unwrap().effort,
+                "medium"
+            );
+            assert_eq!(openrouter_reasoning_for(Some(High)).unwrap().effort, "high");
+            assert_eq!(openrouter_reasoning_for(Some(Max)).unwrap().effort, "max");
+            // A request that asks for no thinking says so.
+            assert_eq!(openrouter_reasoning_for(None).unwrap().effort, "none");
+            let other = Url::parse("https://api.openai.com/v1/").unwrap();
+            assert_eq!(openrouter_reasoning(&other, true), None);
+            let route = Url::parse("https://openrouter.ai/api/v1/").unwrap();
+            assert_eq!(openrouter_reasoning(&route, true).unwrap().effort, "none");
+            let mut body = serde_json::to_value(
+                build_chat_request_inner(super::tool_catalog_request(1), false, false, false)
+                    .unwrap(),
+            )
+            .unwrap();
+            assert!(body.get("reasoning").is_none());
+            body["reasoning"] = serde_json::to_value(openrouter_reasoning_for(Some(High))).unwrap();
+            assert_eq!(body["reasoning"], serde_json::json!({"effort":"high"}));
+        }
+
+        #[test]
+        fn openrouter_is_a_tested_provider_and_others_are_not() {
+            assert!(provider_tested("openrouter"));
+            assert!(provider_preset("openrouter").is_some_and(|preset| preset.supported));
+            assert!(!provider_tested("groq"));
+            assert!(!provider_tested("opencode-zen"));
+        }
     }
 }

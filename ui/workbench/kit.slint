@@ -446,6 +446,8 @@ export component Row inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     in property <string> icon;
+    // A short label after the title, such as "Free".
+    in property <string> badge;
     in property <bool> selected: false;
     in property <bool> enabled: true;
     in property <bool> mark-accent: false;
@@ -489,6 +491,10 @@ export component Row inherits Rectangle {
                 overflow: elide;
                 vertical-alignment: center;
             }
+        }
+        if badge != "": Badge {
+            y: (parent.height - self.height) / 2;
+            text: badge;
         }
     }
     Focus {
