@@ -204,17 +204,68 @@ sends no rate-limit headers shows none.
 
 ### OpenCode Go limits
 
-OpenCode Go reports three allowance windows: rolling, weekly and monthly. Argentum reads them
-from `https://opencode.ai/zen/go/v1/usage` with the OpenCode Go profile's saved key, and shows
-the percent used, when each window resets, and a clear "Limit reached" state. The app reads them
-when the Usage tab opens or reloads and after each run finishes, never on a timer. The status
-bar shows a small ring and the most used window when the Limits item is on, and only while an
-OpenCode Go profile is selected. The CLI prints the same with `argentum provider usage PROFILE_ID`.
+OpenCode Go reports three allowance windows: a rolling 5-hour window, a weekly window and a
+monthly window. Argentum reads them from `https://opencode.ai/zen/go/v1/usage` with the
+OpenCode Go profile's saved key, and shows the percent used, when each window resets, and a
+clear "Limit reached" state. The app reads them when an OpenCode Go profile is selected, when
+the Usage tab opens or reloads, after each run finishes, and on a schedule you set in the
+Usage tab under "Read again": Off, every 5, 15 or 60 minutes (the default is 15). Reads run in
+the background, never two at once, only for the selected OpenCode Go profile and only to
+opencode.ai. The tooltip and the Usage tab say when the values were last read, for example
+"Read 3 min ago". If a read fails, the last values stay and the note says "Last read 20 min
+ago. The latest read failed." The terminal chat follows the same setting while it runs.
 
+The usage rings show the same windows at a glance. There is one small ring for each window,
+with a label that is always visible under it: 5h, Wk and Mo. A ring fills as the window is
+used, turns to the warning color from 80% and to the danger color when the window refuses
+requests. Hover over a ring, or tap it on a touch screen, to see the exact numbers for every
+window, for example "Weekly: 18% used, resets in 4d 3h". Clicking with a mouse opens the Usage
+tab. The rings sit beside Settings at the foot of the sidebar. When the sidebar is hidden they
+move to the status bar, if the status bar is on. They appear whenever the selected provider
+reports windows, there is no setting for them, and nothing shows for a provider that does not.
+The terminal chat shows the same windows in its footer, for example `5h 42% · wk 18% · mo 6%`,
+and the CLI prints them with `argentum provider usage PROFILE_ID`.
+
+The rings read a list of windows (label, short label, share used, reset text), so another
+provider that reports windows can use them without a new component.
 A key with no Go allowance gets HTTP 403, and Argentum then shows nothing. The reply is size
 bounded and read strictly: each percent is clamped to 0 to 100, and a reset time that is not a
 valid date is refused. The key goes only in the request's authorization header. Nothing is sent
 to anyone but opencode.ai, and there is no telemetry.
+
+### Account balance
+
+DeepSeek and OpenRouter report an account balance, and Argentum reads it the same way it reads
+the Go windows: for the selected provider only, when it is selected, when the Usage tab opens
+or reloads, after each run and on the "Read again" schedule, in the background and never two
+reads at once. A failed read keeps the last value and the note says so.
+
+- DeepSeek: `GET https://api.deepseek.com/user/balance` with the saved key. The reply lists a
+  total, a granted and a topped-up amount for each currency (CNY or USD). The desktop app shows
+  the total with the currency symbol, for example `$12.40` or `¥110.00`, and the tooltip lists
+  total, granted and topped up. When the account holds two currencies both are shown.
+- OpenRouter: `GET https://openrouter.ai/api/v1/credits` with the saved key shows credits
+  bought, credits used and what remains. A key that is not allowed to read credits falls back
+  to `GET https://openrouter.ai/api/v1/key`, which shows the key's own spending limit and
+  use. A key without a limit shows only what it has used, and a free tier key says so.
+- OpenCode Go: its usage reply has windows and no balance, so only the rings show.
+
+The balance shows beside the usage rings at the foot of the sidebar (in the status bar when
+the sidebar is hidden), in the Usage tab, and as `bal $12.40` in the terminal chat footer when
+it fits. A provider with a balance and no windows shows only the amount. Hover, click or tap it
+for the breakdown and when it was read. `argentum provider usage PROFILE_ID` prints it too.
+
+The key is sent only to the provider's official host over HTTPS: `api.deepseek.com` or
+`openrouter.ai`, on the default port and without credentials in the address. A custom or proxy
+endpoint, even one named like DeepSeek, is never asked for a balance and never receives the
+key at these paths. The key goes only in the authorization header, is never logged or shown,
+and nothing is sent anywhere else. There is no telemetry. Replies are size bounded and read
+strictly: an amount that is not a plain decimal is refused.
+
+The request shapes and reply fields follow the providers' current API documents
+(DeepSeek "Get User Balance", OpenRouter "Get Credits" and "Get Current API Key"). Argentum's
+tests use local fixtures only. They never call the real services, so a live read with a real
+key is not covered by them.
 
 ### Usage limits during a run
 

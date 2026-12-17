@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+// Usage rings: one small ring for each allowance window a provider reports, such
+// as the 5-hour, weekly and monthly windows of OpenCode Go. Each ring has a
+// short label that is always visible. Hovering, clicking or tapping shows the
+// exact numbers for every window. The component only reads a list of windows,
+// so any provider that reports windows can use it. A provider that reports an
+// account balance shows it as a compact amount after the rings, with the
+// breakdown in the tooltip; one with only a balance shows only the amount.
+import { Theme } from "theme.slint";
+import { App } from "state.slint";
+import { Ring } from "kit.slint";
+import { GoWindowView } from "../view-models.slint";
+
+export component UsageRings inherits Rectangle {
+    in property <[GoWindowView]> windows;
+    // The windows in one text, for screen readers.
+    in property <string> summary;
+    // When the windows were read, as the last line of the tooltip.
+    in property <string> note;
+    // The account balance for a small place ("$12.40"), and its breakdown.
+    in property <string> balance;
+    in property <[string]> balance-lines;
+    // Label beside the ring, for the status bar. Without it the label sits
+    // under the ring, for the sidebar.
+    in property <bool> inline: false;
+    in property <length> ring-size: root.inline ? 12px : Theme.coarse ? 20px : 16px;
+    // On a mouse, a click asks the host to open the Usage panel. A tap on a
+    // touch screen shows the numbers instead, since it has no hover.
+    callback activated();
+    private property <bool> show-numbers: false;
+    private property <length> gap: Theme.sp3;
+    // The most the tooltip may spread to the left before it would leave the window.
+    private property <length> room: max(root.absolute-position.x + root.width - Theme.sp8, 120px);
+    width: strip.preferred-width + Theme.sp6 * 2;
+    border-radius: Theme.r-sm;
+    background: touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: root.summary != "" ? "Usage. " + root.summary : "Usage";
+    accessible-action-default => { root.press(); }
+    function press() {
+        if App.touch_device {
+            root.show-numbers = !root.show-numbers;
+        } else {
+            root.activated();
+        }
+    }
+    strip := HorizontalLayout {
+        x: Theme.sp6;
+        y: (parent.height - self.height) / 2;
+        height: self.preferred-height;
+        spacing: root.inline ? Theme.sp8 : Theme.sp10;
+        for window in root.windows: Rectangle {
+            width: root.inline ? root.ring-size + root.gap + label.preferred-width : max(root.ring-size, label.preferred-width);
+            height: root.inline ? max(root.ring-size, label.preferred-height) : root.ring-size + root.gap + label.preferred-height;
+            // A limited window shows a full ring in the danger tone.
+            Ring {
+                x: root.inline ? 0px : (parent.width - self.width) / 2;
+                y: root.inline ? (parent.height - self.height) / 2 : 0px;
+                size: root.ring-size;
+                stroke: root.inline ? 1.5px : 2px;
+                fraction: window.limited ? 1 : window.fraction;
+                warn-at: 0.8;
+                full-at: 2;
+                alert: window.limited;
+            }
+            label := Text {
+                x: root.inline ? root.ring-size + root.gap : (parent.width - self.width) / 2;
+                y: root.inline ? (parent.height - self.height) / 2 : root.ring-size + root.gap;
+                width: self.preferred-width;
+                text: window.short_label;
+                color: window.limited ? Theme.danger : touch.has-hover ? Theme.text-2 : Theme.text-3;
+                font-size: Theme.fs-xs;
+                font-weight: Theme.w-medium;
+                horizontal-alignment: center;
+            }
+        }
+        if root.balance != "": Rectangle {
+            width: amount.preferred-width;
+            height: root.inline ? max(root.ring-size, amount.preferred-height) : root.ring-size + root.gap + amount.preferred-height;
+            amount := Text {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                text: root.balance;
+                color: touch.has-hover ? Theme.text : Theme.text-2;
+                font-size: Theme.fs-xs;
+                font-weight: Theme.w-medium;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.press(); }
+    }
+    if root.show-numbers || touch.has-hover: Rectangle {
+        private property <float> shown: 0;
+        init => { self.shown = 1; }
+        animate shown { duration: Theme.quick; easing: ease-out; }
+        opacity: self.shown;
+        x: max(Theme.sp8 - root.absolute-position.x, root.width - self.width);
+        y: -self.height - Theme.sp6;
+        width: min(body.preferred-width + 20px, root.room);
+        height: body.preferred-height + 14px;
+        background: Theme.overlay;
+        border-color: Theme.border-strong;
+        border-width: Theme.hair;
+        border-radius: Theme.r-sm;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-blur: 10px;
+        drop-shadow-offset-y: 2px;
+        body := VerticalLayout {
+            x: 10px;
+            y: 7px;
+            width: parent.width - 20px;
+            height: self.preferred-height;
+            spacing: Theme.sp4;
+            for window in root.windows: Text {
+                text: window.label + ": " + window.detail;
+                color: window.limited ? Theme.danger : Theme.text;
+                font-size: Theme.fs-xs;
+                overflow: elide;
+            }
+            for line in root.balance-lines: Text {
+                text: line;
+                color: Theme.text;
+                font-size: Theme.fs-xs;
+                overflow: elide;
+            }
+            if root.note != "": Text {
+                text: root.note;
+                color: Theme.text-3;
+                font-size: Theme.fs-xs;
+                overflow: elide;
+            }
+        }
+    }
+}

@@ -520,77 +520,119 @@ pub(crate) fn parse_spend_limit(text: &str) -> Result<Option<u64>, ()> {
 /// Providers whose account balance can be read: DeepSeek and OpenRouter,
 /// over HTTPS on their own hosts.
 fn reports_balance(endpoint: &str) -> bool {
-    url::Url::parse(endpoint).is_ok_and(|url| {
-        url.scheme() == "https"
-            && matches!(url.host_str(), Some("api.deepseek.com" | "openrouter.ai"))
-    })
+    argentum_domain::usage_refresh::usage_source(endpoint)
+        == Some(argentum_domain::usage_refresh::UsageSource::Balance)
 }
 
-/// True for the OpenCode Go endpoint, over HTTPS on its own host.
-pub(crate) fn is_opencode_go_endpoint(endpoint: &str) -> bool {
-    url::Url::parse(endpoint).is_ok_and(|url| {
-        url.scheme() == "https"
-            && url.host_str() == Some("opencode.ai")
-            && url.path().trim_end_matches('/') == "/inference/go/openai/v1"
-    })
-}
-
-/// The saved profile that uses OpenCode Go, if any. The first one is used.
+/// The saved profile whose usage is read: a profile on OpenCode Go (the
+/// selected one wins, otherwise the first), or the selected profile when it is
+/// DeepSeek or OpenRouter on its official host. A balance is never read for a
+/// profile the owner has not selected.
 pub(crate) fn go_profile_id(window: &MainWindow) -> Option<String> {
+    use argentum_domain::usage_refresh::{usage_source, UsageSource};
     let profiles = window.get_provider_profiles();
-    (0..profiles.row_count())
+    let usable = (0..profiles.row_count())
         .filter_map(|index| profiles.row_data(index))
-        .find(|profile| is_opencode_go_endpoint(profile.endpoint.as_str()))
+        .filter(|profile| match usage_source(profile.endpoint.as_str()) {
+            Some(UsageSource::GoWindows) => true,
+            Some(UsageSource::Balance) => profile.selected,
+            None => false,
+        })
+        .collect::<Vec<_>>();
+    usable
+        .iter()
+        .find(|profile| profile.selected)
+        .or_else(|| usable.first())
         .map(|profile| profile.id.to_string())
 }
 
-/// Shows the OpenCode Go windows in the Usage panel and the status bar, or
-/// clears both when the service reported none.
+/// Shows the allowance windows and the balance in the Usage panel and the
+/// usage rings, or clears both when the provider reported none. When a read
+/// fails and earlier values are on screen, they stay and the read note says
+/// the read failed.
 pub(crate) fn apply_go_usage(
     window: &MainWindow,
     profile_id: &str,
     usage: Option<&argentum_domain::GoUsage>,
+    balance: Option<&argentum_domain::AccountBalance>,
     error: &str,
     now_unix_seconds: u64,
 ) {
     let app = window.global::<crate::App>();
-    let Some(usage) = usage else {
+    let ok = error.is_empty();
+    let same_profile = app.get_go_usage_profile_id().as_str() == profile_id;
+    let has_values =
+        app.get_go_usage_windows().row_count() > 0 || !app.get_usage_balance_short().is_empty();
+    // A failed read keeps the last values and says so in the note.
+    if !ok && same_profile && has_values {
+        crate::finish_go_read(window, profile_id, false, now_unix_seconds);
+        return;
+    }
+    crate::finish_go_read(window, profile_id, ok, now_unix_seconds);
+    let balance = balance.filter(|balance| !balance.short.is_empty());
+    let usage = usage.filter(|usage| !usage.windows.is_empty());
+    if usage.is_none() && balance.is_none() {
         app.set_go_usage_profile_id("".into());
         app.set_go_usage_windows(ModelRc::new(VecModel::from(
             Vec::<crate::GoWindowView>::new(),
         )));
-        app.set_go_status_label("".into());
-        app.set_go_status_tip("".into());
+        app.set_go_usage_summary("".into());
+        app.set_go_usage_read_note("".into());
+        set_balance(&app, None);
         app.set_go_usage_note(
             if error.is_empty() {
                 ""
             } else {
-                "The OpenCode Go limits could not be read. Check the key in Settings > Providers."
+                "The limits or balance could not be read. Check the key in Settings > Providers."
             }
             .into(),
         );
         return;
-    };
-    let rows = crate::usage::go_window_rows(usage, now_unix_seconds)
+    }
+    let rows = usage
+        .map(|usage| crate::usage::go_window_rows(usage, now_unix_seconds))
+        .unwrap_or_default()
         .into_iter()
         .map(|row| crate::GoWindowView {
             label: row.label.into(),
+            short_label: row.short_label.into(),
+            detail: row.detail.into(),
             value: row.value.into(),
             fraction: row.fraction,
             reset: row.reset.into(),
             limited: row.limited,
         })
         .collect::<Vec<_>>();
-    let (label, tip, fraction, limited) = crate::usage::go_status(usage, now_unix_seconds);
     app.set_go_usage_profile_id(profile_id.into());
     app.set_go_usage_windows(ModelRc::new(VecModel::from(rows)));
     app.set_go_usage_note("".into());
-    app.set_go_status_label(label.into());
-    app.set_go_status_tip(tip.into());
-    app.set_go_status_fraction(fraction);
-    app.set_go_status_limited(limited);
+    let mut summary = usage
+        .map(|usage| crate::usage::go_summary(usage, now_unix_seconds))
+        .unwrap_or_default();
+    if let Some(balance) = balance {
+        if !summary.is_empty() {
+            summary.push(' ');
+        }
+        summary.push_str(&format!("Balance {}.", balance.remaining));
+    }
+    app.set_go_usage_summary(summary.into());
+    set_balance(&app, balance);
 }
 
+/// The compact balance and its breakdown, or nothing.
+fn set_balance(app: &crate::App<'_>, balance: Option<&argentum_domain::AccountBalance>) {
+    app.set_usage_balance_short(balance.map_or("", |balance| balance.short.as_str()).into());
+    let lines = balance
+        .map(|balance| {
+            balance
+                .lines
+                .iter()
+                .map(|line| slint::SharedString::from(line.as_str()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    app.set_usage_balance_lines(ModelRc::new(VecModel::from(lines)));
+}
 /// The Usage panel's balance line.
 pub(crate) fn balance_text(
     balance: Option<&argentum_domain::AccountBalance>,
@@ -1244,9 +1286,10 @@ where
                 go_profile = go_profile_id(&window);
             }
             dispatch(AppCommand::LoadProviderUsage);
-            // OpenCode Go limits are read when Usage opens or is reloaded.
+            // OpenCode Go limits are read when Usage opens or is reloaded, unless
+            // a read is already waiting for its answer.
             if let Some(profile_id) = go_profile {
-                dispatch(AppCommand::LoadGoUsage { profile_id });
+                crate::request_go_usage(&profile_id);
             }
         });
     }
@@ -1399,6 +1442,14 @@ where
                 Err(message) => window
                     .global::<crate::App>()
                     .set_usage_settings_error(message.into()),
+            }
+        });
+        let refresh_dispatch = dispatch.clone();
+        app.on_set_usage_refresh(move |minutes| {
+            let mut settings = crate::current_usage_settings();
+            settings.refresh_minutes = u32::try_from(minutes).unwrap_or(0);
+            if settings.validate().is_ok() {
+                refresh_dispatch(AppCommand::SaveUsageSettings { settings });
             }
         });
         let status_dispatch = dispatch.clone();
@@ -2064,7 +2115,7 @@ mod balance_tests {
         assert!(!reports_balance("https://api.openai.com/v1/"));
         let balance = argentum_domain::AccountBalance {
             remaining: "42.50 USD".into(),
-            detail: String::new(),
+            ..Default::default()
         };
         assert_eq!(balance_text(Some(&balance), ""), "Balance: 42.50 USD");
         let failed = balance_text(None, "provider returned HTTP 401");
