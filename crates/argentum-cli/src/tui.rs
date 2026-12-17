@@ -33,7 +33,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{CommandHost, HostError, InProcessClient, LocalCommandHandle};
 use argentum_runtime::{SubmissionTarget, TaskSubmission, TaskSubmissionResult};
+mod attach;
 mod credential_input;
+pub use attach::{AttachMessage, AttachRequest};
 mod local_text;
 pub use credential_input::prompt_provider_secret;
 mod menu;
@@ -48,6 +50,8 @@ mod terminal_diagnostic;
 #[cfg(windows)]
 mod windows_console;
 pub use terminal_diagnostic::run_terminal_diagnostic;
+#[cfg(test)]
+mod attach_tests;
 #[cfg(test)]
 mod f20c_tests;
 #[cfg(test)]
@@ -108,6 +112,8 @@ pub enum TuiAction {
     LocalText(String),
     None,
     Redraw,
+    /// Read and prepare files or a clipboard picture, off the input path.
+    Attach(AttachRequest),
     Dispatch(AppCommand),
     Submit(Box<TaskSubmission>),
     Steer {
@@ -202,6 +208,12 @@ pub struct TuiState {
     tool_activity: std::collections::HashMap<argentum_domain::ToolCallId, String>,
     composer: String,
     composer_cursor: usize,
+    /// Files and pictures for the next message, shown as chips.
+    pending_files: Vec<attach::PendingFile>,
+    clipboard: Arc<dyn crate::clipboard::ClipboardSource>,
+    attach_tx: mpsc::UnboundedSender<AttachMessage>,
+    attach_rx: mpsc::UnboundedReceiver<AttachMessage>,
+    next_attach_job: u64,
     history: Vec<String>,
     history_index: Option<usize>,
     completion_index: usize,
@@ -239,7 +251,13 @@ pub struct TuiState {
 
 impl TuiState {
     pub fn new(workspace: PathBuf, no_color: bool) -> Self {
+        let (attach_tx, attach_rx) = mpsc::unbounded_channel();
         Self {
+            pending_files: Vec::new(),
+            clipboard: Arc::new(attach::TerminalClipboard),
+            attach_tx,
+            attach_rx,
+            next_attach_job: 0,
             settings_busy: false,
             memory_notes: Vec::new(),
             memory_listing: false,
@@ -387,6 +405,7 @@ impl TuiState {
             return self.overlay_input(input);
         }
         match input {
+            InputEvent::PasteClipboard if !self.local_text_mode => self.begin_clipboard_paste(),
             InputEvent::PasteClipboard => match credential_input::read_clipboard() {
                 Ok(text) => self.apply_input(InputEvent::Paste(normalize_paste(&text))),
                 Err(_) => {
@@ -413,7 +432,17 @@ impl TuiState {
             InputEvent::Scroll(rows) => self.scroll_rows(rows),
             InputEvent::Latest => self.jump_latest(),
             InputEvent::Paste(text) => {
-                self.insert_text(&normalize_paste(&text));
+                let text = normalize_paste(&text);
+                // A drag into the terminal arrives as a paste of paths.
+                if !self.local_text_mode {
+                    if let Some(paths) =
+                        crate::attach_input::pasted_file_paths(&text, &self.workspace)
+                    {
+                        self.reset_interrupt();
+                        return self.begin_attach(paths);
+                    }
+                }
+                self.insert_text(&text);
                 self.reset_interrupt();
                 TuiAction::Redraw
             }
@@ -433,6 +462,10 @@ impl TuiState {
             InputEvent::Enter => {
                 self.reset_interrupt();
                 self.submit_composer()
+            }
+            InputEvent::Backspace if self.remove_last_pending_file() => {
+                self.reset_interrupt();
+                TuiAction::Redraw
             }
             InputEvent::Backspace => {
                 let start = self.previous_cursor();
@@ -1019,7 +1052,7 @@ impl TuiState {
 
     pub fn command_started(&mut self, command: &AppCommand) {
         match command {
-            AppCommand::SubmitTask { .. } => {
+            AppCommand::SubmitTask { .. } | AppCommand::SubmitTaskWithFiles { .. } => {
                 self.status = "Submitting".into();
             }
             AppCommand::CancelRun { .. } => {
@@ -1179,6 +1212,9 @@ impl TuiState {
         let mut lines = self.body_lines(width);
         let width = usize::from(width.max(1));
         lines.push(String::new());
+        if let Some(chips) = self.chips_line() {
+            push_wrapped(&mut lines, &chips, width);
+        }
         let mut composer_lines = self.composer.split('\n');
         if let Some(first) = composer_lines.next() {
             push_wrapped(&mut lines, &format!("> {first}"), width);
@@ -1235,7 +1271,7 @@ impl TuiState {
 
     fn submit_composer(&mut self) -> TuiAction {
         let prompt = self.composer.clone();
-        if prompt.trim().is_empty() {
+        if prompt.trim().is_empty() && self.pending_files.is_empty() {
             self.status = "Enter a message or /help.".into();
             return TuiAction::Redraw;
         }
@@ -1255,6 +1291,9 @@ impl TuiState {
             }
         }
         if self.local_text_mode {
+            if !self.pending_files.is_empty() && !prompt.starts_with('/') {
+                return self.submit_with_files(prompt);
+            }
             if prompt.starts_with('/') {
                 self.clear_composer();
                 if prompt.trim() == "/quit" {
@@ -1305,6 +1344,9 @@ impl TuiState {
             .next()
             .is_some_and(|command| command.eq_ignore_ascii_case("/steer"))
         {
+            if self.steering_with_files_refused() {
+                return TuiAction::Redraw;
+            }
             let text = prompt
                 .split_once(char::is_whitespace)
                 .map_or("", |(_, text)| text)
@@ -1315,6 +1357,9 @@ impl TuiState {
         if prompt.starts_with('/') {
             self.clear_composer();
             return self.handle_slash_command(&prompt);
+        }
+        if !self.pending_files.is_empty() {
+            return self.submit_with_files(prompt);
         }
         self.submit_prompt(prompt)
     }
@@ -1552,7 +1597,12 @@ impl TuiState {
             }
         }
         match command.as_str() {
+            "/attach" => self.attach_command(prompt),
+            "/detach" => self.detach_command(prompt),
             "/steer" => {
+                if self.steering_with_files_refused() {
+                    return TuiAction::Redraw;
+                }
                 let text = prompt
                     .split_once(char::is_whitespace)
                     .map_or("", |(_, text)| text)
@@ -1576,7 +1626,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /sessions /resume SESSION_ID /queue [continue|discard] /steer TEXT /memory /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /sessions /resume SESSION_ID /queue [continue|discard] /steer TEXT /attach PATH /detach [N] /memory /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -2477,6 +2527,11 @@ where
             state.command_finished(kind, &result);
         }
         TuiAction::Exit => state.status = "Exiting".into(),
+        TuiAction::Attach(request) => {
+            for message in state.attach_job(request).run_collect() {
+                state.apply_attach_message(message);
+            }
+        }
         TuiAction::LocalText(_) | TuiAction::None | TuiAction::Redraw => {}
     }
     drain_events(events, state);
@@ -2679,6 +2734,13 @@ where
                 }
                 if drives_queue {dispatch_ready(state, local, command_tasks);}
                 dirty = true;
+            }
+            message = state.attach_rx.recv() => {
+                if let Some(message) = message {
+                    let action = state.apply_attach_message(message);
+                    dispatch_tui_action(state, local, command_tasks, action);
+                    dirty = true;
+                }
             }
             event = events.recv() => {
                 match event {
@@ -3030,6 +3092,16 @@ fn dispatch_tui_action(
             state.begin_shutdown();
             true
         }
+        TuiAction::Attach(request) => {
+            let job = state.attach_job(request);
+            let sender = state.attach_sender();
+            thread::spawn(move || {
+                job.run(&mut |message| {
+                    let _ = sender.send(message);
+                });
+            });
+            false
+        }
         TuiAction::LocalText(_) | TuiAction::None | TuiAction::Redraw => false,
     }
 }
@@ -3318,8 +3390,13 @@ fn map_key_event(key: KeyEvent) -> Option<InputEvent> {
     if is_control_key(key, 'p') {
         return Some(InputEvent::Palette);
     }
+    // Alt+V is the way in on Windows and WSL, where the terminal itself takes
+    // Ctrl+V.
     if is_control_key(key, 'v')
         || key.code == KeyCode::Insert && key.modifiers.contains(KeyModifiers::SHIFT)
+        || matches!(key.code, KeyCode::Char('v' | 'V'))
+            && key.modifiers.contains(KeyModifiers::ALT)
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
     {
         return Some(InputEvent::PasteClipboard);
     }
