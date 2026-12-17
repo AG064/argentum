@@ -126,9 +126,10 @@ The Windows-only parts are tracked in the [roadmap](../ROADMAP.md).
 | --- | --- |
 | DeepSeek | Tested with Argentum on Windows and Android |
 | OpenCode Go | Tested with Argentum on Windows |
+| OpenRouter | In the tested list, with a free model catalog. A live run against the service is still to be recorded |
 | ChatGPT plan | Supported, with browser sign-in from the CLI |
 | Anthropic | Supported through its native Messages API |
-| OpenAI, Azure OpenAI, Google Gemini, MiniMax, OpenRouter, Groq, Mistral, xAI, and the other hosted entries | Supported. Listed on the Testing tab in Settings until tested with Argentum |
+| OpenAI, Azure OpenAI, Google Gemini, MiniMax, Groq, Mistral, xAI, and the other hosted entries | Supported. Listed on the Testing tab in Settings until tested with Argentum |
 | llama.cpp, LM Studio, Ollama, vLLM | Supported on your own computer |
 | Any OpenAI-compatible server | Supported with an address and model you enter, when it needs no API key. Keys are stored only for the presets |
 | Amazon Bedrock, Google Vertex AI | Not supported, because they need a cloud sign-in instead of an API key |

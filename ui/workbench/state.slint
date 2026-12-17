@@ -161,6 +161,10 @@ export global App {
     in-out property <bool> provider_error_consumes_next: false;
     in-out property <[ProviderProfileView]> provider_profiles: [];
     in-out property <[ProviderModelView]> provider_models: [];
+    // The same list with only the free models, for the Free only filter.
+    in-out property <[ProviderModelView]> provider_models_free: [];
+    in-out property <bool> provider_models_free_available: false;
+    in-out property <bool> provider_free_only: false;
     in-out property <bool> provider_models_loading: false;
     in-out property <bool> provider_model_selecting: false;
     in-out property <string> provider_models_pending: "";
