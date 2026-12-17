@@ -58,7 +58,7 @@ sha2.workspace = true
 hex.workspace = true
 zeroize.workspace = true
 unicode-width = "=0.2.3"
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 url.workspace = true
 uuid.workspace = true
 
