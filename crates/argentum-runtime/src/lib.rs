@@ -4040,8 +4040,17 @@ impl RuntimeService {
         let result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(RuntimeError::ProviderCatalogCancelled),
-            result = self.providers.list_models_for_profile(&profile) => {
-                result.map_err(RuntimeError::from)
+            // A provider that does not answer, such as the local runtime while it
+            // is busy, ends here with a failure the screen shows in place, and
+            // the last list stays.
+            result = tokio::time::timeout(
+                PROVIDER_CATALOG_LIMIT,
+                self.providers.list_models_for_profile(&profile),
+            ) => match result {
+                Ok(result) => result.map_err(RuntimeError::from),
+                Err(_) => Err(RuntimeError::Provider(ProviderError::ProbeTimeout {
+                    timeout_ms: PROVIDER_CATALOG_LIMIT.as_millis() as u64,
+                })),
             }
         };
         match result {
@@ -13891,6 +13900,14 @@ fn known_profile_models(profile: &ProviderProfile) -> Option<Vec<DomainProviderM
     (models.len() > 1).then(|| models.into_iter().map(domain_provider_model).collect())
 }
 
+/// How long a provider may take to list its models before the list is reported
+/// as failed.
+const PROVIDER_CATALOG_LIMIT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(20)
+};
+
 fn provider_catalog_failure_detail(label: &str, error_value: &ProviderError) -> String {
     let label = display_provider_label(label);
     match error_value {
@@ -17415,6 +17432,44 @@ mod tests {
             "local"
         ))
         .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_never_answers_ends_as_a_failure_and_keeps_the_last_list() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut providers = ProviderRegistry::default();
+        providers.register(HangingCatalogProvider {
+            calls: calls.clone(),
+        });
+        let (runtime, mut events) = runtime_with_providers(providers);
+        configure_selected_provider(&runtime, "hanging-catalog").await;
+        let _ = drain_events(&mut events);
+        let list = || AppCommand::ListProviderModels {
+            provider_id: "hanging-catalog".into(),
+        };
+        runtime.dispatch(list()).await.expect("live catalog");
+        let _ = drain_events(&mut events);
+
+        // The second refresh would wait forever. It ends, and the list from the
+        // first one is published again, marked as cached, with the reason.
+        tokio::time::timeout(std::time::Duration::from_secs(10), runtime.dispatch(list()))
+            .await
+            .expect("the refresh must end on its own")
+            .expect("cached fallback");
+        let emitted = drain_events(&mut events);
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::ProviderModelsSnapshot {
+                source: argentum_domain::ProviderCatalogSource::Cached,
+                models,
+                ..
+            } if models.iter().any(|model| model.id == "live-model")
+        )));
+        assert!(emitted.iter().any(|event| matches!(
+            event,
+            AppEvent::Error { message, recoverable: true } if message.contains("did not return its models")
+        )));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
@@ -23685,6 +23740,49 @@ mod tests {
                 }])
             } else {
                 Err(ProviderError::Api("catalog service unavailable".into()))
+            }
+        }
+
+        async fn stream(
+            &self,
+            _request: ModelRequest,
+            _sender: mpsc::Sender<ProviderEvent>,
+        ) -> Result<(), ProviderError> {
+            Ok(())
+        }
+    }
+
+    /// Answers one list, then never answers again, like a local runtime that is
+    /// busy loading a model.
+    #[derive(Debug)]
+    struct HangingCatalogProvider {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ModelProvider for HangingCatalogProvider {
+        fn id(&self) -> &'static str {
+            "hanging-catalog"
+        }
+
+        fn status(&self) -> ProviderStatus {
+            test_provider_status(self.id())
+        }
+
+        async fn list_models(&self) -> Result<Vec<ProviderCatalogModel>, ProviderError> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(vec![ProviderCatalogModel {
+                    maximum_output_tokens: None,
+                    accepts_images: None,
+                    release_date: None,
+                    canonical_id: None,
+                    id: "live-model".into(),
+                    label: "Live model".into(),
+                    context_window_tokens: None,
+                    thinking_levels: Vec::new(),
+                }])
+            } else {
+                std::future::pending().await
             }
         }
 
