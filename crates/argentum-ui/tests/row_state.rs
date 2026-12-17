@@ -118,6 +118,7 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
             messages,
             tool_traces: Vec::new(),
             steering: Vec::new(),
+            attachments: Vec::new(),
             usage_totals: Vec::new(),
         },
     ));

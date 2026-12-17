@@ -11,6 +11,7 @@ import { Composer, Conversation, EmptyHero } from "chat.slint";
 import { FirstRun, ProviderMenu } from "provider.slint";
 import { ActivityPanel, BrowserPanel, ChangesPanel, FilesPanel, GitPanel, GoalCard, PlanPanel, TrajectoryPanel, UsagePanel, RequestsPanel } from "panels.slint";
 import { Settings } from "settings.slint";
+import { AttachmentPreview } from "attachments.slint";
 import { GoalPanel, SessionActionsSheet, VerificationReviewSheet } from "ops.slint";
 
 // One session in the list. The title ends before the menu button, and a mark
@@ -1089,6 +1090,8 @@ export component Workbench inherits Rectangle {
                 width: min(parent.width - 24px, 460px);
             }
         }
+
+        if App.attachment_preview_open: AttachmentPreview { }
 
         if App.first_run_open: FirstRun { }
 

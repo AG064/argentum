@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
+#[cfg(windows)]
+pub mod clipboard_files;
 pub mod devices_ui;
-mod image_attach;
-pub use image_attach::read_image_attachments;
+mod file_attach;
+pub use file_attach::{
+    clipboard_picture, is_picker_copy_slot, parse_picked_files, read_file_attachments, FileRead,
+};
 mod local_addon;
 mod market;
 pub mod native_host;

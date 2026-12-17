@@ -132,6 +132,8 @@ approval or widen the policy.
 & $exe verification list --workspace $ws --database $db
 ```
 
+`run` also takes `--file PATH`, repeatable, to attach text, code, PDF or picture files to the task. See [Attaching files](FILE_ATTACHMENTS.md) for the kinds, limits and refusals. `--file` cannot be combined with `--skill`, `--goal` or `--final-result`.
+
 In chat:
 
 - `/help` lists the session commands: `/new`, `/fork`, `/sessions`, `/resume SESSION_ID`,

@@ -8,6 +8,8 @@ pub mod jni_bridge;
 mod host;
 
 #[cfg(target_os = "android")]
+mod file_picker;
+#[cfg(target_os = "android")]
 mod shared_storage;
 
 #[cfg(all(target_os = "android", feature = "android-inference-test-hook"))]

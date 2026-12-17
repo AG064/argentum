@@ -28,7 +28,7 @@ pub(crate) enum AllFilesAccess {
     On,
 }
 
-fn with_activity<T>(
+pub(crate) fn with_activity<T>(
     app: &AndroidApp,
     call: impl FnOnce(&mut jni::Env<'_>, &jni::objects::JObject<'_>) -> jni::errors::Result<T>,
 ) -> Option<T> {

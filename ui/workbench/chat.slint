@@ -7,7 +7,8 @@ import { App, Mods, Selection } from "state.slint";
 import { Btn, CopyBtn, Chip, Focus, Icon, IconBtn, Label, LiveDot, Ring, Ripple, Row, Scroller, SectionLabel, Spinner, Tooltip } from "kit.slint";
 import { BrandMark } from "../components/brand.slint";
 import { DiffView, RichBlocks, SelectableText } from "rich.slint";
-import { ConversationMessageView, MessageChangeView, ReplyStepView } from "../view-models.slint";
+import { AttachmentView, ConversationMessageView, MessageChangeView, ReplyStepView } from "../view-models.slint";
+import { AttachmentStrip } from "attachments.slint";
 import { GoalCard } from "panels.slint";
 
 component UserMessage inherits Rectangle {
@@ -17,6 +18,9 @@ component UserMessage inherits Rectangle {
     // True for a message just sent, which rises out of the composer. Stored
     // messages are rebuilt whenever the history refreshes and must not move.
     in property <bool> enter: false;
+    // Files sent with the message, above its bubble. A click opens one.
+    in property <[AttachmentView]> attachments: [];
+    callback open-attachment(int);
     private property <float> shown: root.enter ? 0 : 1;
     init => { root.shown = 1; }
     animate shown { duration: Theme.calm; easing: ease-out; }
@@ -29,14 +33,25 @@ component UserMessage inherits Rectangle {
     private property <length> widest: max(body-measure.preferred-width, root.note != "" ? note-measure.preferred-width + root.note-indent : 0px);
     private property <length> inner-width: min(root.widest + 1px, root.width * 0.86 - 2 * root.pad-x);
     private property <length> note-height: root.note != "" ? max(note-text.preferred-height, Theme.icon-sm) + Theme.sp5 : 0px;
-    height: bubble.height;
+    private property <length> strip-width: min(root.width, root.attachments.length * 216px + max(0, root.attachments.length - 1) * Theme.sp8);
+    private property <length> strip-height: root.attachments.length > 0 ? strip.height + Theme.sp8 : 0px;
+    height: root.strip-height + bubble.height;
+
+    strip := AttachmentStrip {
+        x: root.width - root.strip-width;
+        y: 0;
+        width: root.strip-width;
+        opacity: root.shown;
+        files: root.attachments;
+        opened(index) => { root.open-attachment(index); }
+    }
 
     body-measure := Text { visible: false; text: root.text; font-size: Theme.fs-md; wrap: no-wrap; }
     note-measure := Text { visible: false; text: root.note; font-size: Theme.fs-sm; wrap: no-wrap; }
 
     bubble := Rectangle {
         x: root.width - self.width;
-        y: 0;
+        y: root.strip-height;
         width: root.inner-width + 2 * root.pad-x;
         height: root.pad-y + root.note-height + body.preferred-height + root.pad-y;
         opacity: root.shown;
@@ -666,10 +681,20 @@ export component Conversation inherits Rectangle {
                     width: root.column;
                     spacing: Theme.sp22;
                     for message in App.conversation_messages: VerticalLayout {
-                        if message.role == "user": UserMessage { text: message.text; note: message.note; }
+                        if message.role == "user": UserMessage {
+                            text: message.text;
+                            note: message.note;
+                            attachments: message.attachments;
+                            open-attachment(index) => { App.open_attachment(message.id, index); }
+                        }
                         if message.role != "user": AssistantMessage { message: message; }
                     }
-                    if !App.has_later_messages && App.user_prompt != "": UserMessage { text: App.user_prompt; enter: true; }
+                    if !App.has_later_messages && App.user_prompt != "": UserMessage {
+                        text: App.user_prompt;
+                        enter: true;
+                        attachments: App.live_attachments;
+                        open-attachment(index) => { App.open_attachment("live", index); }
+                    }
                     for steer in App.live_steers: VerticalLayout {
                         if !App.has_later_messages: UserMessage { text: steer.text; note: steer.note; enter: true; }
                     }
@@ -930,6 +955,13 @@ export component Composer inherits Rectangle {
                 }
             }
         }
+        if App.pending_attachments.length > 0: AttachmentStrip {
+            files: App.pending_attachments;
+            removable: true;
+            opened(index) => { App.open_attachment("", index); }
+            removed(index) => { App.remove_attachment(index); }
+        }
+        if App.attachment_notice != "": Label { text: App.attachment_notice; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
         Rectangle {
             height: root.shown-height;
             clip: true;
@@ -968,6 +1000,10 @@ export component Composer inherits Rectangle {
                     // keeps Enter to send and Shift+Enter for a new line.
                     if event.text == Key.Return && !event.modifiers.shift && !event.modifiers.control && !App.touch_device {
                         root.send();
+                        return accept;
+                    }
+                    // Files and pictures on the clipboard attach instead of pasting.
+                    if (event.text == "v" || event.text == "V") && (event.modifiers.control || event.modifiers.meta) && App.file_picker_available && App.paste_attachments() {
                         return accept;
                     }
                     reject
@@ -1017,31 +1053,16 @@ export component Composer inherits Rectangle {
                 max-label: 170px;
                 clicked => { App.settings_section = "permissions"; App.open_settings(); }
             }
-            // The module is off by default. The button stays, so the way to turn it on is
-            // one click away instead of a missing feature.
-            if App.image_picker_available && !App.images_module_on: Chip {
+            // Files, and pictures when the Images module is on. Drag files onto the
+            // window, paste them, or choose them here.
+            if App.file_picker_available: Chip {
                 y: (parent.height - self.height) / 2;
                 icon: "paperclip";
-                label: "Attach";
-                tint: Theme.text-3;
+                label: App.pending_attachments.length == 0 ? "Attach" : (App.pending_attachments.length == 1 ? "1 file" : "\{App.pending_attachments.length} files");
+                tint: App.pending_attachments.length == 0 ? Theme.text-2 : Theme.text;
                 trailing-chevron: false;
-                clicked => {
-                    App.run_notice = "Images in messages is off. Turn it on in Settings > Capabilities to attach pictures.";
-                }
-            }
-            if App.image_picker_available && App.images_module_on: Chip {
-                y: (parent.height - self.height) / 2;
-                icon: "paperclip";
-                label: App.attached_images_label == "" ? "Attach" : App.attached_images_label;
-                trailing-chevron: false;
-                max-label: 170px;
-                clicked => { App.attach_images(); }
-            }
-            if App.images_module_on && App.attached_images_label != "": Btn {
-                y: (parent.height - self.height) / 2;
-                small: true;
-                label: "Remove";
-                clicked => { App.clear_attached_images(); }
+                max-label: 120px;
+                clicked => { App.attach_files(); }
             }
             Rectangle { horizontal-stretch: 1; }
             // While a run works, Enter queues the text and Steer adds it to the run.

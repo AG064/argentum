@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+// Files on a message: the card shown in the composer and in the chat, and the
+// larger preview a click opens.
+import { Theme } from "theme.slint";
+import { App } from "state.slint";
+import { Focus, Icon, IconBtn, Label, Ripple, Scrim, Scroller, Sheet } from "kit.slint";
+import { AttachmentView } from "../view-models.slint";
+
+// One attached file. A picture shows its thumbnail, a text file its first
+// lines, a PDF its page count and first lines, anything else its name and size.
+export component AttachmentCard inherits Rectangle {
+    in property <AttachmentView> file;
+    in property <bool> removable: false;
+    callback opened();
+    callback removed();
+    // A row of cards shares one height, so the grid stays even. 0 means the
+    // card's own height.
+    in property <length> cell-height: 0px;
+    private property <length> tile: 36px;
+    height: max(root.cell-height, col.preferred-height);
+    border-radius: Theme.r-md;
+    background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : Theme.surface;
+    border-width: Theme.hair;
+    border-color: file.warning != "" ? Theme.danger.with-alpha(0.6) : Theme.border;
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: file.name + ", " + file.detail + (file.warning != "" ? ". " + file.warning : "");
+    accessible-action-default => { root.opened(); }
+
+    ink := Ripple { border-radius: root.border-radius; }
+    Focus { activated => { root.opened(); } }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.opened(); }
+        pointer-event(event) => { ink.react(event, self.mouse-x, self.mouse-y); }
+    }
+
+    col := VerticalLayout {
+        alignment: start;
+        padding: Theme.sp8;
+        spacing: Theme.sp6;
+        HorizontalLayout {
+            spacing: Theme.sp8;
+            height: root.tile;
+            Rectangle {
+                width: root.tile;
+                height: root.tile;
+                border-radius: Theme.r-sm;
+                background: Theme.hover;
+                clip: true;
+                if root.file.has_thumb: Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.file.thumb;
+                    image-fit: cover;
+                }
+                if !root.file.has_thumb: Icon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    name: root.file.kind == "text" ? "code" : root.file.kind == "other" ? "paperclip" : "file";
+                    size: Theme.icon-lg;
+                    tint: root.file.kind == "pdf" ? Theme.accent-ink : Theme.text-2;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: Theme.sp2;
+                Text {
+                    text: root.file.name;
+                    color: Theme.text;
+                    font-size: Theme.fs-sm;
+                    font-weight: Theme.w-medium;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.file.detail;
+                    color: Theme.text-3;
+                    font-size: Theme.fs-xs;
+                    overflow: elide;
+                }
+            }
+            if root.removable: IconBtn {
+                y: 0;
+                icon: "close";
+                tip: "Remove";
+                size: 24px;
+                glyph: 12px;
+                clicked => { root.removed(); }
+            }
+        }
+        if root.file.preview != "": Rectangle {
+            height: 4 * 15px + 2 * Theme.sp6;
+            border-radius: Theme.r-sm;
+            background: Theme.code-bg;
+            clip: true;
+            Text {
+                x: Theme.sp8;
+                y: Theme.sp6;
+                width: parent.width - 2 * Theme.sp8;
+                height: 4 * 15px;
+                text: root.file.preview;
+                color: Theme.text-2;
+                font-family: Theme.font-mono;
+                font-size: Theme.fs-xs;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+        if root.file.warning != "": Text {
+            text: root.file.warning;
+            color: Theme.danger;
+            font-size: Theme.fs-xs;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// The cards of a message in a grid that wraps, so every card and every refusal
+// reason stays fully readable. Two rows show at once; more scroll, and the
+// start of the next row stays in view as the cue that there is more.
+export component AttachmentStrip inherits Rectangle {
+    in property <[AttachmentView]> files;
+    in property <bool> removable: false;
+    callback opened(int);
+    callback removed(int);
+    private property <length> gap: Theme.sp8;
+    private property <length> min-card: 180px;
+    private property <int> cols: max(1, floor((self.width + root.gap) / (root.min-card + root.gap)));
+    private property <length> card-w: min(216px, (self.width - (root.cols - 1) * root.gap) / root.cols);
+    private property <int> rows: ceil(root.files.length / root.cols);
+    // Tall enough for the tallest kind of card present: first lines of text,
+    // and the whole of a refusal reason.
+    private property <length> card-h: root.files.length > 0 ? root.files[0].card_h : 0px;
+    private property <length> full-h: root.rows * root.card-h + max(0, root.rows - 1) * root.gap;
+    private property <length> shown-h: root.rows <= 2 ? root.full-h : 2 * root.card-h + 2 * root.gap + root.card-h * 0.3;
+    height: root.shown-h;
+    clip: true;
+
+    fl := Flickable {
+        width: root.width;
+        height: root.height;
+        viewport-width: root.width;
+        viewport-height: root.full-h;
+        interactive: true;
+        for file[index] in root.files: AttachmentCard {
+            x: mod(index, root.cols) * (root.card-w + root.gap);
+            y: floor(index / root.cols) * (root.card-h + root.gap);
+            width: root.card-w;
+            cell-height: root.card-h;
+            file: file;
+            removable: root.removable;
+            opened => { root.opened(index); }
+            removed => { root.removed(index); }
+        }
+    }
+}
+
+// The larger preview of one file: the whole picture, or the text.
+export component AttachmentPreview inherits Rectangle {
+    Scrim { dismissed => { App.close_attachment_preview(); } }
+    Sheet {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(parent.width - 24px, 680px);
+        height: min(parent.height - 48px, 560px);
+        accessible-role: groupbox;
+        accessible-label: "Preview of " + App.attachment_preview_name;
+        VerticalLayout {
+            padding: Theme.sp14;
+            spacing: Theme.sp10;
+            HorizontalLayout {
+                spacing: Theme.sp8;
+                height: 36px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text {
+                        text: App.attachment_preview_name;
+                        color: Theme.text;
+                        font-size: Theme.fs-md;
+                        font-weight: Theme.w-semibold;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: App.attachment_preview_detail;
+                        color: Theme.text-3;
+                        font-size: Theme.fs-xs;
+                        overflow: elide;
+                    }
+                }
+                IconBtn {
+                    y: (parent.height - self.height) / 2;
+                    icon: "close";
+                    tip: "Close";
+                    clicked => { App.close_attachment_preview(); }
+                }
+            }
+            if App.attachment_preview_note != "": Text {
+                text: App.attachment_preview_note;
+                color: Theme.text-2;
+                font-size: Theme.fs-sm;
+                wrap: word-wrap;
+            }
+            if App.attachment_preview_has_image: Rectangle {
+                vertical-stretch: 1;
+                border-radius: Theme.r-md;
+                background: Theme.code-bg;
+                clip: true;
+                Image {
+                    x: Theme.sp8;
+                    y: Theme.sp8;
+                    width: parent.width - 2 * Theme.sp8;
+                    height: parent.height - 2 * Theme.sp8;
+                    source: App.attachment_preview_image;
+                    image-fit: contain;
+                }
+            }
+            if !App.attachment_preview_has_image && App.attachment_preview_text != "": Rectangle {
+                vertical-stretch: 1;
+                border-radius: Theme.r-md;
+                background: Theme.code-bg;
+                clip: true;
+                Scroller {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: body.preferred-height + 2 * Theme.sp10;
+                    body := Text {
+                        x: Theme.sp12;
+                        y: Theme.sp10;
+                        width: parent.width - 2 * Theme.sp12 - 6px;
+                        text: App.attachment_preview_text;
+                        color: Theme.text;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

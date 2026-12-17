@@ -50,6 +50,7 @@ mod grant_lookup;
 mod history;
 mod imports;
 mod memory;
+mod message_attachments;
 pub use grant_lookup::MAX_AUTHORIZATION_GRANTS;
 mod agent_hooks;
 mod local_runtime_settings;
@@ -70,6 +71,7 @@ mod run_diagnostics;
 mod run_outcomes;
 mod session_forks;
 pub use history::{HistoryMessage, HistoryPage};
+pub use message_attachments::StoredAttachment;
 pub use review::{ReviewCursor, ReviewRecord, ReviewRun, ReviewRuns};
 pub use run_diagnostics::*;
 pub use run_outcomes::RunOutcome;
@@ -2255,6 +2257,13 @@ impl Store {
                 }
             }
         }
+        let attachments = message_attachments::attachment_metas_on(
+            &connection,
+            &selected
+                .iter()
+                .map(|message| message.id)
+                .collect::<Vec<_>>(),
+        )?;
         let usage_totals = match before {
             None => session_usage_totals_on(&connection, project_id, session_id)?,
             Some(_) => Vec::new(),
@@ -2265,6 +2274,7 @@ impl Store {
             messages: selected,
             tool_traces,
             steering,
+            attachments,
             usage_totals,
             has_older,
         })
@@ -4341,6 +4351,7 @@ impl Store {
         run_budget::migrate(&connection)?;
         usage_settings::migrate(&connection)?;
         composer_drafts::migrate(&connection)?;
+        message_attachments::migrate(&connection)?;
         imports::migrate(&connection)?;
         memory::migrate(&connection)?;
         model_tiers::migrate(&connection)?;
@@ -6589,10 +6600,10 @@ mod tests {
         // The message search index is one FTS5 table with four shadow tables,
         // file changes have an index by session, spend limits a table, and
         // imported MCP server drafts, memory notes, agent module settings, owner
-        // hooks, model tiers, run budgets, usage settings and composer drafts a table each, with an index for the
+        // hooks, model tiers, run budgets, usage settings, composer drafts and message attachments a table each, with an index for the
         // notes. Local runtime settings, the owner's preset and sampler choices,
         // are one table, and listed model windows another.
-        assert_eq!((tables, indexes), (49, 31));
+        assert_eq!((tables, indexes), (50, 31));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

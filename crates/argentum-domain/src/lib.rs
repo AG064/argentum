@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub mod attachments;
 mod authority;
 pub mod context_budget;
 pub mod context_summary;
@@ -1761,6 +1762,9 @@ pub struct ConversationSnapshot {
     /// reached the model, oldest first, so the chat shows where steering went.
     #[serde(default)]
     pub steering: Vec<SteeringNote>,
+    /// Files attached to these messages, by message and position.
+    #[serde(default)]
+    pub attachments: Vec<attachments::MessageAttachment>,
     /// Tokens by model over every stored reply of this session, not only the
     /// loaded page. History a fork inherited is not counted: it was used in
     /// the source session.
@@ -3063,6 +3067,13 @@ pub enum AppCommand {
     SubmitTaskWithImages {
         prompt: String,
         images: Vec<ImageAttachment>,
+    },
+    /// A task with files attached: pictures, text, code and PDFs. The files
+    /// are saved with the session. Pictures also need the Images module and a
+    /// model that reads images.
+    SubmitTaskWithFiles {
+        prompt: String,
+        files: Vec<attachments::FileAttachment>,
     },
     SubmitTaskWithAnswerSchema {
         prompt: String,

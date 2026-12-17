@@ -28,6 +28,8 @@ use tracing::warn;
 slint::include_modules!();
 
 mod activity;
+mod attachments;
+pub use attachments::{add_pending_files, pending_count, set_pending_files, AttachmentLoader};
 mod drafts;
 mod limits;
 mod markdown;
@@ -63,8 +65,6 @@ const MAX_ACTIVITY_ITEMS: usize = 50;
 const MAX_TRAJECTORY_ITEMS: usize = 200;
 
 thread_local! {
-    /// Pictures attached to the next composer message. Held in memory only.
-    static PENDING_IMAGES: RefCell<Vec<argentum_domain::ImageAttachment>> = const { RefCell::new(Vec::new()) };
     static PROVIDER_PRESETS: RefCell<Vec<ProviderPresetSummary>> = const { RefCell::new(Vec::new()) };
     /// The owner's prices and status bar choices, as last loaded.
     /// When the provider limit that stopped the run resets, in Unix seconds, or 0.
@@ -192,6 +192,9 @@ struct ProjectionState {
     /// snapshot and the older pages read before it.
     history: Vec<Arc<argentum_domain::ConversationMessage>>,
     history_steering: Vec<argentum_domain::SteeringNote>,
+    /// The files of the held messages, and how to read one from the store.
+    history_attachments: Vec<argentum_domain::attachments::MessageAttachment>,
+    attachment_loader: Option<AttachmentLoader>,
     /// The store has messages older than the first one held.
     history_has_older: bool,
     history_loader: Option<HistoryLoader>,
@@ -284,6 +287,24 @@ impl UiHandle {
         let held = open.clone();
         app.on_row_open(move |key| held.borrow().is_open(&key));
         app.on_set_row_open(move |key, now| open.borrow_mut().set(&key, now));
+        let weak = ui.weak_handle();
+        app.on_open_attachment(move |message, ordinal| {
+            if let Some(ui) = weak.upgrade() {
+                ui.open_attachment(&message, ordinal);
+            }
+        });
+        let weak = ui.window.as_weak();
+        app.on_close_attachment_preview(move || {
+            if let Some(window) = weak.upgrade() {
+                attachments::close_preview(&window);
+            }
+        });
+        let weak = ui.window.as_weak();
+        app.on_remove_attachment(move |index| {
+            if let (Some(window), Ok(index)) = (weak.upgrade(), usize::try_from(index)) {
+                attachments::remove_pending(&window, index);
+            }
+        });
         ui
     }
 
@@ -300,6 +321,54 @@ impl UiHandle {
             + 'static,
     ) {
         self.projection().history_loader = Some(Arc::new(loader));
+    }
+
+    /// Sets how a stored file of a message is read, for its thumbnail and for
+    /// the larger preview.
+    pub fn set_attachment_loader(
+        &self,
+        loader: impl Fn(
+                SessionId,
+                argentum_domain::MessageId,
+                u32,
+            ) -> Option<argentum_domain::attachments::AttachmentContent>
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        self.projection().attachment_loader = Some(Arc::new(loader));
+    }
+
+    fn attachment_source(&self) -> attachments::AttachmentSource {
+        let projection = self.projection();
+        attachments::AttachmentSource::new(
+            &projection.history_attachments,
+            projection.attachment_loader.clone(),
+            projection.conversation_session,
+        )
+    }
+
+    /// Opens the larger preview of a file: a stored one by message, or one in
+    /// the composer or just sent, which have no message yet.
+    fn open_attachment(&self, message: &str, ordinal: i32) {
+        let Ok(ordinal) = usize::try_from(ordinal) else {
+            return;
+        };
+        let content = match message {
+            "" => attachments::local_content(false, ordinal),
+            "live" => attachments::local_content(true, ordinal),
+            id => id
+                .parse::<argentum_domain::MessageId>()
+                .ok()
+                .and_then(|id| self.attachment_source().load(id, ordinal as u32)),
+        };
+        match content {
+            Some(content) => attachments::show_preview(&self.window, &content),
+            None => self
+                .window
+                .global::<App>()
+                .set_attachment_notice("That file could not be opened.".into()),
+        }
     }
 
     /// Changes which rows of the conversation are shown.
@@ -363,6 +432,7 @@ impl UiHandle {
         }
         add_stored_steps(&mut projection.run_steps, &page.tool_traces);
         projection.history_steering.splice(0..0, page.steering);
+        projection.history_attachments.extend(page.attachments);
         projection
             .history
             .splice(0..0, page.messages.into_iter().map(Arc::new));
@@ -403,17 +473,30 @@ impl UiHandle {
         projection
             .history_steering
             .extend(snapshot.steering.iter().cloned());
+        let kept_messages = projection
+            .history
+            .iter()
+            .map(|message| message.id)
+            .collect::<std::collections::HashSet<_>>();
+        projection
+            .history_attachments
+            .retain(|file| kept_messages.contains(&file.message_id));
+        projection
+            .history_attachments
+            .extend(snapshot.attachments.iter().cloned());
         projection
             .history
             .extend(snapshot.messages.iter().cloned().map(Arc::new));
     }
 
     fn history_rows(&self) -> Vec<paged::LazyRow> {
+        let source = self.attachment_source();
         let projection = self.projection();
         conversation_rows(
             &projection.history,
             Rc::new(projection.run_steps.clone()),
             &projection.history_steering,
+            &source,
         )
     }
 
@@ -422,8 +505,8 @@ impl UiHandle {
     fn show_conversation(&self, snapshot: &argentum_domain::ConversationSnapshot) {
         let session = snapshot.session_id;
         self.hold_history(snapshot);
-        let rows = self.history_rows();
         let same = self.projection().conversation_session.replace(session) == Some(session);
+        let rows = self.history_rows();
         let current = self.window.get_conversation_messages();
         let shown = current
             .as_any()
@@ -913,6 +996,7 @@ impl UiHandle {
                     self.window.set_draft(prompt);
                 }
                 self.window.set_user_prompt(SharedString::default());
+                attachments::clear_live_files(&self.window.global::<App>());
                 self.window.set_transcript(SharedString::default());
                 self.window.set_live_blocks(ModelRc::default());
                 self.window.set_current_reasoning(SharedString::default());
@@ -1214,7 +1298,9 @@ impl UiHandle {
                 self.window
                     .global::<App>()
                     .set_run_notice(SharedString::default());
-                self.window.set_user_prompt(task.prompt.clone().into());
+                self.window.set_user_prompt(
+                    argentum_domain::attachments::strip_attachment_note(&task.prompt).into(),
+                );
                 drafts::sent(&self.window);
                 self.window.set_draft(SharedString::default());
                 self.window.set_transcript(SharedString::default());
@@ -3196,7 +3282,7 @@ impl UiHandle {
         });
         self.window.global::<App>().set_images_module_on(images_on);
         if !images_on {
-            let _ = take_pending_images(&self.window);
+            attachments::drop_pending_images(&self.window);
         }
         self.window
             .set_diagnostics_enabled(snapshot.diagnostics.is_some());
@@ -3498,6 +3584,7 @@ impl UiHandle {
         WIDE_TABLES.with(|tables| tables.borrow_mut().0.clear());
         app.set_table_pan_active(false);
         self.window.set_user_prompt(SharedString::default());
+        attachments::clear_live_files(&self.window.global::<App>());
         self.window
             .set_conversation_messages(empty_conversation_model());
         self.window.global::<App>().set_has_earlier_messages(false);
@@ -4938,10 +5025,15 @@ fn conversation_message_rows(
     steering: &[argentum_domain::SteeringNote],
 ) -> Vec<ConversationMessageView> {
     let messages = messages.iter().cloned().map(Arc::new).collect::<Vec<_>>();
-    conversation_rows(&messages, Rc::new(steps.clone()), steering)
-        .iter()
-        .map(paged::LazyRow::view)
-        .collect()
+    conversation_rows(
+        &messages,
+        Rc::new(steps.clone()),
+        steering,
+        &attachments::AttachmentSource::default(),
+    )
+    .iter()
+    .map(paged::LazyRow::view)
+    .collect()
 }
 
 /// The rows of a conversation in order. Each makes its view when first shown.
@@ -4949,6 +5041,7 @@ fn conversation_rows(
     messages: &[Arc<argentum_domain::ConversationMessage>],
     steps: Rc<std::collections::BTreeMap<RunId, activity::RunActivity>>,
     steering: &[argentum_domain::SteeringNote],
+    attachments: &attachments::AttachmentSource,
 ) -> Vec<paged::LazyRow> {
     let note_row = |note: &argentum_domain::SteeringNote| {
         let note = note.clone();
@@ -4990,10 +5083,19 @@ fn conversation_rows(
             prompts.insert(message.run_id, message.created_at);
         }
         let (message, steps) = (message.clone(), steps.clone());
-        rows.push(paged::LazyRow::new(
-            format!("{} {worked:?}", message.id),
-            move || conversation_message_view(&message, &steps, worked),
-        ));
+        let key = format!(
+            "{} {worked:?}{}",
+            message.id,
+            if attachments.has(message.id) {
+                " files"
+            } else {
+                ""
+            }
+        );
+        let attachments = attachments.clone();
+        rows.push(paged::LazyRow::new(key, move || {
+            conversation_message_view(&message, &steps, worked, &attachments)
+        }));
     }
     if let Some(notes) = open_run.and_then(|run| pending.remove(&run)) {
         rows.extend(notes.into_iter().map(note_row));
@@ -5005,9 +5107,15 @@ fn conversation_message_view(
     message: &argentum_domain::ConversationMessage,
     steps: &std::collections::BTreeMap<RunId, activity::RunActivity>,
     worked_ms: Option<u64>,
+    attachments: &attachments::AttachmentSource,
 ) -> ConversationMessageView {
     {
         {
+            let files = if message.role == ConversationRole::User {
+                attachments.views(message.id)
+            } else {
+                Vec::new()
+            };
             let usage = message.usage.as_ref();
             let rows = match message.role {
                 ConversationRole::User => Vec::new(),
@@ -5019,6 +5127,9 @@ fn conversation_message_view(
                 ),
             };
             let text = match message.role {
+                ConversationRole::User if !files.is_empty() => {
+                    argentum_domain::attachments::strip_attachment_note(&message.text).to_owned()
+                }
                 ConversationRole::User => message.text.clone(),
                 ConversationRole::Assistant => rows
                     .iter()
@@ -5099,6 +5210,7 @@ fn conversation_message_view(
                     ConversationRole::User => String::new(),
                 }
                 .into(),
+                attachments: ModelRc::new(VecModel::from(files)),
             }
         }
     }
@@ -6352,31 +6464,10 @@ fn goal_start_prompt(objective: &str) -> String {
     format!("Start working on the session goal: {objective}")
 }
 
-/// Attach pictures to the next composer message, replacing any attached
-/// before. The runtime checks them, the Images module and the model.
-pub fn set_pending_images(window: &MainWindow, images: Vec<argentum_domain::ImageAttachment>) {
-    let label = images
-        .iter()
-        .map(|image| image.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    PENDING_IMAGES.with(|pending| *pending.borrow_mut() = images);
-    window
-        .global::<App>()
-        .set_attached_images_label(label.into());
-}
-
-fn take_pending_images(window: &MainWindow) -> Vec<argentum_domain::ImageAttachment> {
-    window
-        .global::<App>()
-        .set_attached_images_label(SharedString::default());
-    PENDING_IMAGES.with(|pending| std::mem::take(&mut *pending.borrow_mut()))
-}
-
 fn composer_submission(window: &MainWindow, prompt: String) -> AppCommand {
-    let images = take_pending_images(window);
-    if !images.is_empty() {
-        return AppCommand::SubmitTaskWithImages { prompt, images };
+    let files = attachments::take_pending_files(window);
+    if !files.is_empty() {
+        return AppCommand::SubmitTaskWithFiles { prompt, files };
     }
     let goal_id = window.get_goal_id();
     let goal_active = window.global::<Mods>().get_goal()
@@ -6786,13 +6877,6 @@ where
         let workbench_dispatch = dispatch.clone();
         workbench::connect(window, move |command| workbench_dispatch(command));
     }
-
-    let clear_window = window.as_weak();
-    window.global::<App>().on_clear_attached_images(move || {
-        if let Some(window) = clear_window.upgrade() {
-            let _ = take_pending_images(&window);
-        }
-    });
 
     let submit_dispatch = dispatch.clone();
     let submit_window = window.as_weak();
@@ -9231,6 +9315,7 @@ mod tests {
                 session_id,
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
+                attachments: Vec::new(),
                 usage_totals: Vec::new(),
                 has_older: false,
                 messages,
@@ -9812,6 +9897,7 @@ mod tests {
                 session_id,
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
+                attachments: Vec::new(),
                 // The loaded page holds only the latest reply. The totals
                 // the store counted cover the whole session.
                 usage_totals: vec![
@@ -9921,6 +10007,7 @@ mod tests {
                     .collect(),
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
+                attachments: Vec::new(),
                 usage_totals: Vec::new(),
             }
         };
@@ -12042,6 +12129,7 @@ Second grows
                 session_id,
                 tool_traces: Vec::new(),
                 steering: Vec::new(),
+                attachments: Vec::new(),
                 usage_totals: Vec::new(),
                 has_older: false,
                 messages: vec![

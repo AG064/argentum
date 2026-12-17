@@ -201,6 +201,14 @@ public final class ArgentumActivity extends NativeActivity {
         return com.argentum.bridge.ArgentumSharedStorage.takePickedFolder();
     }
 
+    public boolean argentumRequestFiles() {
+        return com.argentum.bridge.ArgentumFilePicker.requestFiles(this);
+    }
+
+    public String argentumTakePickedFiles() {
+        return com.argentum.bridge.ArgentumFilePicker.takePickedFiles();
+    }
+
     public void argentumRestart() {
         com.argentum.bridge.ArgentumSharedStorage.restart(this);
     }
@@ -213,6 +221,10 @@ public final class ArgentumActivity extends NativeActivity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (com.argentum.bridge.ArgentumSharedStorage.onActivityResult(
                 requestCode, resultCode, data)) {
+            return;
+        }
+        if (com.argentum.bridge.ArgentumFilePicker.onActivityResult(
+                this, requestCode, resultCode, data)) {
             return;
         }
         if (!platformBridge.onActivityResult(requestCode, resultCode, data)) {

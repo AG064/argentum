@@ -789,6 +789,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             goal_id,
             skill,
             images,
+            files,
             final_result,
             answer_schema,
             answer_schema_sha256,
@@ -801,7 +802,13 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                     "--image cannot be combined with --skill, --goal or --final-result".into(),
                 );
             }
+            if !files.is_empty() && (skill.is_some() || goal_id.is_some() || final_result) {
+                return Err(
+                    "--file cannot be combined with --skill, --goal or --final-result".into(),
+                );
+            }
             let images = read_image_attachments(&images)?;
+            let files = read_file_attachments(&files)?;
             if final_result {
                 if json {
                     return Err(
@@ -854,7 +861,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                         ServerPayload::CommandAccepted,
                     )
                     .await?;
-                    let command = async { if let Some(goal_id) = goal_id { owner.submit_goal_task(prompt, goal_id).await } else { client.dispatch(task_command(prompt, skill, images.clone())).await } };
+                    let command = async { if let Some(goal_id) = goal_id { owner.submit_goal_task(prompt, goal_id).await } else { client.dispatch(task_command_with_files(prompt, skill, images.clone(), files.clone())).await } };
                     tokio::pin!(command);
                     let mut tail = run_follow::RunTail::default();
                     loop {
@@ -949,7 +956,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 } else {
-                    let command = async { if let Some(goal_id) = goal_id { owner.submit_goal_task(prompt, goal_id).await } else { client.dispatch(task_command(prompt, skill, images.clone())).await } };
+                    let command = async { if let Some(goal_id) = goal_id { owner.submit_goal_task(prompt, goal_id).await } else { client.dispatch(task_command_with_files(prompt, skill, images.clone(), files.clone())).await } };
                     run_follow::follow_run(
                         &mut events,
                         command,
@@ -6494,6 +6501,7 @@ enum Arguments {
         goal_id: Option<argentum_domain::GoalId>,
         skill: Option<String>,
         images: Vec<std::path::PathBuf>,
+        files: Vec<std::path::PathBuf>,
         final_result: bool,
         answer_schema: Option<String>,
         answer_schema_sha256: Option<argentum_domain::Sha256Digest>,
@@ -7311,6 +7319,7 @@ where
     let mut result_run_id = None;
     let mut skill = None;
     let mut images = Vec::new();
+    let mut files = Vec::new();
     let mut answer_schema = None;
     let mut answer_schema_sha256 = None;
     let mut skill_action = None;
@@ -7652,6 +7661,12 @@ where
                 index += 1;
                 images.push(std::path::PathBuf::from(required_value(
                     &values, index, "--image",
+                )?));
+            }
+            "--file" if command == "run" => {
+                index += 1;
+                files.push(std::path::PathBuf::from(required_value(
+                    &values, index, "--file",
                 )?));
             }
             "--final-result" if command == "run" => {
@@ -8125,6 +8140,7 @@ where
             goal_id: associated_goal,
             skill,
             images,
+            files,
             final_result,
             answer_schema,
             answer_schema_sha256,
@@ -9687,6 +9703,88 @@ fn task_command(
         None if !images.is_empty() => AppCommand::SubmitTaskWithImages { prompt, images },
         None => AppCommand::SubmitTask { prompt },
     }
+}
+
+/// A task with files attached, or the plain task command when there are
+/// none. Pictures given with `--image` ride along as files, so one message
+/// can carry both flags.
+fn task_command_with_files(
+    prompt: String,
+    skill: Option<String>,
+    images: Vec<argentum_domain::ImageAttachment>,
+    files: Vec<argentum_domain::attachments::FileAttachment>,
+) -> AppCommand {
+    if files.is_empty() || skill.is_some() {
+        return task_command(prompt, skill, images);
+    }
+    let mut all = images
+        .into_iter()
+        .map(|image| argentum_domain::attachments::FileAttachment {
+            name: image.name,
+            data_base64: image.data_base64,
+            pdf_text: None,
+            pdf_pages: None,
+        })
+        .collect::<Vec<_>>();
+    all.extend(files);
+    AppCommand::SubmitTaskWithFiles { prompt, files: all }
+}
+
+/// Read `--file` paths for a task. Each file is read once, here, because the
+/// owner named it. The runtime classifies and checks every file again, and
+/// refuses with a reason what no model can read.
+fn read_file_attachments(
+    paths: &[std::path::PathBuf],
+) -> Result<Vec<argentum_domain::attachments::FileAttachment>, Box<dyn std::error::Error>> {
+    use argentum_domain::attachments as att;
+    use base64::Engine;
+    if paths.len() > att::MAX_ATTACHMENTS {
+        return Err(format!("attach at most {} files with --file", att::MAX_ATTACHMENTS).into());
+    }
+    let mut total = 0u64;
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let size = std::fs::metadata(path)
+            .map_err(|_| format!("cannot read file {}", path.display()))?
+            .len();
+        if size > att::MAX_ATTACHMENT_BYTES as u64 {
+            return Err(format!(
+                "file {} is {}, over the {} limit for one file",
+                path.display(),
+                att::size_label(size),
+                att::size_label(att::MAX_ATTACHMENT_BYTES as u64)
+            )
+            .into());
+        }
+        total += size;
+        if total > att::MAX_MESSAGE_ATTACHMENT_BYTES as u64 {
+            return Err(format!(
+                "the files total over {}, the limit for one message",
+                att::size_label(att::MAX_MESSAGE_ATTACHMENT_BYTES as u64)
+            )
+            .into());
+        }
+        let bytes =
+            std::fs::read(path).map_err(|_| format!("cannot read file {}", path.display()))?;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        // PDF text needs the isolated PDF reader. Where it is not available the
+        // runtime refuses the PDF and says why.
+        let (pdf_text, pdf_pages) = if att::classify(&bytes) == att::AttachmentKind::Pdf {
+            argentum_cli::read_pdf_text(&bytes)
+        } else {
+            (None, None)
+        };
+        files.push(att::FileAttachment {
+            name,
+            data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            pdf_text,
+            pdf_pages,
+        });
+    }
+    Ok(files)
 }
 
 /// Read `--image` files for a task. The runtime checks the format, the

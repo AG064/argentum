@@ -676,7 +676,10 @@ impl Store {
         })?;
         if let GroupBody::User { text } = &group.body {
             let matches_source: bool = transaction.query_row(
-                "SELECT text = ?2 FROM conversation_messages WHERE id = ?1",
+                "SELECT text = ?2 OR (
+                        EXISTS(SELECT 1 FROM message_attachments WHERE message_id = ?1)
+                        AND substr(?2, 1, length(text)) = text
+                     ) FROM conversation_messages WHERE id = ?1",
                 params![user_id, text],
                 |row| row.get(0),
             )?;

@@ -145,8 +145,9 @@ in Settings > Capabilities.
   the model id in the module's `image-models` setting. Otherwise the message is
   refused with the reason, and nothing is sent.
 - Pictures go with every request of that one run and are then dropped. They are
-  never written to the session database or the event log. The saved message
-  keeps the prompt and a note such as `[1 picture attached: screen.png]`.
+  never written to the session database or the event log when attached with
+  `--image`. Pictures attached as files (the composer's Attach button, `--file`)
+  are kept with the message; see [Attaching files](FILE_ATTACHMENTS.md).
 - The OpenAI-compatible, Anthropic and ChatGPT routes send them in their own
   formats. The local sidecar route refuses them.
 
