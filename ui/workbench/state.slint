@@ -171,6 +171,10 @@ export global App {
     in-out property <bool> provider_error_consumes_next: false;
     in-out property <[ProviderProfileView]> provider_profiles: [];
     in-out property <[ProviderModelView]> provider_models: [];
+    // The same list with only the free models, for the Free only filter.
+    in-out property <[ProviderModelView]> provider_models_free: [];
+    in-out property <bool> provider_models_free_available: false;
+    in-out property <bool> provider_free_only: false;
     in-out property <bool> provider_models_loading: false;
     in-out property <bool> provider_model_selecting: false;
     in-out property <string> provider_models_pending: "";
@@ -462,6 +466,10 @@ export global App {
     // Files on messages. The host can show a file picker, and pictures need
     // the Images module on in the policy. Text, code and PDF files do not.
     in-out property <bool> file_picker_available: false;
+    // The host can read files and pictures from the clipboard on a paste.
+    in-out property <bool> paste_available: false;
+    // True while a card in the composer is still being prepared. Sending waits.
+    in-out property <bool> attachments_preparing: false;
     in-out property <bool> images_module_on: false;
     // The files attached to the next message, in order.
     in-out property <[AttachmentView]> pending_attachments: [];

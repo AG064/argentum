@@ -137,6 +137,8 @@ fn catalogue_models(
                 context_window_tokens: None,
                 thinking_levels,
                 maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
             })
         })
         .collect::<Result<Vec<_>, ProviderError>>()?;

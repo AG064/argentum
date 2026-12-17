@@ -237,7 +237,7 @@ The catalog covers hosted services, aggregators, your own server, and local mode
 
 | Type | Providers |
 | --- | --- |
-| Tested with Argentum | DeepSeek, OpenCode Go |
+| Tested with Argentum | DeepSeek, OpenCode Go, OpenRouter |
 | Hosted | Anthropic, OpenAI, Azure OpenAI, Google Gemini, MiniMax, Groq, Mistral, xAI, Cerebras, Perplexity, Cohere, Moonshot, Z.AI, Qwen, SambaNova, NVIDIA NIM |
 | Plans | ChatGPT plan, with browser sign-in |
 | Aggregators | OpenRouter, Together, Fireworks, GitHub Models, OpenCode Zen, DeepInfra, Novita, Hugging Face, Chutes, Venice, Avian, Requesty, Vercel AI Gateway, Nebius, Hyperbolic, SiliconFlow, Featherless |

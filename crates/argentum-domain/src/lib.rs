@@ -2656,6 +2656,29 @@ pub struct ProviderModel {
     /// `None` when the list does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maximum_output_tokens: Option<u64>,
+    /// Whether the provider's list prices this model at zero for input and
+    /// output. `None` when the list gives no usable price. Never inferred from
+    /// the model ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free: Option<bool>,
+    /// Whether the provider's list says the model accepts tool calls.
+    /// `None` when the list does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_tools: Option<bool>,
+}
+
+impl ProviderModel {
+    /// A model the list says cannot call tools, so it cannot run coding tools.
+    #[must_use]
+    pub fn lacks_tools(&self) -> bool {
+        self.supports_tools == Some(false)
+    }
+
+    /// Whether the list prices this model at zero.
+    #[must_use]
+    pub fn is_free(&self) -> bool {
+        self.free == Some(true)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4074,6 +4097,8 @@ mod tests {
                     context_window_tokens: Some(65_536),
                     thinking_levels: Vec::new(),
                     maximum_output_tokens: None,
+                    free: None,
+                    supports_tools: None,
                 }],
                 selected_model: "deepseek-chat".into(),
                 source: ProviderCatalogSource::Live,

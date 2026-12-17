@@ -115,6 +115,9 @@ export struct AttachmentView {
     // Height shared by every card of one list: tall enough for the first lines
     // of text and for a whole refusal reason.
     card_h: length,
+    // True while the file is still being read and prepared. The card shows a
+    // muted tile and its name; the remove button still works.
+    preparing: bool,
 }
 
 export struct ConversationMessageView {
@@ -282,6 +285,12 @@ export struct ProviderModelView {
     // The build the provider publishes for this id, such as its release date.
     // Empty when the list does not say.
     build: string,
+    // The list prices this model at zero for input and output.
+    free: bool,
+    // The list says the model cannot call tools, so it cannot run coding tools.
+    lacks_tools: bool,
+    // A heading to show above this row when it starts a group, else empty.
+    heading: string,
 }
 
 export struct ProviderPresetView {

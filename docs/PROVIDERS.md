@@ -8,7 +8,7 @@ API keys are stored in the system credential store (Windows Credential Manager o
 Android Keystore). Each key is only sent to the address of its own provider. In the
 terminal you can also give a key through the environment variable listed for it.
 
-DeepSeek and OpenCode Go are tested with Argentum. The others are listed under Testing
+DeepSeek, OpenCode Go and OpenRouter are tested with Argentum. The others are listed under Testing
 in Settings until they have been run against Argentum. Default models were checked in
 November 2026; providers change their model lists often.
 
@@ -106,6 +106,52 @@ shows each bound and which one is closest, in `limits` and `closest_limit`.
 | [Hyperbolic](https://docs.hyperbolic.xyz/docs/inference-api) | `hyperbolic` | `https://api.hyperbolic.xyz/v1/` | `openai/gpt-oss-120b` | `HYPERBOLIC_API_KEY` |  |
 | [SiliconFlow](https://docs.siliconflow.com/) | `siliconflow` | `https://api.siliconflow.com/v1/` | `Qwen/Qwen3-Coder-480B-A35B-Instruct` | `SILICONFLOW_API_KEY` | International endpoint; mainland accounts use api.siliconflow.cn. |
 | [Featherless](https://featherless.ai/docs/getting-started) | `featherless` | `https://api.featherless.ai/v1/` | `Qwen/Qwen3-Coder-30B-A3B-Instruct` | `FEATHERLESS_API_KEY` | Model IDs use the Hugging Face owner/model form. |
+
+## OpenRouter
+
+OpenRouter is one of the providers Argentum is tested against, with DeepSeek and OpenCode Go.
+Every other preset in this list is in the catalog but untested, and the app keeps it on the
+Testing tab.
+
+Setup:
+
+1. Make an API key at [openrouter.ai/keys](https://openrouter.ai/keys).
+2. Add the `openrouter` preset in Settings > Providers, or run `argentum provider add openrouter`,
+   and save the key. Argentum also reads `OPENROUTER_API_KEY`.
+3. Open the model picker. Model IDs use the vendor/model form, such as `openai/gpt-5.6`.
+
+What the model list gives Argentum, read from OpenRouter's `GET /api/v1/models`:
+
+- **Free models.** A model is shown as free only when its list entry prices input and output at
+  zero. The `:free` ending on an ID is not enough: a `:free` model with a non-zero price is not
+  shown as free, and a model with no usable price is not shown as free either. The picker lists
+  free models first under a **Free** heading, marks each with a Free badge, and has a **Free only**
+  filter. `argentum provider models openrouter` ends a free model's line with `[free]`, lists free
+  models first, and takes `--free` to show only them. The `--json` output keeps OpenRouter's order
+  and adds `free` and `supports_tools`.
+- **Free model limits.** OpenRouter limits free models to 20 requests per minute, and to 50
+  requests per day for an account that has bought fewer than 10 credits, or 1,000 per day with 10
+  or more. Requests over a limit fail with HTTP 429. OpenRouter sets these numbers and can change
+  them: see [openrouter.ai/docs/api-reference/limits](https://openrouter.ai/docs/api-reference/limits).
+- **Prompts.** Some free providers behind OpenRouter may keep and use prompts. Do not send
+  private code or data to a free model unless you have checked that provider's terms in your
+  OpenRouter privacy settings.
+- **Tools.** A model whose list does not include `tools` among its supported parameters cannot run
+  coding tools. The picker marks it and will not select it, and the runtime refuses it while the model list is loaded.
+  A list that does not report supported parameters leaves the model selectable.
+- **Thinking.** A model that lists `reasoning` among its supported parameters gets the Low, Medium
+  and High levels, or the levels it names itself. Argentum sends them as `reasoning.effort`.
+  Off sends nothing, so the model keeps its own default. A compaction summary sends effort `none`.
+  A model that does not list `reasoning` gets no thinking levels.
+- **Context size.** Read from `top_provider.context_length`, then `context_length`.
+
+Argentum sends two optional headers to openrouter.ai and to no other host: `X-Title: Argentum` and
+`HTTP-Referer: https://ag064.eu/argentum`. OpenRouter uses them to name the app. They carry nothing
+about you, your computer or your conversation, and redirects are not followed, so they and your key
+cannot reach another host. There is no telemetry.
+
+Not supported: OpenCode Zen's free models. OpenCode documents them as available only through the
+OpenCode client, so Argentum does not use them.
 
 ## On your computer
 
@@ -251,7 +297,7 @@ The thinking level you choose is sent only where the provider documents an effor
 - **OpenAI API**, for the GPT-5.6 models: `reasoning_effort` of `none` (Off), `low`, `medium`, `high` or `max`, as each model's page lists them. OpenAI's `xhigh` level is not offered.
 - **ChatGPT plan**: `reasoning.effort`, only with a level the model's catalogue entry lists. When the catalogue does not list the level you chose, or the model list has not loaded yet, no effort is sent and ChatGPT uses its default.
 
-Other providers get no effort field. A compaction summary always asks for no thinking where the provider has a switch for it.
+OpenRouter takes `reasoning.effort`, for the levels its model list reports (see OpenRouter below). Other providers get no effort field. A compaction summary always asks for no thinking where the provider has a switch for it.
 
 In the desktop app, the model menu above the composer shows the thinking levels of the model in use. It also asks whether a model choice applies to **This session** or becomes the **New default**. A session's own model:
 
