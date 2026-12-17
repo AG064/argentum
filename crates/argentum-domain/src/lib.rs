@@ -1955,6 +1955,19 @@ impl ToolInput {
                         .unwrap_or("")
                 )
             ),
+            Self::Module { tool, arguments } if tool == modules::WEB_REQUEST_TOOL => format!(
+                "Sent a {} request to {}",
+                arguments
+                    .get("method")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("GET"),
+                path(
+                    arguments
+                        .get("url")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                )
+            ),
             Self::Module { tool, arguments } if tool == modules::WEB_SEARCH_TOOL => format!(
                 "Searched the web for \"{}\"",
                 path(
