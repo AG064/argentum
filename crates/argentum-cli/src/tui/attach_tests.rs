@@ -38,7 +38,7 @@ fn state_with(workspace: &Path, held: Clipboard, text: Option<&str>) -> TuiState
 /// Runs the attach job of an action to its end, as the event loop would.
 fn finish(state: &mut TuiState, action: TuiAction) -> TuiAction {
     let TuiAction::Attach(request) = action else {
-        panic!("expected an attach action, got {action:?}");
+        panic!("expected an attach action");
     };
     let mut last = TuiAction::Redraw;
     for message in state.attach_job(request).run_collect() {
@@ -248,7 +248,7 @@ fn submit_sends_the_files_and_clears_the_chips_only_when_dispatched() {
     finish(&mut state, action);
     let action = state.apply_input(InputEvent::Enter);
     let TuiAction::Dispatch(AppCommand::SubmitTaskWithFiles { prompt, files }) = action else {
-        panic!("expected files to be dispatched, got {action:?}");
+        panic!("expected files to be dispatched");
     };
     assert_eq!(prompt, "read this");
     assert_eq!(files.len(), 1);
