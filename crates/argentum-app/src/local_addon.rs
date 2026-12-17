@@ -544,6 +544,16 @@ mod tests {
     fn the_runtime_review_shows_size_source_checks_and_destination() {
         let (view, data) = view("runtime-text");
         let text = confirm_text(&view, Target::Runtime);
+        if !(cfg!(windows) && cfg!(target_arch = "x86_64")) {
+            // Only the Windows x64 build is pinned; elsewhere the review says so.
+            assert!(text.contains("only on Windows x64"), "{text}");
+            assert!(text.contains("custom endpoint"), "{text}");
+            assert!(
+                !data.exists(),
+                "describing a download must not create files"
+            );
+            return;
+        }
         assert!(text.contains("github.com/ggml-org/llama.cpp"), "{text}");
         assert!(text.contains("signed build attestation"), "{text}");
         assert!(text.contains("38.9 MB"), "{text}");
