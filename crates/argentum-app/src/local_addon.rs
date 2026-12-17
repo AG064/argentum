@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! Settings > Providers > Local model add-on. The Windows release does not
-//! include llama.cpp or any model. The owner reviews exactly what would be
-//! downloaded and confirms it here, and can remove it again.
+//! Settings > Providers > Local models, and the first-run offer. The Windows
+//! release does not include llama.cpp or any model. The runtime and each model
+//! quantization are separate downloads. The owner sees this computer's fit
+//! estimate for each one, reviews exactly what would be downloaded, confirms it,
+//! watches its percentage, can cancel it, and can remove everything again.
 //!
 //! Like updates, this belongs to the desktop program rather than the command
 //! host: no tool, model, or protocol client can reach it. Each download starts
 //! only from the "Download and install" button, after the owner has seen the
 //! files, sizes, sources, and checks. Nothing here starts a process. The local
-//! runtime still asks for its own launch approval.
+//! runtime still asks for its own launch approval. `argentum local ...` does the
+//! same from the command line, through `argentum_cli::local_setup`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use argentum_cli::local_setup::{self, ModelRow};
 use argentum_cli::LocalCommandHandle;
-use argentum_platform::AppPaths;
-use argentum_providers::{
-    local_runtime_bundle_path, local_runtime_offers, runtime_bundle_is_valid,
-};
+use argentum_platform::{AppPaths, HardwareInfo};
+use argentum_providers::MemoryFacts;
 use argentum_ui::{AddonModelView, App, MainWindow, UiHandle};
 use argentum_update::addon::{self, Layout, ModelPin, Step};
 use argentum_update::UpdateError;
@@ -32,22 +34,29 @@ pub(crate) struct Context {
 
 /// The add-on's paths, which are the ones the local runtime already reads.
 pub(crate) fn layout(data_dir: &Path) -> Option<Layout> {
-    let offer = local_runtime_offers().first()?;
-    let runtimes = data_dir.join("runtimes");
-    Some(Layout {
-        runtime_bundle: local_runtime_bundle_path(&runtimes, offer).ok()?,
-        runtime_dir: runtimes.join("llama-cpp"),
-        models_dir: data_dir.join("models"),
-        work_dir: data_dir.join("addons"),
-    })
+    local_setup::layout(data_dir)
+}
+
+/// What one download or install is for.
+#[derive(Clone, Copy)]
+enum Target {
+    Runtime,
+    Model(&'static ModelPin),
 }
 
 #[derive(Default)]
 struct Shared {
-    chosen: Option<&'static ModelPin>,
+    chosen: Option<Target>,
     /// Set while an install or removal runs. Cancelling an install drops it,
     /// which rolls back whatever it had added.
     busy: Option<CancellationToken>,
+}
+
+/// What the lists need to be drawn again after any change.
+struct View {
+    layout: Layout,
+    hardware: HardwareInfo,
+    memory: MemoryFacts,
 }
 
 pub(crate) fn connect(ui: &UiHandle, context: Context) {
@@ -62,47 +71,53 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
     };
     let app = window.global::<App>();
     app.set_addon_supported(true);
-    app.set_addon_models(ModelRc::new(VecModel::from(
-        addon::MODELS
-            .iter()
-            .map(|model| AddonModelView {
-                id: model.id.into(),
-                label: model.label.into(),
-                detail: model_detail_text(model).into(),
-            })
-            .collect::<Vec<_>>(),
-    )));
+    // Read once, locally, and never sent anywhere.
+    let hardware = argentum_platform::detect_hardware();
+    let memory = local_setup::memory_facts(&hardware);
+    app.set_addon_hardware(local_setup::hardware_line(&hardware).into());
+    app.set_addon_fit_rule(local_setup::FIT_RULE_SHORT.into());
     // An install the app was closed or killed during is rolled back here.
     let recovered = addon::recover(&layout);
-    show_status(window, &layout);
+    let view = Arc::new(View {
+        layout,
+        hardware,
+        memory,
+    });
+    show_status(window, &view);
     if let Err(error_value) = recovered {
         show_error(window, &error_value);
     }
 
-    let layout = Arc::new(layout);
     let shared = Arc::new(Mutex::new(Shared::default()));
 
     {
         let weak = ui.weak_window();
-        let layout = layout.clone();
+        let view = view.clone();
         let shared = shared.clone();
         app.on_addon_choose(move |id| {
-            let (Some(window), Some(model)) = (weak.upgrade(), addon::model(&id)) else {
+            let Some(window) = weak.upgrade() else { return };
+            let target = if id.as_str() == "runtime" {
+                Target::Runtime
+            } else if let Some(model) = addon::model(&id) {
+                Target::Model(model)
+            } else {
                 return;
             };
             let Ok(mut state) = shared.lock() else { return };
             if state.busy.is_some() {
                 return;
             }
-            state.chosen = Some(model);
+            state.chosen = Some(target);
             let app = window.global::<App>();
-            app.set_addon_confirm_text(confirm_text(&layout, model).into());
+            app.set_addon_error(false);
+            app.set_addon_confirm_text(confirm_text(&view, target).into());
+            app.set_addon_active_id(id);
             app.set_addon_state("confirm".into());
         });
     }
     {
         let weak = ui.weak_window();
-        let layout = layout.clone();
+        let view = view.clone();
         let shared = shared.clone();
         app.on_addon_cancel(move || {
             let Some(window) = weak.upgrade() else { return };
@@ -113,19 +128,19 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
                 Some(token) => token.cancel(),
                 None => {
                     state.chosen = None;
-                    show_status(&window, &layout);
+                    show_status(&window, &view);
                 }
             }
         });
     }
     {
         let weak = ui.weak_window();
-        let layout = layout.clone();
+        let view = view.clone();
         let shared = shared.clone();
         app.on_addon_install(move || {
             let Some(window) = weak.upgrade() else { return };
             let Ok(mut state) = shared.lock() else { return };
-            let Some(model) = state.chosen else { return };
+            let Some(target) = state.chosen else { return };
             if state.busy.is_some() {
                 return;
             }
@@ -133,31 +148,35 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
             state.busy = Some(token.clone());
             drop(state);
             let app = window.global::<App>();
+            app.set_addon_error(false);
+            app.set_addon_percent(-1);
             app.set_addon_state("installing".into());
-            app.set_addon_detail("Checking the publisher's signature.".into());
+            app.set_addon_detail(
+                match target {
+                    Target::Runtime => "Checking the publisher's signature.",
+                    Target::Model(_) => "Starting the download.",
+                }
+                .into(),
+            );
             let weak = weak.clone();
-            let layout = layout.clone();
+            let view = view.clone();
             let thread_shared = shared.clone();
             // Hashing a multi-gigabyte model blocks, so the install gets its own
             // thread rather than a worker of the shared host runtime.
             let spawned = std::thread::Builder::new()
                 .name("local-addon-install".into())
                 .spawn(move || {
-                    let result = run_install(&layout, model, &token, &weak);
+                    let result = run_install(&view.layout, target, &token, &weak);
                     if let Ok(mut state) = thread_shared.lock() {
                         state.busy = None;
                         state.chosen = None;
                     }
                     let _ = weak.upgrade_in_event_loop(move |window| {
-                        show_status(&window, &layout);
+                        show_status(&window, &view);
                         match result {
-                            Ok(()) => window.global::<App>().set_addon_detail(
-                                format!(
-                                    "Installed {}. Choose llama.cpp in Providers and pick this model. Starting it asks for your approval.",
-                                    model.label
-                                )
-                                .into(),
-                            ),
+                            Ok(()) => window
+                                .global::<App>()
+                                .set_addon_detail(installed_text(target).into()),
                             Err(error_value) => show_error(&window, &error_value),
                         }
                     });
@@ -175,7 +194,7 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
     }
     {
         let weak = ui.weak_window();
-        let layout = layout.clone();
+        let view = view.clone();
         let shared = shared.clone();
         let local = context.local.clone();
         let runtime = context.runtime.clone();
@@ -187,18 +206,19 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
             }
             state.busy = Some(CancellationToken::new());
             drop(state);
+            window.global::<App>().set_addon_error(false);
             window.global::<App>().set_addon_state("removing".into());
             window
                 .global::<App>()
                 .set_addon_detail("Stopping the local model and removing the add-on.".into());
             let weak = weak.clone();
-            let layout = layout.clone();
+            let view = view.clone();
             let shared = shared.clone();
             let local = local.clone();
             runtime.spawn(async move {
                 // A running llama-server keeps its files open, so stop it first.
                 let stopped = local.unload_local_model().await;
-                let layout_for_removal = layout.clone();
+                let layout_for_removal = view.layout.clone();
                 let removed = tokio::task::spawn_blocking(move || addon::remove(&layout_for_removal))
                     .await
                     .unwrap_or_else(|_| Err(UpdateError("The removal stopped early.".into())));
@@ -206,7 +226,7 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
                     state.busy = None;
                 }
                 let _ = weak.upgrade_in_event_loop(move |window| {
-                    show_status(&window, &layout);
+                    show_status(&window, &view);
                     match (stopped, removed) {
                         (_, Ok(())) => window
                             .global::<App>()
@@ -228,9 +248,22 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
     }
 }
 
+fn installed_text(target: Target) -> String {
+    match target {
+        Target::Runtime => {
+            "llama.cpp is installed. Pick a model below to download. Starting a local model asks for your approval."
+                .to_owned()
+        }
+        Target::Model(model) => format!(
+            "Installed {}. Choose llama.cpp in Providers and pick this model. Starting it asks for your approval.",
+            model.label
+        ),
+    }
+}
+
 fn run_install(
     layout: &Layout,
-    model: &'static ModelPin,
+    target: Target,
     token: &CancellationToken,
     weak: &Weak<MainWindow>,
 ) -> Result<(), UpdateError> {
@@ -240,49 +273,51 @@ fn run_install(
         .map_err(|_| UpdateError("The download could not start.".into()))?;
     runtime.block_on(async {
         let source = addon::Network::new()?;
-        let offer = local_runtime_offers()
-            .first()
-            .copied()
-            .ok_or_else(|| UpdateError("This build has no local runtime pin.".into()))?;
-        let mut last = (None::<&'static str>, u64::MAX);
-        let install = addon::install(
-            layout,
-            model,
-            &source,
-            |staged| {
-                // The local runtime's own archive checks, which it repeats before
-                // every launch: size, SHA-256, layout, and the launcher's SHA-256.
-                if runtime_bundle_is_valid(staged, &offer) {
-                    Ok(())
-                } else {
-                    Err(UpdateError(
-                        "The runtime archive is not the expected llama.cpp build, so it was discarded."
-                            .into(),
-                    ))
+        let mut last = (None::<&'static str>, u8::MAX);
+        let mut progress = |step: Step, received: u64, total: Option<u64>| {
+            let (text, percent) = match step {
+                Step::CheckingSignature => ("Checking the publisher's signature.".to_owned(), None),
+                Step::Downloading(label) => {
+                    let percent = local_setup::percent(received, total);
+                    if last == (Some(label), percent.unwrap_or(u8::MAX)) {
+                        return;
+                    }
+                    last = (Some(label), percent.unwrap_or(u8::MAX));
+                    (
+                        match percent {
+                            Some(percent) => format!("Downloading {label}, {percent}%."),
+                            None => format!("Downloading {label}."),
+                        },
+                        percent,
+                    )
                 }
-            },
-            |step, received, total| {
-                let text = match step {
-                    Step::CheckingSignature => {
-                        "Checking the publisher's signature.".to_owned()
-                    }
-                    Step::Downloading(label) => {
-                        let percent = total
-                            .filter(|total| *total > 0)
-                            .map_or(0, |total| received.saturating_mul(100) / total);
-                        if last == (Some(label), percent) {
-                            return;
-                        }
-                        last = (Some(label), percent);
-                        format!("Downloading {label}, {percent}%.")
-                    }
-                    Step::Placing => "Checks passed. Putting the files in place.".to_owned(),
-                };
-                let _ = weak.upgrade_in_event_loop(move |window| {
-                    window.global::<App>().set_addon_detail(text.into());
-                });
-            },
-        );
+                Step::Placing => (
+                    "Checks passed. Putting the files in place.".to_owned(),
+                    Some(100),
+                ),
+            };
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                let app = window.global::<App>();
+                app.set_addon_detail(text.into());
+                app.set_addon_percent(percent.map_or(-1, i32::from));
+            });
+        };
+        let install = async {
+            match target {
+                Target::Runtime => {
+                    addon::install_runtime(
+                        layout,
+                        &source,
+                        local_setup::check_runtime_archive,
+                        &mut progress,
+                    )
+                    .await
+                }
+                Target::Model(model) => {
+                    addon::install_model(layout, model, &source, &mut progress).await
+                }
+            }
+        };
         tokio::select! {
             result = install => result,
             () = token.cancelled() => Err(UpdateError(
@@ -292,138 +327,152 @@ fn run_install(
     })
 }
 
-fn show_status(window: &MainWindow, layout: &Layout) {
-    let status = addon::status(layout);
+/// Draw the runtime card and the model list from what is on disk now.
+fn show_status(window: &MainWindow, view: &View) {
+    let status = addon::status(&view.layout);
+    let choice = local_setup::runtime_choice(&view.hardware);
     let app = window.global::<App>();
-    if status.installed() {
-        let names = status
-            .models
-            .iter()
-            .map(|model| model.label)
-            .collect::<Vec<_>>()
-            .join(", ");
-        app.set_addon_state("installed".into());
-        app.set_addon_detail(format!("Installed: llama.cpp runtime with {names}.").into());
-    } else {
-        app.set_addon_state("not-installed".into());
-        app.set_addon_detail(SharedString::from(not_installed_text(&status)));
+    app.set_addon_runtime_installed(status.runtime_installed);
+    app.set_addon_any_installed(status.runtime_installed || !status.models.is_empty());
+    app.set_addon_runtime_available(choice.artifact.is_some());
+    app.set_addon_runtime_offer(runtime_offer_text(&choice, status.runtime_installed).into());
+    app.set_addon_runtime_size(
+        choice
+            .artifact
+            .map_or_else(String::new, |artifact| {
+                local_setup::size_text(artifact.size_bytes)
+            })
+            .into(),
+    );
+    let rows = local_setup::model_rows(&view.layout, &view.memory);
+    app.set_addon_models(ModelRc::new(VecModel::from(model_views(&rows))));
+    app.set_addon_state("idle".into());
+    app.set_addon_error(false);
+    app.set_addon_active_id(SharedString::default());
+    app.set_addon_percent(-1);
+    app.set_addon_detail(SharedString::from(idle_text(
+        &status,
+        choice.artifact.is_some(),
+    )));
+}
+
+fn model_views(rows: &[ModelRow]) -> Vec<AddonModelView> {
+    let mut previous = "";
+    rows.iter()
+        .map(|row| {
+            let first_of_family = row.pin.family != previous;
+            previous = row.pin.family;
+            AddonModelView {
+                id: row.pin.id.into(),
+                label: row.pin.label.into(),
+                family: row.pin.family.into(),
+                quant: row.pin.quant.into(),
+                show_family: first_of_family,
+                detail: model_detail_text(row.pin).into(),
+                size: local_setup::size_text(row.pin.total_size_bytes()).into(),
+                fit: local_setup::fit_badge(row.fit).into(),
+                fit_detail: row.fit.label().into(),
+                fit_tone: local_setup::fit_tone(row.fit).into(),
+                installed: row.installed,
+            }
+        })
+        .collect()
+}
+
+/// The runtime offer, with its size and what it needs.
+fn runtime_offer_text(
+    choice: &argentum_update::runtime_choice::RuntimeChoice,
+    installed: bool,
+) -> String {
+    if installed {
+        return "llama.cpp is installed.".to_owned();
+    }
+    match choice.artifact {
+        Some(artifact) => format!(
+            "llama.cpp runs models on this computer. It is optional, and Argentum works without it. {} download from github.com/ggml-org/llama.cpp. {} Needs: {}",
+            local_setup::size_text(artifact.size_bytes),
+            choice.reason,
+            choice.needs
+        ),
+        None => choice.reason.clone(),
     }
 }
 
-fn not_installed_text(status: &addon::Status) -> &'static str {
-    if status.runtime_installed {
-        "The llama.cpp runtime is installed, but no model from the list is. Review a model to add it."
-    } else {
-        "Local llama.cpp inference is an optional add-on and is not installed. Argentum works without it. Review a model to see exactly what would be downloaded."
+fn idle_text(status: &addon::Status, offered: bool) -> &'static str {
+    match (status.runtime_installed, offered) {
+        (true, _) if status.models.is_empty() => {
+            "The llama.cpp runtime is installed, but no model from the list is. Pick one below."
+        }
+        (true, _) => "llama.cpp and your listed models are installed.",
+        (false, true) => "llama.cpp is not installed. Local models are optional. Install it to run one on this computer.",
+        (false, false) => "Argentum cannot install llama.cpp on this computer. You can still add a custom endpoint.",
     }
 }
 
 fn show_error(window: &MainWindow, error_value: &UpdateError) {
     let app = window.global::<App>();
-    app.set_addon_state("error".into());
+    app.set_addon_state("idle".into());
+    app.set_addon_error(true);
+    app.set_addon_active_id(SharedString::default());
+    app.set_addon_percent(-1);
     app.set_addon_detail(error_value.to_string().into());
-}
-
-fn size_text(bytes: u64) -> String {
-    const MB: f64 = 1_000_000.0;
-    let megabytes = bytes as f64 / MB;
-    if megabytes >= 1000.0 {
-        format!("{:.2} GB", megabytes / 1000.0)
-    } else {
-        format!("{megabytes:.1} MB")
-    }
-}
-
-fn host_of(url: &str) -> &str {
-    url.trim_start_matches("https://")
-        .split('/')
-        .next()
-        .unwrap_or_default()
 }
 
 fn model_detail_text(model: &ModelPin) -> String {
     format!(
-        "{} model files, {}, {}, {}",
+        "{} model file{}, {}, {}",
         model.artifacts().count(),
-        size_text(model.total_size_bytes()),
+        if model.artifacts().count() == 1 {
+            ""
+        } else {
+            "s"
+        },
         model.license,
         model.source
     )
 }
 
 /// What the owner approves: every file, its size, where it comes from, how it
-/// is checked, and where it goes.
-fn confirm_text(layout: &Layout, model: &ModelPin) -> String {
-    let status = addon::status(layout);
-    let runtime = addon::LLAMA_CPP_RUNTIME;
-    let mut lines = Vec::new();
-    if !status.runtime_installed {
-        lines.push(format!(
-            "{}: {}, {} license, from {}. Its SHA-256 is pinned in Argentum, and it must also be listed in llama.cpp's signed build attestation.",
-            runtime.label,
-            size_text(runtime.artifact.size_bytes),
-            runtime.license,
-            host_of(runtime.artifact.url)
-        ));
-    }
-    let model_installed = status
-        .models
-        .iter()
-        .any(|installed| installed.id == model.id);
-    if !model_installed {
-        for artifact in model.artifacts() {
-            lines.push(format!(
-                "{} ({}): {}, {} license, from {} ({}). Its SHA-256 is pinned in Argentum. Model files have no publisher signature to check.",
-                model.label,
-                artifact.file_name,
-                size_text(artifact.size_bytes),
-                model.license,
-                host_of(artifact.url),
-                model.source
-            ));
+/// is checked, where it goes, and for a model how it would run here.
+fn confirm_text(view: &View, target: Target) -> String {
+    match target {
+        Target::Runtime => {
+            let choice = local_setup::runtime_choice(&view.hardware);
+            local_setup::runtime_review_text(&view.layout, &choice)
+        }
+        Target::Model(model) => {
+            let fit = local_setup::model_fit(model, &view.memory);
+            local_setup::model_review_text(&view.layout, model, fit)
         }
     }
-    if lines.is_empty() {
-        return format!(
-            "{} is already installed. Nothing needs to be downloaded.",
-            model.label
-        );
-    }
-    let file_count = (if status.runtime_installed { 0 } else { 1 })
-        + if model_installed {
-            0
-        } else {
-            model.artifacts().count()
-        };
-    let total = (!status.runtime_installed)
-        .then_some(runtime.artifact.size_bytes)
-        .into_iter()
-        .chain(
-            (!model_installed)
-                .then(|| model.artifacts().map(|artifact| artifact.size_bytes))
-                .into_iter()
-                .flatten(),
-        )
-        .fold(0_u64, u64::saturating_add);
-    format!(
-        "Argentum may download up to {} over HTTPS, up to {} total. Existing files are reused only when their pinned checks pass.\n\n{}\n\nThe files go to {}. If a check fails or the download stops, downloaded files are removed. Nothing runs until you start the local model, which asks for approval.",
-        if file_count == 1 { "1 file".to_owned() } else { format!("{file_count} files") },
-        size_text(total),
-        lines.join("\n"),
-        display_root(layout).display()
-    )
-}
-
-fn display_root(layout: &Layout) -> PathBuf {
-    layout
-        .work_dir
-        .parent()
-        .map_or_else(|| layout.work_dir.clone(), Path::to_path_buf)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use argentum_platform::GpuInfo;
+    use argentum_providers::{local_model_offers, local_runtime_bundle_path, local_runtime_offers};
+
+    fn view(name: &str) -> (View, std::path::PathBuf) {
+        let data =
+            std::env::temp_dir().join(format!("argentum-addon-{name}-{}", std::process::id()));
+        let hardware = HardwareInfo {
+            system_memory_bytes: 32_000_000_000,
+            gpus: vec![GpuInfo {
+                name: "NVIDIA GeForce RTX 4060".into(),
+                dedicated_memory_bytes: 8_000_000_000,
+            }],
+        };
+        let memory = local_setup::memory_facts(&hardware);
+        (
+            View {
+                layout: layout(&data).expect("layout"),
+                hardware,
+                memory,
+            },
+            data,
+        )
+    }
 
     #[test]
     fn the_add_on_uses_the_paths_and_pins_the_local_runtime_reads() {
@@ -444,7 +493,7 @@ mod tests {
         assert_eq!(pin.sha256, offer.sha256);
 
         // The model the command line offers is on the add-on list with the same pin.
-        for offer in argentum_providers::local_model_offers() {
+        for offer in local_model_offers() {
             let model = addon::model(offer.id).expect("listed");
             assert_eq!(model.artifact.url, offer.download_url);
             assert_eq!(model.artifact.size_bytes, offer.size_bytes);
@@ -475,16 +524,34 @@ mod tests {
     }
 
     #[test]
-    fn the_approval_text_names_every_file_and_check() {
-        let data = std::env::temp_dir().join(format!("argentum-addon-text-{}", std::process::id()));
-        let layout = layout(&data).expect("layout");
-        let text = confirm_text(&layout, &addon::MODELS[1]);
-        assert!(text.contains("2 files"), "{text}");
-        assert!(text.contains("github.com"));
-        assert!(text.contains("signed build attestation"));
-        assert!(text.contains("no publisher signature"));
-        assert!(text.contains(addon::MODELS[1].label));
-        assert!(text.contains("downloaded files are removed"));
+    fn a_model_review_is_only_that_model_and_never_the_runtime() {
+        let (view, data) = view("text");
+        let model = addon::model("Qwen3.5-2B-Q4_K_M.gguf").expect("model");
+        let text = confirm_text(&view, Target::Model(model));
+        assert!(text.contains(model.label), "{text}");
+        assert!(text.contains("huggingface.co"), "{text}");
+        assert!(text.contains("no publisher signature"), "{text}");
+        assert!(text.contains("Fits fully on GPU"), "{text}");
+        assert!(text.contains("partial file is removed"), "{text}");
+        assert!(!text.contains("llama-b12650"), "{text}");
+        assert!(
+            !data.exists(),
+            "describing a download must not create files"
+        );
+    }
+
+    #[test]
+    fn the_runtime_review_shows_size_source_checks_and_destination() {
+        let (view, data) = view("runtime-text");
+        let text = confirm_text(&view, Target::Runtime);
+        assert!(text.contains("github.com/ggml-org/llama.cpp"), "{text}");
+        assert!(text.contains("signed build attestation"), "{text}");
+        assert!(text.contains("38.9 MB"), "{text}");
+        assert!(text.contains("Needs:"), "{text}");
+        assert!(
+            text.contains(&view.layout.runtime_dir.display().to_string()),
+            "{text}"
+        );
         assert!(
             !data.exists(),
             "describing a download must not create files"
@@ -493,14 +560,10 @@ mod tests {
 
     #[test]
     fn the_inkling_approval_lists_the_complete_model_set_and_gpu_mode() {
-        let data =
-            std::env::temp_dir().join(format!("argentum-inkling-confirm-{}", std::process::id()));
-        let layout = layout(&data).expect("layout");
+        let (view, data) = view("inkling-confirm");
         let model = addon::model("Inkling-2-Mini-AD-Q4_K.gguf").expect("Inkling model");
-        let text = confirm_text(&layout, model);
-        assert!(model_detail_text(model).contains("3 model files, 17.21 GB"));
-        assert!(text.contains("up to 4 files"), "{text}");
-        assert!(text.contains("up to 17.25 GB"), "{text}");
+        let text = confirm_text(&view, Target::Model(model));
+        assert!(model_detail_text(model).contains("3 model files"));
         assert!(text.contains("Inkling-2-Mini-AD-Q4_K.gguf"), "{text}");
         assert!(
             text.contains("Inkling-2-Mini-Uncensored-LoRA.gguf"),
@@ -518,18 +581,58 @@ mod tests {
     }
 
     #[test]
-    fn the_not_installed_state_says_so() {
-        let status = addon::Status {
-            runtime_installed: false,
-            models: Vec::new(),
-        };
-        assert!(not_installed_text(&status).contains("not installed"));
-        assert!(not_installed_text(&status).contains("works without it"));
+    fn every_listed_quantization_is_a_row_with_a_fit_and_the_first_of_a_family_is_marked() {
+        let (view, data) = view("rows");
+        let rows = local_setup::model_rows(&view.layout, &view.memory);
+        let views = model_views(&rows);
+        assert_eq!(views.len(), addon::MODELS.len());
+        assert!(views
+            .iter()
+            .all(|row| !row.fit.is_empty() && !row.installed));
+        let families = views.iter().filter(|row| row.show_family).count();
+        let distinct = addon::MODELS
+            .iter()
+            .map(|model| model.family)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        assert_eq!(families, distinct, "one header per family, in list order");
+        let small = views
+            .iter()
+            .find(|row| row.id == "Qwen3.5-0.8B-Q8_0.gguf")
+            .expect("row");
+        assert_eq!(small.fit, "Fits on GPU");
+        let big = views
+            .iter()
+            .find(|row| row.id == "Inkling-2-Mini-AD-Q4_K.gguf")
+            .expect("row");
+        assert_eq!(big.fit, "Needs offload");
+        assert!(!data.exists());
     }
 
     #[test]
-    fn sizes_read_plainly() {
-        assert_eq!(size_text(34_403_304), "34.4 MB");
-        assert_eq!(size_text(2_740_937_888), "2.74 GB");
+    fn the_idle_text_says_when_the_runtime_is_missing() {
+        let none = addon::Status {
+            runtime_installed: false,
+            models: Vec::new(),
+        };
+        assert!(idle_text(&none, true).contains("not installed"));
+        assert!(idle_text(&none, true).contains("optional"));
+        assert!(idle_text(&none, false).contains("cannot install"));
+        let runtime_only = addon::Status {
+            runtime_installed: true,
+            models: Vec::new(),
+        };
+        assert!(idle_text(&runtime_only, true).contains("no model"));
+    }
+
+    #[test]
+    fn the_runtime_offer_names_size_source_and_needs() {
+        let choice = local_setup::runtime_choice(&view("offer").0.hardware);
+        if choice.artifact.is_some() {
+            let text = runtime_offer_text(&choice, false);
+            assert!(text.contains("38.9 MB") && text.contains("github.com/ggml-org/llama.cpp"));
+            assert!(text.contains("Needs:"), "{text}");
+            assert_eq!(runtime_offer_text(&choice, true), "llama.cpp is installed.");
+        }
     }
 }

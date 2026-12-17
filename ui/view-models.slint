@@ -370,7 +370,17 @@ export struct HarnessModuleView {
 export struct AddonModelView {
     id: string,
     label: string,
+    // The model without its quantization, shown once above its quantizations.
+    family: string,
+    quant: string,
+    show_family: bool,
     detail: string,
+    size: string,
+    // How it would run on this computer: Fits on GPU, Needs offload, CPU only, Too large.
+    fit: string,
+    fit_detail: string,
+    fit_tone: string,
+    installed: bool,
 }
 
 // One Hugging Face search result in the model marketplace.
