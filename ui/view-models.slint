@@ -112,6 +112,9 @@ export struct AttachmentView {
     ordinal: int,
     // Why the file cannot be sent, or empty.
     warning: string,
+    // Height shared by every card of one list: tall enough for the first lines
+    // of text and for a whole refusal reason.
+    card_h: length,
 }
 
 export struct ConversationMessageView {

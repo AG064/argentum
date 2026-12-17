@@ -14,9 +14,11 @@ export component AttachmentCard inherits Rectangle {
     in property <bool> removable: false;
     callback opened();
     callback removed();
+    // A row of cards shares one height, so the grid stays even. 0 means the
+    // card's own height.
+    in property <length> cell-height: 0px;
     private property <length> tile: 36px;
-    width: 216px;
-    height: col.preferred-height;
+    height: root.cell-height > 0px ? root.cell-height : col.preferred-height;
     border-radius: Theme.r-md;
     background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : Theme.surface;
     border-width: Theme.hair;
@@ -35,6 +37,7 @@ export component AttachmentCard inherits Rectangle {
     }
 
     col := VerticalLayout {
+        alignment: start;
         padding: Theme.sp8;
         spacing: Theme.sp6;
         HorizontalLayout {
@@ -114,21 +117,37 @@ export component AttachmentCard inherits Rectangle {
     }
 }
 
-// The cards of a message side by side. A phone scrolls them sideways.
-export component AttachmentStrip inherits Flickable {
+// The cards of a message in a grid that wraps, so every card and every refusal
+// reason stays fully readable. Two rows show at once; more scroll, and the
+// start of the next row stays in view as the cue that there is more.
+export component AttachmentStrip inherits Rectangle {
     in property <[AttachmentView]> files;
     in property <bool> removable: false;
     callback opened(int);
     callback removed(int);
-    height: row.preferred-height;
-    content-width: max(row.preferred-width, self.width);
-    content-height: row.preferred-height;
-    interactive: App.touch_device;
-    row := HorizontalLayout {
-        spacing: Theme.sp8;
-        alignment: start;
+    private property <length> gap: Theme.sp8;
+    private property <int> cols: self.width >= 2 * 216px + root.gap ? max(1, floor((self.width + root.gap) / (216px + root.gap))) : self.width >= 2 * 150px + root.gap ? 2 : 1;
+    private property <length> card-w: min(216px, (self.width - (root.cols - 1) * root.gap) / root.cols);
+    private property <int> rows: ceil(root.files.length / root.cols);
+    // Tall enough for the tallest kind of card present: first lines of text,
+    // and the whole of a refusal reason.
+    private property <length> card-h: root.files.length > 0 ? root.files[0].card_h : 0px;
+    private property <length> full-h: root.rows * root.card-h + max(0, root.rows - 1) * root.gap;
+    private property <length> shown-h: root.rows <= 2 ? root.full-h : 2 * root.card-h + 2 * root.gap + root.card-h * 0.3;
+    height: root.shown-h;
+    clip: true;
+
+    fl := Flickable {
+        width: root.width;
+        height: root.height;
+        viewport-width: root.width;
+        viewport-height: root.full-h;
+        interactive: true;
         for file[index] in root.files: AttachmentCard {
-            y: 0;
+            x: mod(index, root.cols) * (root.card-w + root.gap);
+            y: floor(index / root.cols) * (root.card-h + root.gap);
+            width: root.card-w;
+            cell-height: root.card-h;
             file: file;
             removable: root.removable;
             opened => { root.opened(index); }

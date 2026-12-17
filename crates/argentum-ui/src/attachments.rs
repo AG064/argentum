@@ -90,8 +90,9 @@ impl AttachmentSource {
                             .flatten();
                         view_of(&file.meta, thumb, file.ordinal as i32, String::new())
                     })
-                    .collect()
+                    .collect::<Vec<_>>()
             })
+            .map(even_heights)
             .unwrap_or_default()
     }
 
@@ -156,7 +157,23 @@ pub(crate) fn view_of(
         thumb: thumb.unwrap_or_default(),
         ordinal,
         warning: warning.into(),
+        card_h: 0.0,
     }
+}
+
+/// Gives every card of one list the same height: the tallest kind present.
+pub(crate) fn even_heights(mut views: Vec<AttachmentView>) -> Vec<AttachmentView> {
+    let height = views
+        .iter()
+        .map(|view| {
+            52.0 + if view.preview.is_empty() { 0.0 } else { 78.0 }
+                + if view.warning.is_empty() { 0.0 } else { 66.0 }
+        })
+        .fold(52.0_f32, f32::max);
+    for view in &mut views {
+        view.card_h = height;
+    }
+    views
 }
 
 /// A small square picture of a PNG or JPEG, or nothing when it cannot be read
@@ -211,7 +228,7 @@ fn publish_pending(window: &MainWindow) {
     });
     window
         .global::<App>()
-        .set_pending_attachments(slint::ModelRc::new(VecModel::from(views)));
+        .set_pending_attachments(slint::ModelRc::new(VecModel::from(even_heights(views))));
 }
 
 /// Adds files the owner chose to the next message. A file that breaks a limit,
@@ -307,7 +324,7 @@ pub(crate) fn take_pending_files(window: &MainWindow) -> Vec<FileAttachment> {
         .enumerate()
         .map(|(index, file)| view_of(&file.meta, file.thumb.clone(), index as i32, String::new()))
         .collect::<Vec<_>>();
-    app.set_live_attachments(slint::ModelRc::new(VecModel::from(views)));
+    app.set_live_attachments(slint::ModelRc::new(VecModel::from(even_heights(views))));
     LIVE.with(|live| *live.borrow_mut() = taken);
     files
 }

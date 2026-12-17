@@ -1401,6 +1401,7 @@ fn scenes() -> Vec<Scene> {
         }),
         s("09-attach-preview-text", D, |ui| {
             modules(ui, "standard");
+            conversation(ui);
             composer_with_files(ui);
             ui.window()
                 .global::<App>()
@@ -1408,6 +1409,7 @@ fn scenes() -> Vec<Scene> {
         }),
         s("09-attach-preview-image", D, |ui| {
             modules(ui, "standard");
+            conversation(ui);
             composer_with_files(ui);
             ui.window()
                 .global::<App>()
@@ -1415,6 +1417,7 @@ fn scenes() -> Vec<Scene> {
         }),
         s("09-attach-preview-pdf", (420, 820), |ui| {
             modules(ui, "standard");
+            conversation(ui);
             composer_with_files(ui);
             ui.window()
                 .global::<App>()
@@ -1422,6 +1425,7 @@ fn scenes() -> Vec<Scene> {
         }),
         s("09-attach-preview-other", D, |ui| {
             modules(ui, "standard");
+            conversation(ui);
             composer_with_files(ui);
             ui.window()
                 .global::<App>()
