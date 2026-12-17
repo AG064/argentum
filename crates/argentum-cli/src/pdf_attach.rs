@@ -45,7 +45,7 @@ pub fn read_pdf_text(pdf: &[u8]) -> (Option<String>, Option<u32>) {
     let Ok(worker_bytes) = std::fs::read(&worker) else {
         return (None, None);
     };
-    let worker_sha = format!("{:x}", Sha256::digest(&worker_bytes));
+    let worker_sha = hex::encode(Sha256::digest(&worker_bytes));
     let Ok(paths) = argentum_platform::AppPaths::discover() else {
         return (None, None);
     };
