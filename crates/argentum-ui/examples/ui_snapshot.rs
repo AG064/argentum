@@ -185,6 +185,9 @@ fn base(ui: &UiHandle) {
             selected: true,
             thinking_levels: Default::default(),
             build: Default::default(),
+            free: false,
+            lacks_tools: false,
+            heading: Default::default(),
         },
         argentum_ui::ProviderModelView {
             id: "gemma-4-large".into(),
@@ -195,6 +198,9 @@ fn base(ui: &UiHandle) {
             selected: false,
             thinking_levels: Default::default(),
             build: Default::default(),
+            free: false,
+            lacks_tools: false,
+            heading: Default::default(),
         },
     ])));
     window.set_session_items(ModelRc::new(VecModel::from(
@@ -648,6 +654,8 @@ fn model_picker(ui: &UiHandle, local: bool) {
                 context_window_tokens: Some(if local { 32_768 } else { 400_000 }),
                 thinking_levels: levels.clone(),
                 maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
             })
             .collect(),
         selected_model: models[0].0.into(),
@@ -677,6 +685,146 @@ fn model_picker(ui: &UiHandle, local: bool) {
     }
     window.set_provider_menu_open(true);
 }
+/// The model picker on OpenRouter: free models first under their heading,
+/// paid ones after, one model that cannot run tools, and the free-model note.
+/// `free_only` turns the Free only filter on.
+fn model_picker_openrouter(ui: &UiHandle, free_only: bool) {
+    use argentum_domain::{AppEvent, ProviderCatalogSource, ProviderModel, ThinkingMode};
+    use ThinkingMode::{High, Low, Medium};
+    let window = ui.window();
+    window.set_active_session_id(uuid::Uuid::new_v4().to_string().into());
+    // OpenRouter is the saved, selected profile, so the list highlights it.
+    let profile = |id: &str,
+                   label: &str,
+                   kind: &str,
+                   kind_label: &str,
+                   endpoint: &str,
+                   model: &str,
+                   selected: bool,
+                   key: bool| {
+        argentum_ui::ProviderProfileView {
+            id: id.into(),
+            label: label.into(),
+            kind: kind.into(),
+            kind_label: kind_label.into(),
+            endpoint: endpoint.into(),
+            model: model.into(),
+            selected,
+            credential_configured: key,
+            credential_supported: key,
+        }
+    };
+    window.set_provider_profiles(ModelRc::new(VecModel::from(vec![
+        profile(
+            "openrouter",
+            "OpenRouter",
+            "openai-compatible",
+            "OpenAI-compatible",
+            "https://openrouter.ai/api/v1/",
+            "openai/gpt-5.6",
+            true,
+            true,
+        ),
+        profile(
+            "deepseek",
+            "DeepSeek",
+            "openai-compatible",
+            "OpenAI-compatible",
+            "https://api.deepseek.com/v1/",
+            "deepseek-v4-flash",
+            false,
+            true,
+        ),
+        profile(
+            "lm-studio",
+            "LM Studio",
+            "lm-studio",
+            "Local",
+            "http://127.0.0.1:1234/v1/",
+            "qwen3-coder-next",
+            false,
+            false,
+        ),
+    ])));
+    window.set_provider_id("openrouter".into());
+    window.set_provider_label("OpenRouter".into());
+    window.set_provider_endpoint("https://openrouter.ai/api/v1/".into());
+    window.set_provider_model("openai/gpt-5.6".into());
+    window.set_provider_models_pending("list".into());
+    window.set_provider_models_provider_id("openrouter".into());
+    let model = |id: &str,
+                 label: &str,
+                 context: u64,
+                 free: Option<bool>,
+                 tools: Option<bool>,
+                 think: bool| {
+        ProviderModel {
+            id: id.into(),
+            label: label.into(),
+            context_window_tokens: Some(context),
+            thinking_levels: if think {
+                vec![Low, Medium, High]
+            } else {
+                Vec::new()
+            },
+            free,
+            supports_tools: tools,
+            ..ProviderModel::default()
+        }
+    };
+    ui.apply_event(&AppEvent::ProviderModelsSnapshot {
+        provider_id: "openrouter".into(),
+        models: vec![
+            model(
+                "openai/gpt-5.6",
+                "OpenAI: GPT-5.6",
+                400_000,
+                Some(false),
+                Some(true),
+                true,
+            ),
+            model(
+                "qwen/qwen3-coder:free",
+                "Qwen: Qwen3 Coder (free)",
+                262_144,
+                Some(true),
+                Some(true),
+                false,
+            ),
+            model(
+                "deepseek/deepseek-v4.1-flash:free",
+                "DeepSeek: V4.1 Flash (free)",
+                131_072,
+                Some(true),
+                Some(true),
+                true,
+            ),
+            model(
+                "vendor/chat-only:free",
+                "Vendor: Chat Only (free)",
+                32_768,
+                Some(true),
+                Some(false),
+                false,
+            ),
+            model(
+                "openrouter/auto",
+                "Auto Router",
+                2_000_000,
+                None,
+                Some(true),
+                false,
+            ),
+        ],
+        selected_model: "openai/gpt-5.6".into(),
+        source: ProviderCatalogSource::Live,
+    });
+    let app = window.global::<App>();
+    app.set_model_scope_session(false);
+    app.set_provider_free_only(free_only);
+    window.set_provider_menu_open(true);
+}
+
 /// Cleared drafts listed above the composer, ready to bring back.
 /// A PNG of a soft diagonal gradient, for picture cards.
 fn gradient_png(width: u32, height: u32) -> Vec<u8> {
@@ -1161,6 +1309,8 @@ fn tiers_reply(ui: &UiHandle) {
         context_window_tokens: Some(128_000),
         thinking_levels: Vec::new(),
         maximum_output_tokens: None,
+        free: None,
+        supports_tools: None,
     };
     ui.window()
         .set_provider_models_provider_id("lm-studio".into());
@@ -1391,6 +1541,28 @@ fn scenes() -> Vec<Scene> {
             modules(ui, "full");
             conversation(ui);
             model_picker(ui, true);
+        }),
+        s("08-model-picker-openrouter", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            model_picker_openrouter(ui, false);
+        }),
+        s("08-model-picker-openrouter-free-only", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            model_picker_openrouter(ui, true);
+        }),
+        s("08-model-picker-openrouter-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            conversation(ui);
+            model_picker_openrouter(ui, false);
+            silver(ui);
+        }),
+        s("08-model-picker-openrouter-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "full");
+            conversation(ui);
+            model_picker_openrouter(ui, false);
         }),
         s("08-model-picker-phone", (430, 880), |ui| {
             ui.window().set_touch_device(true);
