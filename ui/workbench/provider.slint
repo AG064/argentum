@@ -526,7 +526,10 @@ export component ProviderMenu inherits Sheet {
             }
         }
         Scroller {
-            height: min(models.preferred-height, 240px);
+            // Preferred, not fixed, so a tall popover shrinks the list instead of
+            // letting the rows below it overlap the list.
+            preferred-height: min(models.preferred-height, 300px);
+            min-height: min(models.preferred-height, 120px);
             vertical-stretch: 1;
             content-height: models.preferred-height;
             models := VerticalLayout {
@@ -536,12 +539,25 @@ export component ProviderMenu inherits Sheet {
                 spacing: Theme.sp1;
                 if root.models-shown: VerticalLayout {
                 spacing: Theme.sp1;
-                for model in App.provider_free_only && App.provider_models_free_available ? App.provider_models_free : App.provider_models: VerticalLayout {
+                for model[index] in App.provider_free_only && App.provider_models_free_available ? App.provider_models_free : App.provider_models: VerticalLayout {
                     spacing: Theme.sp1;
                     if model.heading != "" && !App.provider_free_only: HorizontalLayout {
                         height: 26px;
                         padding-left: Theme.sp10;
                         SectionLabel { text: model.heading; }
+                    }
+                    // The free-model note scrolls with the list, above the
+                    // first free row, so it never covers a row.
+                    if model.free && index == 0: HorizontalLayout {
+                        padding-left: Theme.sp10;
+                        padding-right: Theme.sp10;
+                        padding-bottom: Theme.sp2;
+                        Label {
+                            text: "Free models have daily request limits, and some free providers may keep prompts.";
+                            tone: "muted";
+                            size: "xs";
+                            wrap: word-wrap;
+                        }
                     }
                     Row {
                         title: model.label;
@@ -567,24 +583,12 @@ export component ProviderMenu inherits Sheet {
                 }
             }
         }
-        if root.models-shown && App.provider_models_free_available: HorizontalLayout {
-            padding-top: Theme.sp4;
-            padding-bottom: Theme.sp2;
-            padding-left: Theme.sp10;
-            padding-right: Theme.sp10;
-            Label {
-                text: "Free models have daily request limits, and some free providers may keep prompts.";
-                tone: "muted";
-                size: "xs";
-                wrap: word-wrap;
-            }
-        }
         // Whether a model choice is for this session only or becomes the new
         // default. Neither changes permissions or the workspace policy.
         if root.models-shown && App.active_session_id != "": HorizontalLayout {
             height: 32px;
             padding-left: Theme.sp10;
-            padding-right: Theme.sp6;
+            padding-right: Theme.sp10;
             spacing: Theme.sp2;
             Label { text: "A model choice applies to"; tone: "secondary"; size: "sm"; horizontal-stretch: 1; y: (parent.height - self.height) / 2; }
             Chip {

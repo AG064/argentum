@@ -693,6 +693,59 @@ fn model_picker_openrouter(ui: &UiHandle, free_only: bool) {
     use ThinkingMode::{High, Low, Medium};
     let window = ui.window();
     window.set_active_session_id(uuid::Uuid::new_v4().to_string().into());
+    // OpenRouter is the saved, selected profile, so the list highlights it.
+    let profile = |id: &str,
+                   label: &str,
+                   kind: &str,
+                   kind_label: &str,
+                   endpoint: &str,
+                   model: &str,
+                   selected: bool,
+                   key: bool| {
+        argentum_ui::ProviderProfileView {
+            id: id.into(),
+            label: label.into(),
+            kind: kind.into(),
+            kind_label: kind_label.into(),
+            endpoint: endpoint.into(),
+            model: model.into(),
+            selected,
+            credential_configured: key,
+            credential_supported: key,
+        }
+    };
+    window.set_provider_profiles(ModelRc::new(VecModel::from(vec![
+        profile(
+            "openrouter",
+            "OpenRouter",
+            "openai-compatible",
+            "OpenAI-compatible",
+            "https://openrouter.ai/api/v1/",
+            "openai/gpt-5.6",
+            true,
+            true,
+        ),
+        profile(
+            "deepseek",
+            "DeepSeek",
+            "openai-compatible",
+            "OpenAI-compatible",
+            "https://api.deepseek.com/v1/",
+            "deepseek-v4-flash",
+            false,
+            true,
+        ),
+        profile(
+            "lm-studio",
+            "LM Studio",
+            "lm-studio",
+            "Local",
+            "http://127.0.0.1:1234/v1/",
+            "qwen3-coder-next",
+            false,
+            false,
+        ),
+    ])));
     window.set_provider_id("openrouter".into());
     window.set_provider_label("OpenRouter".into());
     window.set_provider_endpoint("https://openrouter.ai/api/v1/".into());
