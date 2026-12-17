@@ -286,6 +286,13 @@ fn lines_for(entry: &TimelineEntry) -> Vec<Line> {
                 first.prefix_tone = Tone::Accent;
             }
             lines.append(&mut body);
+            if entry.state == "steering" {
+                lines.push(Line::new(
+                    "  ",
+                    Tone::Plain,
+                    vec![("Sent during the run".to_owned(), Tone::Muted)],
+                ));
+            }
         }
         TimelineKind::Assistant => {
             lines.push(blank());

@@ -2193,6 +2193,63 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
                 .global::<App>()
                 .set_steer_notice("Your note was added to the run.".into());
         }),
+        s("55-composer-queued-followups", D, |ui| {
+            modules(ui, "standard");
+            conversation(ui);
+            ui.window().set_running(true);
+            ui.window().set_run_state("Running".into());
+            ui.window()
+                .global::<App>()
+                .set_queued_prompts(ModelRc::new(VecModel::from(vec![
+                    SharedString::from("Run the tests again and tell me which ones are slow"),
+                    SharedString::from("Summarize what changed
+and list the files touched, with a line each for the reason"),
+                    SharedString::from("Then open a draft pull request description for the import fix, written for a reviewer who has not seen the session"),
+                ])));
+        }),
+        s("56-phone-composer-queued-followups", (360, 760), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "standard");
+            conversation(ui);
+            ui.window().set_running(true);
+            ui.window().set_run_state("Running".into());
+            ui.window()
+                .global::<App>()
+                .set_queued_prompts(ModelRc::new(VecModel::from(vec![
+                    SharedString::from("Run the tests again and tell me which ones are slow"),
+                    SharedString::from("Summarize what changed"),
+                ])));
+        }),
+        s("57-hover-owner-message-actions", D, |ui| {
+            modules(ui, "standard");
+            conversation_with(ui, "Batching the inserts in one transaction fixes it.");
+        }),
+        s("58-phone-owner-message-actions", (360, 760), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "standard");
+            conversation_with(ui, "Batching the inserts in one transaction fixes it.");
+        }),
+        s("59-steering-note-kept-after-run", D, |ui| {
+            modules(ui, "standard");
+            conversation_with(ui, "Batching the inserts in one transaction fixes it.");
+            // The stored history with the note the run took, as after a restart.
+            let model = ui.window().get_conversation_messages();
+            let mut rows = (0..model.row_count())
+                .filter_map(|row| model.row_data(row))
+                .collect::<Vec<_>>();
+            rows.insert(
+                1,
+                argentum_ui::ConversationMessageView {
+                    role: "user".into(),
+                    note: "Sent during the run.".into(),
+                    text: "Keep the fix small and do not touch the schema".into(),
+                    state: "Complete".into(),
+                    ..Default::default()
+                },
+            );
+            ui.window()
+                .set_conversation_messages(ModelRc::new(VecModel::from(rows)));
+        }),
         s("49-phone-running", (360, 760), |ui| {
             modules(ui, "standard");
             conversation(ui);
@@ -2972,7 +3029,22 @@ fn main() {
         if scene.name.contains("select-text") {
             select_text(&ui);
         }
-        if let Some((x, y)) = hover_point(scene.name, scene.size) {
+        // UI_SNAPSHOT_HOVER ("x,y") rests the pointer there in hover scenes;
+        // otherwise a scene may name its own hover point.
+        let env_point = if scene.name.contains("hover") {
+            std::env::var("UI_SNAPSHOT_HOVER")
+                .ok()
+                .map(|spec| {
+                    spec.split(',')
+                        .filter_map(|n| n.trim().parse::<f32>().ok())
+                        .collect::<Vec<_>>()
+                })
+                .filter(|v| v.len() == 2)
+                .map(|v| (v[0], v[1]))
+        } else {
+            None
+        };
+        if let Some((x, y)) = env_point.or_else(|| hover_point(scene.name, scene.size)) {
             let window = ui.window().window();
             window.dispatch_event(slint::platform::WindowEvent::PointerMoved {
                 position: slint::LogicalPosition::new(x, y),

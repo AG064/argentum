@@ -384,6 +384,13 @@ export global App {
     callback queue_prompt(string);
     callback send_next_queued();
     callback clear_queue();
+    // The first line of a follow-up, shortened, for its row.
+    pure callback queue_preview(string) -> string;
+    // Moves one queued follow-up back into the composer, or removes it.
+    callback edit_queued(int);
+    callback remove_queued(int);
+    // Puts a sent message's text in the composer to send again.
+    callback reuse_text(string);
     callback new_session();
     callback select_session(string);
     callback set_goal(string, int, int, int);

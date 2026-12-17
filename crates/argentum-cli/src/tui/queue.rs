@@ -95,6 +95,32 @@ impl FollowUps {
             })
     }
 
+    /// The waiting follow-ups of one session, in the order they will be sent.
+    pub fn pending_list(&self, target: &SubmissionTarget) -> Vec<&str> {
+        self.sessions
+            .get(target)
+            .map(|queue| {
+                queue
+                    .pending
+                    .iter()
+                    .map(|entry| entry.prompt.as_str())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Takes the waiting follow-up with this number (counting from 1) out of
+    /// the queue. The others keep their order.
+    pub fn take_pending(&mut self, target: &SubmissionTarget, number: usize) -> Option<String> {
+        let queue = self.sessions.get_mut(target)?;
+        let index = number
+            .checked_sub(1)
+            .filter(|index| *index < queue.pending.len())?;
+        let entry = queue.pending.remove(index)?;
+        self.prune_empty();
+        Some(entry.prompt)
+    }
+
     pub fn pending_count(&self) -> usize {
         self.sessions
             .values()
