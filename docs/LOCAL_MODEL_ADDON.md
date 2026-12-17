@@ -10,15 +10,29 @@ depend on it.
 
 ## What you see
 
-1. Settings lists four models with their combined model-file size, license and source.
-2. "Review" lists every required file, its size, its host, how it is checked and
-   the folder it goes to. The displayed transfer count and size are maximums:
-   existing files are reused after their pinned checks pass.
-3. Nothing is downloaded until you press "Download and install". That press
-   approves only the files shown. "Cancel download" stops the download and rolls
-   it back.
-4. Once installed, "Remove add-on" stops the local model, then deletes the runtime
-   and the models from the list below. Other model files you added stay.
+1. The first-run provider screen offers "Run models on this computer: install
+   llama.cpp, 38.9 MB, optional". It opens a review of the download, and "Not now"
+   skips it. If Settings > Providers finds no runtime, the same offer is at the top
+   of that page, with its size and what it needs. Neither starts a download.
+2. The runtime and each model are separate downloads. Settings lists every model
+   with each quantization on its own row, with its size and a fit badge for this
+   computer: Fits on GPU, Needs offload, CPU only or Too large. A row marked Too
+   large has no Download button.
+3. "Review" lists every required file, its size, its host, how it is checked and
+   the folder it goes to. For a model it also says how it would run here. The
+   displayed transfer count and size are maximums: existing files are reused after
+   their pinned checks pass.
+4. Nothing is downloaded until you press "Download and install". That press
+   approves only the files shown. The download runs in the background and shows a
+   percentage. "Cancel download" stops the transfer and rolls it back, and a
+   failure shows in place with the list as it was.
+5. Once installed, "Remove runtime and listed models" stops the local model, then
+   deletes the runtime and the models from the list below. Other model files you
+   added stay.
+
+The same steps work from a terminal with `argentum local` (see
+`docs/CLI_GUIDE.md`), and `argentum doctor` prints how to install the runtime when
+it is missing.
 
 Installing does not start the model. The runtime starts only when you choose the
 local model and approve it.
@@ -26,14 +40,47 @@ local model and approve it.
 If llama.cpp is selected and the add-on is not installed, Argentum says "the local
 model add-on is not installed" and points you to Settings.
 
+## Which llama.cpp build
+
+llama.cpp publishes one archive for each platform and graphics backend, such as
+CPU, Vulkan and CUDA on Windows. Argentum offers only an archive it has pinned by
+size and SHA-256 and whose signed attestation it checks, so the choice is among
+the pinned archives (`crates/argentum-update/src/runtime_choice.rs`). Today that
+is the Windows x64 Vulkan build:
+
+- With an NVIDIA, AMD or Intel GPU, the Vulkan build uses it through the normal
+  graphics driver. An NVIDIA GPU needs no CUDA install. The CUDA build needs
+  separate CUDA files and is not offered yet.
+- With no GPU, the same build runs on the CPU, more slowly.
+- On other platforms, Argentum offers no build and says so. Run your own
+  llama-server and add it as a custom endpoint.
+
+The review and `argentum local install-runtime` show the build and the reason.
+
+## How fit is estimated
+
+The fit badge uses the launcher's own rules (`crates/argentum-providers/src/local_fit.rs`),
+the same ones as the model marketplace: the model file plus an estimated KV cache
+for an 8,192-token context.
+
+| Badge | Rule |
+| --- | --- |
+| Fits on GPU | The file plus the cache is within GPU memory minus a 1 GiB margin (2 GiB with a vision projector). |
+| Needs offload | Part must stay in system memory, which keeps 4 GiB free for Windows, and it fits there. |
+| CPU only | No GPU was found and it fits in system memory. |
+| Too large | It fits in neither, or is over the launcher's model size limit. |
+
+It is an estimate. llama.cpp measures free memory again at every launch. Memory and
+GPU are read locally and never sent.
+
 ## What is downloaded
 
 | Item | Source | Checks |
 | --- | --- | --- |
 | llama.cpp b12650 prerelease, Windows x64, Vulkan | github.com/ggml-org/llama.cpp release | Pinned size and SHA-256, the publisher's signed attestation, then the runtime's own archive checks |
-| Qwen3.5 0.8B Q8_0 | Hugging Face, ggml-org/Qwen3.5-0.8B-GGUF at a pinned commit | Pinned size and SHA-256 |
-| Qwen3.5 2B Q4_K_M | Hugging Face, unsloth/Qwen3.5-2B-GGUF at a pinned commit | Pinned size and SHA-256 |
-| Qwen3.5 4B Q4_K_M | Hugging Face, unsloth/Qwen3.5-4B-GGUF at a pinned commit | Pinned size and SHA-256 |
+| Qwen3.5 0.8B, Q8_0 or Q4_0 | Hugging Face, ggml-org/Qwen3.5-0.8B-GGUF at a pinned commit | Pinned size and SHA-256 |
+| Qwen3.5 2B, Q4_K_M, Q5_K_M or Q8_0 | Hugging Face, unsloth/Qwen3.5-2B-GGUF at a pinned commit | Pinned size and SHA-256 |
+| Qwen3.5 4B, Q3_K_M, Q4_K_M, Q5_K_M or Q8_0 | Hugging Face, unsloth/Qwen3.5-4B-GGUF at a pinned commit | Pinned size and SHA-256 |
 | Inkling-2-Mini AD-Q4_K with Uncensored LoRA | Hugging Face, AtomicChat at pinned commits | Base GGUF, LoRA GGUF and mmproj GGUF each have pinned size and SHA-256 |
 
 Inkling is a 26.4B Mixture of Experts model with 3.4B active parameters. Its
@@ -158,10 +205,12 @@ Under the Argentum data folder (`<data>`):
 - Models: `<data>/models/`
 - Temporary files: `<data>/addons/`
 
-Installing goes in this order:
+Installing goes in this order. The runtime and each model are installed
+separately; installing a model does not download the runtime, and installing the
+runtime does not download a model.
 
 1. Leftovers from an earlier attempt are rolled back.
-2. The attestation is checked.
+2. For the runtime, the attestation is checked.
 3. Each missing file downloads into `addons/staging/` as a `.partial` file and is
    kept only if its size and SHA-256 match. The runtime archive must also pass
    the check the runtime repeats before every launch.
