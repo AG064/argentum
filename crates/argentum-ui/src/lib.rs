@@ -3027,6 +3027,22 @@ impl UiHandle {
             self.window.set_provider_credential_configured(
                 credential_supported && credentials.get(&profile.id).copied().unwrap_or(false),
             );
+            // The usage rings show the limits of a Go profile as soon as it is
+            // selected, so they are read here and not only when Usage opens.
+            if credential_supported
+                && credentials.get(&profile.id).copied().unwrap_or(false)
+                && workbench::is_opencode_go_endpoint(&profile.endpoint)
+                && self
+                    .window
+                    .global::<App>()
+                    .get_go_usage_profile_id()
+                    .as_str()
+                    != profile.id
+            {
+                dispatch_now(AppCommand::LoadGoUsage {
+                    profile_id: profile.id.clone(),
+                });
+            }
             if profile_changed {
                 self.window.set_provider_connected(false);
                 self.window.set_provider_probe_state("untested".into());

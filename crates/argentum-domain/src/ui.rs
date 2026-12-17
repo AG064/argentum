@@ -875,12 +875,21 @@ pub enum GoUsageWindowKind {
 }
 
 impl GoUsageWindowKind {
-    /// The window's name as the owner reads it.
+    /// The window's name as the owner reads it. The rolling window lasts five hours.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Rolling => "Rolling",
+            Self::Rolling => "5-hour",
             Self::Weekly => "Weekly",
             Self::Monthly => "Monthly",
+        }
+    }
+
+    /// A two-letter tag that fits under a small ring: "5h", "Wk" or "Mo".
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Rolling => "5h",
+            Self::Weekly => "Wk",
+            Self::Monthly => "Mo",
         }
     }
 }
@@ -899,7 +908,7 @@ pub struct GoUsageWindow {
 }
 
 impl GoUsageWindow {
-    /// "2d 4h", "3h 20m", "12m" or "under a minute" until the reset, read at
+    /// "21d", "2d 4h", "3h", "3h 20m", "12m" or "under a minute" until the reset, read at
     /// `now_unix_seconds`. `None` when the service gave no reset time. A reset
     /// already passed reads "now".
     pub fn resets_in_text(&self, now_unix_seconds: u64) -> Option<String> {
@@ -913,8 +922,12 @@ impl GoUsageWindow {
         );
         Some(if self.resets_at_unix_seconds? <= now_unix_seconds {
             "now".to_owned()
+        } else if days > 0 && hours == 0 {
+            format!("{days}d")
         } else if days > 0 {
             format!("{days}d {hours}h")
+        } else if hours > 0 && minutes == 0 {
+            format!("{hours}h")
         } else if hours > 0 {
             format!("{hours}h {minutes}m")
         } else if minutes > 0 {
@@ -924,17 +937,23 @@ impl GoUsageWindow {
         })
     }
 
-    /// One line: "Weekly 40% used, resets in 2d 4h" or "Monthly limited, resets in 3h 20m".
-    pub fn summary(&self, now_unix_seconds: u64) -> String {
+    /// What the window says without its name: "40% used, resets in 2d 4h" or
+    /// "limit reached, resets in 3h 20m".
+    pub fn detail(&self, now_unix_seconds: u64) -> String {
         let reset = self
             .resets_in_text(now_unix_seconds)
             .map(|text| format!(", resets in {text}"))
             .unwrap_or_default();
         if self.limited {
-            format!("{} limit reached{reset}", self.kind.label())
+            format!("limit reached{reset}")
         } else {
-            format!("{} {}% used{reset}", self.kind.label(), self.percent)
+            format!("{}% used{reset}", self.percent)
         }
+    }
+
+    /// One line: "Weekly 40% used, resets in 2d 4h" or "Monthly limit reached, resets in 3h 20m".
+    pub fn summary(&self, now_unix_seconds: u64) -> String {
+        format!("{} {}", self.kind.label(), self.detail(now_unix_seconds))
     }
 }
 
@@ -943,6 +962,27 @@ impl GoUsageWindow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoUsage {
     pub windows: Vec<GoUsageWindow>,
+}
+
+impl GoUsage {
+    /// The windows on one short line for a status line, joined by a middle dot:
+    /// "5h 42%", "wk 18%", "mo 6%".
+    /// A window that refuses requests reads "limit" in place of its share.
+    /// Empty when the service reported no windows.
+    pub fn compact(&self) -> String {
+        self.windows
+            .iter()
+            .map(|window| {
+                let tag = window.kind.short_label().to_lowercase();
+                if window.limited {
+                    format!("{tag} limit")
+                } else {
+                    format!("{tag} {}%", window.percent)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ")
+    }
 }
 
 /// One rate-limit window a provider reported in its reply headers. Only what
@@ -1178,6 +1218,50 @@ mod tests {
         assert_eq!(ThinkingMode::from_effort_level("none"), None);
         assert_eq!(ThinkingMode::from_effort_level("off"), None);
         assert_eq!(High.label(), "High");
+    }
+
+    #[test]
+    fn go_windows_read_short_and_long() {
+        let window = |kind, percent, limited, resets_in: Option<u64>| GoUsageWindow {
+            kind,
+            percent,
+            limited,
+            resets_at_unix_seconds: resets_in.map(|seconds| 1_000 + seconds),
+        };
+        let usage = GoUsage {
+            windows: vec![
+                window(GoUsageWindowKind::Rolling, 42, false, Some(2 * 3600 + 600)),
+                window(
+                    GoUsageWindowKind::Weekly,
+                    18,
+                    false,
+                    Some(4 * 86_400 + 3 * 3600),
+                ),
+                window(GoUsageWindowKind::Monthly, 6, false, None),
+            ],
+        };
+        assert_eq!(usage.windows[0].kind.label(), "5-hour");
+        assert_eq!(usage.windows[0].kind.short_label(), "5h");
+        assert_eq!(usage.windows[0].detail(1_000), "42% used, resets in 2h 10m");
+        assert_eq!(
+            usage.windows[1].summary(1_000),
+            "Weekly 18% used, resets in 4d 3h"
+        );
+        assert_eq!(usage.windows[2].detail(1_000), "6% used");
+        let monthly = window(GoUsageWindowKind::Monthly, 6, false, Some(21 * 86_400));
+        assert_eq!(monthly.detail(1_000), "6% used, resets in 21d");
+        let hourly = window(GoUsageWindowKind::Rolling, 6, false, Some(3 * 3600));
+        assert_eq!(hourly.detail(1_000), "6% used, resets in 3h");
+        assert_eq!(usage.compact(), "5h 42% \u{b7} wk 18% \u{b7} mo 6%");
+        let blocked = GoUsage {
+            windows: vec![window(GoUsageWindowKind::Weekly, 100, true, Some(60))],
+        };
+        assert_eq!(blocked.compact(), "wk limit");
+        assert_eq!(
+            blocked.windows[0].detail(1_000),
+            "limit reached, resets in 1m"
+        );
+        assert_eq!(GoUsage { windows: vec![] }.compact(), "");
     }
 
     #[test]

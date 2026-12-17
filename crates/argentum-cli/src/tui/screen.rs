@@ -95,6 +95,13 @@ fn footer_row(state: &TuiState, hint: &str, columns: usize) -> Row {
             );
         }
     }
+    // OpenCode Go limits, when they fit beside the rest: "5h 42% · wk 18% · mo 6%".
+    if let Some((usage, limited)) = &state.go_usage {
+        if cells(&left.text) + 3 + cells(usage) < columns {
+            left.push(" \u{00b7} ", Tone::Faint);
+            left.push(usage, if *limited { Tone::Danger } else { Tone::Muted });
+        }
+    }
     let room = columns.saturating_sub(cells(&left.text));
     if cells(&left.text) >= columns {
         return Row::toned(wrap(hint, columns).remove(0), Tone::Muted);

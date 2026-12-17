@@ -567,9 +567,15 @@ export struct RequestRowView {
     timing: [RecordLineView],
 }
 
-// One OpenCode Go allowance window in the Usage panel.
+// One allowance window of a provider that reports limits: a row in the Usage
+// panel and a ring in the usage rings.
 export struct GoWindowView {
+    // "5-hour", "Weekly" or "Monthly".
     label: string,
+    // Two letters that fit under a small ring: "5h", "Wk" or "Mo".
+    short_label: string,
+    // The value and the reset in one phrase: "42% used, resets in 2h 10m".
+    detail: string,
     // "40% used", or "Limit reached" when the service refuses requests.
     value: string,
     // Share used, 0 to 1.

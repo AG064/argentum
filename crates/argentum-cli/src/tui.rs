@@ -220,6 +220,13 @@ pub struct TuiState {
     progress_tick: u8,
     progress_since: std::cell::Cell<Option<std::time::Instant>>,
     context_use: Option<(argentum_domain::SessionId, u64, u64)>,
+    /// The selected profile when it uses OpenCode Go, whose limit windows the
+    /// footer shows.
+    go_profile: Option<String>,
+    /// The windows as one short line, and whether any refuses requests.
+    go_usage: Option<(String, bool)>,
+    /// The windows should be read again from the service.
+    go_usage_wanted: bool,
     interrupt_armed: bool,
     terminal_width: u16,
     coding_preflight_issue: Option<String>,
@@ -284,6 +291,9 @@ impl TuiState {
             progress_tick: 0,
             progress_since: std::cell::Cell::new(None),
             context_use: None,
+            go_profile: None,
+            go_usage: None,
+            go_usage_wanted: false,
             interrupt_armed: false,
             terminal_width: DEFAULT_TERMINAL_WIDTH,
             coding_preflight_issue: None,
@@ -730,6 +740,8 @@ impl TuiState {
                     || self.active_run_id == Some(run_id)
                     || self.active_session_id.is_none();
                 if lifecycle.is_terminal() {
+                    // The run's requests change the OpenCode Go limits.
+                    self.go_usage_wanted |= self.go_profile.is_some();
                     self.followups.terminal(run_id, lifecycle);
                     self.observed_runs.retain(|_, active| *active != run_id);
                     if self.active_run_id == Some(run_id) {
@@ -987,6 +999,20 @@ impl TuiState {
             }
             AppEvent::ProviderProfilesSnapshot { profiles } => {
                 self.apply_provider_profiles(&profiles);
+            }
+            AppEvent::GoUsageLoaded {
+                profile_id, usage, ..
+            } => {
+                if self.go_profile.as_deref() == Some(profile_id.as_str()) {
+                    self.go_usage = usage
+                        .filter(|usage| !usage.windows.is_empty())
+                        .map(|usage| {
+                            (
+                                usage.compact(),
+                                usage.windows.iter().any(|window| window.limited),
+                            )
+                        });
+                }
             }
             AppEvent::HarnessSnapshotLoaded(snapshot) => {
                 self.permission_mode = snapshot
@@ -2069,7 +2095,25 @@ impl TuiState {
             self.model = model;
             self.model_endpoint.clone_from(&profile.endpoint);
             self.refresh_model_name();
+            let go = (!self.local_text_mode && is_opencode_go_endpoint(&profile.endpoint))
+                .then(|| profile.id.clone());
+            if go != self.go_profile {
+                self.go_usage = None;
+                self.go_usage_wanted = go.is_some();
+                self.go_profile = go;
+            }
         }
+    }
+
+    /// The command that reads the OpenCode Go limits again, once, when the
+    /// footer needs them: after the profile is selected and after a run ends.
+    fn take_go_usage_command(&mut self) -> Option<AppCommand> {
+        if !std::mem::take(&mut self.go_usage_wanted) {
+            return None;
+        }
+        self.go_profile
+            .clone()
+            .map(|profile_id| AppCommand::LoadGoUsage { profile_id })
     }
 
     fn refresh_model_name(&mut self) {
@@ -2210,6 +2254,15 @@ impl TuiState {
             }
         }
     }
+}
+
+/// True for the OpenCode Go endpoint, over HTTPS on its own host.
+fn is_opencode_go_endpoint(endpoint: &str) -> bool {
+    url::Url::parse(endpoint).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("opencode.ai")
+            && url.path().trim_end_matches('/') == "/inference/go/openai/v1"
+    })
 }
 
 fn command_kind(command: &AppCommand) -> CommandKind {
@@ -2643,6 +2696,9 @@ where
     progress_clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = false;
     let mut next_frame = tokio::time::Instant::now() + frame_period;
+    if let Some(command) = state.take_go_usage_command() {
+        dispatch_tui_action(state, local, command_tasks, TuiAction::Dispatch(command));
+    }
     loop {
         if dirty && tokio::time::Instant::now() >= next_frame {
             review::revalidate(state, local);
@@ -2694,6 +2750,14 @@ where
                         }
                         if review::take_refresh(state) {
                             review::schedule(state, local, command_tasks);
+                        }
+                        if let Some(command) = state.take_go_usage_command() {
+                            dispatch_tui_action(
+                                state,
+                                local,
+                                command_tasks,
+                                TuiAction::Dispatch(command),
+                            );
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -3506,6 +3570,80 @@ mod tests {
         assert_eq!(state.served_model, None);
         assert_eq!(state.model_name, "DeepSeek-V4-Pro");
     }
+    #[test]
+    fn the_footer_shows_the_go_limit_windows_for_an_opencode_go_profile() {
+        use argentum_domain::{GoUsage, GoUsageWindow, GoUsageWindowKind};
+        let go = argentum_domain::ProviderProfile {
+            id: "opencode-go".into(),
+            label: "OpenCode Go".into(),
+            kind: argentum_domain::ProviderKind::OpenAiCompatible,
+            endpoint: "https://opencode.ai/inference/go/openai/v1/".into(),
+            model: "deepseek-v4.1-flash".into(),
+            selected: true,
+        };
+        let window = |kind, percent| GoUsageWindow {
+            kind,
+            percent,
+            limited: false,
+            resets_at_unix_seconds: None,
+        };
+        let mut state = TuiState::new(PathBuf::from("workspace"), true);
+        // Nothing to read, and nothing shown, for a provider without windows.
+        state.apply_provider_profiles(&[deepseek_profile("deepseek-flash")]);
+        assert!(state.take_go_usage_command().is_none());
+        assert!(!screen::frame(&state, 120, 30)
+            .rows
+            .join("\n")
+            .contains("5h"));
+
+        // Selecting the Go profile asks once for the windows.
+        state.apply_provider_profiles(std::slice::from_ref(&go));
+        assert!(matches!(
+            state.take_go_usage_command(),
+            Some(AppCommand::LoadGoUsage { profile_id }) if profile_id == "opencode-go"
+        ));
+        assert!(state.take_go_usage_command().is_none());
+        state.apply_event(AppEvent::GoUsageLoaded {
+            profile_id: "opencode-go".into(),
+            usage: Some(GoUsage {
+                windows: vec![
+                    window(GoUsageWindowKind::Rolling, 42),
+                    window(GoUsageWindowKind::Weekly, 18),
+                    window(GoUsageWindowKind::Monthly, 6),
+                ],
+            }),
+            error: String::new(),
+        });
+        assert!(
+            screen::frame(&state, 120, 30)
+                .rows
+                .join("\n")
+                .contains("5h 42% \u{b7} wk 18% \u{b7} mo 6%"),
+            "{}",
+            screen::frame(&state, 120, 30).rows.join("\n")
+        );
+        // A narrow terminal keeps the model and drops the windows.
+        assert!(!screen::frame(&state, 30, 30)
+            .rows
+            .join("\n")
+            .contains("5h 42%"));
+
+        // A finished run asks again.
+        state.apply_event(AppEvent::RunStatusChanged {
+            run_id: uuid::Uuid::new_v4(),
+            lifecycle: TaskLifecycle::Complete,
+        });
+        assert!(state.take_go_usage_command().is_some());
+
+        // Leaving the Go profile clears the windows.
+        state.apply_provider_profiles(&[deepseek_profile("deepseek-flash")]);
+        assert!(state.go_usage.is_none());
+        assert!(!screen::frame(&state, 120, 30)
+            .rows
+            .join("\n")
+            .contains("5h"));
+    }
+
     use crate::HostConfig;
 
     fn key(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> KeyEvent {

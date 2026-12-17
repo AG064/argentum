@@ -49,12 +49,14 @@ and it saves nothing. The JSON output has `"read_only": true`. `provider refresh
 the other commands that change the database are refused in that case, with the message
 `another writable Argentum host owns this database`. Refresh the list in the app instead.
 
-`provider usage PROFILE_ID` shows the OpenCode Go allowance windows (rolling, weekly and
+`provider usage PROFILE_ID` shows the OpenCode Go allowance windows (5-hour, weekly and
 monthly): the percent used and when each resets, or that the limit is reached. It asks
 `opencode.ai` with the profile's saved key, only when you run it, and saves nothing, so it
 also works while the desktop app owns the database. A profile that is not OpenCode Go, or a
 key with no Go allowance, prints that there is nothing to show. With `--json` the output is
 `{"provider_id", "available", "windows": [{"kind", "percent", "limited", "resets_at_unix_seconds"}]}`.
+In the terminal chat, the footer shows the same windows on one line while an OpenCode Go
+profile is selected, for example `5h 42% · wk 18% · mo 6%`, and updates after each run.
 
 Every model needs a token budget before it can run. For a model whose context limit is
 built into Argentum, the budget is set from that limit automatically, unless you already

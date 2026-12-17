@@ -535,16 +535,21 @@ pub(crate) fn is_opencode_go_endpoint(endpoint: &str) -> bool {
     })
 }
 
-/// The saved profile that uses OpenCode Go, if any. The first one is used.
+/// The saved profile that uses OpenCode Go, if any. The selected one wins;
+/// otherwise the first one is used.
 pub(crate) fn go_profile_id(window: &MainWindow) -> Option<String> {
     let profiles = window.get_provider_profiles();
-    (0..profiles.row_count())
+    let go = (0..profiles.row_count())
         .filter_map(|index| profiles.row_data(index))
-        .find(|profile| is_opencode_go_endpoint(profile.endpoint.as_str()))
+        .filter(|profile| is_opencode_go_endpoint(profile.endpoint.as_str()))
+        .collect::<Vec<_>>();
+    go.iter()
+        .find(|profile| profile.selected)
+        .or_else(|| go.first())
         .map(|profile| profile.id.to_string())
 }
 
-/// Shows the OpenCode Go windows in the Usage panel and the status bar, or
+/// Shows the allowance windows in the Usage panel and the usage rings, or
 /// clears both when the service reported none.
 pub(crate) fn apply_go_usage(
     window: &MainWindow,
@@ -559,8 +564,7 @@ pub(crate) fn apply_go_usage(
         app.set_go_usage_windows(ModelRc::new(VecModel::from(
             Vec::<crate::GoWindowView>::new(),
         )));
-        app.set_go_status_label("".into());
-        app.set_go_status_tip("".into());
+        app.set_go_usage_summary("".into());
         app.set_go_usage_note(
             if error.is_empty() {
                 ""
@@ -575,20 +579,18 @@ pub(crate) fn apply_go_usage(
         .into_iter()
         .map(|row| crate::GoWindowView {
             label: row.label.into(),
+            short_label: row.short_label.into(),
+            detail: row.detail.into(),
             value: row.value.into(),
             fraction: row.fraction,
             reset: row.reset.into(),
             limited: row.limited,
         })
         .collect::<Vec<_>>();
-    let (label, tip, fraction, limited) = crate::usage::go_status(usage, now_unix_seconds);
     app.set_go_usage_profile_id(profile_id.into());
     app.set_go_usage_windows(ModelRc::new(VecModel::from(rows)));
     app.set_go_usage_note("".into());
-    app.set_go_status_label(label.into());
-    app.set_go_status_tip(tip.into());
-    app.set_go_status_fraction(fraction);
-    app.set_go_status_limited(limited);
+    app.set_go_usage_summary(crate::usage::go_summary(usage, now_unix_seconds).into());
 }
 
 /// The Usage panel's balance line.

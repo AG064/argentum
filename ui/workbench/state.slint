@@ -133,11 +133,11 @@ export global App {
     in-out property <string> go_usage_profile_id: "";
     in-out property <[GoWindowView]> go_usage_windows: [];
     in-out property <string> go_usage_note: "";
-    in-out property <string> go_status_label: "";
-    in-out property <string> go_status_tip: "";
-    // The most used window, 0 to 1; 1 and limited when requests are refused.
-    in-out property <float> go_status_fraction: 0;
-    in-out property <bool> go_status_limited: false;
+    // All windows in one sentence, for screen readers: "5-hour: 42% used, ...".
+    in-out property <string> go_usage_summary: "";
+    // True when the selected provider reports limit windows. The usage rings show
+    // then and only then.
+    out property <bool> usage_rings_shown: go_usage_windows.length > 0 && provider_id == go_usage_profile_id;
     in-out property <string> status_cost_label: "";
     in-out property <string> status_cache_label: "";
     callback set_status_item(string, bool);
