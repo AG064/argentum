@@ -128,6 +128,20 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/attach",
+        "Attach files to the next message: /attach PATH... (Ctrl+V or Alt+V pastes copied files and pictures)",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
+        "/detach",
+        "Remove attachments: /detach for all, /detach N for one",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/retry",
         "Submit the previous prompt as a new task",
         "conversation",

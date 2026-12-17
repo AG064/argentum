@@ -946,7 +946,9 @@ export component Composer inherits Rectangle {
     animate shown-height { duration: Theme.quick; easing: ease-out; }
 
     function send() {
-        if root.can-send && !App.running {
+        if root.can-send && App.attachments_preparing {
+            App.attachment_notice = "A file is still being prepared. Send again in a moment.";
+        } else if root.can-send && !App.running {
             App.submit_task(input.text);
             input.text = "";
         } else if root.can-send && App.running {
@@ -1127,7 +1129,7 @@ export component Composer inherits Rectangle {
                         return accept;
                     }
                     // Files and pictures on the clipboard attach instead of pasting.
-                    if (event.text == "v" || event.text == "V") && (event.modifiers.control || event.modifiers.meta) && App.file_picker_available && App.paste_attachments() {
+                    if (event.text == "v" || event.text == "V") && (event.modifiers.control || event.modifiers.meta) && App.paste_available && App.paste_attachments() {
                         return accept;
                     }
                     reject

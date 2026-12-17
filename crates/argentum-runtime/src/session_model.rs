@@ -46,6 +46,16 @@ impl RuntimeService {
             {
                 return Err(RuntimeError::InvalidProviderModel);
             }
+            if self
+                .cached_profile_model_catalog(&profile.id)?
+                .is_some_and(|models| {
+                    models
+                        .iter()
+                        .any(|entry| entry.id == *model && entry.lacks_tools())
+                })
+            {
+                return Err(RuntimeError::ProviderModelWithoutTools);
+            }
             let budget = self.resolve_model_budget(&profile)?;
             if self
                 .fallback_profile_budget(&profile, &budget, model)

@@ -43,6 +43,13 @@ each call asks the provider. Each model line shows the build the provider publis
 `released` is its release date and `build` is its canonical ID. A repointed model ID
 shows its new build here.
 
+When the provider's list prices a model at zero, the line ends with `[free]`, and free
+models are listed first, with a note that free models have daily request limits and that some
+free providers may keep prompts. `--free` shows only free models. A model whose list says it
+cannot call tools ends with `[no tools]`. The JSON output keeps the provider's order and adds
+`free` and `supports_tools` where the provider's list gives them. OpenRouter is the provider
+that lists prices today. See [PROVIDERS.md](PROVIDERS.md).
+
 While the desktop app or another Argentum host has the database open, `provider models`
 still lists the provider's models. It then runs read-only: it prints a line saying so,
 and it saves nothing. The JSON output has `"read_only": true`. `provider refresh` and
@@ -117,7 +124,7 @@ Two presets work a little differently:
 & $exe provider save azure-openai --label "Azure OpenAI" --kind openai-compatible --endpoint https://NAME.openai.azure.com/openai/v1/ --model DEPLOYMENT_NAME --workspace $ws --database $db
 ```
 
-DeepSeek and OpenCode Go are tested with Argentum. The app lists the other providers on
+DeepSeek, OpenCode Go and OpenRouter are tested with Argentum. The app lists the other providers on
 its Testing tab.
 
 A new setup asks before it changes anything. Check the effective policy with
@@ -132,7 +139,7 @@ approval or widen the policy.
 & $exe verification list --workspace $ws --database $db
 ```
 
-`run` also takes `--file PATH`, repeatable, to attach text, code, PDF or picture files to the task. See [Attaching files](FILE_ATTACHMENTS.md) for the kinds, limits and refusals. `--file` cannot be combined with `--skill`, `--goal` or `--final-result`.
+`run` also takes `--file PATH`, repeatable, to attach text, code, PDF or picture files to the task, and `--image PATH` for pictures. A picture is turned upright and shrunk to at most 2000 px before it is sent. See [Attaching files](FILE_ATTACHMENTS.md) for the kinds, limits and refusals. `--file` cannot be combined with `--skill`, `--goal` or `--final-result`.
 
 In chat:
 
@@ -145,6 +152,16 @@ In chat:
 - `/compact` summarizes the session context to free space. It uses the selected model and
   can consume usage. `/compact deactivate` turns the summary off without calling a model.
 - `/steer TEXT` applies your text to the active run at its next request.
+- `/attach PATH...` attaches files to your next message. Put quotes around a path that has
+  spaces. Ctrl+V or Alt+V attaches files or a picture you copied (Alt+V is the one to use in
+  Windows Terminal and WSL, which keep Ctrl+V for text). Dragging a picture into the terminal
+  attaches it; any other file pasted or dragged stays as text, so a path is never turned into
+  file contents by accident (use `/attach` for that). The files show as chips above the composer, such as
+  `[Image #1 screenshot.png 340 KB] [File #2 main.rs 2 KB]`, marked `preparing` until they are
+  ready. Backspace on an empty composer removes the last chip, `/detach N` removes chip N
+  and `/detach` removes all. Enter sends the message with its files. A message with only
+  files is sent with a short default request. Attachments are not available in local text-only
+  chat, and `/steer` is refused while files are pending.
 - `/memory` lists the project's memory notes. `/memory add TEXT`, `/memory edit N TEXT` and
   `/memory delete N` change them, and `/memory export` prints them as Markdown. Notes are
   stored with the project's data, not in the repository, and a note that looks like it holds

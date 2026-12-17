@@ -29,7 +29,10 @@ slint::include_modules!();
 
 mod activity;
 mod attachments;
-pub use attachments::{add_pending_files, pending_count, set_pending_files, AttachmentLoader};
+pub use attachments::{
+    add_pending_files, begin_preparing, finish_preparing, pending_count, preparing_count,
+    set_pending_files, AttachmentLoader,
+};
 mod drafts;
 mod limits;
 mod markdown;
@@ -355,6 +358,9 @@ impl UiHandle {
         let Ok(ordinal) = usize::try_from(ordinal) else {
             return;
         };
+        if message.is_empty() && attachments::is_preparing(ordinal) {
+            return;
+        }
         let content = match message {
             "" => attachments::local_content(false, ordinal),
             "live" => attachments::local_content(true, ordinal),
@@ -3147,11 +3153,23 @@ impl UiHandle {
             .global::<App>()
             .set_provider_models_cached(source == argentum_domain::ProviderCatalogSource::Cached);
         let pending = self.window.get_provider_models_pending().to_string();
+        // Free models first, each group in the provider's order. A model counts
+        // as free only when the provider's list prices it at zero.
+        let (free, paid): (Vec<_>, Vec<_>) =
+            models.iter().cloned().partition(ProviderModel::is_free);
+        let ordered = free.iter().chain(paid.iter()).cloned().collect::<Vec<_>>();
+        let endpoint = self.window.get_provider_endpoint();
         self.window.set_provider_models(provider_model_view_model(
-            &self.window.get_provider_endpoint(),
-            models,
+            &endpoint,
+            &ordered,
             selected_model,
         ));
+        let app = self.window.global::<App>();
+        app.set_provider_models_free(provider_model_view_model(&endpoint, &free, selected_model));
+        app.set_provider_models_free_available(!free.is_empty());
+        if free.is_empty() {
+            app.set_provider_free_only(false);
+        }
         match pending.as_str() {
             "list" => self.window.set_provider_models_loading(false),
             "select" => self.window.set_provider_model_selecting(false),
@@ -6156,9 +6174,20 @@ fn provider_model_view_model(
     models: &[ProviderModel],
     selected_model: &str,
 ) -> ModelRc<ProviderModelView> {
+    let any_free = models.iter().any(ProviderModel::is_free);
     let rows = models
         .iter()
-        .map(|model| ProviderModelView {
+        .enumerate()
+        .map(|(index, model)| ProviderModelView {
+            free: model.is_free(),
+            lacks_tools: model.lacks_tools(),
+            heading: match (any_free, index) {
+                (true, 0) if model.is_free() => "FREE".into(),
+                (true, index) if index > 0 && !model.is_free() && models[index - 1].is_free() => {
+                    "OTHER MODELS".into()
+                }
+                _ => SharedString::default(),
+            },
             id: model.id.clone().into(),
             label: {
                 let published = argentum_domain::model_display_name(endpoint, &model.id);
@@ -6886,6 +6915,10 @@ where
             return;
         };
         if window.get_submission_pending() {
+            return;
+        }
+        if attachments::preparing_count() > 0 {
+            // A message waits for its files; the composer keeps the text.
             return;
         }
         window.set_submission_pending(true);
@@ -10352,6 +10385,8 @@ mod tests {
             context_window_tokens: Some(128_000),
             thinking_levels: Vec::new(),
             maximum_output_tokens: None,
+            free: None,
+            supports_tools: None,
         };
         ui.apply_event(&AppEvent::ProviderModelsSnapshot {
             provider_id: "deepseek".into(),
@@ -10485,6 +10520,8 @@ mod tests {
                 context_window_tokens: Some(400_000),
                 thinking_levels: levels,
                 maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
             };
         app.invoke_refresh_provider_models("openai".into());
         ui.apply_event(&AppEvent::ProviderModelsSnapshot {
@@ -10620,6 +10657,8 @@ mod tests {
             context_window_tokens: Some(1_000_000),
             thinking_levels: levels,
             maximum_output_tokens: None,
+            free: None,
+            supports_tools: None,
         };
         ui.apply_event(&AppEvent::ProviderModelsSnapshot {
             provider_id: "deepseek".into(),
@@ -10693,6 +10732,71 @@ mod tests {
         ui.window()
             .set_provider_models(ModelRc::new(VecModel::from(Vec::new())));
         app.set_provider_models_known(false);
+    }
+
+    fn free_models_are_listed_first_with_headings_and_a_filter(ui: &UiHandle) {
+        use argentum_domain::ProviderCatalogSource;
+        let app = ui.window().global::<App>();
+        ui.window().set_provider_id("openrouter".into());
+        ui.window()
+            .set_provider_endpoint("https://openrouter.ai/api/v1/".into());
+        ui.window()
+            .set_provider_models_provider_id("openrouter".into());
+        let model = |id: &str, free: Option<bool>, tools: Option<bool>| ProviderModel {
+            id: id.into(),
+            label: id.into(),
+            free,
+            supports_tools: tools,
+            ..ProviderModel::default()
+        };
+        ui.apply_event(&AppEvent::ProviderModelsSnapshot {
+            provider_id: "openrouter".into(),
+            models: vec![
+                model("paid/a", Some(false), Some(true)),
+                model("free/b:free", Some(true), Some(true)),
+                model("unknown/c", None, None),
+                model("free/d:free", Some(true), Some(false)),
+            ],
+            selected_model: "paid/a".into(),
+            source: ProviderCatalogSource::Live,
+        });
+        let rows = ui.window().get_provider_models();
+        let row = |index: usize| rows.row_data(index).expect("row");
+        let ids = (0..rows.row_count())
+            .map(|index| row(index).id.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["free/b:free", "free/d:free", "paid/a", "unknown/c"]);
+        assert!(row(0).free && row(1).free && !row(2).free && !row(3).free);
+        assert_eq!(row(0).heading, "FREE");
+        assert_eq!(row(1).heading, "");
+        assert_eq!(row(2).heading, "OTHER MODELS");
+        assert_eq!(row(3).heading, "");
+        assert!(!row(0).lacks_tools && row(1).lacks_tools && !row(3).lacks_tools);
+        let free_rows = app.get_provider_models_free();
+        assert_eq!(free_rows.row_count(), 2);
+        assert!(app.get_provider_models_free_available());
+        // A list with no free model turns the filter off.
+        app.set_provider_free_only(true);
+        ui.apply_event(&AppEvent::ProviderModelsSnapshot {
+            provider_id: "openrouter".into(),
+            models: vec![model("paid/a", Some(false), None)],
+            selected_model: "paid/a".into(),
+            source: ProviderCatalogSource::Live,
+        });
+        assert!(!app.get_provider_models_free_available());
+        assert!(!app.get_provider_free_only());
+        assert_eq!(
+            ui.window()
+                .get_provider_models()
+                .row_data(0)
+                .unwrap()
+                .heading,
+            ""
+        );
+        ui.window()
+            .set_provider_models_provider_id(SharedString::default());
+        ui.window()
+            .set_provider_models(ModelRc::new(VecModel::from(Vec::new())));
     }
 
     fn steering_and_the_queue_follow_the_run(ui: &UiHandle) {
@@ -11468,6 +11572,7 @@ Second grows
         back_closes_the_top_layer_before_it_leaves(&ui);
         interface_changes_can_be_undone_one_at_a_time(&ui);
         model_picker_and_thinking_chip_follow_the_selected_model(&ui);
+        free_models_are_listed_first_with_headings_and_a_filter(&ui);
         a_session_model_and_local_presets_show_in_the_picker(&ui);
         models_by_task_show_change_and_reset(&ui);
         cleared_and_unsent_drafts_come_back(&ui);
@@ -12541,6 +12646,8 @@ Second grows
                 context_window_tokens: Some(32_768),
                 thinking_levels: Vec::new(),
                 maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
             }],
             selected_model: "secondary-model".into(),
             source: ProviderCatalogSource::Live,
@@ -12606,6 +12713,8 @@ Second grows
                 context_window_tokens: Some(32_768),
                 thinking_levels: Vec::new(),
                 maximum_output_tokens: None,
+                free: None,
+                supports_tools: None,
             }],
             selected_model: "secondary-model".into(),
             source: ProviderCatalogSource::Live,
