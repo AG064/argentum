@@ -756,7 +756,12 @@ export component Ring inherits Rectangle {
     // The arc sweeps to a new reading instead of jumping to it.
     private property <float> f: clamp(fraction, 0, 1);
     animate f { duration: Theme.glide; easing: ease-out; }
-    private property <color> tone: fraction >= 0.9 ? Theme.meter-full : fraction >= 0.7 ? Theme.meter-warn : Theme.meter-ok;
+    // Where the arc turns to the warning tone and to the danger tone. `alert`
+    // forces the danger tone, for a limit that is already reached.
+    in property <float> warn-at: 0.7;
+    in property <float> full-at: 0.9;
+    in property <bool> alert: false;
+    private property <color> tone: alert || fraction >= full-at ? Theme.meter-full : fraction >= warn-at ? Theme.meter-warn : Theme.meter-ok;
     animate tone { duration: Theme.glide; }
     // The track and the fill are both strokes along one circle: same center (half the
     // size), same radius (half the size less half the stroke, so neither is clipped at

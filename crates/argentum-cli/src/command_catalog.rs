@@ -361,7 +361,7 @@ pub const COMMANDS: &[CommandEntry] = &[
     cmd(
         "provider",
         &["provider", "usage"],
-        "Show OpenCode Go allowance windows for a provider profile (network, read-only)",
+        "Show OpenCode Go allowance windows and the DeepSeek or OpenRouter balance for a provider profile (network, read-only)",
         Gate::None,
         false,
     ),

@@ -36,6 +36,7 @@ pub mod run_budget;
 pub mod supplemental;
 pub mod text_contract;
 pub mod tool_limits;
+pub mod usage_refresh;
 pub mod usage_settings;
 pub mod verification_inputs;
 pub mod working_context;
@@ -3689,13 +3690,16 @@ pub enum AppEvent {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         error: String,
     },
-    /// A provider's OpenCode Go allowance windows, `None` when it reports
-    /// none (not OpenCode Go, or no Go allowance for the key), or why they
-    /// could not be read.
+    /// What the selected provider reports about usage: OpenCode Go allowance
+    /// windows, or the account balance of DeepSeek and OpenRouter. Each is
+    /// `None` when the provider reports none (another provider, or no Go
+    /// allowance for the key), and `error` says why a read failed.
     GoUsageLoaded {
         profile_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         usage: Option<GoUsage>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        balance: Option<AccountBalance>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         error: String,
     },

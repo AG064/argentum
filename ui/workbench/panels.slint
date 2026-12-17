@@ -722,6 +722,13 @@ component SessionUsage inherits VerticalLayout {
 
 export component UsagePanel inherits Rectangle {
     init => { App.usage_refresh(); }
+    private property <bool> refresh-open: false;
+    private property <[{minutes: int, title: string}]> refresh-choices: [
+        { minutes: 0, title: "Off" },
+        { minutes: 5, title: "Every 5 minutes" },
+        { minutes: 15, title: "Every 15 minutes" },
+        { minutes: 60, title: "Every hour" },
+    ];
     VerticalLayout {
         HorizontalLayout {
             height: 38px;
@@ -741,13 +748,13 @@ export component UsagePanel inherits Rectangle {
         }
         Divider { }
         if App.usage_state == "error": EmptyState { vertical-stretch: 1; icon: "triangle-alert"; title: "Usage could not load"; detail: App.usage_message; }
-        if App.usage_state != "error" && App.usage_rows.length == 0 && App.session_usage_rows.length == 0 && App.go_usage_windows.length == 0 && App.go_usage_note == "": EmptyState {
+        if App.usage_state != "error" && App.usage_rows.length == 0 && App.session_usage_rows.length == 0 && App.go_usage_windows.length == 0 && App.go_usage_note == "" && App.usage_balance_short == "": EmptyState {
             vertical-stretch: 1;
             icon: "activity";
             title: "No usage reported";
             detail: "Totals appear after a provider reports tokens for a completed turn.";
         }
-        if App.usage_rows.length > 0 || App.session_usage_rows.length > 0 || App.go_usage_windows.length > 0 || App.go_usage_note != "": Scroller {
+        if App.usage_rows.length > 0 || App.session_usage_rows.length > 0 || App.go_usage_windows.length > 0 || App.go_usage_note != "" || App.usage_balance_short != "": Scroller {
             vertical-stretch: 1;
             content-height: rows.preferred-height + 20px;
             rows := VerticalLayout {
@@ -756,9 +763,32 @@ export component UsagePanel inherits Rectangle {
                 y: 10px;
                 width: root.width - 28px;
                 spacing: Theme.sp16;
-                if App.go_usage_windows.length > 0 || App.go_usage_note != "": VerticalLayout {
+                if App.go_usage_windows.length > 0 || App.go_usage_note != "" || App.usage_balance_short != "": VerticalLayout {
                     spacing: Theme.sp8;
-                    SectionLabel { text: "OPENCODE GO LIMITS"; height: 22px; }
+                    SectionLabel { text: App.go_usage_windows.length > 0 ? "OPENCODE GO LIMITS" : App.usage_balance_short != "" ? "ACCOUNT BALANCE" : "LIMITS AND BALANCE"; height: 22px; }
+                    if App.go_usage_read_note != "": Label { text: App.go_usage_read_note; tone: "muted"; size: "xs"; }
+                    HorizontalLayout {
+                        spacing: Theme.sp6;
+                        Label { text: "Read again"; tone: "muted"; size: "xs"; vertical-alignment: center; horizontal-stretch: 1; }
+                        Chip {
+                            y: (parent.height - self.height) / 2;
+                            label: App.usage_refresh_minutes == 0 ? "Off" : App.usage_refresh_minutes == 60 ? "Every hour" : "Every " + App.usage_refresh_minutes + " minutes";
+                            trailing-chevron: true;
+                            active: root.refresh-open;
+                            clicked => { root.refresh-open = !root.refresh-open; }
+                        }
+                    }
+                    if root.refresh-open: VerticalLayout {
+                        spacing: Theme.sp1;
+                        for option in root.refresh-choices: Row {
+                            title: option.title;
+                            selected: App.usage_refresh_minutes == option.minutes;
+                            clicked => {
+                                App.set_usage_refresh(option.minutes);
+                                root.refresh-open = false;
+                            }
+                        }
+                    }
                     if App.go_usage_note != "": Label { text: App.go_usage_note; tone: "muted"; size: "xs"; wrap: word-wrap; }
                     for window in App.go_usage_windows: VerticalLayout {
                         spacing: Theme.sp6;
@@ -772,6 +802,15 @@ export component UsagePanel inherits Rectangle {
                             fill: window.limited || window.fraction >= 0.9 ? Theme.meter-full : window.fraction >= 0.7 ? Theme.meter-warn : Theme.silver;
                         }
                         if window.reset != "": Label { text: window.reset; tone: window.limited ? "danger" : "muted"; size: "xs"; }
+                    }
+                    if App.usage_balance_short != "": VerticalLayout {
+                        spacing: Theme.sp4;
+                        HorizontalLayout {
+                            spacing: Theme.sp8;
+                            Label { text: App.go_usage_windows.length > 0 ? "Balance" : "Remaining"; horizontal-stretch: 1; }
+                            Label { text: App.usage_balance_short; mono: true; size: "sm"; tone: "secondary"; }
+                        }
+                        for line in App.usage_balance_lines: Label { text: line; tone: "muted"; size: "xs"; wrap: word-wrap; }
                     }
                 }
                 if App.session_usage_rows.length > 0: SessionUsage { }
