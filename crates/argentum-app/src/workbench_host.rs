@@ -133,31 +133,63 @@ fn connect_folder_picker(ui: &UiHandle) {
 fn connect_folder_picker(_ui: &UiHandle) {}
 
 /// Files reach the composer three ways: the Attach button, a drop on the
-/// window, and a paste. Each is the owner's own action. The files are read here,
-/// off the UI thread because a PDF can take a moment, bounded, and checked
-/// again by the runtime.
+/// window, and a paste. Each is the owner's own action. The files are read and
+/// pictures are prepared (turned upright, shrunk, re-encoded) here, off the UI
+/// thread because that can take a moment, bounded, and checked again by the
+/// runtime.
 fn connect_file_attach(ui: &UiHandle) {
     connect_file_drop(ui);
     #[cfg(windows)]
-    connect_file_picker_and_paste(ui);
+    connect_file_picker(ui);
+    #[cfg(not(target_os = "android"))]
+    connect_paste(ui);
 }
 
-/// Reads the paths in the background, then adds them to the next message.
+/// Puts a card for each path on the composer at once, in a "Preparing" state,
+/// then reads the files in the background and swaps each card for the real
+/// one, or shows why the file was left out on its card. Call on the UI thread.
 fn attach_paths(weak: slint::Weak<argentum_ui::MainWindow>, paths: Vec<PathBuf>) {
+    let Some(window) = weak.upgrade() else {
+        return;
+    };
+    let jobs: Vec<(u64, PathBuf)> = paths
+        .into_iter()
+        .take(2 * argentum_domain::attachments::MAX_ATTACHMENTS)
+        .map(|path| {
+            let name = path
+                .file_name()
+                .map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned());
+            (argentum_ui::begin_preparing(&window, &name), path)
+        })
+        .collect();
     std::thread::spawn(move || {
-        let read = argentum_app::read_file_attachments(&paths);
+        for (job, path) in jobs {
+            let result = argentum_cli::attach_input::read_attachment_file(&path);
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                argentum_ui::finish_preparing(&window, job, result);
+            });
+        }
+    });
+}
+
+/// A copied picture gets its card at once, then is prepared in the background.
+/// The clipboard was read on the UI thread; the decoding, shrinking and
+/// encoding are not.
+#[cfg(not(target_os = "android"))]
+fn attach_picture(
+    weak: slint::Weak<argentum_ui::MainWindow>,
+    picture: argentum_cli::clipboard::Picture,
+) {
+    let Some(window) = weak.upgrade() else {
+        return;
+    };
+    let job = argentum_ui::begin_preparing(&window, "pasted-image.png");
+    std::thread::spawn(move || {
+        let result = picture
+            .prepare("pasted-image.png")
+            .map(argentum_cli::attach_input::picture_attachment);
         let _ = weak.upgrade_in_event_loop(move |window| {
-            argentum_ui::add_pending_files(&window, read.files);
-            if !read.notice.is_empty() {
-                let app = window.global::<App>();
-                let shown = app.get_attachment_notice();
-                let notice = if shown.is_empty() {
-                    read.notice
-                } else {
-                    format!("{shown} {}", read.notice)
-                };
-                app.set_attachment_notice(notice.into());
-            }
+            argentum_ui::finish_preparing(&window, job, result);
         });
     });
 }
@@ -192,8 +224,7 @@ fn connect_file_drop(ui: &UiHandle) {
 fn connect_file_drop(_ui: &UiHandle) {}
 
 #[cfg(windows)]
-fn connect_file_picker_and_paste(ui: &UiHandle) {
-    use argentum_app::clipboard_files::{read, Clipboard};
+fn connect_file_picker(ui: &UiHandle) {
     use argentum_app::windows_dialogs::pick_files;
     let app = ui.window().global::<App>();
     app.set_file_picker_available(true);
@@ -204,20 +235,25 @@ fn connect_file_picker_and_paste(ui: &UiHandle) {
         };
         attach_paths(weak.clone(), paths);
     });
+}
+
+/// Ctrl+V (Cmd+V on a Mac) attaches copied files and pictures on Windows,
+/// macOS and Linux. Only the clipboard read happens here, without starting
+/// another program; text on the clipboard pastes as usual.
+#[cfg(not(target_os = "android"))]
+fn connect_paste(ui: &UiHandle) {
+    use argentum_cli::clipboard::{read_quick, Clipboard};
+    let app = ui.window().global::<App>();
+    app.set_paste_available(true);
     let weak = ui.weak_window();
-    app.on_paste_attachments(move || match read() {
+    app.on_paste_attachments(move || match read_quick() {
         Clipboard::Nothing => false,
         Clipboard::Files(paths) => {
             attach_paths(weak.clone(), paths);
             true
         }
-        Clipboard::Picture(png) => {
-            if let Some(window) = weak.upgrade() {
-                argentum_ui::add_pending_files(
-                    &window,
-                    vec![argentum_app::clipboard_picture(&png)],
-                );
-            }
+        Clipboard::Picture(picture) => {
+            attach_picture(weak.clone(), picture);
             true
         }
     });

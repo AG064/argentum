@@ -746,6 +746,23 @@ fn composer_with_files(ui: &UiHandle) {
         .set_draft("Why is this import slow? The report and the screenshot are attached.".into());
 }
 
+/// The composer right after a paste and a drop: one picture still being
+/// prepared, one that failed, and one ready.
+fn composer_preparing(ui: &UiHandle) {
+    ui.window().global::<App>().set_file_picker_available(true);
+    ui.window().global::<App>().set_images_module_on(true);
+    let ready = sample_files().into_iter().take(1).collect();
+    argentum_ui::set_pending_files(ui.window(), ready);
+    argentum_ui::begin_preparing(ui.window(), "pasted-image.png");
+    let failed = argentum_ui::begin_preparing(ui.window(), "IMG_2041.HEIC");
+    argentum_ui::finish_preparing(
+        ui.window(),
+        failed,
+        Err("HEIC pictures are not supported yet. Save it as JPEG or PNG.".into()),
+    );
+    ui.window().set_draft("What is in these pictures?".into());
+}
+
 /// A sent message with its files, read back from the store as after a restart.
 fn sent_with_files(ui: &UiHandle) {
     use argentum_domain::attachments::{describe, MessageAttachment};
@@ -1390,6 +1407,16 @@ fn scenes() -> Vec<Scene> {
             modules(ui, "standard");
             conversation(ui);
             composer_with_files(ui);
+        }),
+        s("09-attach-preparing", D, |ui| {
+            modules(ui, "standard");
+            conversation(ui);
+            composer_preparing(ui);
+        }),
+        s("09-attach-preparing-narrow", (420, 820), |ui| {
+            modules(ui, "standard");
+            conversation(ui);
+            composer_preparing(ui);
         }),
         s("09-attach-sent", D, |ui| {
             modules(ui, "standard");
