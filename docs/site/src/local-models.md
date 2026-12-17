@@ -6,27 +6,35 @@ weaker than hosted models for larger coding tasks.
 
 ## Option 1: the local model add-on (Windows)
 
-The Windows app can install llama.cpp and one model for you.
+The Windows app can install llama.cpp and models for you. They are separate,
+optional downloads, and nothing downloads until you review it and press the button.
 
-1. Open Settings > Providers and scroll to **Local model add-on** at the bottom.
-2. Pick a model:
-
-   | Model | Download | Suggested free memory |
-   | --- | --- | --- |
-   | Qwen3.5 0.8B, Q8_0 | 0.83 GB | 2 GB |
-   | Qwen3.5 2B, Q4_K_M | 1.28 GB | 3 GB |
-   | Qwen3.5 4B, Q4_K_M | 2.74 GB | 5 GB |
-
-3. Press **Review**. It lists each file, its size, its host, how it is checked and
-   the folder it goes to.
-4. Press **Download and install**. That press approves only the files shown. Every
-   file is pinned by address, size and SHA-256. **Cancel download** stops and rolls
-   back.
-5. Choose the local model in the model chooser. The runtime starts only when you
+1. On first run, the provider screen offers **Run models on this computer**. You can
+   also open Settings > Providers: when llama.cpp is not installed, the offer is at the
+   top of the page. It shows the download size (38.9 MB), the build chosen for your
+   graphics card and why, and what it needs.
+2. Press **Install llama.cpp**, read the review (source, size, checks, folder), then
+   press **Download and install**. A percentage shows while it downloads, and
+   **Cancel download** stops it and removes the partial file.
+3. Under **Local models** in Settings > Providers, each model is listed with each
+   quantization on its own row, with its size and a badge for this computer: **Fits
+   on GPU**, **Needs offload**, **CPU only** or **Too large**. Pick one, press
+   **Download**, review it, and confirm. Models you do not pick are never downloaded.
+4. Choose the local model in the model chooser. The runtime starts only when you
    choose it and approve it, and it listens only on 127.0.0.1.
 
-**Remove add-on** stops the local model and deletes the runtime and the listed
-models. A graphics card with a current Vulkan driver makes local models faster.
+The badge is an estimate from the model file size plus a cache for an 8,192-token
+context, against your GPU and system memory. Your memory and GPU are read locally and
+never sent. If a refresh or download fails, the message shows in place and Settings
+stays usable.
+
+From a terminal, `argentum local status`, `argentum local install-runtime`,
+`argentum local models` and `argentum local download MODEL_ID` do the same, and
+`argentum doctor` says how to install the runtime when it is missing.
+
+**Remove runtime and listed models** stops the local model and deletes the runtime and
+the listed models. A graphics card with a current Vulkan driver makes local models
+faster.
 
 ## Option 2: a server you already run
 

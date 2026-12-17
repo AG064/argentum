@@ -55,6 +55,10 @@ pub struct RuntimePin {
 pub struct ModelPin {
     pub id: &'static str,
     pub label: &'static str,
+    /// The model without its quantization, such as "Qwen3.5 4B".
+    pub family: &'static str,
+    /// The quantization of this file, such as "Q4_K_M".
+    pub quant: &'static str,
     pub artifact: Artifact,
     pub additional_artifacts: &'static [Artifact],
     /// The adapter list written next to the model, `<model>.gguf.adapters`,
@@ -97,10 +101,12 @@ pub const LLAMA_CPP_RUNTIME: RuntimePin = RuntimePin {
 };
 
 /// The models the owner can pick from, each pinned to a repository commit.
-pub const MODELS: [ModelPin; 4] = [
+pub const MODELS: [ModelPin; 10] = [
     ModelPin {
         id: "Qwen3.5-0.8B-Q8_0.gguf",
         label: "Qwen3.5 0.8B Q8_0",
+        family: "Qwen3.5 0.8B",
+        quant: "Q8_0",
         artifact: Artifact {
             file_name: "Qwen3.5-0.8B-Q8_0.gguf",
             url: "https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/8fea620810c4afa23dd6443f999a48574c1611a3/Qwen3.5-0.8B-Q8_0.gguf",
@@ -113,8 +119,26 @@ pub const MODELS: [ModelPin; 4] = [
         source: "Hugging Face, ggml-org/Qwen3.5-0.8B-GGUF",
     },
     ModelPin {
+        id: "Qwen3.5-0.8B-Q4_0.gguf",
+        label: "Qwen3.5 0.8B Q4_0",
+        family: "Qwen3.5 0.8B",
+        quant: "Q4_0",
+        artifact: Artifact {
+            file_name: "Qwen3.5-0.8B-Q4_0.gguf",
+            url: "https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/8fea620810c4afa23dd6443f999a48574c1611a3/Qwen3.5-0.8B-Q4_0.gguf",
+            size_bytes: 563_036_064,
+            sha256: "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf",
+        },
+        additional_artifacts: &[],
+        adapter_list: None,
+        license: "Apache-2.0",
+        source: "Hugging Face, ggml-org/Qwen3.5-0.8B-GGUF",
+    },
+    ModelPin {
         id: "Qwen3.5-2B-Q4_K_M.gguf",
         label: "Qwen3.5 2B Q4_K_M",
+        family: "Qwen3.5 2B",
+        quant: "Q4_K_M",
         artifact: Artifact {
             file_name: "Qwen3.5-2B-Q4_K_M.gguf",
             url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
@@ -127,8 +151,58 @@ pub const MODELS: [ModelPin; 4] = [
         source: "Hugging Face, unsloth/Qwen3.5-2B-GGUF",
     },
     ModelPin {
+        id: "Qwen3.5-2B-Q5_K_M.gguf",
+        label: "Qwen3.5 2B Q5_K_M",
+        family: "Qwen3.5 2B",
+        quant: "Q5_K_M",
+        artifact: Artifact {
+            file_name: "Qwen3.5-2B-Q5_K_M.gguf",
+            url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q5_K_M.gguf",
+            size_bytes: 1_435_238_656,
+            sha256: "1885b3a9195f8cc09da9a7a7a75afdc1e8d5cbf9fc4a499c3961dddea37098ac",
+        },
+        additional_artifacts: &[],
+        adapter_list: None,
+        license: "Apache-2.0",
+        source: "Hugging Face, unsloth/Qwen3.5-2B-GGUF",
+    },
+    ModelPin {
+        id: "Qwen3.5-2B-Q8_0.gguf",
+        label: "Qwen3.5 2B Q8_0",
+        family: "Qwen3.5 2B",
+        quant: "Q8_0",
+        artifact: Artifact {
+            file_name: "Qwen3.5-2B-Q8_0.gguf",
+            url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q8_0.gguf",
+            size_bytes: 2_012_012_800,
+            sha256: "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1",
+        },
+        additional_artifacts: &[],
+        adapter_list: None,
+        license: "Apache-2.0",
+        source: "Hugging Face, unsloth/Qwen3.5-2B-GGUF",
+    },
+    ModelPin {
+        id: "Qwen3.5-4B-Q3_K_M.gguf",
+        label: "Qwen3.5 4B Q3_K_M",
+        family: "Qwen3.5 4B",
+        quant: "Q3_K_M",
+        artifact: Artifact {
+            file_name: "Qwen3.5-4B-Q3_K_M.gguf",
+            url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q3_K_M.gguf",
+            size_bytes: 2_293_388_448,
+            sha256: "d6981ab4d77ba712b48ef69d69042d75b5e39b9dce5fb5a5b054fd08e06afb95",
+        },
+        additional_artifacts: &[],
+        adapter_list: None,
+        license: "Apache-2.0",
+        source: "Hugging Face, unsloth/Qwen3.5-4B-GGUF",
+    },
+    ModelPin {
         id: "Qwen3.5-4B-Q4_K_M.gguf",
         label: "Qwen3.5 4B Q4_K_M",
+        family: "Qwen3.5 4B",
+        quant: "Q4_K_M",
         artifact: Artifact {
             file_name: "Qwen3.5-4B-Q4_K_M.gguf",
             url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
@@ -141,8 +215,42 @@ pub const MODELS: [ModelPin; 4] = [
         source: "Hugging Face, unsloth/Qwen3.5-4B-GGUF",
     },
     ModelPin {
+        id: "Qwen3.5-4B-Q5_K_M.gguf",
+        label: "Qwen3.5 4B Q5_K_M",
+        family: "Qwen3.5 4B",
+        quant: "Q5_K_M",
+        artifact: Artifact {
+            file_name: "Qwen3.5-4B-Q5_K_M.gguf",
+            url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q5_K_M.gguf",
+            size_bytes: 3_143_656_608,
+            sha256: "8814232b85594dcd46c50e5b8b29324a7efe9e746edbe8a3d1df3d3fce7aad39",
+        },
+        additional_artifacts: &[],
+        adapter_list: None,
+        license: "Apache-2.0",
+        source: "Hugging Face, unsloth/Qwen3.5-4B-GGUF",
+    },
+    ModelPin {
+        id: "Qwen3.5-4B-Q8_0.gguf",
+        label: "Qwen3.5 4B Q8_0",
+        family: "Qwen3.5 4B",
+        quant: "Q8_0",
+        artifact: Artifact {
+            file_name: "Qwen3.5-4B-Q8_0.gguf",
+            url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q8_0.gguf",
+            size_bytes: 4_482_403_488,
+            sha256: "10cc391b403021dd11c614679d2fd92f611c3681d29e29651b717316965d61e1",
+        },
+        additional_artifacts: &[],
+        adapter_list: None,
+        license: "Apache-2.0",
+        source: "Hugging Face, unsloth/Qwen3.5-4B-GGUF",
+    },
+    ModelPin {
         id: "Inkling-2-Mini-AD-Q4_K.gguf",
         label: "Inkling-2-Mini AD-Q4_K with Uncensored LoRA",
+        family: "Inkling-2-Mini",
+        quant: "AD-Q4_K",
         artifact: Artifact {
             file_name: "Inkling-2-Mini-AD-Q4_K.gguf",
             url: "https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF/resolve/309509848b3151419aa26d069eb03db57fd29a00/Inkling-2-Mini-AD-Q4_K.gguf",
@@ -425,21 +533,56 @@ pub async fn install(
     model: &ModelPin,
     source: &impl Source,
     check_runtime: impl Fn(&Path) -> Result<(), UpdateError>,
+    progress: impl FnMut(Step, u64, Option<u64>),
+) -> Result<(), UpdateError> {
+    install_parts(layout, true, Some(model), source, check_runtime, progress).await
+}
+
+/// Install only the llama.cpp runtime, after its signed attestation checks. No
+/// model is downloaded.
+pub async fn install_runtime(
+    layout: &Layout,
+    source: &impl Source,
+    check_runtime: impl Fn(&Path) -> Result<(), UpdateError>,
+    progress: impl FnMut(Step, u64, Option<u64>),
+) -> Result<(), UpdateError> {
+    install_parts(layout, true, None, source, check_runtime, progress).await
+}
+
+/// Install only `model` and the files it needs. The runtime is not touched, so
+/// a model can be added or chosen on its own.
+pub async fn install_model(
+    layout: &Layout,
+    model: &ModelPin,
+    source: &impl Source,
+    progress: impl FnMut(Step, u64, Option<u64>),
+) -> Result<(), UpdateError> {
+    install_parts(layout, false, Some(model), source, |_| Ok(()), progress).await
+}
+
+async fn install_parts(
+    layout: &Layout,
+    with_runtime: bool,
+    model: Option<&ModelPin>,
+    source: &impl Source,
+    check_runtime: impl Fn(&Path) -> Result<(), UpdateError>,
     mut progress: impl FnMut(Step, u64, Option<u64>),
 ) -> Result<(), UpdateError> {
-    if !MODELS.contains(model) {
+    if model.is_some_and(|model| !MODELS.contains(model)) {
         return Err(UpdateError("That model is not on the list.".into()));
     }
     recover(layout)?;
 
-    progress(Step::CheckingSignature, 0, None);
     let runtime = LLAMA_CPP_RUNTIME;
-    verify_attestation(
-        runtime.attestation,
-        runtime.publisher,
-        runtime.artifact.file_name,
-        runtime.artifact.sha256,
-    )?;
+    if with_runtime {
+        progress(Step::CheckingSignature, 0, None);
+        verify_attestation(
+            runtime.attestation,
+            runtime.publisher,
+            runtime.artifact.file_name,
+            runtime.artifact.sha256,
+        )?;
+    }
 
     let staging = layout.staging();
     fs::create_dir_all(&staging).map_err(|error| {
@@ -454,7 +597,7 @@ pub async fn install(
     };
 
     let mut moves = Vec::new();
-    if !file_matches(&layout.runtime_bundle, &runtime.artifact) {
+    if with_runtime && !file_matches(&layout.runtime_bundle, &runtime.artifact) {
         let staged = staging.join(runtime.artifact.file_name);
         source
             .fetch(&runtime.artifact, &staged, &mut |received, total| {
@@ -464,7 +607,7 @@ pub async fn install(
         check_runtime(&staged)?;
         moves.push((staged, layout.runtime_bundle.clone()));
     }
-    for artifact in model.artifacts() {
+    for artifact in model.into_iter().flat_map(ModelPin::artifacts) {
         let target = layout.artifact_path(artifact);
         if file_matches(&target, artifact) {
             continue;
@@ -483,7 +626,9 @@ pub async fn install(
             .await?;
         moves.push((staged, target));
     }
-    if let Some(list) = model.adapter_list {
+    if let Some((model, list)) =
+        model.and_then(|model| model.adapter_list.map(|list| (model, list)))
+    {
         let target = layout.adapter_list_path(model);
         // Keep a list the owner has already written or edited.
         if fs::symlink_metadata(&target).is_err() {
@@ -980,6 +1125,8 @@ Connection: close
         );
         let other = ModelPin {
             id: "other.gguf",
+            family: "Other",
+            quant: "Q4_0",
             ..MODELS[0]
         };
         assert!(install(&layout, &other, &source, |_| Ok(()), |_, _, _| {})
@@ -1041,5 +1188,122 @@ Connection: close
                     .sum::<u64>()
             );
         }
+    }
+    #[test]
+    fn every_listed_quantization_is_its_own_pinned_download() {
+        let mut ids = std::collections::BTreeSet::new();
+        for model in &MODELS {
+            assert!(ids.insert(model.id), "duplicate {}", model.id);
+            assert!(!model.family.is_empty() && !model.quant.is_empty());
+            assert!(
+                model.label.contains(model.family) || model.label.starts_with("Inkling"),
+                "{}",
+                model.label
+            );
+            for artifact in model.artifacts() {
+                assert!(artifact.url.starts_with("https://huggingface.co/"));
+                // Pinned to a commit, so the repository cannot swap the file.
+                let commit = artifact.url.split("/resolve/").nth(1).expect("resolve");
+                let commit = commit.split('/').next().expect("commit");
+                assert_eq!(commit.len(), 40, "{}", artifact.url);
+                assert_eq!(artifact.sha256.len(), 64);
+                assert!(artifact.size_bytes > 0);
+            }
+        }
+        // Each Qwen size is offered in more than one quantization.
+        let fours = MODELS.iter().filter(|m| m.family == "Qwen3.5 4B").count();
+        assert!(fours >= 3);
+    }
+
+    #[tokio::test]
+    async fn the_runtime_installs_on_its_own_without_any_model() {
+        let layout = scratch("runtime-only");
+        let source = fixture(
+            Reply::Whole(RUNTIME_BODY.into()),
+            Reply::Whole(MODEL_BODY.into()),
+        );
+        install_runtime(&layout, &source, |_| Ok(()), |_, _, _| {})
+            .await
+            .expect("runtime install");
+        assert_eq!(placed(&layout), (true, false));
+        assert_eq!(
+            *source.fetched.borrow(),
+            vec![LLAMA_CPP_RUNTIME.artifact.file_name]
+        );
+        assert_eq!(
+            files(&root_of(&layout)),
+            vec!["runtimes/llama-cpp/v0.3.0/vulkan-x64/bundle.zip".to_owned()]
+        );
+        fs::remove_dir_all(root_of(&layout)).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_model_installs_on_its_own_and_needs_no_signature_step() {
+        let layout = scratch("model-only");
+        let source = fixture(
+            Reply::Whole(RUNTIME_BODY.into()),
+            Reply::Whole(MODEL_BODY.into()),
+        );
+        let mut steps = Vec::new();
+        install_model(&layout, &MODELS[0], &source, |step, _, _| steps.push(step))
+            .await
+            .expect("model install");
+        assert_eq!(placed(&layout), (false, true));
+        assert!(!steps.contains(&Step::CheckingSignature));
+        assert_eq!(*source.fetched.borrow(), vec![MODELS[0].artifact.file_name]);
+        assert_eq!(
+            files(&root_of(&layout)),
+            vec!["models/Qwen3.5-0.8B-Q8_0.gguf".to_owned()]
+        );
+        fs::remove_dir_all(root_of(&layout)).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_failed_or_cancelled_model_download_leaves_no_file_behind() {
+        // Checksum mismatch: the file was fully downloaded but never verified.
+        let layout = scratch("model-tampered");
+        let mut evil = MODEL_BODY.to_vec();
+        evil[3] ^= 0x01;
+        let source = fixture(Reply::Whole(RUNTIME_BODY.into()), Reply::Whole(evil));
+        install_model(&layout, &MODELS[0], &source, |_, _, _| {})
+            .await
+            .expect_err("checksum mismatch");
+        assert!(files(&root_of(&layout)).is_empty());
+        assert_eq!(status(&layout).models.len(), 0);
+        fs::remove_dir_all(root_of(&layout)).expect("cleanup");
+
+        // Dropped part way, the way Cancel or Ctrl+C stops it.
+        let layout = scratch("model-cancelled");
+        let source = fixture(
+            Reply::Whole(RUNTIME_BODY.into()),
+            Reply::HangAfter(MODEL_BODY.into(), 8),
+        );
+        let reported = std::sync::atomic::AtomicBool::new(false);
+        let mut running = Box::pin(install_model(
+            &layout,
+            &MODELS[0],
+            &source,
+            |_, received, _| {
+                if received > 0 {
+                    reported.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            },
+        ));
+        loop {
+            tokio::select! {
+                _ = &mut running => panic!("should still be downloading"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
+                    if reported.load(std::sync::atomic::Ordering::SeqCst) { break; }
+                }
+            }
+        }
+        drop(running);
+        assert!(
+            files(&root_of(&layout)).is_empty(),
+            "{:?}",
+            files(&root_of(&layout))
+        );
+        assert_eq!(placed(&layout), (false, false));
+        fs::remove_dir_all(root_of(&layout)).expect("cleanup");
     }
 }

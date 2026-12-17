@@ -24,6 +24,7 @@ use url::Url;
 pub mod addon;
 mod der;
 pub mod hub;
+pub mod runtime_choice;
 pub mod sigstore;
 pub mod speeds;
 

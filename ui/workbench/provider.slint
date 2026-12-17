@@ -8,10 +8,13 @@ import { App, Mods } from "state.slint";
 import { Badge, Btn, Chip, Divider, EmptyState, Field, Focus, Icon, IconBtn, Label, LiveDot, Meter, Row, Scroller, SectionLabel, Sheet, Spinner, Switch } from "kit.slint";
 import { BrandMark } from "../components/brand.slint";
 import { ProviderPresetView } from "../view-models.slint";
-import { CredentialSection, PresetChips } from "ops.slint";
+import { AddonProgress, CredentialSection, PresetChips } from "ops.slint";
 
 component PresetCard inherits Rectangle {
     in property <ProviderPresetView> preset;
+    // The llama.cpp provider needs its runtime first: one row, which opens the
+    // review of that download. Nothing downloads until it is confirmed there.
+    in property <bool> install-first: false;
     callback chosen();
     min-height: 72px;
     border-radius: Theme.r-lg;
@@ -37,7 +40,7 @@ component PresetCard inherits Rectangle {
                 if preset.tested: Badge { text: "Tested"; }
             }
             Text {
-                text: preset.detail;
+                text: root.install-first ? "Install llama.cpp, " + App.addon_runtime_size + ". You review the download first." : preset.detail;
                 color: Theme.text-3;
                 font-size: Theme.fs-sm;
                 wrap: word-wrap;
@@ -222,7 +225,15 @@ export component FirstRun inherits Rectangle {
                         width: parent.width;
                         height: self.preferred-height;
                         preset: preset;
-                        chosen => { App.first_run_choose(preset); }
+                        install-first: preset.id == "llama-cpp" && App.addon_supported && App.addon_runtime_available && !App.addon_runtime_installed;
+                        chosen => {
+                            if (self.install-first) {
+                                App.addon_choose("runtime");
+                                App.first_run_stage = "runtime";
+                            } else {
+                                App.first_run_choose(preset);
+                            }
+                        }
                     }
                 }
                 HorizontalLayout {
@@ -237,6 +248,68 @@ export component FirstRun inherits Rectangle {
                     size: "sm";
                     wrap: word-wrap;
                     overflow: clip;
+                }
+            }
+        }
+    }
+    // The optional llama.cpp runtime for local models. Shows what would be
+    // downloaded and what it needs, then its percentage and a Cancel.
+    if App.first_run_stage == "runtime": Scroller {
+        content-height: runtime-col.preferred-height + 80px;
+        runtime-col := VerticalLayout {
+            height: self.preferred-height;
+            x: (root.width - root.column) / 2;
+            y: max(40px, (root.height - self.preferred-height) / 2);
+            width: root.column;
+            spacing: Theme.sp14;
+            Text {
+                text: App.addon_runtime_installed ? "llama.cpp is installed" : "Install llama.cpp?";
+                color: Theme.text;
+                font-size: Theme.fs-2xl - 2px;
+                font-weight: Theme.w-medium;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "llama.cpp runs AI models on this computer, so your conversations stay here. It is optional. You can also install it later in Settings > Providers.";
+                color: Theme.text-2;
+                font-size: Theme.fs-md;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            if App.addon_state == "idle" && !App.addon_runtime_installed: Label {
+                text: App.addon_runtime_offer;
+                tone: "secondary";
+                size: "sm";
+                wrap: word-wrap;
+                overflow: clip;
+            }
+            if App.addon_detail != "" && App.addon_state != "confirm": Label {
+                text: App.addon_detail;
+                tone: App.addon_error ? "danger" : "secondary";
+                size: "sm";
+                wrap: word-wrap;
+                overflow: clip;
+            }
+            AddonProgress { }
+            HorizontalLayout {
+                alignment: space-between;
+                Btn {
+                    label: App.addon_runtime_installed ? "Back" : "Not now";
+                    enabled: App.addon_state != "installing";
+                    clicked => {
+                        App.addon_cancel();
+                        App.first_run_stage = "provider";
+                    }
+                }
+                if App.addon_state == "idle" && !App.addon_runtime_installed: Btn {
+                    label: "Review download";
+                    kind: "primary";
+                    clicked => { App.addon_choose("runtime"); }
+                }
+                if App.addon_runtime_installed: Btn {
+                    label: "Continue";
+                    kind: "primary";
+                    clicked => { App.first_run_stage = "provider"; }
                 }
             }
         }

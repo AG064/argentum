@@ -1073,7 +1073,10 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             let Some(database) = database else {
                 return Err("doctor could not resolve the application database path".into());
             };
-            let report = doctor_cli::build(&options.workspace, Some(database), probe_local);
+            let mut report = doctor_cli::build(&options.workspace, Some(database), probe_local);
+            if let Ok(paths) = AppPaths::discover() {
+                report.local_runtime = doctor_cli::local_runtime_report(&paths.data_dir);
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -1167,6 +1170,12 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             out,
         } => run_session_export(session_id, database, out)?,
         Arguments::Device { action, json } => run_device_command(action, json)?,
+        Arguments::Local { command } => {
+            let code = run_local_command(command).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
         Arguments::Accounting {
             options,
             action,
@@ -3000,6 +3009,46 @@ where
         .await?;
     }
     Err(setup_error("too many invalid model choices"))
+}
+
+/// `argentum local ...`. Runs on its own thread and runtime so the blocking
+/// confirmation prompt never stalls other work, and Ctrl+C cancels a download.
+async fn run_local_command(
+    command: argentum_cli::local_setup::LocalCommand,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    use std::io::IsTerminal;
+    let paths = AppPaths::discover()?;
+    let layout = argentum_cli::local_setup::layout(&paths.data_dir)
+        .ok_or("this build has no local runtime pin")?;
+    let source = argentum_update::addon::Network::new().map_err(|error| error.to_string())?;
+    let hardware = argentum_platform::detect_hardware();
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let code = tokio::task::spawn_blocking(move || -> Result<i32, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?;
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        let stdout = io::stdout();
+        let mut output = stdout.lock();
+        Ok(runtime.block_on(argentum_cli::local_setup::run(
+            command,
+            &layout,
+            &hardware,
+            &source,
+            argentum_cli::local_setup::Console {
+                input: &mut input,
+                out: &mut output,
+                interactive,
+            },
+            async {
+                let _ = tokio::signal::ctrl_c().await;
+            },
+        )))
+    })
+    .await??;
+    Ok(code)
 }
 
 async fn prompt_local_runtime_install<R, W>(
@@ -6534,6 +6583,10 @@ fn format_provider_status_human(status: &argentum_domain::ProviderStatus) -> Str
 
 #[derive(Debug)]
 enum Arguments {
+    /// `argentum local ...`: the optional llama.cpp runtime and local models.
+    Local {
+        command: argentum_cli::local_setup::LocalCommand,
+    },
     Accounting {
         options: CommonOptions,
         action: AccountingAction,
@@ -7348,6 +7401,10 @@ where
     }
     if command == "accounting" {
         return parse_accounting_args(&values);
+    }
+    if command == "local" {
+        return argentum_cli::local_setup::parse_local_args(&values[1..])
+            .map(|command| Arguments::Local { command });
     }
     // Never discover normal workspace/configuration/credentials for this fixture.
     if command == "terminal-diagnostic" {
@@ -9988,6 +10045,10 @@ argentum device forget FINGERPRINT\n  \
 argentum device pair --listen [PORT]|--connect HOST:PORT [--name NAME]\n  \
 argentum device serve [--port PORT]\n  \
 argentum device connect HOST[:PORT]\n\n\
+argentum local status [--json]\n  \
+argentum local install-runtime [--yes]\n  \
+argentum local models [--json]\n  \
+argentum local download MODEL_ID [--yes]\n\n\
 Commands:\n  \
 no command  Open the interactive terminal shell\n  \
 chat        Open the interactive terminal shell\n  \
@@ -11197,6 +11258,43 @@ mod tests {
     fn rejects_missing_values_and_unknown_options() {
         assert!(parse_args(["run", "--prompt"]).is_err());
         assert!(parse_args(["status", "--unknown"]).is_err());
+    }
+
+    #[test]
+    fn local_commands_parse_and_reject_misuse() {
+        use argentum_cli::local_setup::LocalCommand;
+        assert!(matches!(
+            parse_args(["local", "status"]),
+            Ok(Arguments::Local {
+                command: LocalCommand::Status { json: false }
+            })
+        ));
+        assert!(matches!(
+            parse_args(["local", "models", "--json"]),
+            Ok(Arguments::Local {
+                command: LocalCommand::Models { json: true }
+            })
+        ));
+        assert!(matches!(
+            parse_args(["local", "install-runtime", "--yes"]),
+            Ok(Arguments::Local {
+                command: LocalCommand::InstallRuntime { yes: true }
+            })
+        ));
+        assert!(matches!(
+            parse_args(["local", "download", "Qwen3.5-4B-Q4_K_M.gguf"]),
+            Ok(Arguments::Local {
+                command: LocalCommand::Download { yes: false, .. }
+            })
+        ));
+        for bad in [
+            vec!["local"],
+            vec!["local", "download"],
+            vec!["local", "install-runtime", "--json"],
+            vec!["local", "wipe"],
+        ] {
+            assert!(parse_args(bad.clone()).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

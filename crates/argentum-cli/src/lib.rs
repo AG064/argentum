@@ -3,6 +3,7 @@
 
 pub mod attach_input;
 pub mod clipboard;
+pub mod local_setup;
 pub mod onboarding;
 pub mod pdf_attach;
 pub use pdf_attach::read_pdf_text;

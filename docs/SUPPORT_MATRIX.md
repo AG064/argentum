@@ -52,8 +52,10 @@ time you run them. Choose "More info", then "Run anyway".
 
 ### Local model add-on (Windows)
 
-Settings > Providers > Local model add-on downloads llama.cpp and one model.
-Nothing is downloaded until you choose a model and press "Download and install".
+Settings > Providers > Local models, or `argentum local`, downloads llama.cpp and
+models as separate downloads, each quantization on its own.
+Nothing is downloaded until you choose one and press "Download and install" or
+confirm on the command line.
 Every file is pinned by address, size, and SHA-256.
 
 | Download | Size | Suggested free memory |

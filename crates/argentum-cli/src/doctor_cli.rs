@@ -38,7 +38,21 @@ pub struct DoctorReport {
     pub features: FeatureReport,
     pub recovery: RecoveryReport,
     pub local_probe: Option<LocalProbeReport>,
+    /// Whether the optional llama.cpp runtime is installed. Added by the
+    /// command after `build`, so the report itself never reads the data folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_runtime: Option<LocalRuntimeReport>,
     pub checks: Vec<CheckReport>,
+}
+
+/// The optional local model runtime. Not a check: Argentum works without it, so
+/// a missing runtime never makes the report unhealthy or not ready.
+#[derive(Debug, Serialize)]
+pub struct LocalRuntimeReport {
+    pub installed: bool,
+    /// False where Argentum offers no runtime build, such as on Linux.
+    pub installable: bool,
+    pub install_command: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -392,8 +406,19 @@ pub fn build(workspace: &Path, database: Option<PathBuf>, probe_local: bool) -> 
         },
         recovery,
         local_probe,
+        local_runtime: None,
         checks,
     }
+}
+
+/// Whether the llama.cpp runtime is installed under `data_dir`.
+pub fn local_runtime_report(data_dir: &Path) -> Option<LocalRuntimeReport> {
+    let layout = argentum_cli::local_setup::layout(data_dir)?;
+    Some(LocalRuntimeReport {
+        installed: argentum_cli::local_setup::runtime_installed(&layout),
+        installable: cfg!(all(windows, target_arch = "x86_64")),
+        install_command: "argentum local install-runtime",
+    })
 }
 
 fn populate_initialized(
@@ -610,6 +635,20 @@ pub fn format_text(report: &DoctorReport) -> String {
         ));
         for action in &local.next_actions {
             output.push_str(&format!("  next: {action}\n"));
+        }
+    }
+    if let Some(runtime) = &report.local_runtime {
+        if runtime.installed {
+            output.push_str("Local runtime: llama.cpp is installed\n");
+        } else if runtime.installable {
+            output.push_str(&format!(
+                "Local runtime: llama.cpp is not installed (optional, for models on this computer). Install it with: {}\n",
+                runtime.install_command
+            ));
+        } else {
+            output.push_str(
+                "Local runtime: Argentum offers no llama.cpp build for this platform. Run your own llama-server and add it as a custom endpoint.\n",
+            );
         }
     }
     output.push_str(&format!(
@@ -1050,5 +1089,41 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing check {id}"));
             assert!(!check.required, "{id} must be advisory");
         }
+    }
+    #[test]
+    fn a_missing_local_runtime_prints_its_install_command_and_changes_no_check() {
+        let directory = tempfile::tempdir().expect("directory");
+        let database = directory.path().join("argentum.db");
+        let store = Store::open(&database).expect("store");
+        store
+            .resolve_workspace(directory.path())
+            .expect("workspace");
+        drop(store);
+        let mut report = build(directory.path(), Some(database), false);
+        let healthy = report.healthy;
+        let ready = report.ready;
+        // The report itself never reads the data folder.
+        assert!(report.local_runtime.is_none());
+        assert!(!format_text(&report).contains("Local runtime"));
+        let data = tempfile::tempdir().expect("data folder");
+        report.local_runtime = local_runtime_report(data.path());
+        let runtime = report.local_runtime.as_ref().expect("runtime report");
+        assert!(!runtime.installed);
+        assert_eq!(runtime.install_command, "argentum local install-runtime");
+        let text = format_text(&report);
+        if runtime.installable {
+            assert!(
+                text.contains("Local runtime: llama.cpp is not installed")
+                    && text.contains("argentum local install-runtime"),
+                "{text}"
+            );
+        } else {
+            assert!(text.contains("offers no llama.cpp build"), "{text}");
+        }
+        // Optional: it never changes health, readiness or the checks.
+        assert_eq!(report.healthy, healthy);
+        assert_eq!(report.ready, ready);
+        let json = serde_json::to_value(&report).expect("json");
+        assert_eq!(json["local_runtime"]["installed"], false);
     }
 }
