@@ -439,7 +439,14 @@ impl TuiState {
                         crate::attach_input::pasted_file_paths(&text, &self.workspace)
                     {
                         self.reset_interrupt();
-                        return self.begin_attach(paths);
+                        // Only pictures attach by themselves. Any other file
+                        // could be a secret pasted to ask about its name.
+                        if crate::attach_input::all_pictures(&paths) {
+                            return self.begin_attach(paths);
+                        }
+                        self.insert_text(&text);
+                        self.status = "Press Enter to send the path as text, or use /attach <path> to attach the file.".into();
+                        return TuiAction::Redraw;
                     }
                 }
                 self.insert_text(&text);

@@ -389,6 +389,11 @@ mod windows_clipboard {
                 if name.is_empty() || paths.len() >= 16 {
                     break;
                 }
+                #[cfg(windows)]
+                paths.push(PathBuf::from(
+                    <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(name),
+                ));
+                #[cfg(not(windows))]
                 paths.push(PathBuf::from(String::from_utf16_lossy(name)));
             }
         } else {

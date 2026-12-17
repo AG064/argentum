@@ -35,11 +35,16 @@ usual. Nothing is ever written to the clipboard. With no display (a plain SSH
 session) there is no clipboard to read, and terminal paste is the only way.
 
 In the terminal, a paste or a drag whose whole text is one or more existing
-files becomes attachments instead of text: plain paths, paths in quotes (Windows
+pictures becomes attachments instead of text: plain paths, paths in quotes (Windows
 "Copy as path"), `file://` links with percent-encoding, and paths with
-backslash-escaped spaces (a macOS drag), separated by spaces or line breaks. If any
-part is not an existing file, the text is inserted as it is. A relative path is
-taken from the workspace folder.
+backslash-escaped spaces (a macOS drag), separated by spaces or line breaks. The
+bytes decide, not the name, so a HEIC picture is attached as a refused card with its
+reason. Any other file is never attached by a paste, because the path may have
+been pasted only to ask about it (for example a `.env` or an SSH config): the text
+is inserted as typed and the status line says to press Enter to send the path
+as text, or to use `/attach PATH` to attach the file. `/attach` and the file list
+on the clipboard (Ctrl+V or Alt+V after copying files in a file manager) attach
+any file, because they are explicit. A relative path is taken from the workspace folder.
 
 ## Pictures
 

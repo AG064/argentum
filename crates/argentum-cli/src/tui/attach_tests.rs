@@ -111,25 +111,51 @@ fn clipboard_files_attach_and_text_falls_back_to_a_text_paste() {
 }
 
 #[test]
-fn a_pasted_path_becomes_a_chip_and_other_text_stays_text() {
+fn a_pasted_picture_path_becomes_a_chip_and_other_text_stays_text() {
     let directory = tempfile::tempdir().expect("dir");
-    let file = directory.path().join("my notes.txt");
-    std::fs::write(&file, "notes\n").expect("write");
+    let file = directory.path().join("my shot.png");
+    std::fs::write(&file, png(30, 20)).expect("write");
     let mut state = state_with(directory.path(), Clipboard::Nothing, None);
     let action = state.apply_input(InputEvent::Paste(format!("\"{}\"", file.display())));
     finish(&mut state, action);
-    assert_eq!(state.pending_file_names(), vec!["my notes.txt"]);
+    assert_eq!(state.pending_file_names().len(), 1);
     assert_eq!(state.composer(), "");
-    // Relative to the workspace root.
-    let action = state.apply_input(InputEvent::Paste("my\\ notes.txt".into()));
-    finish(&mut state, action);
-    assert_eq!(state.pending_file_names().len(), 2);
     // Words that are not files are text.
     assert_eq!(
         state.apply_input(InputEvent::Paste("see my notes".into())),
         TuiAction::Redraw
     );
     assert_eq!(state.composer(), "see my notes");
+}
+
+#[test]
+fn a_pasted_path_to_any_other_file_stays_text_with_a_hint() {
+    let directory = tempfile::tempdir().expect("dir");
+    let file = directory.path().join(".env");
+    std::fs::write(
+        &file,
+        "SECRET=1
+",
+    )
+    .expect("write");
+    let mut state = state_with(directory.path(), Clipboard::Nothing, None);
+    let pasted = file.display().to_string();
+    let action = state.apply_input(InputEvent::Paste(pasted.clone()));
+    assert_eq!(action, TuiAction::Redraw);
+    assert!(state.pending_file_names().is_empty());
+    assert_eq!(state.composer(), pasted);
+    assert!(state.status.contains("/attach"), "{}", state.status);
+    // A picture mixed with a text file is text as well.
+    let mut mixed = state_with(directory.path(), Clipboard::Nothing, None);
+    let shot = directory.path().join("a.png");
+    std::fs::write(&shot, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]).expect("write");
+    let action = mixed.apply_input(InputEvent::Paste(format!(
+        "\"{}\" \"{}\"",
+        shot.display(),
+        file.display()
+    )));
+    assert_eq!(action, TuiAction::Redraw);
+    assert!(mixed.pending_file_names().is_empty());
 }
 
 #[test]

@@ -147,8 +147,9 @@ In chat:
 - `/steer TEXT` applies your text to the active run at its next request.
 - `/attach PATH...` attaches files to your next message. Put quotes around a path that has
   spaces. Ctrl+V or Alt+V attaches files or a picture you copied (Alt+V is the one to use in
-  Windows Terminal and WSL, which keep Ctrl+V for text). Dragging a file into the terminal
-  attaches it too. The files show as chips above the composer, such as
+  Windows Terminal and WSL, which keep Ctrl+V for text). Dragging a picture into the terminal
+  attaches it; any other file pasted or dragged stays as text, so a path is never turned into
+  file contents by accident (use `/attach` for that). The files show as chips above the composer, such as
   `[Image #1 screenshot.png 340 KB] [File #2 main.rs 2 KB]`, marked `preparing` until they are
   ready. Backspace on an empty composer removes the last chip, `/detach N` removes chip N
   and `/detach` removes all. Enter sends the message with its files. A message with only

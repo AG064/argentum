@@ -610,6 +610,21 @@ pub fn word_to_path(word: &str, base: &Path) -> Option<PathBuf> {
     })
 }
 
+/// True when every path starts like a picture (PNG, JPEG, GIF, WebP, BMP, or a
+/// format that is refused with a reason). The name never decides.
+pub fn all_pictures(paths: &[PathBuf]) -> bool {
+    use std::io::Read;
+    !paths.is_empty()
+        && paths.iter().all(|path| {
+            let mut head = [0u8; 32];
+            let Ok(mut file) = std::fs::File::open(path) else {
+                return false;
+            };
+            let read = file.read(&mut head).unwrap_or(0);
+            sniff_picture(&head[..read]).is_some()
+        })
+}
+
 /// The paths to attach when the whole pasted text is one or more existing
 /// regular files, and nothing otherwise, so ordinary text stays text. Relative
 /// paths are taken from `base`.
