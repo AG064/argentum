@@ -108,7 +108,7 @@ pub(super) const COMMANDS: &[Command] = &[
     ),
     cmd!(
         "/queue",
-        "Inspect; continue/discard explicitly",
+        "List follow-ups; edit N or rm N; continue or discard explicitly",
         "conversation",
         None,
         false

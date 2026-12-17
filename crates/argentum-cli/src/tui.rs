@@ -132,6 +132,66 @@ enum TimelineKind {
     System,
 }
 
+const STEERING_STATE: &str = "steering";
+const FOOTER_QUEUE_ROWS: usize = 5;
+
+/// The first line of a waiting follow-up, shortened for a list.
+fn queue_preview(prompt: &str) -> String {
+    argentum_domain::drafts::draft_preview(prompt)
+}
+
+/// A steering note as the owner's message in the transcript.
+fn steering_entry(entry_id: argentum_domain::SteeringEntryId, text: &str) -> TimelineEntry {
+    TimelineEntry {
+        view_id: entry_id,
+        message_id: None,
+        kind: TimelineKind::User,
+        run_id: None,
+        tool_call_id: None,
+        text: bounded_text(text),
+        detail: String::new(),
+        state: STEERING_STATE.into(),
+    }
+}
+
+/// Puts each run's stored steering notes just before its reply, or after its
+/// prompt while the reply is still being written.
+fn with_steering(
+    entries: Vec<TimelineEntry>,
+    steering: &[argentum_domain::SteeringNote],
+) -> Vec<TimelineEntry> {
+    let mut pending = BTreeMap::<RunId, Vec<TimelineEntry>>::new();
+    for note in steering {
+        let id = note.entry_id.parse().unwrap_or_else(|_| RunId::new_v4());
+        pending
+            .entry(note.run_id)
+            .or_default()
+            .push(steering_entry(id, &note.text));
+    }
+    let mut out = Vec::with_capacity(entries.len() + steering.len());
+    let last_of_run = |run: RunId, from: usize, entries: &[TimelineEntry]| {
+        entries[from..]
+            .iter()
+            .all(|entry| entry.run_id != Some(run))
+    };
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.kind == TimelineKind::Assistant {
+            if let Some(notes) = entry.run_id.and_then(|run| pending.remove(&run)) {
+                out.extend(notes);
+            }
+        }
+        out.push(entry.clone());
+        if let Some(run) = entry.run_id {
+            if last_of_run(run, index + 1, &entries) {
+                if let Some(notes) = pending.remove(&run) {
+                    out.extend(notes);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 struct TimelineEntry {
     view_id: RunId,
@@ -642,7 +702,8 @@ impl TuiState {
                 }
                 let incoming: Vec<_> = snapshot
                     .messages
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|message| TimelineEntry {
                         view_id: message.id,
                         message_id: Some(message.id),
@@ -659,6 +720,26 @@ impl TuiState {
                         state: format!("{:?}", message.status).to_lowercase(),
                     })
                     .collect();
+                let stored_ids = snapshot
+                    .steering
+                    .iter()
+                    .filter_map(|note| {
+                        note.entry_id
+                            .parse::<argentum_domain::SteeringEntryId>()
+                            .ok()
+                    })
+                    .collect::<std::collections::HashSet<_>>();
+                // Notes seen live that the stored history does not hold yet stay.
+                let kept_live = self
+                    .timeline
+                    .iter()
+                    .filter(|entry| {
+                        entry.state == STEERING_STATE && !stored_ids.contains(&entry.view_id)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let mut incoming = with_steering(incoming, &snapshot.steering);
+                incoming.extend(kept_live);
                 self.streams.retain(|run, _| {
                     !incoming.iter().any(|entry| {
                         entry.kind == TimelineKind::Assistant && entry.run_id == Some(*run)
@@ -1146,6 +1227,26 @@ impl TuiState {
         let (retained, bytes) = self.followups.totals();
         if retained > 0 {
             push_wrapped(&mut lines, &format!("queue: {} pending, {retained}/{MAX_QUEUE_ENTRIES} retained, {bytes}/{MAX_QUEUE_BYTES} bytes; memory only. /queue inspect", self.followups.pending_count()), width);
+            if let Some(target) = self.submission_target() {
+                let pending = self.followups.pending_list(&target);
+                for (index, prompt) in pending.iter().take(FOOTER_QUEUE_ROWS).enumerate() {
+                    push_wrapped(
+                        &mut lines,
+                        &format!("  {}. {}", index + 1, queue_preview(prompt)),
+                        width,
+                    );
+                }
+                if pending.len() > FOOTER_QUEUE_ROWS {
+                    push_wrapped(
+                        &mut lines,
+                        &format!(
+                            "  and {} more. /queue lists all",
+                            pending.len() - FOOTER_QUEUE_ROWS
+                        ),
+                        width,
+                    );
+                }
+            }
             if let Some(reason) = self
                 .submission_target()
                 .as_ref()
@@ -1321,6 +1422,75 @@ impl TuiState {
 
     fn submit_prompt(&mut self, prompt: String) -> TuiAction {
         self.submit_scoped_prompt(prompt, None)
+    }
+
+    /// `/queue`: the waiting follow-ups with the numbers `/queue edit N` and
+    /// `/queue rm N` use.
+    fn list_queue(&mut self) {
+        let Some(target) = self.submission_target() else {
+            return;
+        };
+        let pending = self
+            .followups
+            .pending_list(&target)
+            .into_iter()
+            .map(|prompt| queue_preview(prompt))
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            self.append_system("No follow-ups are waiting.");
+            return;
+        }
+        self.append_system(&format!(
+            "{} follow-up(s) waiting. /queue edit N moves one into the composer, /queue rm N removes it.",
+            pending.len()
+        ));
+        for (index, preview) in pending.iter().enumerate() {
+            self.append_system(&format!("{}. {preview}", index + 1));
+        }
+    }
+
+    /// `/queue edit N` moves a waiting follow-up into the composer, after
+    /// anything already typed there. `/queue rm N` drops it. The text stays in
+    /// the input history, so a removed follow-up can be recalled with Up.
+    fn edit_queued_command(&mut self, number: Option<&str>, remove: bool) {
+        let verb = if remove { "rm" } else { "edit" };
+        let Some(number) = number.and_then(|number| number.parse::<usize>().ok()) else {
+            self.status = format!("Usage: /queue {verb} N, where N is the number /queue shows");
+            return;
+        };
+        let Some(target) = self.submission_target() else {
+            return;
+        };
+        let Some(prompt) = self.followups.take_pending(&target, number) else {
+            self.status =
+                format!("There is no waiting follow-up {number}. Use /queue to list them");
+            return;
+        };
+        if remove {
+            self.status = format!("Removed follow-up {number}");
+            self.append_system(&format!(
+                "Removed follow-up {number}: {}",
+                queue_preview(&prompt)
+            ));
+        } else {
+            let joined = if self.composer.trim().is_empty() {
+                prompt
+            } else {
+                format!("{}\n{prompt}", self.composer.trim_end())
+            };
+            self.composer = joined;
+            self.composer_cursor = self.composer.len();
+            self.history_index = None;
+            self.status = format!("Follow-up {number} is in the composer; Enter sends it");
+        }
+    }
+
+    /// A steering note the run accepted stays in the transcript as the
+    /// owner's message, marked as sent during the run.
+    fn record_steering_note(&mut self, entry_id: argentum_domain::SteeringEntryId, text: &str) {
+        self.transcript_changed();
+        self.timeline.push(steering_entry(entry_id, text));
+        self.truncate_timeline();
     }
 
     fn submit_steering(&mut self, text: String) -> TuiAction {
@@ -1576,7 +1746,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /sessions /resume SESSION_ID /queue [continue|discard] /steer TEXT /memory /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /memory /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -1665,11 +1835,14 @@ impl TuiState {
             }
             "/queue" => {
                 match parts.next() {
-                    None | Some("inspect") => {
+                    None | Some("list") => self.list_queue(),
+                    Some("inspect") => {
                         for line in self.followups.describe().lines() {
                             self.append_system(line);
                         }
                     }
+                    Some("edit") => self.edit_queued_command(parts.next(), false),
+                    Some("rm") | Some("remove") => self.edit_queued_command(parts.next(), true),
                     Some("continue") => {
                         if let Some(target) = self.submission_target() {
                             match self.followups.continue_selected(&target) {
@@ -1689,7 +1862,10 @@ impl TuiState {
                             self.append_system(&self.status.clone());
                         }
                     }
-                    _ => self.status = "Usage: /queue [inspect|continue|discard]".into(),
+                    _ => {
+                        self.status =
+                            "Usage: /queue [list|inspect|continue|discard|edit N|rm N]".into()
+                    }
                 }
                 TuiAction::Redraw
             }
@@ -2454,9 +2630,12 @@ where
             let completion = dispatch_bound_and_observe(client, events, state, *submission).await;
             state.submission_finished(completion);
         }
-        TuiAction::Steer { submission, draft } => match client.steer_active_run(submission) {
+        TuiAction::Steer { submission, draft } => {
+            let text = submission.text.clone();
+            match client.steer_active_run(submission) {
             Ok(receipt) => {
                 state.pending_steering.insert(receipt.id, receipt.run_id);
+                state.record_steering_note(receipt.id, &text);
                 if state.composer == draft {
                     state.clear_composer();
                 }
@@ -2469,7 +2648,8 @@ where
                 state.status = format!("Steering rejected: {error}");
                 state.append_system(&format!("Steering rejected: {error}"));
             }
-        },
+            }
+        }
         TuiAction::Dispatch(command) => {
             let kind = command_kind(&command);
             state.command_started(&command);
@@ -2943,9 +3123,11 @@ fn dispatch_tui_action(
             false
         }
         TuiAction::Steer { submission, draft } => {
+            let text = submission.text.clone();
             match local.steer_active_run(submission) {
                 Ok(receipt) => {
                     state.pending_steering.insert(receipt.id, receipt.run_id);
+                    state.record_steering_note(receipt.id, &text);
                     if state.composer == draft {
                         state.clear_composer();
                     }

@@ -223,6 +223,30 @@ pub(crate) fn restore(window: &MainWindow, index: usize) {
     }
 }
 
+/// The composer text with `text` added: it replaces an empty composer, and
+/// otherwise goes on a new line after what was typed, so nothing is lost and
+/// the owner is not asked anything.
+pub(crate) fn composer_with(current: &str, text: &str) -> String {
+    if current.trim().is_empty() {
+        text.to_owned()
+    } else {
+        format!(
+            "{}
+{text}",
+            current.trim_end()
+        )
+    }
+}
+
+/// Puts a follow-up or a sent message's text in the composer to edit and send.
+pub(crate) fn put_in_composer(window: &MainWindow, text: &str) {
+    let joined = composer_with(window.get_draft().as_str(), text);
+    set_composer(window, &joined);
+    let app = window.global::<App>();
+    app.set_composer_focus_tick(app.get_composer_focus_tick() + 1);
+    save_soon(window);
+}
+
 /// Forgets every cleared draft. The composer's own text stays.
 pub(crate) fn forget_recent(window: &MainWindow) {
     STATE.with(|state| state.borrow_mut().drafts.recent.clear());

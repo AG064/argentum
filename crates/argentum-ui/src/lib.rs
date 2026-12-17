@@ -287,6 +287,7 @@ impl UiHandle {
         let held = open.clone();
         app.on_row_open(move |key| held.borrow().is_open(&key));
         app.on_set_row_open(move |key, now| open.borrow_mut().set(&key, now));
+        app.on_queue_preview(|text| argentum_domain::drafts::draft_preview(&text).into());
         let weak = ui.weak_handle();
         app.on_open_attachment(move |message, ordinal| {
             if let Some(ui) = weak.upgrade() {
@@ -4854,7 +4855,7 @@ fn conversation_message_model(
 
 const STEER_WAITING: &str = "Steering. Waiting for the model's next step.";
 const STEER_ADDED: &str = "Steering. Added to the run.";
-const STEER_STORED: &str = "Steered this run.";
+const STEER_STORED: &str = "Sent during the run.";
 const STEER_NOT_ADDED: &str = "Not added. The run ended first, so send it as a new message.";
 
 /// Gives runs without live steps the ones their stored tool calls tell of.
@@ -6986,6 +6987,45 @@ where
                         .into(),
                 );
             }
+        }
+    });
+    // Edit and Remove act on one follow-up and keep the order of the others.
+    let queue_edit = Rc::clone(&queue);
+    let edit_window = window.as_weak();
+    window.global::<App>().on_edit_queued(move |index| {
+        let (Some(window), Ok(index)) = (edit_window.upgrade(), usize::try_from(index)) else {
+            return;
+        };
+        if index >= queue_edit.row_count() {
+            return;
+        }
+        let prompt = queue_edit.remove(index);
+        let app = window.global::<App>();
+        if queue_edit.row_count() == 0 {
+            app.set_queue_paused(false);
+        }
+        drafts::put_in_composer(&window, prompt.as_str());
+    });
+    let queue_remove = Rc::clone(&queue);
+    let remove_window = window.as_weak();
+    window.global::<App>().on_remove_queued(move |index| {
+        let (Some(window), Ok(index)) = (remove_window.upgrade(), usize::try_from(index)) else {
+            return;
+        };
+        if index >= queue_remove.row_count() {
+            return;
+        }
+        let prompt = queue_remove.remove(index);
+        if queue_remove.row_count() == 0 {
+            window.global::<App>().set_queue_paused(false);
+        }
+        // Like Clear all, Remove is not final: the text stays in Drafts.
+        drafts::keep_unsent(&window, prompt.as_str());
+    });
+    let reuse_window = window.as_weak();
+    window.global::<App>().on_reuse_text(move |text| {
+        if let Some(window) = reuse_window.upgrade() {
+            drafts::put_in_composer(&window, text.as_str());
         }
     });
     let queue_next = Rc::clone(&queue);
@@ -10735,6 +10775,219 @@ mod tests {
         ui.window().set_submission_pending(false);
     }
 
+    fn queued_follow_ups_can_be_edited_copied_and_removed(ui: &UiHandle) {
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let dispatched = commands.clone();
+        connect_commands(ui.window(), move |command| {
+            dispatched.borrow_mut().push(command);
+        });
+        drafts::reset_for_test();
+        // Saving drafts is dispatched; sending a turn or a note is not.
+        let nothing_sent = |commands: &Rc<RefCell<Vec<AppCommand>>>| {
+            !commands.borrow().iter().any(|command| {
+                matches!(
+                    command,
+                    AppCommand::SubmitTask { .. } | AppCommand::SteerRun { .. }
+                )
+            })
+        };
+        let app = ui.window().global::<App>();
+        let queued = |app: &App<'_>| {
+            let model = app.get_queued_prompts();
+            (0..model.row_count())
+                .filter_map(|row| model.row_data(row))
+                .map(|text| text.to_string())
+                .collect::<Vec<_>>()
+        };
+        ui.window().set_running(true);
+        ui.window().set_draft(SharedString::default());
+        app.invoke_queue_prompt("First follow-up\nwith a second line".into());
+        app.invoke_queue_prompt("Second follow-up".into());
+        app.invoke_queue_prompt("Third follow-up".into());
+        // A row shows the first line; the stored text stays exact for Copy.
+        assert_eq!(
+            app.invoke_queue_preview("First follow-up\nwith a second line".into()),
+            "First follow-up ..."
+        );
+        assert_eq!(queued(&app)[0], "First follow-up\nwith a second line");
+
+        // Edit into an empty composer: the text is exact and leaves the queue.
+        app.invoke_edit_queued(1);
+        assert_eq!(ui.window().get_draft(), "Second follow-up");
+        assert_eq!(
+            queued(&app),
+            ["First follow-up\nwith a second line", "Third follow-up"]
+        );
+
+        // Edit with text typed: it goes on a new line and nothing typed is lost.
+        let focus = app.get_composer_focus_tick();
+        app.invoke_edit_queued(1);
+        assert_eq!(ui.window().get_draft(), "Second follow-up\nThird follow-up");
+        assert_eq!(app.get_composer_focus_tick(), focus + 1);
+        assert_eq!(queued(&app), ["First follow-up\nwith a second line"]);
+
+        // An index that is gone changes nothing.
+        app.invoke_edit_queued(5);
+        app.invoke_remove_queued(-1);
+        assert_eq!(queued(&app).len(), 1);
+
+        // Remove drops one and keeps the order of the rest.
+        ui.window().set_draft(SharedString::default());
+        app.invoke_queue_prompt("Fourth follow-up".into());
+        app.invoke_queue_prompt("Fifth follow-up".into());
+        app.invoke_remove_queued(1);
+        assert_eq!(
+            queued(&app),
+            ["First follow-up\nwith a second line", "Fifth follow-up"]
+        );
+        // Nothing was sent by any of this.
+        assert!(nothing_sent(&commands));
+        // The removed text is still in Drafts.
+        assert_eq!(
+            app.get_recent_draft_texts().row_data(0).unwrap(),
+            "Fourth follow-up"
+        );
+        // Emptying the queue by hand does not leave it paused.
+        app.set_queue_paused(true);
+        app.invoke_edit_queued(0);
+        app.invoke_remove_queued(0);
+        assert!(!app.get_queue_paused());
+
+        // Reusing a sent message does not touch history and keeps the draft.
+        ui.window().set_draft("Typed already".into());
+        app.invoke_reuse_text("Sent before".into());
+        assert_eq!(ui.window().get_draft(), "Typed already\nSent before");
+        ui.window().set_draft(SharedString::default());
+        app.invoke_reuse_text("Sent before".into());
+        assert_eq!(ui.window().get_draft(), "Sent before");
+        assert!(nothing_sent(&commands));
+
+        app.invoke_forget_drafts();
+        ui.window().set_draft(SharedString::default());
+        ui.window().set_running(false);
+    }
+
+    #[test]
+    fn the_composer_keeps_what_was_typed_when_text_is_added() {
+        assert_eq!(drafts::composer_with("", "Sent"), "Sent");
+        assert_eq!(drafts::composer_with("  \n", "Sent"), "Sent");
+        assert_eq!(drafts::composer_with("Typed  \n", "Sent"), "Typed\nSent");
+    }
+
+    /// A steering note stays in the chat during the run, after it, and after
+    /// the history is loaded again.
+    fn steering_notes_stay_in_the_conversation(ui: &UiHandle) {
+        let project_id: argentum_domain::ProjectId = "00000000-0000-0000-0000-0000000000e1"
+            .parse()
+            .expect("project id");
+        let session_id: SessionId = "00000000-0000-0000-0000-0000000000e2"
+            .parse()
+            .expect("session id");
+        let run_id = RunId::new_v4();
+        let message = |role: ConversationRole, text: &str| ConversationMessage {
+            id: argentum_domain::MessageId::new_v4(),
+            project_id,
+            session_id,
+            run_id,
+            role,
+            text: text.into(),
+            reasoning: String::new(),
+            usage: None,
+            profile_id: String::new(),
+            model: String::new(),
+            status: ConversationMessageStatus::Complete,
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+        };
+        let app = ui.window().global::<App>();
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        ui.window().set_running(true);
+        let entry_id = uuid::Uuid::new_v4();
+        app.invoke_steer_run(run_id.to_string().into(), "Use short lines".into());
+        update_live_steer(
+            &app,
+            &argentum_domain::SteeringStatus {
+                version: 1,
+                entry_id,
+                project_id,
+                session_id,
+                run_id,
+                position: 1,
+                text_bytes: 15,
+                lifecycle: argentum_domain::SteeringLifecycle::Included,
+                reason: None,
+            },
+        );
+        assert_eq!(app.get_live_steers().row_count(), 1);
+
+        // The run ends and its history arrives with the note stored.
+        ui.window().set_running(false);
+        let snapshot = AppEvent::ConversationSnapshotLoaded(ConversationSnapshot {
+            project_id,
+            session_id,
+            tool_traces: Vec::new(),
+            steering: vec![argentum_domain::SteeringNote {
+                run_id,
+                entry_id: entry_id.to_string(),
+                position: 1,
+                text: "Use short lines".into(),
+            }],
+            attachments: Vec::new(),
+            usage_totals: Vec::new(),
+            has_older: false,
+            messages: vec![
+                message(ConversationRole::User, "Write the doc"),
+                message(ConversationRole::Assistant, "Done"),
+            ],
+        });
+        let rows = |ui: &UiHandle| {
+            let model = ui.window().get_conversation_messages();
+            (0..model.row_count())
+                .filter_map(|row| model.row_data(row))
+                .map(|row| {
+                    (
+                        row.role.to_string(),
+                        row.text.to_string(),
+                        row.note.to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = [
+            ("user".to_owned(), "Write the doc".to_owned(), String::new()),
+            (
+                "user".to_owned(),
+                "Use short lines".to_owned(),
+                STEER_STORED.to_owned(),
+            ),
+            ("assistant".to_owned(), "Done".to_owned(), String::new()),
+        ];
+        ui.apply_event(&snapshot);
+        // The stored note replaces the live one, so it is shown once.
+        assert_eq!(app.get_live_steers().row_count(), 0);
+        assert_eq!(rows(ui), expected);
+
+        // Loading the same history again, as after a restart, keeps it.
+        ui.window()
+            .set_conversation_messages(empty_conversation_model());
+        ui.projection().history.clear();
+        ui.projection().history_steering.clear();
+        ui.apply_event(&snapshot);
+        assert_eq!(rows(ui), expected);
+
+        // Sending the next message does not remove the earlier note.
+        app.invoke_submit_task("Next".into());
+        assert_eq!(rows(ui), expected);
+        ui.window().set_submission_pending(false);
+        ui.window().set_user_prompt(SharedString::default());
+        ui.window()
+            .set_conversation_messages(empty_conversation_model());
+        ui.projection().history.clear();
+        ui.projection().history_steering.clear();
+        ui.projection().conversation_session = None;
+        ui.window().set_active_session_id(SharedString::default());
+    }
+
     #[test]
     fn a_reply_parsed_in_parts_shows_what_parsing_it_whole_would() {
         let reply = "# Title\n\nFirst paragraph\nstill first.\n\n- one\n\n- two\n\n  more of two\n\n\
@@ -11223,6 +11476,8 @@ Second grows
         workbench_callbacks_send_the_expected_commands(&ui);
         failed_commands_report_their_error_in_the_right_place(&ui);
         steering_and_the_queue_follow_the_run(&ui);
+        queued_follow_ups_can_be_edited_copied_and_removed(&ui);
+        steering_notes_stay_in_the_conversation(&ui);
         session_usage_and_status_bar_follow_the_owner_settings(&ui);
         a_usage_limit_offers_wait_switch_and_stop(&ui);
         ui.window().set_error_message(SharedString::default());

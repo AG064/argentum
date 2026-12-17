@@ -338,3 +338,120 @@ fn session_switch_keeps_approval_replies_bound_to_the_correct_request() {
         ["queued while awaiting approval"]
     );
 }
+
+fn command(state: &mut TuiState, text: &str) {
+    assert!(state.composer().is_empty());
+    state.apply_input(InputEvent::Text(text.into()));
+    state.apply_input(InputEvent::Enter);
+}
+
+fn rows(state: &TuiState) -> String {
+    state.transcript_rows(120, 200).join("\n")
+}
+
+#[test]
+fn queue_lists_numbered_followups_edits_one_and_removes_one_in_order() {
+    let (mut state, target) = initialized();
+    let _a = first(&mut state, "A");
+    for prompt in ["B first\nsecond line", "C", "D", "E"] {
+        submit(&mut state, prompt);
+    }
+    // The footer shows the waiting follow-ups with numbers.
+    let shown = state.body_lines(120).join(
+        "
+",
+    );
+    assert!(shown.contains("1. B first ..."), "{shown}");
+    assert!(shown.contains("3. D"), "{shown}");
+
+    command(&mut state, "/queue");
+    assert!(rows(&state).contains("4 follow-up(s) waiting"));
+
+    // Edit moves the exact text into the empty composer and out of the queue.
+    command(&mut state, "/queue edit 2");
+    assert_eq!(state.composer(), "C");
+    assert_eq!(
+        state.followups.pending_prompts(&target),
+        ["B first\nsecond line", "D", "E"]
+    );
+
+    // With text typed, the follow-up goes on a new line after it.
+    state.composer = "typed".into();
+    state.composer_cursor = state.composer.len();
+    state.edit_queued_command(Some("2"), false);
+    assert_eq!(state.composer(), "typed\nD");
+    assert_eq!(
+        state.followups.pending_prompts(&target),
+        ["B first\nsecond line", "E"]
+    );
+    state.clear_composer();
+
+    // Remove drops one and keeps the order of the rest.
+    command(&mut state, "/queue rm 1");
+    assert_eq!(state.followups.pending_prompts(&target), ["E"]);
+
+    // A number that is not there changes nothing.
+    command(&mut state, "/queue rm 9");
+    assert!(state.status.contains("no waiting follow-up 9"));
+    command(&mut state, "/queue edit x");
+    assert!(state.status.contains("Usage: /queue edit N"));
+    assert_eq!(state.followups.pending_prompts(&target), ["E"]);
+}
+
+#[test]
+fn a_steering_note_stays_in_the_transcript_and_in_reloaded_history() {
+    let (mut state, target) = initialized();
+    let run = RunId::new_v4();
+    let entry = argentum_domain::SteeringEntryId::new_v4();
+    state.record_steering_note(entry, "Use short lines");
+    let shown = rows(&state);
+    assert!(
+        shown.contains("you: ") || shown.contains("Use short lines"),
+        "{shown}"
+    );
+    assert!(shown.contains("Sent during the run"), "{shown}");
+
+    // Stored history that holds the note replaces the live copy, once.
+    let message = |role, text: &str| argentum_domain::ConversationMessage {
+        id: argentum_domain::MessageId::new_v4(),
+        project_id: target.project_id,
+        session_id: target.session_id,
+        run_id: run,
+        role,
+        text: text.into(),
+        reasoning: String::new(),
+        usage: None,
+        profile_id: String::new(),
+        model: String::new(),
+        status: argentum_domain::ConversationMessageStatus::Complete,
+        created_at: argentum_domain::now(),
+    };
+    let snapshot = || {
+        AppEvent::ConversationSnapshotLoaded(argentum_domain::ConversationSnapshot {
+            project_id: target.project_id,
+            session_id: target.session_id,
+            messages: vec![
+                message(argentum_domain::ConversationRole::User, "Write the doc"),
+                message(argentum_domain::ConversationRole::Assistant, "Done"),
+            ],
+            tool_traces: Vec::new(),
+            steering: vec![argentum_domain::SteeringNote {
+                run_id: run,
+                entry_id: entry.to_string(),
+                position: 1,
+                text: "Use short lines".into(),
+            }],
+            attachments: Vec::new(),
+            usage_totals: Vec::new(),
+            has_older: false,
+        })
+    };
+    for _ in 0..2 {
+        state.apply_event(snapshot());
+        let shown = rows(&state);
+        assert_eq!(shown.matches("Use short lines").count(), 1, "{shown}");
+        let order =
+            ["Write the doc", "Use short lines", "Done"].map(|text| shown.find(text).unwrap());
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{shown}");
+    }
+}

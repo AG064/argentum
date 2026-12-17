@@ -1534,6 +1534,63 @@ fn scenes() -> Vec<Scene> {
                 .global::<App>()
                 .set_steer_notice("Your note was added to the run.".into());
         }),
+        s("55-composer-queued-followups", D, |ui| {
+            modules(ui, "standard");
+            conversation(ui);
+            ui.window().set_running(true);
+            ui.window().set_run_state("Running".into());
+            ui.window()
+                .global::<App>()
+                .set_queued_prompts(ModelRc::new(VecModel::from(vec![
+                    SharedString::from("Run the tests again and tell me which ones are slow"),
+                    SharedString::from("Summarize what changed
+and list the files touched, with a line each for the reason"),
+                    SharedString::from("Then open a draft pull request description for the import fix, written for a reviewer who has not seen the session"),
+                ])));
+        }),
+        s("56-phone-composer-queued-followups", (360, 760), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "standard");
+            conversation(ui);
+            ui.window().set_running(true);
+            ui.window().set_run_state("Running".into());
+            ui.window()
+                .global::<App>()
+                .set_queued_prompts(ModelRc::new(VecModel::from(vec![
+                    SharedString::from("Run the tests again and tell me which ones are slow"),
+                    SharedString::from("Summarize what changed"),
+                ])));
+        }),
+        s("57-hover-owner-message-actions", D, |ui| {
+            modules(ui, "standard");
+            conversation_with(ui, "Batching the inserts in one transaction fixes it.");
+        }),
+        s("58-phone-owner-message-actions", (360, 760), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "standard");
+            conversation_with(ui, "Batching the inserts in one transaction fixes it.");
+        }),
+        s("59-steering-note-kept-after-run", D, |ui| {
+            modules(ui, "standard");
+            conversation_with(ui, "Batching the inserts in one transaction fixes it.");
+            // The stored history with the note the run took, as after a restart.
+            let model = ui.window().get_conversation_messages();
+            let mut rows = (0..model.row_count())
+                .filter_map(|row| model.row_data(row))
+                .collect::<Vec<_>>();
+            rows.insert(
+                1,
+                argentum_ui::ConversationMessageView {
+                    role: "user".into(),
+                    note: "Sent during the run.".into(),
+                    text: "Keep the fix small and do not touch the schema".into(),
+                    state: "Complete".into(),
+                    ..Default::default()
+                },
+            );
+            ui.window()
+                .set_conversation_messages(ModelRc::new(VecModel::from(rows)));
+        }),
         s("49-phone-running", (360, 760), |ui| {
             modules(ui, "standard");
             conversation(ui);
@@ -2288,6 +2345,29 @@ fn main() {
         }
         if scene.name.contains("select-text") {
             select_text(&ui);
+        }
+        // UI_SNAPSHOT_HOVER ("x,y") rests the pointer there in hover scenes.
+        if scene.name.contains("hover") {
+            if let Some(point) = std::env::var("UI_SNAPSHOT_HOVER")
+                .ok()
+                .map(|spec| {
+                    spec.split(',')
+                        .filter_map(|n| n.trim().parse::<f32>().ok())
+                        .collect::<Vec<_>>()
+                })
+                .filter(|v| v.len() == 2)
+            {
+                ui.window()
+                    .window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                        position: slint::LogicalPosition::new(point[0], point[1]),
+                    });
+                for _ in 0..6 {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    slint::platform::update_timers_and_animations();
+                    let _ = ui.window().window().take_snapshot();
+                }
+            }
         }
         let image = ui.window().window().take_snapshot().expect("snapshot");
         let path = Path::new(&out).join(format!("{}.png", scene.name));

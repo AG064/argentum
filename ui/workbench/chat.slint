@@ -35,7 +35,16 @@ component UserMessage inherits Rectangle {
     private property <length> note-height: root.note != "" ? max(note-text.preferred-height, Theme.icon-sm) + Theme.sp5 : 0px;
     private property <length> strip-width: min(root.width, root.attachments.length * 216px + max(0, root.attachments.length - 1) * Theme.sp8);
     private property <length> strip-height: root.attachments.length > 0 ? strip.height + Theme.sp8 : 0px;
-    height: root.strip-height + bubble.height;
+    // The actions sit in the gap under the bubble, which grows only if they do not fit.
+    private property <length> actions-height: Theme.control - 6px;
+    private property <length> actions-room: max(0px, Theme.sp2 + root.actions-height - Theme.sp22);
+    height: root.strip-height + bubble.height + root.actions-room;
+
+    // Holds the content, so it sees the pointer over the text too, and takes no taps.
+    hover := TouchArea {
+    mouse-cursor: default;
+    width: root.width;
+    height: root.height;
 
     strip := AttachmentStrip {
         x: root.width - root.strip-width;
@@ -100,6 +109,29 @@ component UserMessage inherits Rectangle {
             color: Theme.text;
             font-size: Theme.fs-md;
         }
+    }
+
+    // Copy the text, or put it in the composer to send again. Editing does not
+    // change the message that was sent.
+    HorizontalLayout {
+        x: root.width - self.width;
+        y: root.strip-height + bubble.height + Theme.sp2;
+        height: root.actions-height;
+        spacing: Theme.sp4;
+        accessible-role: groupbox;
+        accessible-label: "Message actions";
+        opacity: App.touch_device || hover.has-hover ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+        IconBtn {
+            size: parent.height;
+            glyph: Theme.icon-sm;
+            icon: "edit-3";
+            tip: "Edit and send again";
+            tint: Theme.text-3;
+            clicked => { App.reuse_text(root.text); }
+        }
+        CopyBtn { y: (parent.height - self.height) / 2; text: root.text; tip: "Copy message"; }
+    }
     }
 }
 
@@ -815,6 +847,87 @@ export component Conversation inherits Rectangle {
     }
 }
 
+// One follow-up waiting for the run to end: its first line, and what can be
+// done with it. The whole text shows when the pointer rests on the line.
+component QueuedFollowUp inherits Rectangle {
+    in property <int> number;
+    in property <string> text;
+    callback edit();
+    callback remove();
+    height: Theme.control - 6px;
+    border-radius: Theme.r-sm;
+    background: line-touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    accessible-role: list-item;
+    accessible-label: "Follow-up " + root.number + ": " + root.text;
+
+    HorizontalLayout {
+        padding-left: Theme.sp6;
+        spacing: Theme.sp4;
+        Text {
+            width: Theme.icon-md;
+            text: root.number + ".";
+            color: Theme.text-3;
+            font-size: Theme.fs-xs;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: App.queue_preview(root.text);
+            color: Theme.text-2;
+            font-size: Theme.fs-sm;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        IconBtn {
+            size: parent.height;
+            glyph: Theme.icon-sm;
+            icon: "edit-3";
+            tip: "Edit follow-up " + root.number;
+            tint: Theme.text-3;
+            clicked => { root.edit(); }
+        }
+        CopyBtn { y: (parent.height - self.height) / 2; text: root.text; tip: "Copy follow-up " + root.number; }
+        IconBtn {
+            size: parent.height;
+            glyph: Theme.icon-sm;
+            icon: "close";
+            tip: "Remove follow-up " + root.number;
+            tint: Theme.text-3;
+            clicked => { root.remove(); }
+        }
+    }
+    line-touch := TouchArea {
+        // Under the buttons, so it only reports hover.
+        width: parent.width - 3 * parent.height;
+        mouse-cursor: default;
+    }
+    if line-touch.has-hover && !Theme.coarse && root.text != "": Rectangle {
+        x: Theme.sp6 + Theme.icon-md;
+        y: -self.height - Theme.sp4;
+        width: min(root.width - self.x, 420px);
+        height: min(full.preferred-height, Theme.fs-xs * 14) + 2 * Theme.sp5;
+        background: Theme.overlay;
+        border-color: Theme.border-strong;
+        border-width: Theme.hair;
+        border-radius: Theme.r-sm;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-blur: 10px;
+        drop-shadow-offset-y: 2px;
+        full := Text {
+            x: Theme.sp8;
+            y: Theme.sp5;
+            width: parent.width - 2 * Theme.sp8;
+            height: parent.height - 2 * Theme.sp5;
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.fs-xs;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+}
+
 export component Composer inherits Rectangle {
     callback open-providers();
     public function focus-input() { input.focus(); }
@@ -875,19 +988,30 @@ export component Composer inherits Rectangle {
         padding-top: Theme.sp13;
         padding-bottom: Theme.sp8;
         spacing: Theme.sp8;
-        if App.queued_prompts.length > 0: HorizontalLayout {
-            spacing: Theme.sp6;
-            Label {
-                horizontal-stretch: 1;
-                text: (App.queued_prompts.length == 1 ? "1 follow-up queued" : App.queued_prompts.length + " follow-ups queued")
-                    + (App.queue_paused ? ", paused after the last run stopped" : App.running ? ", sent when this run finishes" : "");
-                tone: "secondary";
-                size: "sm";
-                wrap: word-wrap;
-                overflow: clip;
+        if App.queued_prompts.length > 0: VerticalLayout {
+            spacing: Theme.sp2;
+            accessible-role: list;
+            accessible-label: "Queued follow-ups";
+            HorizontalLayout {
+                spacing: Theme.sp6;
+                Label {
+                    horizontal-stretch: 1;
+                    text: (App.queued_prompts.length == 1 ? "1 follow-up queued" : App.queued_prompts.length + " follow-ups queued")
+                        + (App.queue_paused ? ", paused after the last run stopped" : App.running ? ", sent when this run finishes" : "");
+                    tone: "secondary";
+                    size: "sm";
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+                if !App.running: Btn { small: true; label: "Send next"; clicked => { App.send_next_queued(); } }
+                Btn { small: true; kind: "ghost"; label: "Clear all"; clicked => { App.clear_queue(); } }
             }
-            if !App.running: Btn { small: true; label: "Send next"; clicked => { App.send_next_queued(); } }
-            Btn { small: true; kind: "ghost"; label: "Clear"; clicked => { App.clear_queue(); } }
+            for prompt[index] in App.queued_prompts: QueuedFollowUp {
+                number: index + 1;
+                text: prompt;
+                edit => { App.edit_queued(index); }
+                remove => { App.remove_queued(index); }
+            }
         }
         if App.steer_notice != "": Label { text: App.steer_notice; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
         // The agent asked a question and is waiting. A choice answers it at
