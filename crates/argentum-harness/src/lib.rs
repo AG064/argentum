@@ -981,7 +981,7 @@ fn built_in_capabilities() -> Vec<CapabilityRegistration> {
             "tool.network",
             "Network tool",
             HarnessCapabilityKind::Tool,
-            "No general network tool. Web fetch and Web search are separate agent modules with their own switches.",
+            "No general network tool is on by default. The Web request module offers one HTTP request tool, and the Web fetch and Web search modules are separate, with their own switches. Each request asks for approval per method and host.",
         ),
         configurable_capability(
             "git.read",
@@ -2068,11 +2068,11 @@ mod tests {
 
         assert_eq!(policy.profile_id, CUSTOM_EXECUTION_PROFILE_ID);
         // Release builds list the Page reader as coming soon, so it is not
-        // configurable there. The last four are the Web fetch, Web search,
-        // Images and Hooks agent modules. A build with extensions, now the
+        // configurable there. The last five are the Web fetch, Web search,
+        // Web request, Images and Hooks agent modules. A build with extensions, now the
         // default CLI build, also makes `extension.external` configurable.
         let configurable =
-            if PREVIEW_MODULES { 28 } else { 27 } + usize::from(cfg!(feature = "extensions"));
+            if PREVIEW_MODULES { 29 } else { 28 } + usize::from(cfg!(feature = "extensions"));
         assert_eq!(policy.capability_enabled.len(), configurable);
         assert_eq!(
             policy
@@ -2080,7 +2080,12 @@ mod tests {
                 .get("verification.supplemental-rust"),
             Some(&false)
         );
-        for module in ["module.web-fetch", "module.web-search", "module.images"] {
+        for module in [
+            "module.web-fetch",
+            "module.web-search",
+            "module.web-request",
+            "module.images",
+        ] {
             assert_eq!(policy.capability_enabled.get(module), Some(&false));
         }
         assert_eq!(

@@ -53,7 +53,11 @@ pub trait ModuleTool: Send + Sync {
 
 /// Every first-party module tool.
 pub fn module_tools() -> Vec<Arc<dyn ModuleTool>> {
-    vec![Arc::new(web::WebFetch), Arc::new(web::WebSearch)]
+    vec![
+        Arc::new(web::WebFetch),
+        Arc::new(web::WebSearch),
+        Arc::new(web::WebRequest),
+    ]
 }
 
 pub fn module_tool(name: &str) -> Option<Arc<dyn ModuleTool>> {

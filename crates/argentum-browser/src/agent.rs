@@ -315,7 +315,13 @@ pub async fn search_for_agent(
     if cut {
         return Err(error("the search answer was too large"));
     }
-    let value: serde_json::Value = serde_json::from_slice(&body)
+    parse_search_answer(&body)
+}
+
+/// Read a SearXNG JSON answer. Items with a non-web address are dropped, and
+/// text is cut to a fixed length. The results are untrusted data.
+pub fn parse_search_answer(body: &[u8]) -> Result<Vec<SearchResult>, AgentFetchError> {
+    let value: serde_json::Value = serde_json::from_slice(body)
         .map_err(|_| error("the search server did not answer with JSON"))?;
     let results = value
         .get("results")
@@ -347,6 +353,336 @@ pub async fn search_for_agent(
         })
         .take(MAX_SEARCH_RESULTS)
         .collect())
+}
+
+/// Largest body the agent may send in one request.
+pub const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
+/// Largest body the agent may receive from one request.
+pub const MAX_REQUEST_RESPONSE_BYTES: usize = 256 * 1024;
+pub const MAX_REQUEST_TIMEOUT_SECONDS: u64 = 60;
+pub const MAX_REQUEST_HEADERS: usize = 20;
+const MAX_REQUEST_HEADER_BYTES: usize = 4 * 1024;
+const MAX_HEADER_VALUE_BYTES: usize = 1024;
+/// Headers the agent may not set. They carry credentials, connection state or
+/// message framing, which Argentum controls itself. A model cannot use them to
+/// reach a service with an identity it was never given, and a request cannot
+/// smuggle a second request through the connection. `proxy-*` is refused too.
+const REFUSED_REQUEST_HEADERS: &[&str] = &[
+    "authorization",
+    "cookie",
+    "set-cookie",
+    "host",
+    "connection",
+    "keep-alive",
+    "content-length",
+    "transfer-encoding",
+    "te",
+    "trailer",
+    "upgrade",
+    "expect",
+];
+
+/// HTTP methods the agent may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentMethod {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl AgentMethod {
+    /// Parse a method name, case-insensitively. CONNECT and TRACE are refused.
+    pub fn parse(name: &str) -> Result<Self, AgentFetchError> {
+        match name.trim().to_ascii_uppercase().as_str() {
+            "GET" => Ok(Self::Get),
+            "HEAD" => Ok(Self::Head),
+            "POST" => Ok(Self::Post),
+            "PUT" => Ok(Self::Put),
+            "PATCH" => Ok(Self::Patch),
+            "DELETE" => Ok(Self::Delete),
+            _ => Err(error(
+                "the method must be GET, HEAD, POST, PUT, PATCH or DELETE",
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Head => "HEAD",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    pub fn allows_body(self) -> bool {
+        !matches!(self, Self::Get | Self::Head)
+    }
+
+    /// Only reads follow redirects. A redirected write is returned to the
+    /// model as the redirect, so a second write needs its own approval.
+    pub fn follows_redirects(self) -> bool {
+        matches!(self, Self::Get | Self::Head)
+    }
+
+    fn to_reqwest(self) -> reqwest::Method {
+        match self {
+            Self::Get => reqwest::Method::GET,
+            Self::Head => reqwest::Method::HEAD,
+            Self::Post => reqwest::Method::POST,
+            Self::Put => reqwest::Method::PUT,
+            Self::Patch => reqwest::Method::PATCH,
+            Self::Delete => reqwest::Method::DELETE,
+        }
+    }
+}
+
+/// One checked request. Built only by [`prepare_request`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRequest {
+    pub method: AgentMethod,
+    pub url: Url,
+    /// Lower-case host of the address the owner approves.
+    pub host: String,
+    /// Header names are lower case.
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+    pub timeout_seconds: u64,
+}
+
+/// Check everything the model sent for a request, before any approval prompt.
+/// Argentum adds no credentials and no cookies to a request.
+pub fn prepare_request(
+    method: &str,
+    address: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+    timeout_seconds: Option<u64>,
+) -> Result<AgentRequest, AgentFetchError> {
+    let method = AgentMethod::parse(method)?;
+    let (url, host) = agent_address(address)?;
+    if headers.len() > MAX_REQUEST_HEADERS {
+        return Err(error(format!("use at most {MAX_REQUEST_HEADERS} headers")));
+    }
+    let mut total = 0;
+    let mut checked = Vec::with_capacity(headers.len());
+    for (name, value) in headers {
+        let lower = name.trim().to_ascii_lowercase();
+        if reqwest::header::HeaderName::from_bytes(lower.as_bytes()).is_err() {
+            return Err(error(format!("the header name {name:?} is not valid")));
+        }
+        if REFUSED_REQUEST_HEADERS.contains(&lower.as_str()) || lower.starts_with("proxy-") {
+            return Err(error(format!(
+                "the header {lower} is not allowed; Argentum sends no credentials or connection headers for the agent"
+            )));
+        }
+        if value.len() > MAX_HEADER_VALUE_BYTES
+            || value.chars().any(|c| c.is_control() && c != '\t')
+            || reqwest::header::HeaderValue::from_str(value).is_err()
+        {
+            return Err(error(format!(
+                "the value of header {lower} is too long or not valid"
+            )));
+        }
+        total += lower.len() + value.len();
+        checked.push((lower, value.clone()));
+    }
+    if total > MAX_REQUEST_HEADER_BYTES {
+        return Err(error("the headers are too large"));
+    }
+    let body = match body {
+        None => None,
+        Some(_) if !method.allows_body() => {
+            return Err(error(format!(
+                "a {} request cannot have a body",
+                method.as_str()
+            )));
+        }
+        Some(text) if text.len() > MAX_REQUEST_BODY_BYTES => {
+            return Err(error(format!(
+                "the body can be at most {MAX_REQUEST_BODY_BYTES} bytes"
+            )));
+        }
+        Some(text) => Some(text.to_owned()),
+    };
+    let timeout_seconds = timeout_seconds.unwrap_or(REQUEST_TIMEOUT.as_secs());
+    if !(1..=MAX_REQUEST_TIMEOUT_SECONDS).contains(&timeout_seconds) {
+        return Err(error(format!(
+            "the timeout must be 1 to {MAX_REQUEST_TIMEOUT_SECONDS} seconds"
+        )));
+    }
+    Ok(AgentRequest {
+        method,
+        url,
+        host,
+        headers: checked,
+        body,
+        timeout_seconds,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentResponse {
+    pub status: u16,
+    pub reason: String,
+    /// Address that answered, after same-host redirects.
+    pub url: String,
+    pub content_type: String,
+    pub location: Option<String>,
+    /// Text of the body, empty for a binary or HEAD response.
+    pub body: String,
+    /// Bytes the server sent, up to the cap.
+    pub body_bytes: usize,
+    /// True when the body was cut at the response cap.
+    pub truncated: bool,
+    /// True when the body is not text, so it was not returned.
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentRequestOutcome {
+    Response(AgentResponse),
+    /// A read redirected to another host. That host needs its own approval.
+    RedirectedOffHost {
+        from: String,
+        to: String,
+    },
+}
+
+async fn send_request(
+    url: &Url,
+    options: AgentFetchOptions,
+    request: &AgentRequest,
+) -> Result<reqwest::Response, AgentFetchError> {
+    let addresses = pinned_addresses(url, options).await?;
+    let host = url.host_str().unwrap_or_default();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_secs(request.timeout_seconds))
+        .user_agent(USER_AGENT)
+        .resolve_to_addrs(
+            host.trim_start_matches('[').trim_end_matches(']'),
+            &addresses,
+        )
+        .build()
+        .map_err(|_| error("the request could not be prepared"))?;
+    let mut builder = client.request(request.method.to_reqwest(), url.clone());
+    for (name, value) in &request.headers {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    if let Some(body) = &request.body {
+        builder = builder.body(body.clone());
+    }
+    builder.send().await.map_err(|failure| {
+        if failure.is_timeout() {
+            error("the server took too long to answer")
+        } else {
+            error("the server could not be reached")
+        }
+    })
+}
+
+/// Whether a response type is text the model may read.
+fn is_text_type(content_type: &str) -> bool {
+    content_type.is_empty()
+        || content_type.starts_with("text/")
+        || content_type.contains("json")
+        || content_type.contains("xml")
+        || content_type.contains("javascript")
+        || content_type.contains("x-www-form-urlencoded")
+}
+
+/// Send one request for the agent. The address and host were approved by the
+/// owner. Each hop is checked again, including the addresses it resolves to.
+pub async fn request_for_agent(
+    request: &AgentRequest,
+    options: AgentFetchOptions,
+) -> Result<AgentRequestOutcome, AgentFetchError> {
+    let mut url = request.url.clone();
+    let mut hops = 0;
+    loop {
+        let response = send_request(&url, options, request).await?;
+        let status = response.status();
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        match location {
+            Some(location) if status.is_redirection() && request.method.follows_redirects() => {
+                hops += 1;
+                if hops > MAX_REDIRECTS {
+                    return Err(error("the server redirected too many times"));
+                }
+                let next = url
+                    .join(&location)
+                    .map_err(|_| error("the server redirected to an invalid address"))?;
+                let (next, next_host) = agent_address(next.as_str())?;
+                if next_host != request.host {
+                    return Ok(AgentRequestOutcome::RedirectedOffHost {
+                        from: url.to_string(),
+                        to: next.to_string(),
+                    });
+                }
+                url = next;
+            }
+            _ => return read_response(response, &url, request).await,
+        }
+    }
+}
+
+async fn read_response(
+    response: reqwest::Response,
+    url: &Url,
+    request: &AgentRequest,
+) -> Result<AgentRequestOutcome, AgentFetchError> {
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(2048)
+                .collect()
+        });
+    let text = is_text_type(&content_type);
+    let (bytes, truncated) = if request.method == AgentMethod::Head {
+        (Vec::new(), false)
+    } else {
+        read_body(response, MAX_REQUEST_RESPONSE_BYTES).await?
+    };
+    let binary = !text && !bytes.is_empty();
+    let body = if text {
+        String::from_utf8_lossy(&bytes).into_owned()
+    } else {
+        String::new()
+    };
+    Ok(AgentRequestOutcome::Response(AgentResponse {
+        status: status.as_u16(),
+        reason: status.canonical_reason().unwrap_or_default().to_owned(),
+        url: url.to_string(),
+        content_type,
+        location,
+        body,
+        body_bytes: bytes.len(),
+        truncated,
+        binary,
+    }))
 }
 
 fn cut_utf8(mut text: String, limit: usize) -> (String, bool) {
@@ -594,5 +930,404 @@ mod tests {
                 snippet: "Learn Rust".into(),
             }]
         );
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    const LOCAL: AgentFetchOptions = AgentFetchOptions {
+        allow_local_addresses: true,
+    };
+
+    type RefusedCase = (
+        &'static str,
+        &'static str,
+        Vec<(String, String)>,
+        Option<&'static str>,
+        Option<u64>,
+    );
+
+    fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    /// Read one request, its head and its Content-Length body.
+    async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        loop {
+            let read = stream.read(&mut chunk).await.unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            data.extend_from_slice(&chunk[..read]);
+            if let Some(end) = data.windows(4).position(|window| window == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if data.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+        data
+    }
+
+    fn raw(status: &str, extra: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A local server with a few fixed routes. The echo route returns the
+    /// method, the path, the header lines and the body it received.
+    async fn serve_routes() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let request = read_request(&mut stream).await;
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    let (head, body) = match text.split_once("\r\n\r\n") {
+                        Some((head, body)) => (head.to_owned(), body.to_owned()),
+                        None => (text.clone(), String::new()),
+                    };
+                    let mut lines = head.lines();
+                    let first = lines.next().unwrap_or_default().to_owned();
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or_default().to_owned();
+                    let path = parts.next().unwrap_or_default().to_owned();
+                    let response = match path.as_str() {
+                        "/size" => raw("200 OK", "", "text/plain", &vec![b'a'; 300 * 1024]),
+                        "/slow" => {
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                            raw("200 OK", "", "text/plain", b"late")
+                        }
+                        "/binary" => raw("200 OK", "", "image/png", &[0x89, 0x50, 0x4e, 0x47]),
+                        "/redirect-off" => raw(
+                            "302 Found",
+                            "Location: http://169.254.169.254/latest/meta-data/\r\n",
+                            "text/plain",
+                            b"",
+                        ),
+                        "/redirect-same" => {
+                            raw("302 Found", "Location: /echo\r\n", "text/plain", b"")
+                        }
+                        _ => {
+                            let echo = format!(
+                                "{method} {path}\n{}\n\n{body}",
+                                lines.collect::<Vec<_>>().join("\n")
+                            );
+                            raw("200 OK", "", "text/plain; charset=utf-8", echo.as_bytes())
+                        }
+                    };
+                    let _ = stream.write_all(&response).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn requests_are_encoded_and_checked() {
+        let request = prepare_request(
+            "post",
+            "https://API.Example.com/v1/items?x=1#frag",
+            &headers(&[("Accept", "application/json"), ("X-Trace", "a\tb")]),
+            Some("{\"a\":1}"),
+            Some(5),
+        )
+        .expect("valid");
+        assert_eq!(request.method, AgentMethod::Post);
+        assert_eq!(request.host, "api.example.com");
+        assert_eq!(request.url.as_str(), "https://api.example.com/v1/items?x=1");
+        assert_eq!(
+            request.headers[0],
+            ("accept".into(), "application/json".into())
+        );
+        assert_eq!(request.body.as_deref(), Some("{\"a\":1}"));
+        assert_eq!(request.timeout_seconds, 5);
+
+        let default_timeout =
+            prepare_request("GET", "https://example.com/", &[], None, None).expect("valid");
+        assert_eq!(default_timeout.timeout_seconds, REQUEST_TIMEOUT.as_secs());
+
+        let long_body: &'static str = Box::leak("b".repeat(64 * 1024 + 1).into_boxed_str());
+        let long_value: &'static str = Box::leak("v".repeat(1025).into_boxed_str());
+        let refused: Vec<RefusedCase> = vec![
+            ("CONNECT", "https://example.com/", vec![], None, None),
+            ("TRACE", "https://example.com/", vec![], None, None),
+            ("GET", "https://example.com/", vec![], Some("x"), None),
+            ("HEAD", "https://example.com/", vec![], Some("x"), None),
+            ("POST", "file:///c:/x", vec![], None, None),
+            ("POST", "https://user:pw@example.com/", vec![], None, None),
+            (
+                "GET",
+                "https://example.com/",
+                headers(&[("Authorization", "Bearer x")]),
+                None,
+                None,
+            ),
+            (
+                "GET",
+                "https://example.com/",
+                headers(&[("cookie", "a=b")]),
+                None,
+                None,
+            ),
+            (
+                "GET",
+                "https://example.com/",
+                headers(&[("Proxy-Authorization", "x")]),
+                None,
+                None,
+            ),
+            (
+                "GET",
+                "https://example.com/",
+                headers(&[("Host", "other.example")]),
+                None,
+                None,
+            ),
+            (
+                "GET",
+                "https://example.com/",
+                headers(&[("bad name", "x")]),
+                None,
+                None,
+            ),
+            (
+                "GET",
+                "https://example.com/",
+                headers(&[("X-A", "line\nbreak")]),
+                None,
+                None,
+            ),
+            (
+                "GET",
+                "https://example.com/",
+                headers(&[("X-A", long_value)]),
+                None,
+                None,
+            ),
+            (
+                "POST",
+                "https://example.com/",
+                vec![],
+                Some(long_body),
+                None,
+            ),
+            ("GET", "https://example.com/", vec![], None, Some(0)),
+            ("GET", "https://example.com/", vec![], None, Some(61)),
+        ];
+        for (method, address, header_list, body, timeout) in refused {
+            assert!(
+                prepare_request(method, address, &header_list, body, timeout).is_err(),
+                "{method} {address}"
+            );
+        }
+        let too_many: Vec<(String, String)> = (0..=MAX_REQUEST_HEADERS)
+            .map(|index| (format!("x-{index}"), "v".into()))
+            .collect();
+        assert!(prepare_request("GET", "https://example.com/", &too_many, None, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn request_round_trips_method_headers_and_body() {
+        let port = serve_routes().await;
+        let request = prepare_request(
+            "PUT",
+            &format!("http://127.0.0.1:{port}/echo"),
+            &headers(&[("x-trace", "abc")]),
+            Some("payload"),
+            None,
+        )
+        .expect("valid");
+        let AgentRequestOutcome::Response(response) =
+            request_for_agent(&request, LOCAL).await.expect("answer")
+        else {
+            panic!("expected a response");
+        };
+        assert_eq!(response.status, 200);
+        assert!(response.body.starts_with("PUT /echo"), "{}", response.body);
+        assert!(response.body.contains("x-trace: abc"), "{}", response.body);
+        assert!(response.body.ends_with("payload"), "{}", response.body);
+        assert!(!response.body.to_ascii_lowercase().contains("authorization"));
+        assert!(!response.truncated);
+    }
+
+    #[tokio::test]
+    async fn local_and_metadata_addresses_are_refused_without_the_setting() {
+        for address in [
+            "http://127.0.0.1:9/",
+            "http://10.0.0.5/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]:9/",
+        ] {
+            let request = prepare_request("GET", address, &[], None, None).expect("valid");
+            let refused = request_for_agent(&request, AgentFetchOptions::default())
+                .await
+                .expect_err("refused");
+            assert!(
+                refused.to_string().contains("local"),
+                "{address}: {refused}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn response_body_is_cut_at_the_cap() {
+        let port = serve_routes().await;
+        let request = prepare_request(
+            "GET",
+            &format!("http://127.0.0.1:{port}/size"),
+            &[],
+            None,
+            None,
+        )
+        .expect("valid");
+        let AgentRequestOutcome::Response(response) =
+            request_for_agent(&request, LOCAL).await.expect("answer")
+        else {
+            panic!("expected a response");
+        };
+        assert!(response.truncated);
+        assert_eq!(response.body_bytes, MAX_REQUEST_RESPONSE_BYTES);
+        assert_eq!(response.body.len(), MAX_REQUEST_RESPONSE_BYTES);
+    }
+
+    #[tokio::test]
+    async fn binary_responses_are_not_returned_as_text() {
+        let port = serve_routes().await;
+        let request = prepare_request(
+            "GET",
+            &format!("http://127.0.0.1:{port}/binary"),
+            &[],
+            None,
+            None,
+        )
+        .expect("valid");
+        let AgentRequestOutcome::Response(response) =
+            request_for_agent(&request, LOCAL).await.expect("answer")
+        else {
+            panic!("expected a response");
+        };
+        assert!(response.binary);
+        assert!(response.body.is_empty());
+        assert_eq!(response.body_bytes, 4);
+    }
+
+    #[tokio::test]
+    async fn slow_servers_hit_the_timeout() {
+        let port = serve_routes().await;
+        let request = prepare_request(
+            "GET",
+            &format!("http://127.0.0.1:{port}/slow"),
+            &[],
+            None,
+            Some(1),
+        )
+        .expect("valid");
+        let failure = request_for_agent(&request, LOCAL)
+            .await
+            .expect_err("timeout");
+        assert!(failure.to_string().contains("too long"), "{failure}");
+    }
+
+    #[tokio::test]
+    async fn reads_follow_redirects_only_within_the_approved_host() {
+        let port = serve_routes().await;
+        let same = prepare_request(
+            "GET",
+            &format!("http://127.0.0.1:{port}/redirect-same"),
+            &[],
+            None,
+            None,
+        )
+        .expect("valid");
+        let AgentRequestOutcome::Response(response) =
+            request_for_agent(&same, LOCAL).await.expect("answer")
+        else {
+            panic!("expected the followed response");
+        };
+        assert!(response.body.starts_with("GET /echo"), "{}", response.body);
+
+        let off = prepare_request(
+            "GET",
+            &format!("http://127.0.0.1:{port}/redirect-off"),
+            &[],
+            None,
+            None,
+        )
+        .expect("valid");
+        assert!(matches!(
+            request_for_agent(&off, LOCAL).await.expect("outcome"),
+            AgentRequestOutcome::RedirectedOffHost { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn writes_are_not_redirected() {
+        let port = serve_routes().await;
+        let post = prepare_request(
+            "POST",
+            &format!("http://127.0.0.1:{port}/redirect-off"),
+            &[],
+            Some("x"),
+            None,
+        )
+        .expect("valid");
+        let AgentRequestOutcome::Response(response) =
+            request_for_agent(&post, LOCAL).await.expect("answer")
+        else {
+            panic!("the redirect is returned, not followed");
+        };
+        assert_eq!(response.status, 302);
+        assert_eq!(
+            response.location.as_deref(),
+            Some("http://169.254.169.254/latest/meta-data/")
+        );
+    }
+
+    /// Recorded SearXNG answer. The parser keeps well-formed results and drops
+    /// the rest, and never returns a result with a non-web address.
+    #[test]
+    fn recorded_searxng_answer_parses_as_expected() {
+        let results = parse_search_answer(include_bytes!("../tests/fixtures/searxng-answer.json"))
+            .expect("fixture parses");
+        assert_eq!(
+            results,
+            vec![
+                SearchResult {
+                    title: "The Rust Programming Language".into(),
+                    url: "https://doc.rust-lang.org/book/".into(),
+                    snippet: "The official book on the Rust language.".into(),
+                },
+                SearchResult {
+                    title: "Example".into(),
+                    url: "https://example.org/".into(),
+                    snippet: "An example page.".into(),
+                },
+            ]
+        );
+        assert!(parse_search_answer(b"<html>not json</html>").is_err());
+        assert!(parse_search_answer(br#"{"hits":[]}"#).is_err());
     }
 }

@@ -1,0 +1,22 @@
+{
+  "query": "rust book",
+  "number_of_results": 3,
+  "results": [
+    {
+      "title": "The Rust Programming Language",
+      "url": "https://doc.rust-lang.org/book/",
+      "content": "The official book on the Rust language.",
+      "engine": "duckduckgo"
+    },
+    {
+      "title": "Bad address",
+      "url": "javascript:alert(1)",
+      "content": "Refused, not a web address."
+    },
+    {
+      "title": "Example",
+      "url": "https://example.org/",
+      "content": "An example page."
+    }
+  ]
+}
