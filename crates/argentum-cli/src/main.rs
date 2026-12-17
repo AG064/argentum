@@ -9731,64 +9731,37 @@ fn task_command_with_files(
 }
 
 /// Read `--file` paths for a task. Each file is read once, here, because the
-/// owner named it. The runtime classifies and checks every file again, and
+/// owner named it. A picture is turned upright and shrunk to fit, and UTF-16
+/// text becomes UTF-8. The runtime classifies and checks every file again, and
 /// refuses with a reason what no model can read.
 fn read_file_attachments(
     paths: &[std::path::PathBuf],
 ) -> Result<Vec<argentum_domain::attachments::FileAttachment>, Box<dyn std::error::Error>> {
     use argentum_domain::attachments as att;
-    use base64::Engine;
     if paths.len() > att::MAX_ATTACHMENTS {
         return Err(format!("attach at most {} files with --file", att::MAX_ATTACHMENTS).into());
     }
-    let mut total = 0u64;
+    let mut sizes = Vec::with_capacity(paths.len());
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        let size = std::fs::metadata(path)
-            .map_err(|_| format!("cannot read file {}", path.display()))?
-            .len();
-        if size > att::MAX_ATTACHMENT_BYTES as u64 {
-            return Err(format!(
-                "file {} is {}, over the {} limit for one file",
-                path.display(),
-                att::size_label(size),
-                att::size_label(att::MAX_ATTACHMENT_BYTES as u64)
-            )
-            .into());
-        }
-        total += size;
-        if total > att::MAX_MESSAGE_ATTACHMENT_BYTES as u64 {
-            return Err(format!(
-                "the files total over {}, the limit for one message",
-                att::size_label(att::MAX_MESSAGE_ATTACHMENT_BYTES as u64)
-            )
-            .into());
-        }
-        let bytes =
-            std::fs::read(path).map_err(|_| format!("cannot read file {}", path.display()))?;
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "file".into());
-        // PDF text needs the isolated PDF reader. Where it is not available the
-        // runtime refuses the PDF and says why.
-        let (pdf_text, pdf_pages) = if att::classify(&bytes) == att::AttachmentKind::Pdf {
-            argentum_cli::read_pdf_text(&bytes)
-        } else {
-            (None, None)
-        };
-        files.push(att::FileAttachment {
-            name,
-            data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-            pdf_text,
-            pdf_pages,
-        });
+        let file = argentum_cli::attach_input::read_attachment_file(path)
+            .map_err(|reason| format!("cannot attach {}: {reason}", path.display()))?;
+        let padding = file
+            .data_base64
+            .bytes()
+            .rev()
+            .take_while(|b| *b == b'=')
+            .count();
+        sizes.push((file.data_base64.len() / 4 * 3 - padding) as u64);
+        att::check_limits(&sizes).map_err(|reason| reason.to_string())?;
+        files.push(file);
     }
     Ok(files)
 }
 
-/// Read `--image` files for a task. The runtime checks the format, the
-/// Images module and the model; this only bounds what is read.
+/// Read `--image` files for a task. A picture is turned upright and shrunk to
+/// at most 2000 px and 3.75 MiB. The runtime checks the Images module and the
+/// model.
 fn read_image_attachments(
     paths: &[std::path::PathBuf],
 ) -> Result<Vec<argentum_domain::ImageAttachment>, Box<dyn std::error::Error>> {
@@ -9799,20 +9772,11 @@ fn read_image_attachments(
     paths
         .iter()
         .map(|path| {
-            let size = std::fs::metadata(path)
-                .map_err(|_| format!("cannot read image {}", path.display()))?
-                .len();
-            if size > argentum_providers::MAX_ATTACHED_IMAGE_BYTES as u64 {
-                return Err(format!("image {} is larger than 5 MiB", path.display()).into());
-            }
-            let bytes =
-                std::fs::read(path).map_err(|_| format!("cannot read image {}", path.display()))?;
+            let prepared = argentum_cli::attach_input::read_picture_file(path)
+                .map_err(|reason| format!("cannot attach image {}: {reason}", path.display()))?;
             Ok(argentum_domain::ImageAttachment {
-                name: path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "image".into()),
-                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                name: prepared.name,
+                data_base64: base64::engine::general_purpose::STANDARD.encode(prepared.bytes),
             })
         })
         .collect()

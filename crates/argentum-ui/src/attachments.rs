@@ -39,10 +39,58 @@ struct Pending {
     bytes: Vec<u8>,
     meta: AttachmentMeta,
     thumb: Option<Image>,
+    /// The job still preparing this card, or `None` once it is ready or failed.
+    job: Option<u64>,
+    /// Why preparing failed. The card shows it and is left out of the message.
+    failure: String,
+}
+
+impl Pending {
+    /// A card for a file still being read and prepared: its name, a muted tile.
+    fn preparing(name: &str, job: u64) -> Self {
+        let name = att::sanitize_name(name);
+        let is_picture = name.rsplit_once('.').is_some_and(|(_, extension)| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+            )
+        });
+        Self {
+            file: FileAttachment {
+                name: name.clone(),
+                data_base64: String::new(),
+                pdf_text: None,
+                pdf_pages: None,
+            },
+            bytes: Vec::new(),
+            meta: AttachmentMeta {
+                name,
+                kind: if is_picture {
+                    AttachmentKind::Image
+                } else {
+                    AttachmentKind::Other
+                },
+                size: 0,
+                language: String::new(),
+                pages: 0,
+                preview: String::new(),
+                readable: false,
+            },
+            thumb: None,
+            job: Some(job),
+            failure: String::new(),
+        }
+    }
+
+    /// Ready to go out with the message.
+    fn is_ready(&self) -> bool {
+        self.job.is_none() && self.failure.is_empty()
+    }
 }
 
 thread_local! {
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
+    static NEXT_JOB: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
     /// The files of the message just sent, for its bubble until the stored
     /// message replaces it.
     static LIVE: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
@@ -158,6 +206,7 @@ pub(crate) fn view_of(
         ordinal,
         warning: warning.into(),
         card_h: 0.0,
+        preparing: false,
     }
 }
 
@@ -217,6 +266,17 @@ fn publish_pending(window: &MainWindow) {
             .iter()
             .enumerate()
             .map(|(index, file)| {
+                if file.job.is_some() {
+                    let mut view = view_of(&file.meta, None, index as i32, String::new());
+                    view.preparing = true;
+                    view.detail = "Preparing\u{2026}".into();
+                    return view;
+                }
+                if !file.failure.is_empty() {
+                    let mut view = view_of(&file.meta, None, index as i32, file.failure.clone());
+                    view.detail = "Not attached".into();
+                    return view;
+                }
                 view_of(
                     &file.meta,
                     file.thumb.clone(),
@@ -226,56 +286,135 @@ fn publish_pending(window: &MainWindow) {
             })
             .collect::<Vec<_>>()
     });
-    window
-        .global::<App>()
-        .set_pending_attachments(slint::ModelRc::new(VecModel::from(even_heights(views))));
+    let preparing = views.iter().any(|view| view.preparing);
+    let app = window.global::<App>();
+    app.set_attachments_preparing(preparing);
+    app.set_pending_attachments(slint::ModelRc::new(VecModel::from(even_heights(views))));
 }
 
 /// Adds files the owner chose to the next message. A file that breaks a limit,
 /// or a picture while Images in messages is off, is left out with the reason
 /// shown under the cards.
 pub fn add_pending_files(window: &MainWindow, files: Vec<FileAttachment>) {
-    use base64::Engine;
     let app = window.global::<App>();
     let images_on = app.get_images_module_on();
     let mut notice = String::new();
     for file in files {
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&file.data_base64) else {
-            notice = format!("{} could not be read.", att::sanitize_name(&file.name));
-            continue;
-        };
-        let meta = att::describe(&file.name, &bytes, file.pdf_text.as_deref(), file.pdf_pages);
-        if meta.kind == AttachmentKind::Image && !images_on {
-            notice = "Pictures need Images in messages. Turn it on in Settings > Capabilities."
-                .to_owned();
-            continue;
+        match build_pending(file, images_on) {
+            Ok(pending) => PENDING.with(|list| list.borrow_mut().push(pending)),
+            Err(reason) => notice = reason,
         }
-        let mut sizes = PENDING.with(|pending| {
-            pending
-                .borrow()
-                .iter()
-                .map(|file| file.meta.size)
-                .collect::<Vec<_>>()
-        });
-        sizes.push(meta.size);
-        if let Err(reason) = att::check_limits(&sizes) {
-            notice = reason;
-            continue;
-        }
-        let thumb = (meta.kind == AttachmentKind::Image)
-            .then(|| thumbnail(&bytes))
-            .flatten();
-        PENDING.with(|pending| {
-            pending.borrow_mut().push(Pending {
-                file,
-                bytes,
-                meta,
-                thumb,
-            });
-        });
     }
     app.set_attachment_notice(notice.into());
     publish_pending(window);
+}
+
+/// A ready card for a file, or why it cannot join the message.
+fn build_pending(file: FileAttachment, images_on: bool) -> Result<Pending, String> {
+    use base64::Engine;
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&file.data_base64) else {
+        return Err(format!(
+            "{} could not be read.",
+            att::sanitize_name(&file.name)
+        ));
+    };
+    let meta = att::describe(&file.name, &bytes, file.pdf_text.as_deref(), file.pdf_pages);
+    if meta.kind == AttachmentKind::Image && !images_on {
+        return Err(
+            "Pictures need Images in messages. Turn it on in Settings > Capabilities.".to_owned(),
+        );
+    }
+    let mut sizes = PENDING.with(|pending| {
+        pending
+            .borrow()
+            .iter()
+            .filter(|file| file.is_ready())
+            .map(|file| file.meta.size)
+            .collect::<Vec<_>>()
+    });
+    sizes.push(meta.size);
+    att::check_limits(&sizes)?;
+    let thumb = (meta.kind == AttachmentKind::Image)
+        .then(|| thumbnail(&bytes))
+        .flatten();
+    Ok(Pending {
+        file,
+        bytes,
+        meta,
+        thumb,
+        job: None,
+        failure: String::new(),
+    })
+}
+
+/// Puts a card on the composer at once for a file that is still being read
+/// and prepared, and returns the number to finish it with. The remove button
+/// on the card cancels it.
+pub fn begin_preparing(window: &MainWindow, name: &str) -> u64 {
+    let job = NEXT_JOB.with(|next| {
+        let job = next.get();
+        next.set(job + 1);
+        job
+    });
+    PENDING.with(|pending| pending.borrow_mut().push(Pending::preparing(name, job)));
+    window
+        .global::<App>()
+        .set_attachment_notice(SharedString::default());
+    publish_pending(window);
+    job
+}
+
+/// Replaces a preparing card with the prepared file, or shows the reason on
+/// the card. A card the owner removed meanwhile stays removed.
+pub fn finish_preparing(window: &MainWindow, job: u64, result: Result<FileAttachment, String>) {
+    let images_on = window.global::<App>().get_images_module_on();
+    let at = PENDING.with(|pending| {
+        pending
+            .borrow()
+            .iter()
+            .position(|file| file.job == Some(job))
+    });
+    let Some(at) = at else {
+        return;
+    };
+    let built = result.and_then(|file| build_pending(file, images_on));
+    PENDING.with(|pending| {
+        let mut pending = pending.borrow_mut();
+        // The list can only have changed by a removal made in between.
+        let Some(at) = pending.iter().position(|file| file.job == Some(job)) else {
+            return;
+        };
+        match built {
+            Ok(ready) => pending[at] = ready,
+            Err(reason) => {
+                pending[at].job = None;
+                pending[at].failure = reason;
+            }
+        }
+    });
+    let _ = at;
+    publish_pending(window);
+}
+
+/// How many cards are still being prepared. A message waits for them.
+pub fn preparing_count() -> usize {
+    PENDING.with(|pending| {
+        pending
+            .borrow()
+            .iter()
+            .filter(|file| file.job.is_some())
+            .count()
+    })
+}
+
+/// Whether the composer card at `index` is still being prepared.
+pub(crate) fn is_preparing(index: usize) -> bool {
+    PENDING.with(|pending| {
+        pending
+            .borrow()
+            .get(index)
+            .is_some_and(|file| file.job.is_some())
+    })
 }
 
 /// Files on the next message are replaced by `files`.
@@ -303,7 +442,7 @@ pub(crate) fn drop_pending_images(window: &MainWindow) {
     let had = PENDING.with(|pending| {
         let mut pending = pending.borrow_mut();
         let before = pending.len();
-        pending.retain(|file| file.meta.kind != AttachmentKind::Image);
+        pending.retain(|file| file.meta.kind != AttachmentKind::Image || file.job.is_some());
         before != pending.len()
     });
     if had {
@@ -314,9 +453,16 @@ pub(crate) fn drop_pending_images(window: &MainWindow) {
 /// The files on the next message, which leave the composer. Their cards stay
 /// on the message's bubble until the stored message replaces it.
 pub(crate) fn take_pending_files(window: &MainWindow) -> Vec<FileAttachment> {
-    let taken = PENDING.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+    // A card that failed to prepare is not part of the message.
+    let taken = PENDING.with(|pending| {
+        std::mem::take(&mut *pending.borrow_mut())
+            .into_iter()
+            .filter(Pending::is_ready)
+            .collect::<Vec<_>>()
+    });
     let app = window.global::<App>();
     app.set_attachment_notice(SharedString::default());
+    app.set_attachments_preparing(false);
     app.set_pending_attachments(slint::ModelRc::default());
     let files = taken.iter().map(|file| file.file.clone()).collect();
     let views = taken
@@ -337,7 +483,13 @@ pub(crate) fn clear_live_files(app: &App) {
 
 /// How many files wait in the composer.
 pub fn pending_count() -> usize {
-    PENDING.with(|pending| pending.borrow().len())
+    PENDING.with(|pending| {
+        pending
+            .borrow()
+            .iter()
+            .filter(|file| file.is_ready())
+            .count()
+    })
 }
 
 fn content_of(file: &Pending) -> AttachmentContent {
