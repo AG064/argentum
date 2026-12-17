@@ -74,7 +74,7 @@ module adds a manifest and an implementation, not new branches in the runtime.
 
 | Order | Module | State |
 | --- | --- | --- |
-| 1 | `web-fetch`, `web-search` | Built |
+| 1 | `web-fetch`, `web-search`, `web-request` | Built |
 | 2 | `images` | Built. See below |
 | 3 | `mcp-and-skills` | Built. The existing extension host is in the standard build, and its switch is the existing `extension.external` capability (`existing_capability: true` in the manifest). `argentum extensions import-draft` turns an imported server into a reviewed definition |
 | 4 | Skills marketplace | Planned for 0.1.5. See below |
@@ -207,9 +207,9 @@ argentum harness hook remove lint
 Browser module. `web_search` sends a query to a search address that the owner
 sets, which must answer in the SearXNG JSON format (`?q=...&format=json`).
 
-- Each request needs an approval for its host. Any approval longer than once,
-  such as for this session, allows that host for this tool from then on, and
-  nothing else.
+- Each request needs an approval for its host. An "always allow" answer covers
+  only that tool and that host. Run, session, workspace and profile approvals do
+  not cover network access, in any profile.
 - Redirects are followed only within the approved host. A redirect to another
   host is returned to the agent as the new address, which needs its own approval.
 - Addresses with credentials, non-http schemes, and hosts that are or resolve to
@@ -233,3 +233,62 @@ argentum harness module-setting web-fetch allow-local-addresses=true
 ```
 
 Both commands need local owner authority. An empty value removes a setting.
+
+## Web request
+
+`web_request` sends one http or https request the agent builds: a method (GET,
+HEAD, POST, PUT, PATCH or DELETE), a URL, up to 20 headers, an optional body and
+a timeout. It is a separate module with its own switch and its own
+`allow-local-addresses` setting. It is not read-only, because a request can send
+data, so its tool is listed with the `mutation` risk.
+
+What is checked before any approval prompt:
+
+- The method must be one of the six above. CONNECT and TRACE are refused.
+- A body is allowed only for POST, PUT, PATCH and DELETE, and is capped at 64 KiB.
+- Header names must be valid. Argentum refuses `Authorization`, `Cookie`,
+  `Set-Cookie`, `Host`, `Proxy-*`, `Connection`, `Keep-Alive`, `Content-Length`,
+  `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade` and `Expect`. Headers are
+  capped at 20 and 4 KiB in total, and each value at 1 KiB.
+- The timeout is 1 to 60 seconds, 20 by default. It covers the whole request,
+  including the body read.
+- Addresses follow the web fetch rules: http or https only, no credentials, and
+  no loopback, private, link-local or other non-public address unless the owner
+  sets `allow-local-addresses`.
+
+What happens when it runs:
+
+- The approval target is the method and the host, such as
+  `web request POST api.example.com`. Reading a host does not approve writing to
+  it. The approval prompt shows the method, the address, the header names and the
+  body size with the first 200 characters of the body.
+- Argentum adds no credentials and no cookies, and reads no key or credential
+  store for a request. Any secret in a request is one the model put there, so the
+  owner should read the request in the approval prompt before approving it.
+- Each hop is checked again, including the addresses its host resolves to. A
+  redirect to another host is never followed; it is returned as the new address
+  and needs its own approval.
+- Only GET and HEAD follow same-host redirects, up to 5. A redirected POST, PUT,
+  PATCH or DELETE is returned to the agent as the redirect, unfollowed.
+- Responses are untrusted data. The model sees the status, the content type, the
+  `Location` header, the body size and the text body, cut at 256 KiB. A body that
+  is not text, such as an image, is not returned.
+- The result summary names the method, the final address and the status.
+
+From the CLI:
+
+```powershell
+argentum harness capability module.web-request enable
+argentum harness module-setting web-request allow-local-addresses=true
+```
+
+Tests use fake servers on 127.0.0.1 and check the policy rules above, the request
+encoding, the size cap, the timeout, redirects to another host, writes that are
+not redirected, and the approval target. No test reaches the network.
+
+### Search backends
+
+The web search module supports one backend in this release: a SearXNG-compatible
+server at the address the owner sets. Search services that need an API key are
+not supported yet. Supporting them needs the key to reach the search tool without
+being given to the model, and that needs its own review.

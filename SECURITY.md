@@ -45,7 +45,7 @@ Argentum is a single-user app. It limits what the agent can do on your behalf an
 - **Edits are checked.** An edit must match the file the agent read. If the file changed in the meantime, the edit is refused. Every change is recorded and can be restored.
 - **Child processes are contained.** Commands run with a cleared environment and limited output. On Windows they run in a job object with CPU and memory caps, and they are stopped when Argentum exits. On Linux, macOS and Android they run in their own process group, which is stopped as a whole, with no CPU, memory or process-count caps; a program that deliberately leaves its group can outlive the command.
 - **Git is limited.** The agent can read status, diffs, logs, and branches, and with approval can add, commit, restore, and create branches and worktrees. It has no push, merge, rebase, reset, tag, or remote commands.
-- **The agent reaches the network only through modules you turn on.** Without them it reaches only the model provider you chose. The Web fetch and Web search modules are off by default. When on, every request needs your approval for its host, in every permission profile, and an approval for a run, session or workspace does not count. Local and private network addresses are refused unless you allow them in the module's settings.
+- **The agent reaches the network only through modules you turn on.** Without them it reaches only the model provider you chose. The Web fetch, Web search and Web request modules are off by default. When on, every request needs your approval for its host (and, for web requests, its method), in every permission profile, and an approval for a run, session or workspace does not count. Local and private network addresses are refused unless you allow them in the module's settings. Web requests add no credentials of their own and refuse headers that carry them.
 - **Full Access is local only.** Only you can choose Full Access, in the app or at the local command line. Remote clients, paired devices, and scripted clients cannot. Operating-system permissions still apply in Full Access.
 - **Keys are stored by the system.** Provider keys are kept in Windows Credential Manager, the macOS Keychain, the Linux kernel key store (in memory, cleared at restart) or the Android Keystore, and each key is only sent to the address of its own provider.
 - **Exports are redacted.** Session exports remove saved keys and known secret values. Review an export before you share it.
@@ -73,7 +73,7 @@ Argentum is a single-user app. It limits what the agent can do on your behalf an
 | Import from other agents | Reads Claude Code, Codex and OpenCode settings only when you open the import list. Imports only what you tick: MCP servers as drafts that are off, without environment or header values; skills and commands as new files in `.agents/skills`, without `allowed-tools`, never replacing a file. It grants no permission and cannot be started by the agent, over JSONL or from a paired device. |
 | Images in messages module | Off. When on, pictures you attach go to the model provider you chose, with that message only, for a model that reads images. They are not saved in the session or its export. |
 | Owner hooks | Off. Commands you write run before or after a tool and at run start and stop, under the same approvals as shell commands. Only local owner authority can add or remove one. Nothing from a model, a repository file, a remote client or a paired device can add one. A hook runs with your account's access, like any command you approve. Hook output reaches the model as untrusted data. |
-| Web fetch and Web search modules | Off. When on, each host asks first, redirects to another host ask again, no cookies are kept and no script runs. Page text and search results reach the model as untrusted data and cannot change permissions. Web search sends your query to the search address you set. |
+| Web fetch, Web search and Web request modules | Off. When on, each host asks first, redirects to another host ask again, no cookies are kept and no script runs. Page text, search results and response bodies reach the model as untrusted data and cannot change permissions. Web search sends your query to the search address you set. Web request can send data (POST, PUT, PATCH, DELETE) to a host you approve, adds no credentials, and does not follow a redirected write. |
 
 ## Network use
 
@@ -86,6 +86,7 @@ Argentum contacts:
 - GitHub, when you press "Refresh speeds" in the model marketplace, for the community speed table
 - a web page, only when you open it in the page reader
 - a web page or your search address, only when the Web fetch or Web search module is on and you approve its host
+- an http or https address the agent asks for with the Web request module, only when that module is on and you approve its method and host
 - an MCP server, only after you turn on the MCP servers and skills module and activate that server
 
 There is no telemetry.
