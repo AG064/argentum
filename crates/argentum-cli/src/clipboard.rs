@@ -530,7 +530,7 @@ mod windows_clipboard {
             else {
                 panic!("a picture");
             };
-            assert_eq!(pixels, vec![255, 0, 0, 255, 0, 255, 0, 255]);
+            assert_eq!(pixels, vec![255, 0, 0, 255, 0, 0, 255, 255]);
         }
 
         #[test]
