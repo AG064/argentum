@@ -12,6 +12,9 @@ import { AddonProgress, CredentialSection, PresetChips } from "ops.slint";
 
 component PresetCard inherits Rectangle {
     in property <ProviderPresetView> preset;
+    // The llama.cpp provider needs its runtime first: one row, which opens the
+    // review of that download. Nothing downloads until it is confirmed there.
+    in property <bool> install-first: false;
     callback chosen();
     min-height: 72px;
     border-radius: Theme.r-lg;
@@ -37,7 +40,7 @@ component PresetCard inherits Rectangle {
                 if preset.tested: Badge { text: "Tested"; }
             }
             Text {
-                text: preset.detail;
+                text: root.install-first ? "Install llama.cpp, " + App.addon_runtime_size + ". You review the download first." : preset.detail;
                 color: Theme.text-3;
                 font-size: Theme.fs-sm;
                 wrap: word-wrap;
@@ -222,21 +225,14 @@ export component FirstRun inherits Rectangle {
                         width: parent.width;
                         height: self.preferred-height;
                         preset: preset;
-                        chosen => { App.first_run_choose(preset); }
-                    }
-                }
-                // Local models need the llama.cpp runtime, which is not included.
-                // This only offers it: nothing downloads until it is reviewed
-                // and confirmed on the next screen.
-                if App.addon_supported && App.addon_runtime_available && !App.addon_runtime_installed: VerticalLayout {
-                    padding-bottom: Theme.sp8;
-                    ChoiceCard {
-                        icon: "hard-drive";
-                        title: "Run models on this computer";
-                        detail: "Install llama.cpp, " + App.addon_runtime_size + ". Optional. You review the download first.";
+                        install-first: preset.id == "llama-cpp" && App.addon_supported && App.addon_runtime_available && !App.addon_runtime_installed;
                         chosen => {
-                            App.addon_choose("runtime");
-                            App.first_run_stage = "runtime";
+                            if (self.install-first) {
+                                App.addon_choose("runtime");
+                                App.first_run_stage = "runtime";
+                            } else {
+                                App.first_run_choose(preset);
+                            }
                         }
                     }
                 }
