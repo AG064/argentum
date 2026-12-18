@@ -595,6 +595,7 @@ pub(crate) fn apply_usage(
         app.set_usage_summary("".into());
         app.set_usage_read_note("".into());
         app.set_usage_title("".into());
+        update_foot(window);
         set_balance(&app, None);
         app.set_usage_note(
             if error.is_empty() {
@@ -613,6 +614,7 @@ pub(crate) fn apply_usage(
     app.set_usage_title(usage_title(window, profile_id, !rows.is_empty()).into());
     app.set_usage_windows(ModelRc::new(VecModel::from(rows)));
     app.set_usage_note("".into());
+    update_foot(window);
     let mut summary = usage
         .map(|usage| crate::usage::usage_summary(usage, now_unix_seconds))
         .unwrap_or_default();
@@ -742,68 +744,121 @@ pub(crate) fn usage_sources_unread() -> bool {
     })
 }
 
-/// Shows every source in the Usage panel, and their windows and amounts in the
-/// usage rings.
+/// The first letters of a source's name, for the label under its ring: "TG"
+/// for "Team gateway", "Lab" for "Lab". At most three characters.
+fn source_tag(label: &str) -> String {
+    let words = label.split_whitespace().collect::<Vec<_>>();
+    if words.len() > 1 {
+        words
+            .iter()
+            .filter_map(|word| word.chars().next())
+            .take(3)
+            .flat_map(char::to_uppercase)
+            .collect()
+    } else {
+        label.chars().take(3).collect()
+    }
+}
+
+/// The lines of a balance's breakdown that add something to the headline
+/// amount. A line that only says the amount again, such as "Balance: $340.00"
+/// or "Remaining: $22.25", is left out.
+pub(crate) fn balance_detail_lines(balance: &argentum_domain::AccountBalance) -> Vec<String> {
+    let same = |text: &str| {
+        let text = text.trim();
+        !text.is_empty()
+            && (text.eq_ignore_ascii_case(balance.short.trim())
+                || text.eq_ignore_ascii_case(balance.remaining.trim()))
+    };
+    balance
+        .lines
+        .iter()
+        .filter(|line| {
+            let value = line
+                .split_once(':')
+                .map_or(line.as_str(), |(_, value)| value);
+            !same(line) && !same(value)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Shows every source in the Usage panel, and one ring or amount for them in
+/// the usage rings. The tooltip lists each source under its own name.
 pub(crate) fn render_usage_sources(window: &MainWindow, now: u64) {
     let app = window.global::<crate::App>();
     let mut views = Vec::new();
-    let mut ring_windows = Vec::new();
-    let mut ring_amounts = Vec::new();
-    let mut ring_lines = Vec::new();
+    let mut tip = Vec::new();
+    // The custom window that is most used, for the one ring in the foot.
+    let mut ring: Option<(bool, f32, crate::UsageWindowView)> = None;
+    let mut first_amount = String::new();
     let mut spoken = String::new();
     SOURCES.with(|sources| {
-        // A name is put before each line in the rings' tooltip only when more
-        // than one source reports, so a single source's lines stay short.
-        let reporting = sources
-            .borrow()
-            .iter()
-            .filter(|state| {
-                state
-                    .report
-                    .as_ref()
-                    .is_some_and(|report| !report.is_empty())
-            })
-            .count();
-        let tag = |label: &str| {
-            if reporting > 1 {
-                label.to_owned()
-            } else {
-                String::new()
-            }
-        };
         for state in sources.borrow().iter() {
             let report = state.report.as_ref().filter(|report| !report.is_empty());
-            let windows = report
-                .map(|report| window_views(crate::usage::usage_window_rows(report, now), ""))
+            let rows = report
+                .map(|report| crate::usage::usage_window_rows(report, now))
                 .unwrap_or_default();
             let balance = report
                 .and_then(|report| report.balance.as_ref())
                 .filter(|balance| !balance.short.is_empty());
             if let Some(report) = report {
-                ring_windows.extend(window_views(
-                    crate::usage::usage_window_rows(report, now),
-                    &tag(&state.label),
-                ));
+                let tag = source_tag(&state.label);
+                tip.push(crate::UsageTipLine {
+                    text: state.label.clone().into(),
+                    header: true,
+                    limited: false,
+                });
+                for row in &rows {
+                    tip.push(crate::UsageTipLine {
+                        text: format!("{}: {}", row.label, row.detail).into(),
+                        header: false,
+                        limited: row.limited,
+                    });
+                    let better = ring.as_ref().is_none_or(|(limited, fraction, _)| {
+                        (row.limited, row.fraction) > (*limited, *fraction)
+                    });
+                    if better {
+                        ring = Some((
+                            row.limited,
+                            row.fraction,
+                            crate::UsageWindowView {
+                                label: format!("{}: {}", state.label, row.label).into(),
+                                short_label: tag.clone().into(),
+                                detail: row.detail.clone().into(),
+                                value: row.value.clone().into(),
+                                fraction: row.fraction,
+                                reset: row.reset.clone().into(),
+                                limited: row.limited,
+                            },
+                        ));
+                    }
+                }
                 let summary = crate::usage::usage_summary(report, now);
                 spoken.push_str(&format!(" {}: {summary}", state.label));
                 if let Some(balance) = balance {
-                    ring_amounts.push(balance.short.clone());
-                    let prefix = if reporting > 1 {
-                        format!("{}: ", state.label)
-                    } else {
-                        String::new()
-                    };
+                    if first_amount.is_empty() {
+                        first_amount.clone_from(&balance.short);
+                    }
                     if balance.lines.is_empty() {
-                        ring_lines.push(format!("{prefix}{}", balance.remaining));
+                        tip.push(crate::UsageTipLine {
+                            text: format!("Balance: {}", balance.remaining).into(),
+                            header: false,
+                            limited: false,
+                        });
                     }
                     for line in &balance.lines {
-                        ring_lines.push(format!("{prefix}{line}"));
+                        tip.push(crate::UsageTipLine {
+                            text: line.clone().into(),
+                            header: false,
+                            limited: false,
+                        });
                     }
-                    if summary.is_empty() {
-                        spoken.push_str(&format!("balance {}", balance.remaining));
+                    spoken.push_str(&if summary.is_empty() {
+                        format!("balance {}", balance.remaining)
                     } else {
-                        spoken.push_str(&format!(". Balance {}", balance.remaining));
-                    }
+                        format!(". Balance {}", balance.remaining)
+                    });
                 }
                 spoken.push('.');
             }
@@ -814,6 +869,7 @@ pub(crate) fn render_usage_sources(window: &MainWindow, now: u64) {
                     "Could not be read. Check the address and the key in Settings.".to_owned()
                 }
             };
+            let windows = window_views(rows, "");
             views.push(crate::UsageSourceView {
                 id: state.id.clone().into(),
                 label: state.label.clone().into(),
@@ -834,8 +890,7 @@ pub(crate) fn render_usage_sources(window: &MainWindow, now: u64) {
                 balance_lines: ModelRc::new(VecModel::from(
                     balance
                         .map(|balance| {
-                            balance
-                                .lines
+                            balance_detail_lines(balance)
                                 .iter()
                                 .map(|line| SharedString::from(line.as_str()))
                                 .collect::<Vec<_>>()
@@ -846,30 +901,57 @@ pub(crate) fn render_usage_sources(window: &MainWindow, now: u64) {
         }
     });
     app.set_usage_sources(ModelRc::new(VecModel::from(views)));
-    app.set_usage_extra_windows(ModelRc::new(VecModel::from(ring_windows)));
-    app.set_usage_extra_balance(ring_amounts.join("  ").into());
-    app.set_usage_extra_lines(ModelRc::new(VecModel::from(
-        ring_lines
-            .into_iter()
-            .map(SharedString::from)
+    // An amount stands in for the ring only when no source has a window.
+    let has_ring = ring.is_some();
+    app.set_usage_extra_windows(ModelRc::new(VecModel::from(
+        ring.into_iter()
+            .map(|(_, _, view)| view)
             .collect::<Vec<_>>(),
     )));
+    app.set_usage_extra_balance(if has_ring {
+        "".into()
+    } else {
+        first_amount.into()
+    });
+    app.set_usage_tip_lines(ModelRc::new(VecModel::from(tip)));
     app.set_usage_extra_summary(spoken.into());
+    update_foot(window);
 }
 
-/// The compact balance and its breakdown, or nothing.
+/// The provider's windows that get a ring in the foot: all of them up to
+/// three, or two when a source's ring follows. The tooltip lists every one.
+pub(crate) fn update_foot(window: &MainWindow) {
+    let app = window.global::<crate::App>();
+    let limit = if app.get_usage_extra_windows().row_count() > 0 {
+        2
+    } else {
+        3
+    };
+    let windows = app.get_usage_windows();
+    let foot = (0..windows.row_count().min(limit))
+        .filter_map(|index| windows.row_data(index))
+        .collect::<Vec<_>>();
+    app.set_usage_foot_windows(ModelRc::new(VecModel::from(foot)));
+}
+
+/// The compact balance and its breakdown, or nothing. The tooltip keeps every
+/// line; the Usage panel leaves out the ones that repeat the headline amount.
 fn set_balance(app: &crate::App<'_>, balance: Option<&argentum_domain::AccountBalance>) {
     app.set_usage_balance_short(balance.map_or("", |balance| balance.short.as_str()).into());
-    let lines = balance
-        .map(|balance| {
-            balance
-                .lines
+    let model = |lines: Vec<String>| {
+        ModelRc::new(VecModel::from(
+            lines
                 .iter()
-                .map(|line| slint::SharedString::from(line.as_str()))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    app.set_usage_balance_lines(ModelRc::new(VecModel::from(lines)));
+                .map(|line| SharedString::from(line.as_str()))
+                .collect::<Vec<_>>(),
+        ))
+    };
+    app.set_usage_balance_lines(model(
+        balance
+            .map(|balance| balance.lines.clone())
+            .unwrap_or_default(),
+    ));
+    app.set_usage_balance_detail(model(balance.map(balance_detail_lines).unwrap_or_default()));
 }
 /// The Usage panel's balance line.
 pub(crate) fn balance_text(
@@ -2344,6 +2426,49 @@ mod balance_tests {
             rate_limits_text(Some(&limits), 1_000),
             "Requests: 499 of 500 left, resets in 2 min\nTokens: 29000 left\nFrom the last reply, 30 s ago"
         );
+    }
+
+    #[test]
+    fn balance_lines_that_repeat_the_headline_amount_are_left_out() {
+        let balance =
+            |short: &str, remaining: &str, lines: &[&str]| argentum_domain::AccountBalance {
+                remaining: remaining.into(),
+                short: short.into(),
+                lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+                ..Default::default()
+            };
+        assert_eq!(
+            balance_detail_lines(&balance(
+                "$340.00",
+                "340.00 USD",
+                &["Balance: $340.00", "Seats: 12"]
+            )),
+            vec!["Seats: 12".to_owned()]
+        );
+        assert_eq!(
+            balance_detail_lines(&balance(
+                "$22.25",
+                "22.25 USD",
+                &["Credits: $25.50", "Used: $3.25", "Remaining: $22.25"]
+            )),
+            vec!["Credits: $25.50".to_owned(), "Used: $3.25".to_owned()]
+        );
+        assert_eq!(
+            balance_detail_lines(&balance(
+                "$12.40",
+                "12.40 USD",
+                &["Total: $12.40", "Granted: $2.40", "Topped up: $10.00"]
+            )),
+            vec!["Granted: $2.40".to_owned(), "Topped up: $10.00".to_owned()]
+        );
+        // A different amount under the same name is kept.
+        assert_eq!(
+            balance_detail_lines(&balance("$5", "5 USD", &["Balance: $4"])),
+            vec!["Balance: $4".to_owned()]
+        );
+        assert_eq!(source_tag("Team gateway"), "TG");
+        assert_eq!(source_tag("Lab"), "Lab");
+        assert_eq!(source_tag("Very long name here"), "VLN");
     }
 
     #[test]

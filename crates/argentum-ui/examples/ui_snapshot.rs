@@ -807,11 +807,11 @@ fn usage_sources_saved(ui: &UiHandle, sources: &[(&str, &str, &str)]) {
 
 /// A custom usage source called "Team gateway" with a session, a weekly and a
 /// monthly window and a balance, and a second one that could not be read.
-fn custom_source(ui: &UiHandle, two: bool) {
+fn custom_source(ui: &UiHandle, mode: u8) {
     use argentum_domain::usage_settings::UsageSourceReading;
     use argentum_domain::{AccountBalance, UsageReport, UsageWindow, UsageWindowKind};
     let mut sources = vec![("usage-1", "Team gateway", "https://usage.example.com/v1/me")];
-    if two {
+    if mode > 0 {
         sources.push(("usage-2", "Lab proxy", "http://127.0.0.1:8088/usage"));
     }
     usage_sources_saved(ui, &sources);
@@ -839,12 +839,23 @@ fn custom_source(ui: &UiHandle, two: bool) {
         }),
         error: String::new(),
     }];
-    if two {
+    if mode == 1 {
         readings.push(UsageSourceReading {
             id: "usage-2".into(),
             label: "Lab proxy".into(),
             report: None,
             error: "timed out".into(),
+        });
+    }
+    if mode == 2 {
+        readings.push(UsageSourceReading {
+            id: "usage-2".into(),
+            label: "Lab proxy".into(),
+            report: Some(UsageReport {
+                windows: vec![window(UsageWindowKind::Weekly, 41, "", 5 * 86_400)],
+                balance: None,
+            }),
+            error: String::new(),
         });
     }
     ui.apply_event(&argentum_domain::AppEvent::UsageSourcesLoaded { readings });
@@ -857,8 +868,20 @@ fn source_scene(ui: &UiHandle, which: &str, status_bar: bool) {
     match which {
         "moonshot" => moonshot_rings(ui),
         "vercel" => vercel_rings(ui),
-        _ => custom_source(ui, which == "custom-two"),
+        "custom-both" => custom_source(ui, 2),
+        _ => custom_source(ui, 0),
     }
+    if status_bar {
+        ui.window().global::<App>().set_sidebar_open(false);
+    }
+}
+
+/// OpenCode Go selected, with custom usage sources after its three windows.
+fn go_with_sources(ui: &UiHandle, mode: u8, status_bar: bool) {
+    modules(ui, "full");
+    session_usage(ui);
+    go_rings(ui, [18, 74, 33]);
+    custom_source(ui, mode);
     if status_bar {
         ui.window().global::<App>().set_sidebar_open(false);
     }
@@ -2215,14 +2238,14 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
             session_usage(ui);
             open_panel(ui, SurfaceId::Usage);
             usage(ui);
-            custom_source(ui, true);
+            custom_source(ui, 1);
         }),
         s("src-custom-usage-light", (1440, 900), |ui| {
             modules(ui, "full");
             session_usage(ui);
             open_panel(ui, SurfaceId::Usage);
             usage(ui);
-            custom_source(ui, true);
+            custom_source(ui, 1);
             silver(ui);
         }),
         s("src-custom-usage-with-go", (1440, 900), |ui| {
@@ -2231,7 +2254,38 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
             open_panel(ui, SurfaceId::Usage);
             usage(ui);
             go_usage(ui, false);
-            custom_source(ui, true);
+            custom_source(ui, 1);
+        }),
+        s("src-gogo-sidebar", D, |ui| go_with_sources(ui, 1, false)),
+        s("src-gogo-sidebar-light", D, |ui| {
+            go_with_sources(ui, 1, false);
+            silver(ui);
+        }),
+        s("src-gogo-status", D, |ui| go_with_sources(ui, 1, true)),
+        s("src-gogo-status-light", D, |ui| {
+            go_with_sources(ui, 1, true);
+            silver(ui);
+        }),
+        s("rings-hover-sidebar-src-gogo", D, |ui| {
+            go_with_sources(ui, 2, false)
+        }),
+        s("rings-hover-sidebar-src-gogo-light", D, |ui| {
+            go_with_sources(ui, 2, false);
+            silver(ui);
+        }),
+        s("rings-hover-status-src-gogo", D, |ui| {
+            go_with_sources(ui, 2, true)
+        }),
+        s("src-gogo-drawer-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            go_with_sources(ui, 1, false);
+            ui.window().set_drawer_open(true);
+        }),
+        s("src-gogo-drawer-phone-light", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            go_with_sources(ui, 1, false);
+            ui.window().set_drawer_open(true);
+            silver(ui);
         }),
         s("src-custom-drawer-phone", (430, 880), |ui| {
             ui.window().set_touch_device(true);
@@ -2250,7 +2304,7 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
             session_usage(ui);
             open_panel(ui, SurfaceId::Usage);
             usage(ui);
-            custom_source(ui, true);
+            custom_source(ui, 1);
         }),
         s("src-custom-usage-phone-light", (430, 880), |ui| {
             ui.window().set_touch_device(true);
@@ -2258,7 +2312,7 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
             session_usage(ui);
             open_panel(ui, SurfaceId::Usage);
             usage(ui);
-            custom_source(ui, true);
+            custom_source(ui, 1);
             silver(ui);
         }),
         s("src-form-empty", D, |ui| source_form(ui, false)),

@@ -10,7 +10,7 @@
 import { Theme } from "theme.slint";
 import { App } from "state.slint";
 import { Ring } from "kit.slint";
-import { UsageWindowView } from "../view-models.slint";
+import { UsageWindowView, UsageTipLine } from "../view-models.slint";
 
 export component UsageRings inherits Rectangle {
     in property <[UsageWindowView]> windows;
@@ -18,11 +18,17 @@ export component UsageRings inherits Rectangle {
     in property <string> summary;
     // When the windows were read, as the last line of the tooltip.
     in property <string> note;
-    // The windows and amounts of the owner's custom usage sources, after the
-    // selected provider's own, and their breakdown lines.
+    // Every window of the selected provider, for the tooltip. `windows` holds only
+    // the ones that get a ring, so the foot never grows past three rings.
+    in property <[UsageWindowView]> tip-windows;
+    // The provider's name, to start its group in the tooltip when custom sources
+    // follow. Empty when there are none.
+    in property <string> main-header;
+    // The one ring for the custom sources, an amount when they have no window,
+    // and their groups for the tooltip, each starting with the source name.
     in property <[UsageWindowView]> extra-windows;
     in property <string> extra-balance;
-    in property <[string]> extra-balance-lines;
+    in property <[UsageTipLine]> tip-lines;
     // False when the selected provider has nothing to show, so only the
     // custom sources do.
     in property <bool> main-shown: true;
@@ -161,7 +167,14 @@ export component UsageRings inherits Rectangle {
             width: parent.width - 20px;
             height: self.preferred-height;
             spacing: Theme.sp4;
-            for window in (root.main-shown ? root.windows : []) : Text {
+            if root.main-shown && root.main-header != "": Text {
+                text: root.main-header;
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                font-weight: Theme.w-semibold;
+                overflow: elide;
+            }
+            for window in (root.main-shown ? root.tip-windows : []) : Text {
                 text: window.label + ": " + window.detail;
                 color: window.limited ? Theme.danger : Theme.text;
                 font-size: Theme.fs-xs;
@@ -173,16 +186,11 @@ export component UsageRings inherits Rectangle {
                 font-size: Theme.fs-xs;
                 overflow: elide;
             }
-            for window in root.extra-windows: Text {
-                text: window.label + ": " + window.detail;
-                color: window.limited ? Theme.danger : Theme.text;
+            for line in root.tip-lines: Text {
+                text: line.text;
+                color: line.limited ? Theme.danger : line.header ? Theme.text-2 : Theme.text;
                 font-size: Theme.fs-xs;
-                overflow: elide;
-            }
-            for line in root.extra-balance-lines: Text {
-                text: line;
-                color: Theme.text;
-                font-size: Theme.fs-xs;
+                font-weight: line.header ? Theme.w-semibold : Theme.w-normal;
                 overflow: elide;
             }
             if root.note != "": Text {

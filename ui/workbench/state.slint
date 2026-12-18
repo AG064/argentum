@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AG064
 // Generated once from the previous MainWindow. Shared application state and
 // command callbacks. Rust reaches these through the aliases on MainWindow.
-import { AttachmentView, UsageWindowView, UsageSourceView, UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView, TierStepView } from "../view-models.slint";
+import { AttachmentView, UsageWindowView, UsageSourceView, UsageTipLine, UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView, TierStepView } from "../view-models.slint";
 
 export global App {
     in-out property <string> draft: "";
@@ -142,15 +142,22 @@ export global App {
     // place ("$12.40", "" when none), and its breakdown, one line each.
     in-out property <string> usage_balance_short: "";
     in-out property <[string]> usage_balance_lines: [];
+    // The same without the lines that only repeat the amount, for the Usage panel.
+    in-out property <[string]> usage_balance_detail: [];
     // The heading of the provider's own block in the Usage panel.
     in-out property <string> usage_title: "";
     // Custom usage sources, as the owner named them, and what they reported.
     in-out property <[UsageSourceView]> usage_sources: [];
     // Every source's windows in one list, named "Source Window", for the rings,
     // with the amounts and the breakdown lines.
+    // The rings in the foot show at most three: the provider's windows first (two
+    // when a source's ring follows), then one ring for the custom window that is
+    // most used, labelled with a short form of the source name. The tooltip lists
+    // everything, group by group, each starting with its name.
+    in-out property <[UsageWindowView]> usage_foot_windows: [];
     in-out property <[UsageWindowView]> usage_extra_windows: [];
     in-out property <string> usage_extra_balance: "";
-    in-out property <[string]> usage_extra_lines: [];
+    in-out property <[UsageTipLine]> usage_tip_lines: [];
     in-out property <string> usage_extra_summary: "";
     // The Settings form for a new source: what was typed, what is wrong, and
     // whether it is being saved. The key is shown masked and cleared once the
@@ -167,7 +174,7 @@ export global App {
     callback set_usage_refresh(int);
     // True when the selected provider reports limit windows or a balance. The
     // usage rings show then and only then.
-    out property <bool> usage_rings_shown: ((usage_windows.length > 0 || usage_balance_short != "") && provider_id == usage_profile_id) || usage_extra_windows.length > 0 || usage_extra_balance != "";
+    out property <bool> usage_rings_shown: ((usage_windows.length > 0 || usage_balance_short != "") && provider_id == usage_profile_id) || usage_tip_lines.length > 0;
     in-out property <string> status_cost_label: "";
     in-out property <string> status_cache_label: "";
     callback set_status_item(string, bool);

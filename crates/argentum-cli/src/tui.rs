@@ -1172,30 +1172,46 @@ impl TuiState {
                 let all_read = readings.iter().all(|reading| reading.error.is_empty());
                 self.sources_refresh.finish(now_seconds(), all_read);
                 // A source that fails keeps its last text; the rest are replaced.
-                let parts = readings
-                    .iter()
-                    .filter_map(|reading| {
-                        let report = reading.report.as_ref()?;
-                        let value = if report.windows.is_empty() {
-                            report.balance.as_ref()?.short.clone()
-                        } else {
-                            report.compact()
-                        };
-                        Some((
-                            format!("{} {value}", bounded_text(&reading.label)),
-                            report.windows.iter().any(|window| window.limited),
-                        ))
-                    })
-                    .collect::<Vec<_>>();
+                // The footer shows one item, so no two read the same: the most
+                // used window with its source name, or the first balance, and
+                // "+N" for the rest. The Usage panel has the full detail.
                 if all_read {
-                    self.sources_usage = (!parts.is_empty()).then(|| {
+                    let mut windows = Vec::new();
+                    let mut amounts = Vec::new();
+                    for reading in &readings {
+                        let Some(report) = reading.report.as_ref() else {
+                            continue;
+                        };
+                        let label = bounded_text(&reading.label);
+                        for window in &report.windows {
+                            windows.push((
+                                window.limited,
+                                window.percent,
+                                format!("{label} {} {}%", window.name(), window.percent),
+                            ));
+                        }
+                        if let Some(balance) = report.balance.as_ref() {
+                            if !balance.short.is_empty() {
+                                amounts.push(format!("{label} {}", balance.short));
+                            }
+                        }
+                    }
+                    let limited = windows.iter().any(|(limited, _, _)| *limited);
+                    let total = windows.len().max(amounts.len());
+                    let top = windows
+                        .into_iter()
+                        .max_by_key(|(limited, percent, _)| (*limited, *percent))
+                        .map(|(_, _, text)| text)
+                        .or_else(|| amounts.into_iter().next());
+                    self.sources_usage = top.map(|text| {
+                        let more = total.saturating_sub(1);
                         (
-                            parts
-                                .iter()
-                                .map(|(text, _)| text.as_str())
-                                .collect::<Vec<_>>()
-                                .join(" \u{b7} "),
-                            parts.iter().any(|(_, limited)| *limited),
+                            if more > 0 {
+                                format!("{text} +{more}")
+                            } else {
+                                text
+                            },
+                            limited,
                         )
                     });
                 }
@@ -4089,6 +4105,57 @@ mod tests {
         // Leaving the provider clears it.
         state.apply_provider_profiles(&[profile("local", "http://127.0.0.1:1234/v1/")]);
         assert!(state.usage_balance.is_none());
+    }
+
+    #[test]
+    fn the_footer_shows_one_item_for_the_custom_sources_and_counts_the_rest() {
+        use argentum_domain::usage_settings::UsageSourceReading;
+        use argentum_domain::{UsageReport, UsageWindow, UsageWindowKind};
+        let reading = |id: &str, label: &str, windows: Vec<UsageWindow>| UsageSourceReading {
+            id: id.into(),
+            label: label.into(),
+            report: Some(UsageReport {
+                windows,
+                balance: None,
+            }),
+            error: String::new(),
+        };
+        let mut state = TuiState::new(PathBuf::from("workspace"), true);
+        state.apply_event(AppEvent::UsageSourcesLoaded {
+            readings: vec![
+                reading(
+                    "usage-1",
+                    "Team gateway",
+                    vec![
+                        UsageWindow::new(UsageWindowKind::Session, 22),
+                        UsageWindow::new(UsageWindowKind::Weekly, 64),
+                    ],
+                ),
+                reading(
+                    "usage-2",
+                    "Lab proxy",
+                    vec![UsageWindow::new(UsageWindowKind::Monthly, 40)],
+                ),
+            ],
+        });
+        assert_eq!(
+            state.sources_usage.as_ref().map(|(text, _)| text.as_str()),
+            Some("Team gateway Weekly 64% +2")
+        );
+        assert!(screen::frame(&state, 120, 30)
+            .rows
+            .join(
+                "
+"
+            )
+            .contains("Team gateway Weekly 64% +2"));
+        assert!(!screen::frame(&state, 30, 30)
+            .rows
+            .join(
+                "
+"
+            )
+            .contains("Team gateway"));
     }
 
     #[test]

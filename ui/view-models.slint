@@ -604,6 +604,14 @@ export struct UsageWindowView {
     limited: bool,
 }
 
+// One line of the usage rings' tooltip: a name that starts a group, or a line
+// under it.
+export struct UsageTipLine {
+    text: string,
+    header: bool,
+    limited: bool,
+}
+
 // A custom usage source the owner added: the limits and balance it reported,
 // shown in the Usage panel and the usage rings under its own name.
 export struct UsageSourceView {
