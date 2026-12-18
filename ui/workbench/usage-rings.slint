@@ -10,14 +10,28 @@
 import { Theme } from "theme.slint";
 import { App } from "state.slint";
 import { Ring } from "kit.slint";
-import { GoWindowView } from "../view-models.slint";
+import { UsageWindowView, UsageTipLine } from "../view-models.slint";
 
 export component UsageRings inherits Rectangle {
-    in property <[GoWindowView]> windows;
+    in property <[UsageWindowView]> windows;
     // The windows in one text, for screen readers.
     in property <string> summary;
     // When the windows were read, as the last line of the tooltip.
     in property <string> note;
+    // Every window of the selected provider, for the tooltip. `windows` holds only
+    // the ones that get a ring, so the foot never grows past three rings.
+    in property <[UsageWindowView]> tip-windows;
+    // The provider's name, to start its group in the tooltip when custom sources
+    // follow. Empty when there are none.
+    in property <string> main-header;
+    // The one ring for the custom sources, an amount when they have no window,
+    // and their groups for the tooltip, each starting with the source name.
+    in property <[UsageWindowView]> extra-windows;
+    in property <string> extra-balance;
+    in property <[UsageTipLine]> tip-lines;
+    // False when the selected provider has nothing to show, so only the
+    // custom sources do.
+    in property <bool> main-shown: true;
     // The account balance for a small place ("$12.40"), and its breakdown.
     in property <string> balance;
     in property <[string]> balance-lines;
@@ -51,7 +65,7 @@ export component UsageRings inherits Rectangle {
         y: (parent.height - self.height) / 2;
         height: self.preferred-height;
         spacing: root.inline ? Theme.sp8 : Theme.sp10;
-        for window in root.windows: Rectangle {
+        for window in (root.main-shown ? root.windows : []) : Rectangle {
             width: root.inline ? root.ring-size + root.gap + label.preferred-width : max(root.ring-size, label.preferred-width);
             height: root.inline ? max(root.ring-size, label.preferred-height) : root.ring-size + root.gap + label.preferred-height;
             // A limited window shows a full ring in the danger tone.
@@ -76,7 +90,7 @@ export component UsageRings inherits Rectangle {
                 horizontal-alignment: center;
             }
         }
-        if root.balance != "": Rectangle {
+        if root.main-shown && root.balance != "": Rectangle {
             width: amount.preferred-width;
             height: root.inline ? max(root.ring-size, amount.preferred-height) : root.ring-size + root.gap + amount.preferred-height;
             amount := Text {
@@ -84,6 +98,43 @@ export component UsageRings inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: self.preferred-width;
                 text: root.balance;
+                color: touch.has-hover ? Theme.text : Theme.text-2;
+                font-size: Theme.fs-xs;
+                font-weight: Theme.w-medium;
+            }
+        }
+        for window in root.extra-windows: Rectangle {
+            width: root.inline ? root.ring-size + root.gap + extra-label.preferred-width : max(root.ring-size, extra-label.preferred-width);
+            height: root.inline ? max(root.ring-size, extra-label.preferred-height) : root.ring-size + root.gap + extra-label.preferred-height;
+            Ring {
+                x: root.inline ? 0px : (parent.width - self.width) / 2;
+                y: root.inline ? (parent.height - self.height) / 2 : 0px;
+                size: root.ring-size;
+                stroke: root.inline ? 1.5px : 2px;
+                fraction: window.limited ? 1 : window.fraction;
+                warn-at: 0.8;
+                full-at: 2;
+                alert: window.limited;
+            }
+            extra-label := Text {
+                x: root.inline ? root.ring-size + root.gap : (parent.width - self.width) / 2;
+                y: root.inline ? (parent.height - self.height) / 2 : root.ring-size + root.gap;
+                width: self.preferred-width;
+                text: window.short_label;
+                color: window.limited ? Theme.danger : touch.has-hover ? Theme.text-2 : Theme.text-3;
+                font-size: Theme.fs-xs;
+                font-weight: Theme.w-medium;
+                horizontal-alignment: center;
+            }
+        }
+        if root.extra-balance != "": Rectangle {
+            width: extra-amount.preferred-width;
+            height: root.inline ? max(root.ring-size, extra-amount.preferred-height) : root.ring-size + root.gap + extra-amount.preferred-height;
+            extra-amount := Text {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                text: root.extra-balance;
                 color: touch.has-hover ? Theme.text : Theme.text-2;
                 font-size: Theme.fs-xs;
                 font-weight: Theme.w-medium;
@@ -116,16 +167,30 @@ export component UsageRings inherits Rectangle {
             width: parent.width - 20px;
             height: self.preferred-height;
             spacing: Theme.sp4;
-            for window in root.windows: Text {
+            if root.main-shown && root.main-header != "": Text {
+                text: root.main-header;
+                color: Theme.text-2;
+                font-size: Theme.fs-xs;
+                font-weight: Theme.w-semibold;
+                overflow: elide;
+            }
+            for window in (root.main-shown ? root.tip-windows : []) : Text {
                 text: window.label + ": " + window.detail;
                 color: window.limited ? Theme.danger : Theme.text;
                 font-size: Theme.fs-xs;
                 overflow: elide;
             }
-            for line in root.balance-lines: Text {
+            for line in (root.main-shown ? root.balance-lines : []) : Text {
                 text: line;
                 color: Theme.text;
                 font-size: Theme.fs-xs;
+                overflow: elide;
+            }
+            for line in root.tip-lines: Text {
+                text: line.text;
+                color: line.limited ? Theme.danger : line.header ? Theme.text-2 : Theme.text;
+                font-size: Theme.fs-xs;
+                font-weight: line.header ? Theme.w-semibold : Theme.w-normal;
                 overflow: elide;
             }
             if root.note != "": Text {

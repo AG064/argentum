@@ -537,22 +537,47 @@ fn session_usage(ui: &UiHandle) {
         .set_status_limits_label("Requests 497 of 500 left".into());
 }
 
+/// The selected provider profile on its official host, so the usage heading
+/// can name the provider.
+fn selected_profile(ui: &UiHandle, id: &str, label: &str, endpoint: &str, model: &str) {
+    ui.apply_event(&argentum_domain::AppEvent::ProviderProfilesSnapshot {
+        profiles: vec![argentum_domain::ProviderProfile {
+            id: id.into(),
+            label: label.into(),
+            kind: argentum_domain::ProviderKind::OpenAiCompatible,
+            endpoint: endpoint.into(),
+            model: model.into(),
+            selected: true,
+        }],
+    });
+}
+
 /// An OpenCode Go profile selected, with its three allowance windows. With
 /// `limited`, the weekly window refuses requests until it resets.
 fn go_usage(ui: &UiHandle, limited: bool) {
+    selected_profile(
+        ui,
+        "opencode-go",
+        "OpenCode Go",
+        "https://opencode.ai/inference/go/openai/v1/",
+        "deepseek-v4.1-flash",
+    );
     ui.window().set_provider_id("opencode-go".into());
     ui.window().set_provider_label("OpenCode Go".into());
     ui.window().set_provider_model("deepseek-v4.1-flash".into());
     ui.window()
         .global::<App>()
         .set_status_limits_label("".into());
-    let window = |kind, percent, limited, resets_in: Option<u64>| argentum_domain::GoUsageWindow {
-        kind,
-        percent,
-        limited,
-        resets_at_unix_seconds: resets_in.map(|seconds| unix_now() + seconds),
+    let window = |kind, percent, limited, resets_in: Option<u64>| {
+        let mut window = argentum_domain::UsageWindow::new(kind, percent);
+        if kind == argentum_domain::UsageWindowKind::Session {
+            window = window.named("5-hour", "5h");
+        }
+        window.limited = limited;
+        window.resets_at_unix_seconds = resets_in.map(|seconds| unix_now() + seconds);
+        window
     };
-    use argentum_domain::GoUsageWindowKind::{Monthly, Rolling, Weekly};
+    use argentum_domain::UsageWindowKind::{Monthly, Session as Rolling, Weekly};
     let windows = if limited {
         vec![
             window(Rolling, 62, false, Some(2 * 3600 + 1500)),
@@ -566,10 +591,12 @@ fn go_usage(ui: &UiHandle, limited: bool) {
             window(Monthly, 33, false, Some(19 * 86_400)),
         ]
     };
-    ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
+    ui.apply_event(&argentum_domain::AppEvent::UsageLoaded {
         profile_id: "opencode-go".into(),
-        usage: Some(argentum_domain::GoUsage { windows }),
-        balance: None,
+        report: Some(argentum_domain::UsageReport {
+            windows,
+            balance: None,
+        }),
         error: String::new(),
     });
 }
@@ -578,13 +605,20 @@ fn go_usage(ui: &UiHandle, limited: bool) {
 /// percent. A share of 100 is a window that refuses requests. The windows reset
 /// in 2h 10m, 4d 3h and 21d.
 fn go_rings(ui: &UiHandle, percents: [u8; 3]) {
+    selected_profile(
+        ui,
+        "opencode-go",
+        "OpenCode Go",
+        "https://opencode.ai/inference/go/openai/v1/",
+        "deepseek-v4.1-flash",
+    );
     ui.window().set_provider_id("opencode-go".into());
     ui.window().set_provider_label("OpenCode Go".into());
     ui.window().set_provider_model("deepseek-v4.1-flash".into());
     ui.window()
         .global::<App>()
         .set_status_limits_label("".into());
-    use argentum_domain::GoUsageWindowKind::{Monthly, Rolling, Weekly};
+    use argentum_domain::UsageWindowKind::{Monthly, Session as Rolling, Weekly};
     let resets = [
         (Rolling, 2 * 3600 + 600 + 30),
         (Weekly, 4 * 86_400 + 3 * 3600 + 30),
@@ -593,19 +627,22 @@ fn go_rings(ui: &UiHandle, percents: [u8; 3]) {
     let windows = resets
         .into_iter()
         .zip(percents)
-        .map(
-            |((kind, seconds), percent)| argentum_domain::GoUsageWindow {
-                kind,
-                percent,
-                limited: percent >= 100,
-                resets_at_unix_seconds: Some(unix_now() + seconds),
-            },
-        )
+        .map(|((kind, seconds), percent)| {
+            let mut window = argentum_domain::UsageWindow::new(kind, percent);
+            if kind == argentum_domain::UsageWindowKind::Session {
+                window = window.named("5-hour", "5h");
+            }
+            window.limited = percent >= 100;
+            window.resets_at_unix_seconds = Some(unix_now() + seconds);
+            window
+        })
         .collect();
-    ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
+    ui.apply_event(&argentum_domain::AppEvent::UsageLoaded {
         profile_id: "opencode-go".into(),
-        usage: Some(argentum_domain::GoUsage { windows }),
-        balance: None,
+        report: Some(argentum_domain::UsageReport {
+            windows,
+            balance: None,
+        }),
         error: String::new(),
     });
 }
@@ -662,10 +699,12 @@ fn balance_rings(ui: &UiHandle, openrouter: bool) {
     ui.window()
         .global::<App>()
         .set_status_limits_label("".into());
-    ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
+    ui.apply_event(&argentum_domain::AppEvent::UsageLoaded {
         profile_id: id.into(),
-        usage: None,
-        balance: Some(balance),
+        report: Some(argentum_domain::UsageReport {
+            windows: Vec::new(),
+            balance: Some(balance),
+        }),
         error: String::new(),
     });
 }
@@ -679,6 +718,198 @@ fn balance_scene(ui: &UiHandle, openrouter: bool, status_bar: bool) {
     if status_bar {
         ui.window().global::<App>().set_sidebar_open(false);
     }
+}
+
+/// Moonshot selected with a balance and no windows, as its balance endpoint
+/// reports it.
+fn moonshot_rings(ui: &UiHandle) {
+    ui.window().set_provider_id("moonshot".into());
+    ui.window().set_provider_label("Moonshot".into());
+    ui.window().set_provider_model("kimi-k2".into());
+    ui.window()
+        .global::<App>()
+        .set_status_limits_label("".into());
+    ui.apply_event(&argentum_domain::AppEvent::UsageLoaded {
+        profile_id: "moonshot".into(),
+        report: Some(argentum_domain::UsageReport {
+            windows: Vec::new(),
+            balance: Some(argentum_domain::AccountBalance {
+                remaining: "49.58 USD".into(),
+                detail: String::new(),
+                short: "$49.58".into(),
+                lines: vec![
+                    "Available: $49.58".into(),
+                    "Cash: $46.58".into(),
+                    "Voucher: $3.00".into(),
+                ],
+            }),
+        }),
+        error: String::new(),
+    });
+}
+
+/// Vercel AI Gateway selected with a balance and a token pass window.
+fn vercel_rings(ui: &UiHandle) {
+    selected_profile(
+        ui,
+        "vercel-gateway",
+        "Vercel AI Gateway",
+        "https://ai-gateway.vercel.sh/v1/",
+        "anthropic/claude-sonnet-4.6",
+    );
+    ui.window().set_provider_id("vercel-gateway".into());
+    ui.window().set_provider_label("Vercel AI Gateway".into());
+    ui.window()
+        .set_provider_model("anthropic/claude-sonnet-4.6".into());
+    ui.window()
+        .global::<App>()
+        .set_status_limits_label("".into());
+    let mut pass = argentum_domain::UsageWindow::new(argentum_domain::UsageWindowKind::Other, 38)
+        .named("Token pass", "Pass");
+    pass.resets_at_unix_seconds = Some(unix_now() + 12 * 86_400 + 3600);
+    ui.apply_event(&argentum_domain::AppEvent::UsageLoaded {
+        profile_id: "vercel-gateway".into(),
+        report: Some(argentum_domain::UsageReport {
+            windows: vec![pass],
+            balance: Some(argentum_domain::AccountBalance {
+                remaining: "18.20 USD".into(),
+                detail: String::new(),
+                short: "$18.20".into(),
+                lines: vec![
+                    "Balance: $18.20".into(),
+                    "Used: $6.80".into(),
+                    "Token pass left: 6.2M of 10M".into(),
+                ],
+            }),
+        }),
+        error: String::new(),
+    });
+}
+
+/// The usage settings the scenes use: every status bar item, and the given
+/// custom sources.
+fn usage_sources_saved(ui: &UiHandle, sources: &[(&str, &str, &str)]) {
+    use argentum_domain::usage_settings::{StatusBarItem, UsageSettings, UsageSourceConfig};
+    let settings = UsageSettings {
+        status_bar: StatusBarItem::ALL.to_vec(),
+        sources: sources
+            .iter()
+            .map(|(id, label, url)| UsageSourceConfig {
+                id: (*id).into(),
+                label: (*label).into(),
+                url: (*url).into(),
+            })
+            .collect(),
+        ..UsageSettings::default()
+    };
+    ui.apply_event(&argentum_domain::AppEvent::UsageSettingsLoaded { settings });
+}
+
+/// A custom usage source called "Team gateway" with a session, a weekly and a
+/// monthly window and a balance, and a second one that could not be read.
+fn custom_source(ui: &UiHandle, mode: u8) {
+    use argentum_domain::usage_settings::UsageSourceReading;
+    use argentum_domain::{AccountBalance, UsageReport, UsageWindow, UsageWindowKind};
+    let mut sources = vec![("usage-1", "Team gateway", "https://usage.example.com/v1/me")];
+    if mode > 0 {
+        sources.push(("usage-2", "Lab proxy", "http://127.0.0.1:8088/usage"));
+    }
+    usage_sources_saved(ui, &sources);
+    let window = |kind, percent, label: &str, resets_in: u64| {
+        let mut window = UsageWindow::new(kind, percent);
+        window.label = label.into();
+        window.resets_at_unix_seconds = Some(unix_now() + resets_in);
+        window
+    };
+    let mut readings = vec![UsageSourceReading {
+        id: "usage-1".into(),
+        label: "Team gateway".into(),
+        report: Some(UsageReport {
+            windows: vec![
+                window(UsageWindowKind::Session, 22, "", 2 * 3600 + 1500),
+                window(UsageWindowKind::Weekly, 64, "", 3 * 86_400 + 7200),
+                window(UsageWindowKind::Monthly, 87, "Team monthly", 19 * 86_400),
+            ],
+            balance: Some(AccountBalance {
+                remaining: "340.00 USD".into(),
+                detail: String::new(),
+                short: "$340.00".into(),
+                lines: vec!["Balance: $340.00".into(), "Seats: 12".into()],
+            }),
+        }),
+        error: String::new(),
+    }];
+    if mode == 1 {
+        readings.push(UsageSourceReading {
+            id: "usage-2".into(),
+            label: "Lab proxy".into(),
+            report: None,
+            error: "timed out".into(),
+        });
+    }
+    if mode == 2 {
+        readings.push(UsageSourceReading {
+            id: "usage-2".into(),
+            label: "Lab proxy".into(),
+            report: Some(UsageReport {
+                windows: vec![window(UsageWindowKind::Weekly, 41, "", 5 * 86_400)],
+                balance: None,
+            }),
+            error: String::new(),
+        });
+    }
+    ui.apply_event(&argentum_domain::AppEvent::UsageSourcesLoaded { readings });
+}
+
+/// A conversation with the usage rings of Moonshot, Vercel or a custom source.
+fn source_scene(ui: &UiHandle, which: &str, status_bar: bool) {
+    modules(ui, "full");
+    session_usage(ui);
+    match which {
+        "moonshot" => moonshot_rings(ui),
+        "vercel" => vercel_rings(ui),
+        "custom-both" => custom_source(ui, 2),
+        _ => custom_source(ui, 0),
+    }
+    if status_bar {
+        ui.window().global::<App>().set_sidebar_open(false);
+    }
+}
+
+/// OpenCode Go selected, with custom usage sources after its three windows.
+fn go_with_sources(ui: &UiHandle, mode: u8, status_bar: bool) {
+    modules(ui, "full");
+    session_usage(ui);
+    go_rings(ui, [18, 74, 33]);
+    custom_source(ui, mode);
+    if status_bar {
+        ui.window().global::<App>().set_sidebar_open(false);
+    }
+}
+
+/// Settings, Usage page, with the saved sources and a form that is empty or
+/// filled (the key is masked by the field).
+fn source_form(ui: &UiHandle, filled: bool) {
+    ui.window().set_settings_open(true);
+    ui.window().set_settings_section("usage".into());
+    usage_sources_saved(
+        ui,
+        &[("usage-1", "Team gateway", "https://usage.example.com/v1/me")],
+    );
+    if filled {
+        let app = ui.window().global::<App>();
+        app.set_usage_source_name("Lab proxy".into());
+        app.set_usage_source_url("https://usage.lab.example.net/api/usage".into());
+        app.set_usage_source_key("lab-key-not-a-real-secret".into());
+    }
+}
+
+/// The form with a mistake the checks refuse.
+fn source_form_error(ui: &UiHandle) {
+    source_form(ui, true);
+    let app = ui.window().global::<App>();
+    app.set_usage_source_url("http://usage.lab.example.net/api/usage".into());
+    app.set_usage_source_error("Use an https address. Plain http works only for localhost.".into());
 }
 
 /// A run stopped at the provider's request limit, with a known reset.
@@ -1850,10 +2081,9 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
         }),
         s("rings-hover-sidebar-failed", D, |ui| {
             rings_scene(ui, [34, 85, 41], false);
-            ui.apply_event(&argentum_domain::AppEvent::GoUsageLoaded {
+            ui.apply_event(&argentum_domain::AppEvent::UsageLoaded {
                 profile_id: "opencode-go".into(),
-                usage: None,
-                balance: None,
+                report: None,
                 error: "timed out".into(),
             });
         }),
@@ -1913,6 +2143,200 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
             open_panel(ui, SurfaceId::Usage);
             usage(ui);
             balance_rings(ui, true);
+            silver(ui);
+        }),
+        s("src-moonshot-sidebar", D, |ui| {
+            source_scene(ui, "moonshot", false)
+        }),
+        s("src-moonshot-sidebar-light", D, |ui| {
+            source_scene(ui, "moonshot", false);
+            silver(ui);
+        }),
+        s("src-moonshot-status", D, |ui| {
+            source_scene(ui, "moonshot", true)
+        }),
+        s("rings-hover-sidebar-src-moonshot", D, |ui| {
+            source_scene(ui, "moonshot", false)
+        }),
+        s("src-moonshot-usage", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            moonshot_rings(ui);
+        }),
+        s("src-moonshot-usage-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            moonshot_rings(ui);
+            silver(ui);
+        }),
+        s("src-moonshot-drawer-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            source_scene(ui, "moonshot", false);
+            ui.window().set_drawer_open(true);
+        }),
+        s("src-moonshot-drawer-phone-light", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            source_scene(ui, "moonshot", false);
+            ui.window().set_drawer_open(true);
+            silver(ui);
+        }),
+        s("src-vercel-sidebar", D, |ui| {
+            source_scene(ui, "vercel", false)
+        }),
+        s("src-vercel-sidebar-light", D, |ui| {
+            source_scene(ui, "vercel", false);
+            silver(ui);
+        }),
+        s("rings-hover-sidebar-src-vercel", D, |ui| {
+            source_scene(ui, "vercel", false)
+        }),
+        s("src-vercel-usage", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            vercel_rings(ui);
+        }),
+        s("src-vercel-usage-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            vercel_rings(ui);
+            silver(ui);
+        }),
+        s("src-vercel-drawer-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            source_scene(ui, "vercel", false);
+            ui.window().set_drawer_open(true);
+        }),
+        s("src-vercel-drawer-phone-light", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            source_scene(ui, "vercel", false);
+            ui.window().set_drawer_open(true);
+            silver(ui);
+        }),
+        s("src-custom-sidebar", D, |ui| {
+            source_scene(ui, "custom", false)
+        }),
+        s("src-custom-sidebar-light", D, |ui| {
+            source_scene(ui, "custom", false);
+            silver(ui);
+        }),
+        s("src-custom-status", D, |ui| {
+            source_scene(ui, "custom", true)
+        }),
+        s("rings-hover-sidebar-src-custom", D, |ui| {
+            source_scene(ui, "custom", false)
+        }),
+        s("src-custom-usage", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            custom_source(ui, 1);
+        }),
+        s("src-custom-usage-light", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            custom_source(ui, 1);
+            silver(ui);
+        }),
+        s("src-custom-usage-with-go", (1440, 900), |ui| {
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            go_usage(ui, false);
+            custom_source(ui, 1);
+        }),
+        s("src-gogo-sidebar", D, |ui| go_with_sources(ui, 1, false)),
+        s("src-gogo-sidebar-light", D, |ui| {
+            go_with_sources(ui, 1, false);
+            silver(ui);
+        }),
+        s("src-gogo-status", D, |ui| go_with_sources(ui, 1, true)),
+        s("src-gogo-status-light", D, |ui| {
+            go_with_sources(ui, 1, true);
+            silver(ui);
+        }),
+        s("rings-hover-sidebar-src-gogo", D, |ui| {
+            go_with_sources(ui, 2, false)
+        }),
+        s("rings-hover-sidebar-src-gogo-light", D, |ui| {
+            go_with_sources(ui, 2, false);
+            silver(ui);
+        }),
+        s("rings-hover-status-src-gogo", D, |ui| {
+            go_with_sources(ui, 2, true)
+        }),
+        s("src-gogo-drawer-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            go_with_sources(ui, 1, false);
+            ui.window().set_drawer_open(true);
+        }),
+        s("src-gogo-drawer-phone-light", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            go_with_sources(ui, 1, false);
+            ui.window().set_drawer_open(true);
+            silver(ui);
+        }),
+        s("src-custom-drawer-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            source_scene(ui, "custom", false);
+            ui.window().set_drawer_open(true);
+        }),
+        s("src-custom-drawer-phone-light", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            source_scene(ui, "custom", false);
+            ui.window().set_drawer_open(true);
+            silver(ui);
+        }),
+        s("src-custom-usage-phone", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            custom_source(ui, 1);
+        }),
+        s("src-custom-usage-phone-light", (430, 880), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "full");
+            session_usage(ui);
+            open_panel(ui, SurfaceId::Usage);
+            usage(ui);
+            custom_source(ui, 1);
+            silver(ui);
+        }),
+        s("src-form-empty", D, |ui| source_form(ui, false)),
+        s("src-form-empty-light", D, |ui| {
+            source_form(ui, false);
+            silver(ui);
+        }),
+        s("src-form-filled", D, |ui| source_form(ui, true)),
+        s("src-form-filled-light", D, |ui| {
+            source_form(ui, true);
+            silver(ui);
+        }),
+        s("src-form-error", D, source_form_error),
+        s("src-form-empty-phone", (360, 760), |ui| {
+            ui.window().set_touch_device(true);
+            source_form(ui, false);
+        }),
+        s("src-form-filled-phone", (360, 760), |ui| {
+            ui.window().set_touch_device(true);
+            source_form(ui, true);
+        }),
+        s("src-form-filled-phone-light", (360, 760), |ui| {
+            ui.window().set_touch_device(true);
+            source_form(ui, true);
             silver(ui);
         }),
         s("rings-none-sidebar", D, |ui| {

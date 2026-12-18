@@ -372,7 +372,11 @@ fn load_secure_provider_credentials(
     store: &dyn SecretStore,
     credentials: &mut ProviderCredentials,
 ) {
-    for (profile_id, _) in argentum_providers::provider_credential_environment() {
+    let provider_ids = argentum_providers::provider_credential_environment()
+        .into_iter()
+        .map(|(profile_id, _)| profile_id)
+        .chain(argentum_domain::usage_settings::USAGE_SOURCE_IDS);
+    for profile_id in provider_ids {
         let Ok(key) = provider_credential_key(profile_id) else {
             continue;
         };
@@ -431,6 +435,8 @@ pub enum HostError {
     Runtime(#[from] RuntimeError),
     #[error("secure credentials are supported only for catalogued hosted provider profiles")]
     ProviderCredentialUnsupported,
+    #[error("usage source: {0}")]
+    UsageSource(&'static str),
     #[error("provider credential storage is unavailable")]
     ProviderCredentialStorageUnavailable,
     #[error("provider credential transaction is unavailable")]
@@ -947,13 +953,14 @@ impl CommandHost {
             .await?)
     }
 
-    /// The OpenCode Go allowance windows for a profile, read from the service
-    /// now. Nothing is saved, so it also works for a read-only host.
-    pub async fn go_usage(
+    /// What a provider profile reports about usage (allowance windows, a
+    /// balance, or both), read from its own host now with its saved key.
+    /// Nothing is saved, so it also works for a read-only host.
+    pub async fn usage(
         &self,
         provider_id: &str,
-    ) -> Result<Option<argentum_domain::GoUsage>, HostError> {
-        Ok(self.runtime.provider_go_usage(provider_id).await?)
+    ) -> Result<Option<argentum_domain::UsageReport>, HostError> {
+        Ok(self.runtime.provider_usage(provider_id).await?)
     }
 
     /// The account balance of a provider profile, read now with its saved key
@@ -963,6 +970,51 @@ impl CommandHost {
         provider_id: &str,
     ) -> Result<Option<argentum_domain::AccountBalance>, HostError> {
         Ok(self.runtime.provider_balance(provider_id).await?)
+    }
+
+    /// The custom usage sources the owner added.
+    pub fn usage_sources(
+        &self,
+    ) -> Result<Vec<argentum_domain::usage_settings::UsageSourceConfig>, HostError> {
+        Ok(self.runtime.usage_settings()?.sources)
+    }
+
+    /// Every custom usage source, read now with its own saved key, on its own
+    /// address. Nothing is saved.
+    pub async fn read_usage_sources(
+        &self,
+    ) -> Result<Vec<argentum_domain::usage_settings::UsageSourceReading>, HostError> {
+        Ok(self.runtime.usage_source_readings().await?)
+    }
+
+    /// Adds a custom usage source. This is the owner's own act and counts as
+    /// approved network use for that one address. The key, when there is one,
+    /// goes to the secure store under the source's slot, never to the settings.
+    pub fn add_usage_source(
+        &self,
+        label: &str,
+        url: &str,
+        key: Option<SecretValue>,
+    ) -> Result<argentum_domain::usage_settings::UsageSourceConfig, HostError> {
+        add_hosted_usage_source(
+            &self.runtime,
+            self.secret_store.as_ref(),
+            &self.credential_transaction,
+            label,
+            url,
+            key,
+        )
+    }
+
+    /// Removes a custom usage source by its slot id or its name, with its
+    /// saved key. False when there is no such source.
+    pub fn remove_usage_source(&self, id_or_label: &str) -> Result<bool, HostError> {
+        remove_hosted_usage_source(
+            &self.runtime,
+            self.secret_store.as_ref(),
+            &self.credential_transaction,
+            id_or_label,
+        )
     }
 
     pub fn start(config: HostConfig) -> Result<Self, HostError> {
@@ -1839,7 +1891,11 @@ fn bootstrap_host_authority_blocking(
 }
 
 fn validate_hosted_credential_profile(profile_id: &str) -> Result<(), HostError> {
-    if is_supported_hosted_credential_provider_id(profile_id) {
+    // A custom usage source keeps its key in the same secure store, under its
+    // slot id.
+    if is_supported_hosted_credential_provider_id(profile_id)
+        || argentum_domain::usage_settings::is_usage_source_id(profile_id)
+    {
         Ok(())
     } else {
         Err(HostError::ProviderCredentialUnsupported)
@@ -1856,6 +1912,64 @@ fn publish_runtime_ui_state(runtime: &RuntimeService) -> Result<(), HostError> {
     runtime.publish_provider_credential_statuses();
     runtime.publish_onboarding_snapshot()?;
     Ok(())
+}
+
+/// Adds a custom usage source and saves its key, if any, in the secure store
+/// under the source's slot. Nothing is kept when any step fails.
+fn add_hosted_usage_source(
+    runtime: &RuntimeService,
+    secret_store: &dyn SecretStore,
+    credential_transaction: &Mutex<()>,
+    label: &str,
+    url: &str,
+    key: Option<SecretValue>,
+) -> Result<argentum_domain::usage_settings::UsageSourceConfig, HostError> {
+    let mut settings = runtime.usage_settings()?;
+    let id = settings
+        .free_source_id()
+        .ok_or(HostError::UsageSource("all 8 usage source slots are used"))?;
+    let source = argentum_domain::usage_settings::UsageSourceConfig {
+        id: id.clone(),
+        label: label.trim().to_owned(),
+        url: url.trim().to_owned(),
+    };
+    source.validate().map_err(HostError::UsageSource)?;
+    settings.sources.push(source.clone());
+    settings.validate().map_err(HostError::UsageSource)?;
+    if let Some(key) = key {
+        set_hosted_provider_credential(runtime, secret_store, credential_transaction, &id, key)?;
+    } else {
+        // A source without a key never inherits one from an earlier source.
+        let _ =
+            remove_hosted_provider_credential(runtime, secret_store, credential_transaction, &id);
+    }
+    if let Err(error) = runtime.save_usage_settings(&settings) {
+        let _ =
+            remove_hosted_provider_credential(runtime, secret_store, credential_transaction, &id);
+        return Err(error.into());
+    }
+    Ok(source)
+}
+
+/// Removes a custom usage source and its saved key.
+fn remove_hosted_usage_source(
+    runtime: &RuntimeService,
+    secret_store: &dyn SecretStore,
+    credential_transaction: &Mutex<()>,
+    id_or_label: &str,
+) -> Result<bool, HostError> {
+    let mut settings = runtime.usage_settings()?;
+    let Some(position) = settings
+        .sources
+        .iter()
+        .position(|source| source.id == id_or_label || source.label == id_or_label)
+    else {
+        return Ok(false);
+    };
+    let removed = settings.sources.remove(position);
+    runtime.save_usage_settings(&settings)?;
+    remove_hosted_provider_credential(runtime, secret_store, credential_transaction, &removed.id)?;
+    Ok(true)
 }
 
 fn set_hosted_provider_credential(
@@ -2656,6 +2770,33 @@ impl LocalCommandHandle {
             self.secret_store.as_ref(),
             &self.credential_transaction,
             profile_id,
+        )
+    }
+
+    /// Adds a custom usage source with its key. See `CommandHost::add_usage_source`.
+    pub fn add_usage_source(
+        &self,
+        label: &str,
+        url: &str,
+        key: Option<SecretValue>,
+    ) -> Result<argentum_domain::usage_settings::UsageSourceConfig, HostError> {
+        add_hosted_usage_source(
+            &self.runtime,
+            self.secret_store.as_ref(),
+            &self.credential_transaction,
+            label,
+            url,
+            key,
+        )
+    }
+
+    /// Removes a custom usage source and its saved key.
+    pub fn remove_usage_source(&self, id_or_label: &str) -> Result<bool, HostError> {
+        remove_hosted_usage_source(
+            &self.runtime,
+            self.secret_store.as_ref(),
+            &self.credential_transaction,
+            id_or_label,
         )
     }
 

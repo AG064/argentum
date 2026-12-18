@@ -517,25 +517,24 @@ pub(crate) fn parse_spend_limit(text: &str) -> Result<Option<u64>, ()> {
     }
 }
 
-/// Providers whose account balance can be read: DeepSeek and OpenRouter,
-/// over HTTPS on their own hosts.
+/// Providers whose account balance can be read, over HTTPS on their own
+/// hosts.
 fn reports_balance(endpoint: &str) -> bool {
     argentum_domain::usage_refresh::usage_source(endpoint)
-        == Some(argentum_domain::usage_refresh::UsageSource::Balance)
+        .is_some_and(argentum_domain::usage_refresh::UsageSource::reports_balance)
 }
 
 /// The saved profile whose usage is read: a profile on OpenCode Go (the
 /// selected one wins, otherwise the first), or the selected profile when it is
-/// DeepSeek or OpenRouter on its official host. A balance is never read for a
-/// profile the owner has not selected.
-pub(crate) fn go_profile_id(window: &MainWindow) -> Option<String> {
-    use argentum_domain::usage_refresh::{usage_source, UsageSource};
+/// on another provider's official host. Usage is never read for a profile the
+/// owner has not selected, except OpenCode Go.
+pub(crate) fn usage_profile_id_for(window: &MainWindow) -> Option<String> {
+    use argentum_domain::usage_refresh::usage_source;
     let profiles = window.get_provider_profiles();
     let usable = (0..profiles.row_count())
         .filter_map(|index| profiles.row_data(index))
         .filter(|profile| match usage_source(profile.endpoint.as_str()) {
-            Some(UsageSource::GoWindows) => true,
-            Some(UsageSource::Balance) => profile.selected,
+            Some(source) => source.read_when_unselected() || profile.selected,
             None => false,
         })
         .collect::<Vec<_>>();
@@ -546,40 +545,59 @@ pub(crate) fn go_profile_id(window: &MainWindow) -> Option<String> {
         .map(|profile| profile.id.to_string())
 }
 
+/// The heading of the provider's own block in the Usage panel.
+fn usage_title(window: &MainWindow, profile_id: &str, has_windows: bool) -> String {
+    let profiles = window.get_provider_profiles();
+    let source = (0..profiles.row_count())
+        .filter_map(|index| profiles.row_data(index))
+        .find(|profile| profile.id.as_str() == profile_id)
+        .and_then(|profile| {
+            argentum_domain::usage_refresh::usage_source(profile.endpoint.as_str())
+        });
+    match (has_windows, source) {
+        (true, Some(source)) => format!("{} LIMITS", source.label().to_uppercase()),
+        (true, None) => "LIMITS".to_owned(),
+        (false, _) => "ACCOUNT BALANCE".to_owned(),
+    }
+}
+
 /// Shows the allowance windows and the balance in the Usage panel and the
 /// usage rings, or clears both when the provider reported none. When a read
 /// fails and earlier values are on screen, they stay and the read note says
 /// the read failed.
-pub(crate) fn apply_go_usage(
+pub(crate) fn apply_usage(
     window: &MainWindow,
     profile_id: &str,
-    usage: Option<&argentum_domain::GoUsage>,
-    balance: Option<&argentum_domain::AccountBalance>,
+    report: Option<&argentum_domain::UsageReport>,
     error: &str,
     now_unix_seconds: u64,
 ) {
     let app = window.global::<crate::App>();
     let ok = error.is_empty();
-    let same_profile = app.get_go_usage_profile_id().as_str() == profile_id;
+    let same_profile = app.get_usage_profile_id().as_str() == profile_id;
     let has_values =
-        app.get_go_usage_windows().row_count() > 0 || !app.get_usage_balance_short().is_empty();
+        app.get_usage_windows().row_count() > 0 || !app.get_usage_balance_short().is_empty();
     // A failed read keeps the last values and says so in the note.
     if !ok && same_profile && has_values {
-        crate::finish_go_read(window, profile_id, false, now_unix_seconds);
+        crate::finish_usage_read(window, profile_id, false, now_unix_seconds);
         return;
     }
-    crate::finish_go_read(window, profile_id, ok, now_unix_seconds);
-    let balance = balance.filter(|balance| !balance.short.is_empty());
-    let usage = usage.filter(|usage| !usage.windows.is_empty());
+    crate::finish_usage_read(window, profile_id, ok, now_unix_seconds);
+    let balance = report
+        .and_then(|report| report.balance.as_ref())
+        .filter(|balance| !balance.short.is_empty());
+    let usage = report.filter(|report| !report.windows.is_empty());
     if usage.is_none() && balance.is_none() {
-        app.set_go_usage_profile_id("".into());
-        app.set_go_usage_windows(ModelRc::new(VecModel::from(
-            Vec::<crate::GoWindowView>::new(),
+        app.set_usage_profile_id("".into());
+        app.set_usage_windows(ModelRc::new(VecModel::from(
+            Vec::<crate::UsageWindowView>::new(),
         )));
-        app.set_go_usage_summary("".into());
-        app.set_go_usage_read_note("".into());
+        app.set_usage_summary("".into());
+        app.set_usage_read_note("".into());
+        app.set_usage_title("".into());
+        update_foot(window);
         set_balance(&app, None);
-        app.set_go_usage_note(
+        app.set_usage_note(
             if error.is_empty() {
                 ""
             } else {
@@ -590,24 +608,15 @@ pub(crate) fn apply_go_usage(
         return;
     }
     let rows = usage
-        .map(|usage| crate::usage::go_window_rows(usage, now_unix_seconds))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|row| crate::GoWindowView {
-            label: row.label.into(),
-            short_label: row.short_label.into(),
-            detail: row.detail.into(),
-            value: row.value.into(),
-            fraction: row.fraction,
-            reset: row.reset.into(),
-            limited: row.limited,
-        })
-        .collect::<Vec<_>>();
-    app.set_go_usage_profile_id(profile_id.into());
-    app.set_go_usage_windows(ModelRc::new(VecModel::from(rows)));
-    app.set_go_usage_note("".into());
+        .map(|usage| window_views(crate::usage::usage_window_rows(usage, now_unix_seconds), ""))
+        .unwrap_or_default();
+    app.set_usage_profile_id(profile_id.into());
+    app.set_usage_title(usage_title(window, profile_id, !rows.is_empty()).into());
+    app.set_usage_windows(ModelRc::new(VecModel::from(rows)));
+    app.set_usage_note("".into());
+    update_foot(window);
     let mut summary = usage
-        .map(|usage| crate::usage::go_summary(usage, now_unix_seconds))
+        .map(|usage| crate::usage::usage_summary(usage, now_unix_seconds))
         .unwrap_or_default();
     if let Some(balance) = balance {
         if !summary.is_empty() {
@@ -615,23 +624,334 @@ pub(crate) fn apply_go_usage(
         }
         summary.push_str(&format!("Balance {}.", balance.remaining));
     }
-    app.set_go_usage_summary(summary.into());
+    app.set_usage_summary(summary.into());
     set_balance(&app, balance);
 }
 
-/// The compact balance and its breakdown, or nothing.
+/// Window rows as the views the panel and the rings use. `prefix` is a source
+/// name put before each label in the rings' tooltip, or empty.
+fn window_views(
+    rows: Vec<crate::usage::UsageWindowRow>,
+    prefix: &str,
+) -> Vec<crate::UsageWindowView> {
+    rows.into_iter()
+        .map(|row| crate::UsageWindowView {
+            label: if prefix.is_empty() {
+                row.label.into()
+            } else {
+                format!("{prefix} {}", row.label).into()
+            },
+            short_label: row.short_label.into(),
+            detail: row.detail.into(),
+            value: row.value.into(),
+            fraction: row.fraction,
+            reset: row.reset.into(),
+            limited: row.limited,
+        })
+        .collect()
+}
+
+/// What the owner's custom usage sources last reported, kept so that a failed
+/// read keeps the last values.
+struct SourceState {
+    id: String,
+    label: String,
+    url: String,
+    report: Option<argentum_domain::UsageReport>,
+    error: String,
+    /// When its values were last read, in Unix seconds.
+    read_at: u64,
+}
+
+thread_local! {
+    static SOURCES: RefCell<Vec<SourceState>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Follows the saved usage sources: new ones are listed, removed ones are
+/// dropped, and one whose address changed forgets its values. True when a
+/// source has not been read yet.
+pub(crate) fn sync_usage_sources(
+    window: &MainWindow,
+    settings: &argentum_domain::usage_settings::UsageSettings,
+    now: u64,
+) -> bool {
+    let unread = SOURCES.with(|sources| {
+        let mut sources = sources.borrow_mut();
+        let mut next = Vec::new();
+        for config in &settings.sources {
+            let kept = sources
+                .iter()
+                .position(|state| state.id == config.id && state.url == config.url);
+            let state = match kept {
+                Some(position) => {
+                    let mut state = sources.remove(position);
+                    state.label.clone_from(&config.label);
+                    state
+                }
+                None => SourceState {
+                    id: config.id.clone(),
+                    label: config.label.clone(),
+                    url: config.url.clone(),
+                    report: None,
+                    error: String::new(),
+                    read_at: 0,
+                },
+            };
+            next.push(state);
+        }
+        let unread = next
+            .iter()
+            .any(|state| state.report.is_none() && state.error.is_empty());
+        *sources = next;
+        unread
+    });
+    render_usage_sources(window, now);
+    unread
+}
+
+/// Takes what the sources reported. A source that failed keeps its last
+/// values and says the read failed.
+pub(crate) fn apply_usage_sources(
+    window: &MainWindow,
+    readings: &[argentum_domain::usage_settings::UsageSourceReading],
+    now: u64,
+) {
+    SOURCES.with(|sources| {
+        let mut sources = sources.borrow_mut();
+        for reading in readings {
+            let Some(state) = sources.iter_mut().find(|state| state.id == reading.id) else {
+                continue;
+            };
+            if reading.error.is_empty() {
+                state.report.clone_from(&reading.report);
+                state.error.clear();
+                state.read_at = now;
+            } else {
+                state.error.clone_from(&reading.error);
+            }
+        }
+    });
+    render_usage_sources(window, now);
+}
+
+/// True when some source has no values and no failed read yet.
+pub(crate) fn usage_sources_unread() -> bool {
+    SOURCES.with(|sources| {
+        sources
+            .borrow()
+            .iter()
+            .any(|state| state.report.is_none() && state.error.is_empty())
+    })
+}
+
+/// The first letters of a source's name, for the label under its ring: "TG"
+/// for "Team gateway", "Lab" for "Lab". At most three characters.
+fn source_tag(label: &str) -> String {
+    let words = label.split_whitespace().collect::<Vec<_>>();
+    if words.len() > 1 {
+        words
+            .iter()
+            .filter_map(|word| word.chars().next())
+            .take(3)
+            .flat_map(char::to_uppercase)
+            .collect()
+    } else {
+        label.chars().take(3).collect()
+    }
+}
+
+/// The lines of a balance's breakdown that add something to the headline
+/// amount. A line that only says the amount again, such as "Balance: $340.00"
+/// or "Remaining: $22.25", is left out.
+pub(crate) fn balance_detail_lines(balance: &argentum_domain::AccountBalance) -> Vec<String> {
+    let same = |text: &str| {
+        let text = text.trim();
+        !text.is_empty()
+            && (text.eq_ignore_ascii_case(balance.short.trim())
+                || text.eq_ignore_ascii_case(balance.remaining.trim()))
+    };
+    balance
+        .lines
+        .iter()
+        .filter(|line| {
+            let value = line
+                .split_once(':')
+                .map_or(line.as_str(), |(_, value)| value);
+            !same(line) && !same(value)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Shows every source in the Usage panel, and one ring or amount for them in
+/// the usage rings. The tooltip lists each source under its own name.
+pub(crate) fn render_usage_sources(window: &MainWindow, now: u64) {
+    let app = window.global::<crate::App>();
+    let mut views = Vec::new();
+    let mut tip = Vec::new();
+    // The custom window that is most used, for the one ring in the foot.
+    let mut ring: Option<(bool, f32, crate::UsageWindowView)> = None;
+    let mut first_amount = String::new();
+    let mut spoken = String::new();
+    SOURCES.with(|sources| {
+        for state in sources.borrow().iter() {
+            let report = state.report.as_ref().filter(|report| !report.is_empty());
+            let rows = report
+                .map(|report| crate::usage::usage_window_rows(report, now))
+                .unwrap_or_default();
+            let balance = report
+                .and_then(|report| report.balance.as_ref())
+                .filter(|balance| !balance.short.is_empty());
+            if let Some(report) = report {
+                let tag = source_tag(&state.label);
+                tip.push(crate::UsageTipLine {
+                    text: state.label.clone().into(),
+                    header: true,
+                    limited: false,
+                });
+                for row in &rows {
+                    tip.push(crate::UsageTipLine {
+                        text: format!("{}: {}", row.label, row.detail).into(),
+                        header: false,
+                        limited: row.limited,
+                    });
+                    let better = ring.as_ref().is_none_or(|(limited, fraction, _)| {
+                        (row.limited, row.fraction) > (*limited, *fraction)
+                    });
+                    if better {
+                        ring = Some((
+                            row.limited,
+                            row.fraction,
+                            crate::UsageWindowView {
+                                label: format!("{}: {}", state.label, row.label).into(),
+                                short_label: tag.clone().into(),
+                                detail: row.detail.clone().into(),
+                                value: row.value.clone().into(),
+                                fraction: row.fraction,
+                                reset: row.reset.clone().into(),
+                                limited: row.limited,
+                            },
+                        ));
+                    }
+                }
+                let summary = crate::usage::usage_summary(report, now);
+                spoken.push_str(&format!(" {}: {summary}", state.label));
+                if let Some(balance) = balance {
+                    if first_amount.is_empty() {
+                        first_amount.clone_from(&balance.short);
+                    }
+                    if balance.lines.is_empty() {
+                        tip.push(crate::UsageTipLine {
+                            text: format!("Balance: {}", balance.remaining).into(),
+                            header: false,
+                            limited: false,
+                        });
+                    }
+                    for line in &balance.lines {
+                        tip.push(crate::UsageTipLine {
+                            text: line.clone().into(),
+                            header: false,
+                            limited: false,
+                        });
+                    }
+                    spoken.push_str(&if summary.is_empty() {
+                        format!("balance {}", balance.remaining)
+                    } else {
+                        format!(". Balance {}", balance.remaining)
+                    });
+                }
+                spoken.push('.');
+            }
+            let note = match (&state.error, report.is_some()) {
+                (error, _) if error.is_empty() => String::new(),
+                (_, true) => "The latest read failed. Showing the last values.".to_owned(),
+                (_, false) => {
+                    "Could not be read. Check the address and the key in Settings.".to_owned()
+                }
+            };
+            let windows = window_views(rows, "");
+            views.push(crate::UsageSourceView {
+                id: state.id.clone().into(),
+                label: state.label.clone().into(),
+                title: state.label.to_uppercase().into(),
+                url: state.url.clone().into(),
+                note: note.into(),
+                read_note: if report.is_some() && state.read_at > 0 {
+                    format!(
+                        "Read {}",
+                        argentum_domain::usage_refresh::ago_text(now.saturating_sub(state.read_at))
+                    )
+                    .into()
+                } else {
+                    SharedString::default()
+                },
+                windows: ModelRc::new(VecModel::from(windows)),
+                balance_short: balance.map_or("", |balance| balance.short.as_str()).into(),
+                balance_lines: ModelRc::new(VecModel::from(
+                    balance
+                        .map(|balance| {
+                            balance_detail_lines(balance)
+                                .iter()
+                                .map(|line| SharedString::from(line.as_str()))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default(),
+                )),
+            });
+        }
+    });
+    app.set_usage_sources(ModelRc::new(VecModel::from(views)));
+    // An amount stands in for the ring only when no source has a window.
+    let has_ring = ring.is_some();
+    app.set_usage_extra_windows(ModelRc::new(VecModel::from(
+        ring.into_iter()
+            .map(|(_, _, view)| view)
+            .collect::<Vec<_>>(),
+    )));
+    app.set_usage_extra_balance(if has_ring {
+        "".into()
+    } else {
+        first_amount.into()
+    });
+    app.set_usage_tip_lines(ModelRc::new(VecModel::from(tip)));
+    app.set_usage_extra_summary(spoken.into());
+    update_foot(window);
+}
+
+/// The provider's windows that get a ring in the foot: all of them up to
+/// three, or two when a source's ring follows. The tooltip lists every one.
+pub(crate) fn update_foot(window: &MainWindow) {
+    let app = window.global::<crate::App>();
+    let limit = if app.get_usage_extra_windows().row_count() > 0 {
+        2
+    } else {
+        3
+    };
+    let windows = app.get_usage_windows();
+    let foot = (0..windows.row_count().min(limit))
+        .filter_map(|index| windows.row_data(index))
+        .collect::<Vec<_>>();
+    app.set_usage_foot_windows(ModelRc::new(VecModel::from(foot)));
+}
+
+/// The compact balance and its breakdown, or nothing. The tooltip keeps every
+/// line; the Usage panel leaves out the ones that repeat the headline amount.
 fn set_balance(app: &crate::App<'_>, balance: Option<&argentum_domain::AccountBalance>) {
     app.set_usage_balance_short(balance.map_or("", |balance| balance.short.as_str()).into());
-    let lines = balance
-        .map(|balance| {
-            balance
-                .lines
+    let model = |lines: Vec<String>| {
+        ModelRc::new(VecModel::from(
+            lines
                 .iter()
-                .map(|line| slint::SharedString::from(line.as_str()))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    app.set_usage_balance_lines(ModelRc::new(VecModel::from(lines)));
+                .map(|line| SharedString::from(line.as_str()))
+                .collect::<Vec<_>>(),
+        ))
+    };
+    app.set_usage_balance_lines(model(
+        balance
+            .map(|balance| balance.lines.clone())
+            .unwrap_or_default(),
+    ));
+    app.set_usage_balance_detail(model(balance.map(balance_detail_lines).unwrap_or_default()));
 }
 /// The Usage panel's balance line.
 pub(crate) fn balance_text(
@@ -1283,14 +1603,15 @@ where
             let mut go_profile = None;
             if let Some(window) = weak.upgrade() {
                 window.set_usage_state("loading".into());
-                go_profile = go_profile_id(&window);
+                go_profile = usage_profile_id_for(&window);
             }
             dispatch(AppCommand::LoadProviderUsage);
             // OpenCode Go limits are read when Usage opens or is reloaded, unless
-            // a read is already waiting for its answer.
+            // a read is already waiting for its answer. So are the custom sources.
             if let Some(profile_id) = go_profile {
-                crate::request_go_usage(&profile_id);
+                crate::request_usage(&profile_id);
             }
+            crate::request_usage_sources();
         });
     }
 
@@ -2105,6 +2426,49 @@ mod balance_tests {
             rate_limits_text(Some(&limits), 1_000),
             "Requests: 499 of 500 left, resets in 2 min\nTokens: 29000 left\nFrom the last reply, 30 s ago"
         );
+    }
+
+    #[test]
+    fn balance_lines_that_repeat_the_headline_amount_are_left_out() {
+        let balance =
+            |short: &str, remaining: &str, lines: &[&str]| argentum_domain::AccountBalance {
+                remaining: remaining.into(),
+                short: short.into(),
+                lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+                ..Default::default()
+            };
+        assert_eq!(
+            balance_detail_lines(&balance(
+                "$340.00",
+                "340.00 USD",
+                &["Balance: $340.00", "Seats: 12"]
+            )),
+            vec!["Seats: 12".to_owned()]
+        );
+        assert_eq!(
+            balance_detail_lines(&balance(
+                "$22.25",
+                "22.25 USD",
+                &["Credits: $25.50", "Used: $3.25", "Remaining: $22.25"]
+            )),
+            vec!["Credits: $25.50".to_owned(), "Used: $3.25".to_owned()]
+        );
+        assert_eq!(
+            balance_detail_lines(&balance(
+                "$12.40",
+                "12.40 USD",
+                &["Total: $12.40", "Granted: $2.40", "Topped up: $10.00"]
+            )),
+            vec!["Granted: $2.40".to_owned(), "Topped up: $10.00".to_owned()]
+        );
+        // A different amount under the same name is kept.
+        assert_eq!(
+            balance_detail_lines(&balance("$5", "5 USD", &["Balance: $4"])),
+            vec!["Balance: $4".to_owned()]
+        );
+        assert_eq!(source_tag("Team gateway"), "TG");
+        assert_eq!(source_tag("Lab"), "Lab");
+        assert_eq!(source_tag("Very long name here"), "VLN");
     }
 
     #[test]

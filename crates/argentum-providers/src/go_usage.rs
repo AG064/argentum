@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! The OpenCode Go allowance windows: rolling, weekly and monthly.
+//! The OpenCode Go allowance windows: 5-hour, weekly and monthly.
 //!
 //! They are read only when the owner opens Usage or a run finishes, from
 //! `GET https://opencode.ai/zen/go/v1/usage`, with the key the owner saved for
@@ -9,17 +9,11 @@
 //! is never logged, stored or returned. The reply is untrusted: it is read with
 //! a size bound, parsed strictly, and every number is clamped.
 
-use argentum_domain::{GoUsage, GoUsageWindow, GoUsageWindowKind};
+use argentum_domain::{UsageReport, UsageWindow, UsageWindowKind};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
-use url::Url;
 
 use super::ProviderError;
-
-/// The usage URL for an OpenCode Go endpoint, on the endpoint's own host.
-pub(crate) fn url(endpoint: &Url) -> Result<Url, ProviderError> {
-    Ok(endpoint.join("/zen/go/v1/usage")?)
-}
 
 /// Dates before this are not a reset time (2001-09-09 in seconds). It tells
 /// seconds from milliseconds when the service sends a bare number.
@@ -31,7 +25,7 @@ fn invalid(what: &str) -> ProviderError {
     ProviderError::InvalidResponse(format!("usage reply is not valid: {what}"))
 }
 
-fn reset_time(value: &serde_json::Value) -> Result<Option<u64>, ProviderError> {
+pub(crate) fn reset_time(value: &serde_json::Value) -> Result<Option<u64>, ProviderError> {
     let seconds = match value {
         serde_json::Value::Null => return Ok(None),
         serde_json::Value::String(text) => {
@@ -56,10 +50,7 @@ fn reset_time(value: &serde_json::Value) -> Result<Option<u64>, ProviderError> {
     Ok(Some(seconds))
 }
 
-fn window(
-    kind: GoUsageWindowKind,
-    value: &serde_json::Value,
-) -> Result<GoUsageWindow, ProviderError> {
+fn window(kind: UsageWindowKind, value: &serde_json::Value) -> Result<UsageWindow, ProviderError> {
     let status = value
         .get("status")
         .and_then(serde_json::Value::as_str)
@@ -74,8 +65,14 @@ fn window(
         .and_then(serde_json::Value::as_f64)
         .filter(|percent| percent.is_finite())
         .ok_or_else(|| invalid("percent"))?;
-    Ok(GoUsageWindow {
+    let (label, short_label) = match kind {
+        UsageWindowKind::Session => ("5-hour", "5h"),
+        _ => ("", ""),
+    };
+    Ok(UsageWindow {
         kind,
+        label: label.into(),
+        short_label: short_label.into(),
         // Clamped to 0 to 100, and a window the service calls limited shows full.
         percent: percent.clamp(0.0, 100.0).round() as u8,
         limited,
@@ -84,14 +81,14 @@ fn window(
 }
 
 /// The windows from the service's JSON reply. At least one must be present.
-pub(crate) fn parse(body: &[u8]) -> Result<GoUsage, ProviderError> {
+pub(crate) fn parse(body: &[u8]) -> Result<UsageReport, ProviderError> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| invalid("not JSON"))?;
     let usage = value.get("usage").ok_or_else(|| invalid("no usage"))?;
     let mut windows = Vec::new();
     for (key, kind) in [
-        ("rolling", GoUsageWindowKind::Rolling),
-        ("weekly", GoUsageWindowKind::Weekly),
-        ("monthly", GoUsageWindowKind::Monthly),
+        ("rolling", UsageWindowKind::Session),
+        ("weekly", UsageWindowKind::Weekly),
+        ("monthly", UsageWindowKind::Monthly),
     ] {
         match usage.get(key) {
             None | Some(serde_json::Value::Null) => {}
@@ -101,7 +98,10 @@ pub(crate) fn parse(body: &[u8]) -> Result<GoUsage, ProviderError> {
     if windows.is_empty() {
         return Err(invalid("no windows"));
     }
-    Ok(GoUsage { windows })
+    Ok(UsageReport {
+        windows,
+        balance: None,
+    })
 }
 
 #[cfg(test)]
@@ -116,9 +116,9 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                GoUsageWindowKind::Rolling,
-                GoUsageWindowKind::Weekly,
-                GoUsageWindowKind::Monthly
+                UsageWindowKind::Session,
+                UsageWindowKind::Weekly,
+                UsageWindowKind::Monthly
             ]
         );
         assert_eq!(usage.windows[0].percent, 3);
@@ -164,14 +164,5 @@ mod tests {
         ] {
             assert!(parse(body).is_err(), "{}", String::from_utf8_lossy(body));
         }
-    }
-
-    #[test]
-    fn url_is_on_the_endpoints_host() {
-        let endpoint = Url::parse("https://opencode.ai/inference/go/openai/v1/").unwrap();
-        assert_eq!(
-            url(&endpoint).unwrap().as_str(),
-            "https://opencode.ai/zen/go/v1/usage"
-        );
     }
 }

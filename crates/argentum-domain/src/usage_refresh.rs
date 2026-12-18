@@ -16,13 +16,54 @@ pub const DEFAULT_REFRESH_MINUTES: u32 = 15;
 /// A read that has not answered after this long no longer blocks the next one.
 pub const STALE_READ_SECONDS: u64 = 120;
 
-/// What a provider reports about usage, by its endpoint.
+/// A provider that reports usage, by its official endpoint. Each reports
+/// allowance windows, an account balance, or both, in one `UsageReport`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageSource {
-    /// OpenCode Go: allowance windows.
-    GoWindows,
-    /// DeepSeek and OpenRouter: an account balance.
-    Balance,
+    /// OpenCode Go: 5-hour, weekly and monthly windows.
+    OpenCodeGo,
+    /// DeepSeek: an account balance.
+    DeepSeek,
+    /// OpenRouter: an account balance.
+    OpenRouter,
+    /// Moonshot (Kimi API): an account balance in USD.
+    Moonshot,
+    /// SiliconFlow: an account balance.
+    SiliconFlow,
+    /// Novita: an account balance in USD.
+    Novita,
+    /// Vercel AI Gateway: a credit balance, and a token pass window.
+    VercelGateway,
+    /// MiniMax coding plan: 5-hour and weekly windows.
+    MiniMax,
+}
+
+impl UsageSource {
+    /// True when the provider is read even if the owner has another provider
+    /// selected, as long as the owner has a profile for it. Every other
+    /// provider is read only while it is the selected one.
+    pub fn read_when_unselected(self) -> bool {
+        self == Self::OpenCodeGo
+    }
+
+    /// True when the provider reports an account balance.
+    pub fn reports_balance(self) -> bool {
+        !matches!(self, Self::OpenCodeGo | Self::MiniMax)
+    }
+
+    /// The provider's name, for messages.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenCodeGo => "OpenCode Go",
+            Self::DeepSeek => "DeepSeek",
+            Self::OpenRouter => "OpenRouter",
+            Self::Moonshot => "Moonshot",
+            Self::SiliconFlow => "SiliconFlow",
+            Self::Novita => "Novita",
+            Self::VercelGateway => "Vercel AI Gateway",
+            Self::MiniMax => "MiniMax",
+        }
+    }
 }
 
 /// What the provider at `endpoint` reports, judged by its official host only.
@@ -37,9 +78,15 @@ pub fn usage_source(endpoint: &str) -> Option<UsageSource> {
     }
     let path = path.split(['?', '#']).next().unwrap_or("");
     match authority.to_ascii_lowercase().as_str() {
-        "api.deepseek.com" | "openrouter.ai" => Some(UsageSource::Balance),
+        "api.deepseek.com" => Some(UsageSource::DeepSeek),
+        "openrouter.ai" => Some(UsageSource::OpenRouter),
+        "api.moonshot.ai" => Some(UsageSource::Moonshot),
+        "api.siliconflow.com" => Some(UsageSource::SiliconFlow),
+        "api.novita.ai" => Some(UsageSource::Novita),
+        "ai-gateway.vercel.sh" => Some(UsageSource::VercelGateway),
+        "api.minimax.io" => Some(UsageSource::MiniMax),
         "opencode.ai" if path.trim_end_matches('/') == "inference/go/openai/v1" => {
-            Some(UsageSource::GoWindows)
+            Some(UsageSource::OpenCodeGo)
         }
         _ => None,
     }
@@ -213,16 +260,42 @@ mod tests {
         let source = usage_source;
         assert_eq!(
             source("https://api.deepseek.com/"),
-            Some(UsageSource::Balance)
+            Some(UsageSource::DeepSeek)
         );
         assert_eq!(
             source("https://openrouter.ai/api/v1/"),
-            Some(UsageSource::Balance)
+            Some(UsageSource::OpenRouter)
         );
         assert_eq!(
             source("https://opencode.ai/inference/go/openai/v1/"),
-            Some(UsageSource::GoWindows)
+            Some(UsageSource::OpenCodeGo)
         );
+        assert_eq!(
+            source("https://api.moonshot.ai/v1/"),
+            Some(UsageSource::Moonshot)
+        );
+        assert_eq!(
+            source("https://api.siliconflow.com/v1/"),
+            Some(UsageSource::SiliconFlow)
+        );
+        assert_eq!(
+            source("https://api.novita.ai/openai/v1/"),
+            Some(UsageSource::Novita)
+        );
+        assert_eq!(
+            source("https://ai-gateway.vercel.sh/v1/"),
+            Some(UsageSource::VercelGateway)
+        );
+        assert_eq!(
+            source("https://api.minimax.io/v1/"),
+            Some(UsageSource::MiniMax)
+        );
+        assert!(UsageSource::OpenCodeGo.read_when_unselected());
+        assert!(!UsageSource::Moonshot.read_when_unselected());
+        assert!(UsageSource::Moonshot.reports_balance());
+        assert!(UsageSource::VercelGateway.reports_balance());
+        assert!(!UsageSource::MiniMax.reports_balance());
+        assert!(!UsageSource::OpenCodeGo.reports_balance());
         for refused in [
             "http://api.deepseek.com/",
             "https://opencode.ai/zen/v1/",
@@ -231,6 +304,11 @@ mod tests {
             "https://user@openrouter.ai/",
             "https://evil.example/openrouter.ai/",
             "http://127.0.0.1:1234/v1/",
+            "https://api.moonshot.cn/v1/",
+            "https://api.siliconflow.cn/v1/",
+            "https://api.moonshot.ai.evil.example/v1/",
+            "https://api.minimax.io:444/v1/",
+            "http://ai-gateway.vercel.sh/v1/",
             "",
         ] {
             assert_eq!(source(refused), None, "{refused}");

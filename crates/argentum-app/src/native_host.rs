@@ -502,7 +502,10 @@ use std::time::Duration;
 use argentum_cli::{CommandHost, CommandHostObserver, HostConfig, HostError, LocalCommandHandle};
 use argentum_domain::{AppCommand, AppEvent, ProviderProfile};
 use argentum_security::SecretValue;
-use argentum_ui::{connect_commands, connect_provider_credentials, App, UiHandle, WeakUiHandle};
+use argentum_ui::{
+    connect_commands, connect_provider_credentials, connect_usage_sources, App, UiHandle,
+    WeakUiHandle,
+};
 use slint::{ComponentHandle, SharedString};
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::task::JoinHandle;
@@ -512,7 +515,8 @@ use tokio_util::task::TaskTracker;
 use crate::ui_bridge::{
     deliver_ui_command_failure, deliver_ui_event, deliver_ui_local_inference_state,
     deliver_ui_provider_credential_failure, deliver_ui_provider_credential_success,
-    deliver_ui_relay_failure_and_quit, next_coalesced_event, republish_after_lag, CoalescedEvent,
+    deliver_ui_relay_failure_and_quit, deliver_ui_usage_source_result, next_coalesced_event,
+    republish_after_lag, CoalescedEvent,
 };
 
 pub struct NativeHostOptions {
@@ -1072,6 +1076,57 @@ fn connect_native_commands(
         },
     );
 
+    // Custom usage sources. Adding one is the owner's own act in Settings, and
+    // counts as approved network use for that one address.
+    let add_local = host.local_handle();
+    let add_ui = ui.weak_handle();
+    let add_commands = commands.clone();
+    let remove_local = host.local_handle();
+    let remove_ui = ui.weak_handle();
+    let remove_commands = commands.clone();
+    connect_usage_sources(
+        ui.window(),
+        move |label, url, mut key_text| {
+            let key = (!key_text.trim().is_empty())
+                .then(|| SecretValue::new(std::mem::take(&mut key_text).trim().to_owned()));
+            key_text.clear();
+            let local = add_local.clone();
+            let task_ui = add_ui.clone();
+            let admitted = add_commands.spawn(async move {
+                let result = local
+                    .add_usage_source(&label, &url, key)
+                    .map(|_| ())
+                    .map_err(usage_source_failure);
+                let _ = deliver_ui_usage_source_result(task_ui, result, true);
+            });
+            if !admitted {
+                let _ = deliver_ui_usage_source_result(
+                    add_ui.clone(),
+                    Err("Argentum could not save the usage source. Try again.".into()),
+                    true,
+                );
+            }
+        },
+        move |id| {
+            let local = remove_local.clone();
+            let task_ui = remove_ui.clone();
+            let admitted = remove_commands.spawn(async move {
+                let result = local
+                    .remove_usage_source(&id)
+                    .map(|_| ())
+                    .map_err(usage_source_failure);
+                let _ = deliver_ui_usage_source_result(task_ui, result, false);
+            });
+            if !admitted {
+                let _ = deliver_ui_usage_source_result(
+                    remove_ui.clone(),
+                    Err("Argentum could not remove the usage source. Try again.".into()),
+                    false,
+                );
+            }
+        },
+    );
+
     let inference = host.android_inference_control();
     ui.window()
         .set_local_inference_available(inference.is_some());
@@ -1199,6 +1254,24 @@ struct NativeCredentialMutationError;
 impl fmt::Display for NativeCredentialMutationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("Argentum could not update the secure provider credential.")
+    }
+}
+
+/// What the owner is told when a usage source could not be added or removed.
+/// Only the checks' own plain messages are shown, never a stored value.
+fn usage_source_failure(error: HostError) -> String {
+    match error {
+        HostError::UsageSource(message) => {
+            let mut text = message.to_owned();
+            if let Some(first) = text.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            if !text.ends_with('.') {
+                text.push('.');
+            }
+            text
+        }
+        _ => "Argentum could not save the usage source or its key. Try again.".into(),
     }
 }
 

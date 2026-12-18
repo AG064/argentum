@@ -224,48 +224,117 @@ tab. The rings sit beside Settings at the foot of the sidebar. When the sidebar 
 move to the status bar, if the status bar is on. They appear whenever the selected provider
 reports windows, there is no setting for them, and nothing shows for a provider that does not.
 The terminal chat shows the same windows in its footer, for example `5h 42% · wk 18% · mo 6%`,
-and the CLI prints them with `argentum provider usage PROFILE_ID`.
+and the CLI prints them with `argentum provider usage PROFILE_ID`. The OpenCode Go 5-hour window
+is the `session` kind.
 
-The rings read a list of windows (label, short label, share used, reset text), so another
-provider that reports windows can use them without a new component.
+The rings read a list of windows (label, short label, share used, reset text), so any
+provider or custom source that reports windows uses them without a new component.
 A key with no Go allowance gets HTTP 403, and Argentum then shows nothing. The reply is size
 bounded and read strictly: each percent is clamped to 0 to 100, and a reset time that is not a
 valid date is refused. The key goes only in the request's authorization header. Nothing is sent
 to anyone but opencode.ai, and there is no telemetry.
 
-### Account balance
+### One usage report for every provider
 
-DeepSeek and OpenRouter report an account balance, and Argentum reads it the same way it reads
-the Go windows: for the selected provider only, when it is selected, when the Usage tab opens
-or reloads, after each run and on the "Read again" schedule, in the background and never two
-reads at once. A failed read keeps the last value and the note says so.
+Every provider and every custom source reports usage in one shape, so the rings, the Usage tab,
+the status bar, the terminal footer and `argentum provider usage` need no code per provider:
 
-- DeepSeek: `GET https://api.deepseek.com/user/balance` with the saved key. The reply lists a
-  total, a granted and a topped-up amount for each currency (CNY or USD). The desktop app shows
-  the total with the currency symbol, for example `$12.40` or `¥110.00`, and the tooltip lists
-  total, granted and topped up. When the account holds two currencies both are shown.
-- OpenRouter: `GET https://openrouter.ai/api/v1/credits` with the saved key shows credits
-  bought, credits used and what remains. A key that is not allowed to read credits falls back
-  to `GET https://openrouter.ai/api/v1/key`, which shows the key's own spending limit and
-  use. A key without a limit shows only what it has used, and a free tier key says so.
-- OpenCode Go: its usage reply has windows and no balance, so only the rings show.
+- Windows: each has a kind (`session`, `weekly`, `monthly` or `other`), a label, the percent
+  used (0 to 100), whether requests are refused, and an optional reset time.
+- A balance (optional): a text with the amount and currency, a short amount for small places,
+  and detail lines.
+
+A provider can report windows, a balance, or both. Argentum reads the report for the selected
+provider only (OpenCode Go is also read when it is saved but not selected), when it is
+selected, when the Usage tab opens or reloads, after each run and on the "Read again" schedule
+(Off, 5, 15 or 60 minutes), in the background and never two reads at once. A failed read keeps
+the last values and the note says so.
+
+In `--json` output, a window's `kind` is `session` for what used to be called `rolling`
+(`rolling` is still read).
+
+### Account balance and plan limits by provider
+
+A provider is recognized by its official host alone: HTTPS, the default port and no credentials
+in the address. The saved chat key for the profile is sent as `Authorization: Bearer KEY` (the
+same key the profile already uses for chat) to that host and nowhere else. A custom or proxy
+endpoint, even one named like the provider, is never asked and never receives the key at these
+paths. Redirects are not followed, replies are size bounded, and an amount that is missing or
+not a plain decimal is refused, never shown as 0.
+
+| Provider | Request | What it shows |
+| --- | --- | --- |
+| DeepSeek | `GET https://api.deepseek.com/user/balance` | A total, granted and topped-up amount for each currency (CNY or USD). Two currencies show both. |
+| OpenRouter | `GET https://openrouter.ai/api/v1/credits`, falling back to `GET https://openrouter.ai/api/v1/key` for a key that cannot read credits | Credits bought, used and remaining, or the key's own spending limit and use. |
+| Moonshot | `GET https://api.moonshot.ai/v1/users/me/balance` | `data.available_balance` as the amount, with the voucher and cash balance in the detail lines. USD. Only keys of the `api.moonshot.ai` platform work. |
+| SiliconFlow | `GET https://api.siliconflow.com/v1/user/info` | `data.totalBalance` as the amount, with the gifted (`balance`) and topped-up (`chargeBalance`) parts. The reply names no currency, so no currency symbol is shown. |
+| Novita | `GET https://api.novita.ai/openapi/v1/billing/balance/detail` | `availableBalance`, with cash, credit limit, pending charges and outstanding invoices. The reply counts in 1/10000 of a US dollar, and Argentum converts exactly. |
+| Vercel AI Gateway | `GET https://ai-gateway.vercel.sh/v1/credits` | The balance and the total used in USD. If `token_pass` is present, a "Token pass" window shows the share used and its reset time, and the tooltip says how much is left. The balance excludes token pass credit. |
+| MiniMax coding plan | `GET https://api.minimax.io/backend/account/token_plan/remains_percent` | The interval and weekly windows from `model_remains` (`current_interval_used_percent`, `current_weekly_used_percent`, with `end_time` and `weekly_end_time` in Unix milliseconds). Status 2 shows a full window, and status 3 (no limit) shows no window. A key that is not a coding plan key (HTTP 401 or 403, or `base_resp.status_code` 1003 or 1016) shows nothing and is not an error. |
+| OpenCode Go | `GET https://opencode.ai/zen/go/v1/usage` | The 5-hour, weekly and monthly windows, as described above. |
+
+The request shapes and reply fields follow each provider's official API documents (the
+MiniMax fields come from its token plan usage rules page). Argentum's tests use local fixtures
+and fake servers only. They never call the real services, so a live read with a real key is not
+covered by them.
 
 The balance shows beside the usage rings at the foot of the sidebar (in the status bar when
 the sidebar is hidden), in the Usage tab, and as `bal $12.40` in the terminal chat footer when
 it fits. A provider with a balance and no windows shows only the amount. Hover, click or tap it
 for the breakdown and when it was read. `argentum provider usage PROFILE_ID` prints it too.
 
-The key is sent only to the provider's official host over HTTPS: `api.deepseek.com` or
-`openrouter.ai`, on the default port and without credentials in the address. A custom or proxy
-endpoint, even one named like DeepSeek, is never asked for a balance and never receives the
-key at these paths. The key goes only in the authorization header, is never logged or shown,
-and nothing is sent anywhere else. There is no telemetry. Replies are size bounded and read
-strictly: an amount that is not a plain decimal is refused.
+The key goes only in the authorization header, is never logged or shown, and nothing is sent
+anywhere else. There is no telemetry.
 
-The request shapes and reply fields follow the providers' current API documents
-(DeepSeek "Get User Balance", OpenRouter "Get Credits" and "Get Current API Key"). Argentum's
-tests use local fixtures only. They never call the real services, so a live read with a real
-key is not covered by them.
+### Custom usage sources
+
+A custom usage source shows limits or a balance from an address you choose, in the same rings
+and Usage tab, under the name you give it. It is for a gateway, a proxy or a service Argentum
+does not know. Add one in Settings under Usage, or with `argentum usage source add`.
+
+Each source has a name, an address and, optionally, a key. The key is saved in the secure
+store (never in settings or in logs) and is sent only to the exact host you entered, as
+`Authorization: Bearer KEY`.
+
+Argentum sends a `GET` to the address and expects a JSON reply. Both parts are optional, but a
+reply with neither is refused:
+
+```json
+{
+  "windows": [
+    { "kind": "weekly", "label": "Weekly", "used_percent": 42.5, "resets_at": "2026-12-20T00:00:00Z" }
+  ],
+  "balance": {
+    "amount": "12.40",
+    "currency": "USD",
+    "lines": ["Granted: 2.00", "Topped up: 10.40"]
+  }
+}
+```
+
+- `windows` (up to 12): `kind` is `session`, `weekly`, `monthly` or `other` (default `other`);
+  `label` is up to 40 characters and defaults to the kind's name; `used_percent` is a number
+  from 0 to 100 (rounded to a whole percent, and the ring shows the warning color from 80);
+  `resets_at` is optional, either a
+  date and time such as `2026-12-20T00:00:00Z` or Unix seconds.
+- `balance`: `amount` is a plain decimal, as a string or a number (no exponent, no thousands
+  separators); `currency` is optional, 1 to 8 letters or digits, and USD, EUR, GBP, CNY and JPY
+  get their symbol while any other code is shown as text before the amount; `lines` are up to 12 detail lines of up to 120
+  characters each.
+- A value that is malformed or out of range makes the whole reply refused. Argentum never
+  turns a bad amount into 0 or a bad percent into a guess.
+
+Rules:
+
+- HTTPS only. Plain `http` is accepted only for `localhost`, `127.0.0.1` and `[::1]`.
+- No credentials, query or fragment in the address, and no more than 8 sources.
+- Redirects are not followed, so the key cannot be passed to another host.
+- The reply is capped at 1 MiB and each read times out after 10 seconds.
+- Adding a source is your own explicit action and counts as approved network use for that one
+  address. The agent and remote clients cannot add or change sources, and a source is read
+  only by the app or the CLI on this computer, never by a model request.
+- Reads follow the "Read again" schedule and never run two at once. A source that fails keeps
+  its last values and says so. A failed source never stops the others.
 
 ### Usage limits during a run
 

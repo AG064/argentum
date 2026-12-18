@@ -74,8 +74,10 @@ thread_local! {
     /// When the provider limit that stopped the run resets, in Unix seconds, or 0.
     static LIMIT_RESET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The wait for that reset, while the owner chose to wait.
-    static GO_REFRESH: RefCell<argentum_domain::usage_refresh::UsageRefresh> = const { RefCell::new(argentum_domain::usage_refresh::UsageRefresh::new()) };
-    static GO_REFRESH_TIMER: slint::Timer = slint::Timer::default();
+    static USAGE_REFRESH: RefCell<argentum_domain::usage_refresh::UsageRefresh> = const { RefCell::new(argentum_domain::usage_refresh::UsageRefresh::new()) };
+    static USAGE_REFRESH_TIMER: slint::Timer = slint::Timer::default();
+    /// The schedule of the custom usage sources, which are read together.
+    static SOURCES_REFRESH: RefCell<argentum_domain::usage_refresh::UsageRefresh> = const { RefCell::new(argentum_domain::usage_refresh::UsageRefresh::new()) };
     static LIMIT_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     static USAGE_SETTINGS: RefCell<Option<argentum_domain::usage_settings::UsageSettings>> = const { RefCell::new(None) };
     /// Where wide tables sit on screen, by table text, for the swipe axis lock.
@@ -583,6 +585,24 @@ impl UiHandle {
         WeakUiHandle {
             window: self.window.as_weak(),
             projection: self.projection.clone(),
+        }
+    }
+
+    /// The end of adding or removing a usage source. Success clears the form;
+    /// the saved list arrives as the usage settings event.
+    pub fn apply_usage_source_result(&self, result: Result<(), String>, added: bool) {
+        let app = self.window.global::<App>();
+        app.set_usage_source_busy(false);
+        match result {
+            Ok(()) => {
+                app.set_usage_source_error(SharedString::default());
+                if added {
+                    app.set_usage_source_name(SharedString::default());
+                    app.set_usage_source_url(SharedString::default());
+                    app.set_usage_source_key(SharedString::default());
+                }
+            }
+            Err(message) => app.set_usage_source_error(message.into()),
         }
     }
 
@@ -1465,9 +1485,10 @@ impl UiHandle {
                         dispatch_now(AppCommand::LoadProviderUsage);
                     }
                     // OpenCode Go limits change with the run's requests.
-                    if let Some(profile_id) = workbench::go_profile_id(&self.window) {
-                        request_go_usage(&profile_id);
+                    if let Some(profile_id) = workbench::usage_profile_id_for(&self.window) {
+                        request_usage(&profile_id);
                     }
+                    request_usage_sources();
                 }
                 self.push_activity(
                     lifecycle_activity_title(*lifecycle),
@@ -2560,28 +2581,39 @@ impl UiHandle {
                     .into(),
                 );
             }
-            AppEvent::GoUsageLoaded {
+            AppEvent::UsageLoaded {
                 profile_id,
-                usage,
-                balance,
+                report,
                 error,
             } => {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |elapsed| elapsed.as_secs());
-                workbench::apply_go_usage(
+                workbench::apply_usage(
                     &self.window,
                     profile_id,
-                    usage.as_ref(),
-                    balance.as_ref(),
+                    report.as_ref(),
                     error,
-                    now,
+                    unix_now(),
                 );
+            }
+            AppEvent::UsageSourcesLoaded { readings } => {
+                let now = unix_now();
+                let all_read = readings.iter().all(|reading| reading.error.is_empty());
+                SOURCES_REFRESH.with(|refresh| refresh.borrow_mut().finish(now, all_read));
+                workbench::apply_usage_sources(&self.window, readings, now);
+                // A source added while a read was waiting is read next.
+                if workbench::usage_sources_unread() {
+                    request_usage_sources();
+                }
             }
             AppEvent::UsageSettingsLoaded { settings } => {
                 USAGE_SETTINGS.with(|saved| *saved.borrow_mut() = Some(settings.clone()));
                 apply_usage_settings(&self.window.global::<App>(), settings);
                 self.refresh_usage_views();
+                // The sources the owner saved, and a first read of new ones.
+                let app = self.window.global::<App>();
+                app.set_usage_source_busy(false);
+                if workbench::sync_usage_sources(&self.window, settings, unix_now()) {
+                    request_usage_sources();
+                }
             }
             // A session's own model: shown on the model chip and in the picker.
             AppEvent::SessionModelChanged {
@@ -3050,14 +3082,9 @@ impl UiHandle {
             if credential_supported
                 && credentials.get(&profile.id).copied().unwrap_or(false)
                 && argentum_domain::usage_refresh::usage_source(&profile.endpoint).is_some()
-                && self
-                    .window
-                    .global::<App>()
-                    .get_go_usage_profile_id()
-                    .as_str()
-                    != profile.id
+                && self.window.global::<App>().get_usage_profile_id().as_str() != profile.id
             {
-                request_go_usage(&profile.id);
+                request_usage(&profile.id);
             }
             if profile_changed {
                 self.window.set_provider_connected(false);
@@ -5378,14 +5405,27 @@ fn limit_wait_tick(window: &MainWindow) {
 
 /// The owner's usage settings as last loaded, or the defaults before then.
 /// How often the Go limit windows are checked for being due.
-const GO_REFRESH_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+const USAGE_REFRESH_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Asks for a read of the owner's custom usage sources, unless one is already
+/// waiting for its answer or there are none. They are read together, each on
+/// its own address.
+pub(crate) fn request_usage_sources() {
+    if current_usage_settings().sources.is_empty() {
+        return;
+    }
+    let started = SOURCES_REFRESH.with(|refresh| refresh.borrow_mut().begin(unix_now()));
+    if started {
+        dispatch_now(AppCommand::LoadUsageSources);
+    }
+}
 
 /// Asks for a read of the OpenCode Go limits, unless one is already waiting for
 /// its answer. Reads go only to the profile's own endpoint, through the host.
-pub(crate) fn request_go_usage(profile_id: &str) {
-    let started = GO_REFRESH.with(|refresh| refresh.borrow_mut().begin(unix_now()));
+pub(crate) fn request_usage(profile_id: &str) {
+    let started = USAGE_REFRESH.with(|refresh| refresh.borrow_mut().begin(unix_now()));
     if started {
-        dispatch_now(AppCommand::LoadGoUsage {
+        dispatch_now(AppCommand::LoadUsage {
             profile_id: profile_id.to_owned(),
         });
     }
@@ -5393,28 +5433,38 @@ pub(crate) fn request_go_usage(profile_id: &str) {
 
 /// Records the answer of a read and updates the "Read 3 min ago" note. A read
 /// of another profile starts the record again.
-pub(crate) fn finish_go_read(window: &MainWindow, profile_id: &str, ok: bool, now: u64) {
+pub(crate) fn finish_usage_read(window: &MainWindow, profile_id: &str, ok: bool, now: u64) {
     let app = window.global::<App>();
-    GO_REFRESH.with(|refresh| {
+    USAGE_REFRESH.with(|refresh| {
         let mut refresh = refresh.borrow_mut();
-        if ok && app.get_go_usage_profile_id().as_str() != profile_id {
+        if ok && app.get_usage_profile_id().as_str() != profile_id {
             refresh.reset();
         }
         refresh.finish(now, ok);
-        app.set_go_usage_read_note(refresh.note(now).into());
+        app.set_usage_read_note(refresh.note(now).into());
     });
 }
 
 /// One check of the schedule: reads again when the owner's refresh time has
 /// passed, for the selected OpenCode Go profile only, and keeps the age in the
 /// note current.
-fn go_refresh_tick(window: &MainWindow) {
+fn usage_refresh_tick(window: &MainWindow) {
     let app = window.global::<App>();
     let now = unix_now();
     if app.get_usage_rings_shown() {
-        app.set_go_usage_read_note(GO_REFRESH.with(|refresh| refresh.borrow().note(now)).into());
+        app.set_usage_read_note(
+            USAGE_REFRESH
+                .with(|refresh| refresh.borrow().note(now))
+                .into(),
+        );
+        workbench::render_usage_sources(window, now);
     }
-    let Some(profile_id) = workbench::go_profile_id(window) else {
+    // The custom sources follow the same schedule, whatever provider is selected.
+    let minutes = current_usage_settings().refresh_minutes;
+    if SOURCES_REFRESH.with(|refresh| refresh.borrow().due(now, minutes)) {
+        request_usage_sources();
+    }
+    let Some(profile_id) = workbench::usage_profile_id_for(window) else {
         return;
     };
     if window.get_provider_id().as_str() != profile_id
@@ -5422,21 +5472,20 @@ fn go_refresh_tick(window: &MainWindow) {
     {
         return;
     }
-    let minutes = current_usage_settings().refresh_minutes;
-    let due = GO_REFRESH.with(|refresh| refresh.borrow().due(now, minutes));
+    let due = USAGE_REFRESH.with(|refresh| refresh.borrow().due(now, minutes));
     if due {
-        request_go_usage(&profile_id);
+        request_usage(&profile_id);
     }
 }
 
 /// Starts the background check of the refresh schedule. It never blocks the
 /// window: it only asks the host for a read, and answers arrive as events.
-fn start_go_refresh_timer(window: &MainWindow) {
+fn start_usage_refresh_timer(window: &MainWindow) {
     let weak = window.as_weak();
-    GO_REFRESH_TIMER.with(|timer| {
-        timer.start(slint::TimerMode::Repeated, GO_REFRESH_TICK, move || {
+    USAGE_REFRESH_TIMER.with(|timer| {
+        timer.start(slint::TimerMode::Repeated, USAGE_REFRESH_TICK, move || {
             if let Some(window) = weak.upgrade() {
-                go_refresh_tick(&window);
+                usage_refresh_tick(&window);
             }
         });
     });
@@ -6967,7 +7016,7 @@ where
         .global::<App>()
         .set_execution_environment(argentum_domain::environment::execution_environment().into());
     tiers::connect(window, dispatch.clone());
-    start_go_refresh_timer(window);
+    start_usage_refresh_timer(window);
     {
         let files_dispatch = dispatch.clone();
         let files_window = window.as_weak();
@@ -8787,6 +8836,64 @@ where
     });
 }
 
+/// Connects the Settings form for custom usage sources. `add` takes the name,
+/// the address and the key (empty when none) and must end with
+/// `UiHandle::apply_usage_source_result`; `remove` takes a source id. The
+/// key goes only to the host's secure store and is never kept here.
+pub fn connect_usage_sources<Add, Remove>(window: &MainWindow, add: Add, remove: Remove)
+where
+    Add: Fn(String, String, String) + 'static,
+    Remove: Fn(String) + 'static,
+{
+    let add_window = window.as_weak();
+    window
+        .global::<App>()
+        .on_add_usage_source(move |label, url, key| {
+            let Some(window) = add_window.upgrade() else {
+                return;
+            };
+            let app = window.global::<App>();
+            if app.get_usage_source_busy() {
+                return;
+            }
+            // The same checks the host makes, so a mistake is shown at once.
+            let checked = argentum_domain::usage_settings::validate_source_label(label.trim())
+                .and_then(|()| argentum_domain::usage_settings::validate_source_url(url.trim()));
+            if let Err(message) = checked {
+                app.set_usage_source_error(message.into());
+                return;
+            }
+            if current_usage_settings()
+                .sources
+                .iter()
+                .any(|source| source.label == label.trim())
+            {
+                app.set_usage_source_error("A usage source with this name already exists.".into());
+                return;
+            }
+            app.set_usage_source_error(SharedString::default());
+            app.set_usage_source_busy(true);
+            add(
+                label.trim().to_owned(),
+                url.trim().to_owned(),
+                key.to_string(),
+            );
+        });
+    let remove_window = window.as_weak();
+    window.global::<App>().on_remove_usage_source(move |id| {
+        let Some(window) = remove_window.upgrade() else {
+            return;
+        };
+        let app = window.global::<App>();
+        if app.get_usage_source_busy() {
+            return;
+        }
+        app.set_usage_source_error(SharedString::default());
+        app.set_usage_source_busy(true);
+        remove(id.to_string());
+    });
+}
+
 pub fn connect_provider_credentials<Save, Clear>(window: &MainWindow, save: Save, clear: Clear)
 where
     Save: Fn(String, String, i32) + 'static,
@@ -10142,87 +10249,81 @@ mod tests {
         ui.window().set_active_session_id(SharedString::default());
     }
     fn go_limits_keep_their_values_when_a_read_fails(ui: &UiHandle) {
-        use argentum_domain::{GoUsage, GoUsageWindow, GoUsageWindowKind};
+        use argentum_domain::{UsageReport, UsageWindow, UsageWindowKind};
         let app = ui.window().global::<App>();
         ui.window().set_provider_id("opencode-go".into());
-        let load = |percent: u8| AppEvent::GoUsageLoaded {
+        let load = |percent: u8| AppEvent::UsageLoaded {
             profile_id: "opencode-go".into(),
-            usage: Some(GoUsage {
-                windows: vec![GoUsageWindow {
-                    kind: GoUsageWindowKind::Weekly,
-                    percent,
-                    limited: false,
-                    resets_at_unix_seconds: None,
-                }],
+            report: Some(UsageReport {
+                windows: vec![UsageWindow::new(UsageWindowKind::Weekly, percent)],
+                balance: None,
             }),
-            balance: None,
             error: String::new(),
         };
         ui.apply_event(&load(18));
         assert!(app.get_usage_rings_shown());
-        assert_eq!(app.get_go_usage_read_note(), "Read just now");
+        assert_eq!(app.get_usage_read_note(), "Read just now");
         // A failed read keeps the values on screen and says so.
-        ui.apply_event(&AppEvent::GoUsageLoaded {
+        ui.apply_event(&AppEvent::UsageLoaded {
             profile_id: "opencode-go".into(),
-            usage: None,
-            balance: None,
+            report: None,
             error: "timed out".into(),
         });
         assert!(app.get_usage_rings_shown());
-        assert_eq!(app.get_go_usage_windows().row_count(), 1);
+        assert_eq!(app.get_usage_windows().row_count(), 1);
         assert_eq!(
-            app.get_go_usage_read_note(),
+            app.get_usage_read_note(),
             "Last read just now. The latest read failed."
         );
         // The next good read replaces them.
         ui.apply_event(&load(30));
         assert_eq!(
-            app.get_go_usage_windows().row_data(0).unwrap().detail,
+            app.get_usage_windows().row_data(0).unwrap().detail,
             "30% used"
         );
-        assert_eq!(app.get_go_usage_read_note(), "Read just now");
+        assert_eq!(app.get_usage_read_note(), "Read just now");
         // A key with no allowance clears them without calling it a failure.
-        ui.apply_event(&AppEvent::GoUsageLoaded {
+        ui.apply_event(&AppEvent::UsageLoaded {
             profile_id: "opencode-go".into(),
-            usage: None,
-            balance: None,
+            report: None,
             error: String::new(),
         });
         assert!(!app.get_usage_rings_shown());
         // A provider with a balance and no windows shows the balance alone, keeps
         // it when a read fails, and drops it when the provider reports none.
         ui.window().set_provider_id("deepseek".into());
-        let balance = |short: &str, error: &str| AppEvent::GoUsageLoaded {
+        let balance = |short: &str, error: &str| AppEvent::UsageLoaded {
             profile_id: "deepseek".into(),
-            usage: None,
-            balance: (error.is_empty()).then(|| argentum_domain::AccountBalance {
-                remaining: "12.40 USD".into(),
-                short: short.into(),
-                lines: vec!["Total: $12.40".into()],
-                ..Default::default()
+            report: (error.is_empty()).then(|| argentum_domain::UsageReport {
+                windows: Vec::new(),
+                balance: Some(argentum_domain::AccountBalance {
+                    remaining: "12.40 USD".into(),
+                    short: short.into(),
+                    lines: vec!["Total: $12.40".into()],
+                    ..Default::default()
+                }),
             }),
             error: error.into(),
         };
         ui.apply_event(&balance("$12.40", ""));
         assert!(app.get_usage_rings_shown());
-        assert_eq!(app.get_go_usage_windows().row_count(), 0);
+        assert_eq!(app.get_usage_windows().row_count(), 0);
         assert_eq!(app.get_usage_balance_short(), "$12.40");
         assert_eq!(app.get_usage_balance_lines().row_count(), 1);
-        assert_eq!(app.get_go_usage_read_note(), "Read just now");
+        assert_eq!(app.get_usage_read_note(), "Read just now");
         ui.apply_event(&balance("", "timed out"));
         assert_eq!(app.get_usage_balance_short(), "$12.40");
         assert_eq!(
-            app.get_go_usage_read_note(),
+            app.get_usage_read_note(),
             "Last read just now. The latest read failed."
         );
         // The balance belongs to its profile: another provider shows nothing.
         ui.window().set_provider_id("lm-studio".into());
         assert!(!app.get_usage_rings_shown());
         ui.window().set_provider_id("deepseek".into());
-        ui.apply_event(&AppEvent::GoUsageLoaded {
+        ui.apply_event(&AppEvent::UsageLoaded {
             profile_id: "deepseek".into(),
-            usage: None,
-            balance: None,
+            report: None,
             error: String::new(),
         });
         assert!(!app.get_usage_rings_shown());

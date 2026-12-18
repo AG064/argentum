@@ -3325,7 +3325,8 @@ impl RuntimeService {
             AppCommand::LoadProviderBalance { profile_id } => {
                 self.load_provider_balance(profile_id).await
             }
-            AppCommand::LoadGoUsage { profile_id } => self.load_go_usage(profile_id).await,
+            AppCommand::LoadUsage { profile_id } => self.load_usage(profile_id).await,
+            AppCommand::LoadUsageSources => self.load_usage_sources().await,
             AppCommand::LoadModelTiers => self.publish_model_tiers(None),
             AppCommand::SaveModelTiers { settings } => self.save_model_tiers(settings),
             AppCommand::SetRunBudget { budget } => {
@@ -3338,10 +3339,7 @@ impl RuntimeService {
                 run_budget,
             } => self.save_limits(tool_limits, run_budget),
             AppCommand::LoadUsageSettings => self.publish_usage_settings(),
-            AppCommand::SaveUsageSettings { settings } => {
-                self.store.save_usage_settings(&settings)?;
-                self.publish_usage_settings()
-            }
+            AppCommand::SaveUsageSettings { settings } => self.save_usage_settings(&settings),
             AppCommand::SetProviderSpendLimit {
                 profile_id,
                 monthly_tokens,
@@ -9435,6 +9433,33 @@ The reply stream broke. Retrying (attempt {} of {}).
         Ok(())
     }
 
+    /// The owner's usage settings: prices, the status bar, the refresh time
+    /// and the custom usage sources.
+    pub fn usage_settings(
+        &self,
+    ) -> Result<argentum_domain::usage_settings::UsageSettings, RuntimeError> {
+        Ok(self.store.usage_settings()?)
+    }
+
+    /// Saves the owner's usage settings after checking their bounds, and shows
+    /// them. A source that was removed keeps no key in memory either; the host
+    /// deletes its saved key from the secure store.
+    pub fn save_usage_settings(
+        &self,
+        settings: &argentum_domain::usage_settings::UsageSettings,
+    ) -> Result<(), RuntimeError> {
+        let before = self.store.usage_settings()?;
+        self.store.save_usage_settings(settings)?;
+        for removed in before
+            .sources
+            .iter()
+            .filter(|old| settings.sources.iter().all(|new| new.id != old.id))
+        {
+            self.providers.clear_credential(&removed.id);
+        }
+        self.publish_usage_settings()
+    }
+
     /// Reads a provider's account balance when the owner asks. The provider
     /// uses the key the owner saved for it, on its own host; the result says
     /// only what the provider reported, or why it could not be read.
@@ -9459,51 +9484,38 @@ The reply stream broke. Retrying (attempt {} of {}).
         &self,
         profile_id: &str,
     ) -> Result<Option<argentum_domain::AccountBalance>, RuntimeError> {
-        let Some(profile) = self
-            .store
-            .provider_profiles(self.project_id)?
-            .into_iter()
-            .find(|profile| profile.id == profile_id)
-        else {
-            return Err(RuntimeError::Provider(ProviderError::InvalidResponse(
-                "no such provider profile".into(),
-            )));
-        };
-        let provider = self.providers.provider_for_profile(&profile)?;
-        Ok(provider.account_balance().await?)
+        Ok(self
+            .provider_usage(profile_id)
+            .await?
+            .and_then(|report| report.balance))
     }
 
-    /// Reads the OpenCode Go allowance windows when the owner opens Usage or
-    /// a run finishes. The provider uses the key the owner saved for it, on
-    /// its own host; the result says only what the service reported, or why
-    /// it could not be read.
-    async fn load_go_usage(&self, profile_id: String) -> Result<(), RuntimeError> {
-        // A provider has windows or a balance, never both: the other read
-        // answers `None` without any request.
-        let (usage, balance, error) = match self.provider_go_usage(&profile_id).await {
-            Ok(usage) => match self.provider_balance(&profile_id).await {
-                Ok(balance) => (usage, balance, String::new()),
-                Err(RuntimeError::Provider(error)) => (usage, None, error.to_string()),
-                Err(error) => return Err(error),
-            },
-            Err(RuntimeError::Provider(error)) => (None, None, error.to_string()),
+    /// Reads what a provider reports about usage when the owner opens Usage
+    /// or a run finishes. The provider uses the key the owner saved for it, on
+    /// its own host; the result says only what the service reported, or why it
+    /// could not be read.
+    async fn load_usage(&self, profile_id: String) -> Result<(), RuntimeError> {
+        let (report, error) = match self.provider_usage(&profile_id).await {
+            Ok(report) => (report, String::new()),
+            Err(RuntimeError::Provider(error)) => (None, error.to_string()),
             Err(error) => return Err(error),
         };
-        self.publish_transient(AppEvent::GoUsageLoaded {
+        self.publish_transient(AppEvent::UsageLoaded {
             profile_id,
-            usage,
-            balance,
+            report,
             error,
         });
         Ok(())
     }
 
-    /// The OpenCode Go allowance windows for a profile, read now. Nothing is
-    /// saved. `None` for any other provider and for a key with no Go allowance.
-    pub async fn provider_go_usage(
+    /// What a profile's provider reports about usage, read now: allowance
+    /// windows, a balance, or both. Nothing is saved. `None` for a provider
+    /// with no known usage address, and for a key the provider gives no usage
+    /// to.
+    pub async fn provider_usage(
         &self,
         profile_id: &str,
-    ) -> Result<Option<argentum_domain::GoUsage>, RuntimeError> {
+    ) -> Result<Option<argentum_domain::UsageReport>, RuntimeError> {
         let Some(profile) = self
             .store
             .provider_profiles(self.project_id)?
@@ -9515,7 +9527,38 @@ The reply stream broke. Retrying (attempt {} of {}).
             )));
         };
         let provider = self.providers.provider_for_profile(&profile)?;
-        Ok(provider.go_usage().await?)
+        Ok(provider.usage_report().await?)
+    }
+
+    /// Reads every custom usage source the owner added, when the owner opens
+    /// Usage, on the schedule, or after a run. Each source is read on its own
+    /// host with its own saved key.
+    async fn load_usage_sources(&self) -> Result<(), RuntimeError> {
+        let readings = self.usage_source_readings().await?;
+        self.publish_transient(AppEvent::UsageSourcesLoaded { readings });
+        Ok(())
+    }
+
+    /// The custom usage sources the owner added, each read now. A source that
+    /// cannot be read has its reason and no report. Nothing is saved.
+    pub async fn usage_source_readings(
+        &self,
+    ) -> Result<Vec<argentum_domain::usage_settings::UsageSourceReading>, RuntimeError> {
+        let sources = self.store.usage_settings()?.sources;
+        let mut readings = Vec::with_capacity(sources.len());
+        for source in sources {
+            let (report, error) = match self.providers.read_usage_source(&source).await {
+                Ok(report) => (Some(report), String::new()),
+                Err(error) => (None, error.to_string()),
+            };
+            readings.push(argentum_domain::usage_settings::UsageSourceReading {
+                id: source.id,
+                label: source.label,
+                report,
+                error,
+            });
+        }
+        Ok(readings)
     }
 
     /// Every file a session changed, for the Changes panel. A session from
@@ -14343,7 +14386,8 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::LocalPresetsLoaded { .. }
         | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
-        | AppEvent::GoUsageLoaded { .. }
+        | AppEvent::UsageLoaded { .. }
+        | AppEvent::UsageSourcesLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
         | AppEvent::BrowserPageLoaded(_)
@@ -14513,7 +14557,8 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::LocalPresetsLoaded { .. }
         | AppEvent::DraftsLoaded { .. }
         | AppEvent::ProviderBalanceLoaded { .. }
-        | AppEvent::GoUsageLoaded { .. }
+        | AppEvent::UsageLoaded { .. }
+        | AppEvent::UsageSourcesLoaded { .. }
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
         | AppEvent::BrowserPageLoaded(_)

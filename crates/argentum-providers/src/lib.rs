@@ -8,12 +8,13 @@ use std::time::Duration;
 use argentum_domain::{ProviderKind, ProviderProfile, ProviderStatus};
 use argentum_platform::{AuthorityDependentService, PlatformError};
 use argentum_security::SecretValue;
-mod balance;
 mod chatgpt;
 pub mod chatgpt_auth;
 mod chatgpt_identity;
 mod chatgpt_vault;
+mod custom_usage;
 mod go_usage;
+mod usage_route;
 use async_trait::async_trait;
 use bytes::Bytes;
 pub use chatgpt::ChatGptAssistantState;
@@ -1792,17 +1793,12 @@ pub trait ModelProvider: Send + Sync {
         })
     }
 
-    /// The owner's account balance, for providers that report one. `None`
-    /// for every other provider.
-    async fn account_balance(
-        &self,
-    ) -> Result<Option<argentum_domain::AccountBalance>, ProviderError> {
-        Ok(None)
-    }
-
-    /// The OpenCode Go allowance windows. `None` for every other provider, and
-    /// for a key that has no Go allowance.
-    async fn go_usage(&self) -> Result<Option<argentum_domain::GoUsage>, ProviderError> {
+    /// What the provider reports about usage: allowance windows, an account
+    /// balance, or both, in one report. `None` for a provider with no known
+    /// usage address, for a custom endpoint, and for a key the provider gives
+    /// no usage to (an OpenCode Go key without an allowance, or a MiniMax key
+    /// that is not a coding plan key).
+    async fn usage_report(&self) -> Result<Option<argentum_domain::UsageReport>, ProviderError> {
         Ok(None)
     }
 
@@ -1937,6 +1933,8 @@ pub struct OpenAiCompatibleProvider {
 }
 
 const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// A custom usage source may be slower than a provider's own endpoint.
+const USAGE_SOURCE_TIMEOUT: Duration = Duration::from_secs(10);
 const MODEL_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const LOCAL_SIDECAR_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PROBE_BODY_BYTES: usize = 256 * 1024;
@@ -2341,14 +2339,15 @@ impl OpenAiCompatibleProvider {
         Ok(status)
     }
 
-    /// Reads a balance with the probe client, its timeout and its bounded
-    /// body. The key goes only into the authorization header.
-    async fn fetch_balance(
+    /// Reads a usage report with the probe client, its timeout and its bounded
+    /// body. The key goes only into the authorization header. A refusal that
+    /// means the key has nothing to report gives no report and no error.
+    async fn fetch_usage(
         &self,
-        route: balance::BalanceRoute,
+        source: argentum_domain::usage_refresh::UsageSource,
         url: Url,
         fallback_reply: bool,
-    ) -> Result<argentum_domain::AccountBalance, ProviderError> {
+    ) -> Result<Option<argentum_domain::UsageReport>, ProviderError> {
         let Some(api_key) = &self.api_key else {
             return Err(ProviderError::InvalidResponse(
                 "no key is saved for this provider".into(),
@@ -2363,41 +2362,7 @@ impl OpenAiCompatibleProvider {
             .await
             .map_err(|error| self.map_probe_request_error(error))?;
         let status = response.status();
-        if !status.is_success() {
-            return Err(ProviderError::ProbeHttpStatus {
-                status: status.as_u16(),
-            });
-        }
-        let body = self.read_probe_body(response).await?;
-        if fallback_reply {
-            route.parse_fallback(&body)
-        } else {
-            route.parse(&body)
-        }
-    }
-
-    /// Reads the OpenCode Go allowance windows with the probe client, its
-    /// timeout and its bounded body. The key goes only into the authorization
-    /// header. HTTP 403 means this key has no Go allowance: no windows, no error.
-    async fn fetch_go_usage(
-        &self,
-        url: Url,
-    ) -> Result<Option<argentum_domain::GoUsage>, ProviderError> {
-        let Some(api_key) = &self.api_key else {
-            return Err(ProviderError::InvalidResponse(
-                "no key is saved for this provider".into(),
-            ));
-        };
-        let response = self
-            .probe_client
-            .get(url)
-            .timeout(self.probe_timeout)
-            .bearer_auth(api_key.expose())
-            .send()
-            .await
-            .map_err(|error| self.map_probe_request_error(error))?;
-        let status = response.status();
-        if status == reqwest::StatusCode::FORBIDDEN {
+        if usage_route::refusal_means_nothing(source, status.as_u16()) {
             return Ok(None);
         }
         if !status.is_success() {
@@ -2405,7 +2370,13 @@ impl OpenAiCompatibleProvider {
                 status: status.as_u16(),
             });
         }
-        go_usage::parse(&self.read_probe_body(response).await?).map(Some)
+        let body = self.read_probe_body(response).await?;
+        let report = if fallback_reply {
+            usage_route::parse_fallback(source, &body)?
+        } else {
+            usage_route::parse(source, &body)?
+        };
+        Ok((!report.is_empty()).then_some(report))
     }
 
     async fn list_openai_models(&self) -> Result<Vec<ProviderModel>, ProviderError> {
@@ -2973,30 +2944,21 @@ impl ModelProvider for OpenAiCompatibleProvider {
         self.list_openai_models().await
     }
 
-    async fn go_usage(&self) -> Result<Option<argentum_domain::GoUsage>, ProviderError> {
-        if !is_opencode_go_route(&self.endpoint) {
-            return Ok(None);
-        }
-        self.fetch_go_usage(go_usage::url(&self.endpoint)?).await
-    }
-
-    async fn account_balance(
-        &self,
-    ) -> Result<Option<argentum_domain::AccountBalance>, ProviderError> {
-        let Some(route) = balance::BalanceRoute::for_endpoint(&self.endpoint) else {
+    async fn usage_report(&self) -> Result<Option<argentum_domain::UsageReport>, ProviderError> {
+        let Some(source) = usage_route::for_endpoint(&self.endpoint) else {
             return Ok(None);
         };
-        let url = route.url(&self.endpoint)?;
-        match self.fetch_balance(route, url, false).await {
+        let url = usage_route::url(source, &self.endpoint)?;
+        match self.fetch_usage(source, url, false).await {
             // A key that cannot read the account credits can still read its own
             // spending limit and use.
             Err(ProviderError::ProbeHttpStatus {
                 status: 401 | 403 | 404,
-            }) => match route.fallback_url(&self.endpoint)? {
-                Some(fallback) => self.fetch_balance(route, fallback, true).await.map(Some),
+            }) => match usage_route::fallback_url(source, &self.endpoint)? {
+                Some(fallback) => self.fetch_usage(source, fallback, true).await,
                 None => Err(ProviderError::ProbeHttpStatus { status: 403 }),
             },
-            other => other.map(Some),
+            other => other,
         }
     }
 
@@ -3523,6 +3485,65 @@ impl ProviderRegistry {
                 .is_some_and(|auth| auth.configured());
         }
         self.credentials.contains_profile(profile_id)
+    }
+
+    /// Reads one custom usage source the owner added, with the key saved for
+    /// its slot when there is one. The key goes only into the authorization
+    /// header of this one request, to the exact address the owner entered. No
+    /// redirect is followed, and the reply is bounded to 1 MiB.
+    pub async fn read_usage_source(
+        &self,
+        source: &argentum_domain::usage_settings::UsageSourceConfig,
+    ) -> Result<argentum_domain::UsageReport, ProviderError> {
+        let url = custom_usage::checked_url(source)?;
+        let mut client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(USAGE_SOURCE_TIMEOUT)
+            .user_agent(ARGENTUM_USER_AGENT);
+        if custom_usage::is_loopback(&url) {
+            client = client.no_proxy();
+        }
+        let mut request = client
+            .build()?
+            .get(url)
+            .timeout(USAGE_SOURCE_TIMEOUT)
+            .header(reqwest::header::ACCEPT, "application/json");
+        if let Some(key) = self.credentials.for_profile(&source.id) {
+            request = request.bearer_auth(key.expose());
+        }
+        let timeout_error = |error: reqwest::Error| {
+            if error.is_timeout() {
+                ProviderError::ProbeTimeout {
+                    timeout_ms: duration_millis(USAGE_SOURCE_TIMEOUT),
+                }
+            } else {
+                ProviderError::Http(error.without_url())
+            }
+        };
+        let response = request.send().await.map_err(timeout_error)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ProviderError::ProbeHttpStatus {
+                status: status.as_u16(),
+            });
+        }
+        let limit = custom_usage::MAX_SOURCE_BODY_BYTES;
+        if response
+            .content_length()
+            .is_some_and(|length| length > limit as u64)
+        {
+            return Err(ProviderError::ProbeResponseTooLarge { limit_bytes: limit });
+        }
+        let mut body = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(timeout_error)?;
+            if body.len().saturating_add(chunk.len()) > limit {
+                return Err(ProviderError::ProbeResponseTooLarge { limit_bytes: limit });
+            }
+            body.extend_from_slice(&chunk);
+        }
+        custom_usage::parse(&body)
     }
 
     pub fn register<P>(&mut self, provider: P)
@@ -6077,6 +6098,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use argentum_domain::usage_refresh::UsageSource;
 
     struct MockServer {
         endpoint: String,
@@ -6328,14 +6350,17 @@ mod tests {
         )
         .unwrap();
         // The fake server is not DeepSeek's host, so no balance is offered.
-        assert_eq!(provider.account_balance().await.unwrap(), None);
+        assert_eq!(provider.usage_report().await.unwrap(), None);
         let url = Url::parse(&server.endpoint)
             .unwrap()
             .join("/user/balance")
             .unwrap();
         let balance = provider
-            .fetch_balance(balance::BalanceRoute::DeepSeek, url, false)
+            .fetch_usage(UsageSource::DeepSeek, url, false)
             .await
+            .unwrap()
+            .unwrap()
+            .balance
             .unwrap();
         assert_eq!(balance.remaining, "42.50 USD");
         assert_eq!(balance.short, "$42.50");
@@ -6354,8 +6379,8 @@ mod tests {
         )
         .unwrap();
         assert!(keyless
-            .fetch_balance(
-                balance::BalanceRoute::DeepSeek,
+            .fetch_usage(
+                UsageSource::DeepSeek,
                 Url::parse("http://127.0.0.1:9/user/balance").unwrap(),
                 false
             )
@@ -6383,8 +6408,11 @@ mod tests {
             .join("/api/v1/key")
             .unwrap();
         let balance = provider
-            .fetch_balance(balance::BalanceRoute::OpenRouter, url, true)
+            .fetch_usage(UsageSource::OpenRouter, url, true)
             .await
+            .unwrap()
+            .unwrap()
+            .balance
             .unwrap();
         assert_eq!(balance.short, "$12.40");
         let request = server.finish().expect("key request");
@@ -6408,7 +6436,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             provider
-                .fetch_balance(balance::BalanceRoute::OpenRouter, url, false)
+                .fetch_usage(UsageSource::OpenRouter, url, false)
                 .await,
             Err(ProviderError::ProbeHttpStatus { status: 401 })
         ));
@@ -6443,12 +6471,16 @@ Connection: close
         let server = spawn_observed_server(json_reply("200 OK", body));
         let provider = go_provider(&server.endpoint, Some("fixture-go-key"));
         // The fake server is not OpenCode's host, so the public call offers nothing.
-        assert_eq!(provider.go_usage().await.unwrap(), None);
+        assert_eq!(provider.usage_report().await.unwrap(), None);
         let url = Url::parse(&server.endpoint)
             .unwrap()
             .join("/zen/go/v1/usage")
             .unwrap();
-        let usage = provider.fetch_go_usage(url).await.unwrap().unwrap();
+        let usage = provider
+            .fetch_usage(UsageSource::OpenCodeGo, url, false)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(usage.windows.len(), 2);
         assert!(usage.windows[1].limited);
         let request = server.finish().expect("usage request");
@@ -6466,7 +6498,13 @@ Connection: close
             .unwrap()
             .join("/zen/go/v1/usage")
             .unwrap();
-        assert_eq!(provider.fetch_go_usage(url.clone()).await.unwrap(), None);
+        assert_eq!(
+            provider
+                .fetch_usage(UsageSource::OpenCodeGo, url.clone(), false)
+                .await
+                .unwrap(),
+            None
+        );
         drop(server.finish());
 
         let server = spawn_observed_server(json_reply("401 Unauthorized", "{}"));
@@ -6475,7 +6513,10 @@ Connection: close
             .unwrap()
             .join("/zen/go/v1/usage")
             .unwrap();
-        assert!(provider.fetch_go_usage(url).await.is_err());
+        assert!(provider
+            .fetch_usage(UsageSource::OpenCodeGo, url, false)
+            .await
+            .is_err());
         drop(server.finish());
 
         let server = spawn_observed_server(json_reply("200 OK", "{\"usage\":5}"));
@@ -6484,7 +6525,10 @@ Connection: close
             .unwrap()
             .join("/zen/go/v1/usage")
             .unwrap();
-        assert!(provider.fetch_go_usage(url).await.is_err());
+        assert!(provider
+            .fetch_usage(UsageSource::OpenCodeGo, url, false)
+            .await
+            .is_err());
         drop(server.finish());
 
         let big = format!("{{\"pad\":\"{}\"}}", "x".repeat(MAX_PROBE_BODY_BYTES + 10));
@@ -6495,16 +6539,202 @@ Connection: close
             .join("/zen/go/v1/usage")
             .unwrap();
         assert!(matches!(
-            provider.fetch_go_usage(url).await,
+            provider
+                .fetch_usage(UsageSource::OpenCodeGo, url, false)
+                .await,
             Err(ProviderError::ProbeResponseTooLarge { .. })
         ));
         drop(server.finish());
 
         let keyless = go_provider("http://127.0.0.1:9/v1", None);
         assert!(keyless
-            .fetch_go_usage(Url::parse("http://127.0.0.1:9/zen/go/v1/usage").unwrap())
+            .fetch_usage(
+                UsageSource::OpenCodeGo,
+                Url::parse("http://127.0.0.1:9/zen/go/v1/usage").unwrap(),
+                false,
+            )
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_minimax_key_that_is_not_a_coding_plan_key_shows_nothing() {
+        for status in ["401 Unauthorized", "403 Forbidden"] {
+            let server = spawn_observed_server(json_reply(status, "{}"));
+            let provider = OpenAiCompatibleProvider::new(
+                &server.endpoint,
+                "MiniMax-M2.7",
+                Some(SecretValue::new("fixture-minimax-key")),
+                ProviderKind::OpenAiCompatible,
+                "MiniMax",
+            )
+            .unwrap();
+            let url = Url::parse(&server.endpoint)
+                .unwrap()
+                .join("/backend/account/token_plan/remains_percent")
+                .unwrap();
+            assert_eq!(
+                provider
+                    .fetch_usage(UsageSource::MiniMax, url, false)
+                    .await
+                    .unwrap(),
+                None
+            );
+            let request = server.finish().expect("usage request");
+            assert!(request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer fixture-minimax-key"));
+        }
+        // Any other failure is an error, so the last reading stays.
+        let server = spawn_observed_server(json_reply("500 Internal Server Error", "{}"));
+        let provider = OpenAiCompatibleProvider::new(
+            &server.endpoint,
+            "MiniMax-M2.7",
+            Some(SecretValue::new("fixture-minimax-key")),
+            ProviderKind::OpenAiCompatible,
+            "MiniMax",
+        )
+        .unwrap();
+        let url = Url::parse(&server.endpoint).unwrap().join("/x").unwrap();
+        assert!(provider
+            .fetch_usage(UsageSource::MiniMax, url, false)
+            .await
+            .is_err());
+        drop(server.finish());
+    }
+
+    #[tokio::test]
+    async fn a_new_provider_balance_is_read_from_a_local_fake_server() {
+        let body = r#"{"code":0,"data":{"available_balance":49.58894,"voucher_balance":46.58893,"cash_balance":3.00001},"scode":"0x0","status":true}"#;
+        let server = spawn_observed_server(json_reply("200 OK", body));
+        let provider = OpenAiCompatibleProvider::new(
+            &server.endpoint,
+            "kimi-k3",
+            Some(SecretValue::new("fixture-moonshot-key")),
+            ProviderKind::OpenAiCompatible,
+            "Moonshot",
+        )
+        .unwrap();
+        // The fake server is not Moonshot's host, so the public call offers nothing.
+        assert_eq!(provider.usage_report().await.unwrap(), None);
+        let url = Url::parse(&server.endpoint)
+            .unwrap()
+            .join("/v1/users/me/balance")
+            .unwrap();
+        let report = provider
+            .fetch_usage(UsageSource::Moonshot, url, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(report.windows.is_empty());
+        assert_eq!(report.balance.unwrap().short, "$49.59");
+        let request = server.finish().expect("balance request");
+        assert!(
+            request.starts_with("GET /v1/users/me/balance "),
+            "{request}"
+        );
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer fixture-moonshot-key"));
+    }
+
+    fn source_config(url: &str) -> argentum_domain::usage_settings::UsageSourceConfig {
+        argentum_domain::usage_settings::UsageSourceConfig {
+            id: "usage-2".into(),
+            label: "Team".into(),
+            url: url.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_custom_source_is_read_with_its_own_key_only() {
+        let body = r#"{"windows":[{"kind":"weekly","label":"Seats","used_percent":30}],"balance":{"amount":"4.5","currency":"USD"}}"#;
+        let server = spawn_observed_server(json_reply("200 OK", body));
+        let registry = ProviderRegistry::with_credentials(ProviderCredentials::default());
+        registry
+            .set_credential("usage-2", SecretValue::new("fixture-source-key"))
+            .unwrap();
+        // A provider key for another profile is never sent to a source.
+        registry
+            .set_credential("deepseek", SecretValue::new("fixture-chat-key"))
+            .unwrap();
+        let source = source_config(&format!("{}/usage", server.endpoint));
+        let report = registry.read_usage_source(&source).await.unwrap();
+        assert_eq!(report.windows[0].name(), "Seats");
+        assert_eq!(report.balance.unwrap().short, "$4.5");
+        let request = server.finish().expect("source request");
+        assert!(request.starts_with("GET /v1/usage "), "{request}");
+        let lower = request.to_ascii_lowercase();
+        assert!(lower.contains("authorization: bearer fixture-source-key"));
+        assert!(!lower.contains("fixture-chat-key"));
+    }
+
+    #[tokio::test]
+    async fn a_custom_source_without_a_key_sends_no_authorization() {
+        let server =
+            spawn_observed_server(json_reply("200 OK", r#"{"windows":[{"used_percent":1}]}"#));
+        let registry = ProviderRegistry::with_credentials(ProviderCredentials::default());
+        let source = source_config(&format!("{}/usage", server.endpoint));
+        assert!(registry.read_usage_source(&source).await.is_ok());
+        let request = server.finish().expect("source request");
+        assert!(!request.to_ascii_lowercase().contains("authorization"));
+    }
+
+    #[tokio::test]
+    async fn a_custom_source_does_not_follow_a_redirect_and_refuses_bad_replies() {
+        let target =
+            spawn_observed_server(json_reply("200 OK", r#"{"windows":[{"used_percent":1}]}"#));
+        let redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            target.endpoint
+        );
+        let source_server = spawn_observed_server(redirect);
+        let registry = ProviderRegistry::with_credentials(ProviderCredentials::default());
+        registry
+            .set_credential("usage-2", SecretValue::new("fixture-source-key"))
+            .unwrap();
+        let source = source_config(&format!("{}/usage", source_server.endpoint));
+        assert!(matches!(
+            registry.read_usage_source(&source).await,
+            Err(ProviderError::ProbeHttpStatus { status: 302 })
+        ));
+        drop(source_server.finish());
+        assert!(target.finish().is_none(), "the redirect target was asked");
+
+        let big = format!(
+            "{{\"pad\":\"{}\"}}",
+            "x".repeat(custom_usage::MAX_SOURCE_BODY_BYTES + 10)
+        );
+        let server = spawn_observed_server(json_reply("200 OK", &big));
+        let source = source_config(&format!("{}/usage", server.endpoint));
+        assert!(matches!(
+            registry.read_usage_source(&source).await,
+            Err(ProviderError::ProbeResponseTooLarge { .. })
+        ));
+        drop(server.finish());
+
+        for (status, body) in [
+            ("500 Internal Server Error", "{}"),
+            ("200 OK", "{\"windows\":[{\"used_percent\":\"5\"}]}"),
+            ("200 OK", "not json"),
+        ] {
+            let server = spawn_observed_server(json_reply(status, body));
+            let source = source_config(&format!("{}/usage", server.endpoint));
+            assert!(registry.read_usage_source(&source).await.is_err());
+            drop(server.finish());
+        }
+
+        // Plain HTTP to another computer and an address with credentials are
+        // refused before anything is sent.
+        for refused in [
+            "http://usage.example.com/me",
+            "https://user:secret@usage.example.com/me",
+        ] {
+            assert!(registry
+                .read_usage_source(&source_config(refused))
+                .await
+                .is_err());
+        }
     }
 
     impl MockServer {

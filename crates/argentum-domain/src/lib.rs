@@ -3178,11 +3178,15 @@ pub enum AppCommand {
     LoadProviderBalance {
         profile_id: String,
     },
-    /// Reads the OpenCode Go allowance windows for a provider profile, when
-    /// the owner opens Usage or a run finishes. Only OpenCode Go reports them.
-    LoadGoUsage {
+    /// Reads what a provider profile reports about usage (allowance windows,
+    /// an account balance, or both), when the owner opens Usage or a run
+    /// finishes. Only providers with a known usage address report any.
+    LoadUsage {
         profile_id: String,
     },
+    /// Reads every custom usage source the owner added, each with its own
+    /// saved key, on its own host.
+    LoadUsageSources,
     /// Sets a provider profile's monthly token limit, or clears it with
     /// `None`. New requests stop once the month's reported tokens reach it.
     SetProviderSpendLimit {
@@ -3690,18 +3694,20 @@ pub enum AppEvent {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         error: String,
     },
-    /// What the selected provider reports about usage: OpenCode Go allowance
-    /// windows, or the account balance of DeepSeek and OpenRouter. Each is
-    /// `None` when the provider reports none (another provider, or no Go
-    /// allowance for the key), and `error` says why a read failed.
-    GoUsageLoaded {
+    /// What a provider reports about usage: allowance windows, an account
+    /// balance, or both, in one report. `report` is `None` when the provider
+    /// reports none (another provider, or a key the provider does not give
+    /// usage to), and `error` says why a read failed.
+    UsageLoaded {
         profile_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        usage: Option<GoUsage>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        balance: Option<AccountBalance>,
+        report: Option<UsageReport>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         error: String,
+    },
+    /// The latest read of every custom usage source the owner added.
+    UsageSourcesLoaded {
+        readings: Vec<usage_settings::UsageSourceReading>,
     },
     UsageSettingsLoaded {
         settings: usage_settings::UsageSettings,
@@ -3830,7 +3836,8 @@ impl AppEvent {
             Self::DraftsLoaded { .. } => "drafts_loaded",
             Self::LocalPresetsLoaded { .. } => "local_presets_loaded",
             Self::ProviderBalanceLoaded { .. } => "provider_balance_loaded",
-            Self::GoUsageLoaded { .. } => "go_usage_loaded",
+            Self::UsageLoaded { .. } => "usage_loaded",
+            Self::UsageSourcesLoaded { .. } => "usage_sources_loaded",
             Self::GitStatusLoaded(_) => "git_status_loaded",
             Self::GitDiffLoaded(_) => "git_diff_loaded",
             Self::BrowserPageLoaded(_) => "browser_page_loaded",

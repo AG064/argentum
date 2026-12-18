@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { App } from "state.slint";
 import { Badge, Btn, Chip, Divider, EmptyState, Field, Focus, Icon, IconBtn, Label, LiveDot, Meter, Row, Scroller, SectionLabel, Spinner } from "kit.slint";
 import { DiffView, RichBlocks } from "rich.slint";
-import { SessionModelUsageView } from "../view-models.slint";
+import { SessionModelUsageView, UsageWindowView } from "../view-models.slint";
 
 component StateDot inherits Rectangle {
     in property <string> state;
@@ -720,6 +720,37 @@ component SessionUsage inherits VerticalLayout {
     if App.usage_settings_error != "": Label { text: App.usage_settings_error; tone: "danger"; size: "xs"; wrap: word-wrap; }
 }
 
+// The limit windows and the balance one provider or usage source reported.
+// The provider's own block and each custom source share it.
+component UsageFigures inherits VerticalLayout {
+    in property <[UsageWindowView]> windows;
+    in property <string> balance-short;
+    in property <[string]> balance-lines;
+    spacing: Theme.sp8;
+    for window in root.windows: VerticalLayout {
+        spacing: Theme.sp6;
+        HorizontalLayout {
+            spacing: Theme.sp8;
+            Label { text: window.label; horizontal-stretch: 1; }
+            Label { text: window.value; mono: true; size: "sm"; tone: window.limited ? "danger" : "secondary"; }
+        }
+        Meter {
+            fraction: window.limited ? 1 : window.fraction;
+            fill: window.limited || window.fraction >= 0.9 ? Theme.meter-full : window.fraction >= 0.7 ? Theme.meter-warn : Theme.silver;
+        }
+        if window.reset != "": Label { text: window.reset; tone: window.limited ? "danger" : "muted"; size: "xs"; }
+    }
+    if root.balance-short != "": VerticalLayout {
+        spacing: Theme.sp4;
+        HorizontalLayout {
+            spacing: Theme.sp8;
+            Label { text: root.windows.length > 0 ? "Balance" : "Remaining"; horizontal-stretch: 1; }
+            Label { text: root.balance-short; mono: true; size: "sm"; tone: "secondary"; }
+        }
+        for line in root.balance-lines: Label { text: line; tone: "muted"; size: "xs"; wrap: word-wrap; }
+    }
+}
+
 export component UsagePanel inherits Rectangle {
     init => { App.usage_refresh(); }
     private property <bool> refresh-open: false;
@@ -748,13 +779,13 @@ export component UsagePanel inherits Rectangle {
         }
         Divider { }
         if App.usage_state == "error": EmptyState { vertical-stretch: 1; icon: "triangle-alert"; title: "Usage could not load"; detail: App.usage_message; }
-        if App.usage_state != "error" && App.usage_rows.length == 0 && App.session_usage_rows.length == 0 && App.go_usage_windows.length == 0 && App.go_usage_note == "" && App.usage_balance_short == "": EmptyState {
+        if App.usage_state != "error" && App.usage_rows.length == 0 && App.session_usage_rows.length == 0 && App.usage_windows.length == 0 && App.usage_note == "" && App.usage_balance_short == "" && App.usage_sources.length == 0: EmptyState {
             vertical-stretch: 1;
             icon: "activity";
             title: "No usage reported";
             detail: "Totals appear after a provider reports tokens for a completed turn.";
         }
-        if App.usage_rows.length > 0 || App.session_usage_rows.length > 0 || App.go_usage_windows.length > 0 || App.go_usage_note != "" || App.usage_balance_short != "": Scroller {
+        if App.usage_rows.length > 0 || App.session_usage_rows.length > 0 || App.usage_windows.length > 0 || App.usage_note != "" || App.usage_balance_short != "" || App.usage_sources.length > 0: Scroller {
             vertical-stretch: 1;
             content-height: rows.preferred-height + 20px;
             rows := VerticalLayout {
@@ -763,10 +794,10 @@ export component UsagePanel inherits Rectangle {
                 y: 10px;
                 width: root.width - 28px;
                 spacing: Theme.sp16;
-                if App.go_usage_windows.length > 0 || App.go_usage_note != "" || App.usage_balance_short != "": VerticalLayout {
+                if App.usage_windows.length > 0 || App.usage_note != "" || App.usage_balance_short != "": VerticalLayout {
                     spacing: Theme.sp8;
-                    SectionLabel { text: App.go_usage_windows.length > 0 ? "OPENCODE GO LIMITS" : App.usage_balance_short != "" ? "ACCOUNT BALANCE" : "LIMITS AND BALANCE"; height: 22px; }
-                    if App.go_usage_read_note != "": Label { text: App.go_usage_read_note; tone: "muted"; size: "xs"; }
+                    SectionLabel { text: App.usage_title; height: 22px; }
+                    if App.usage_read_note != "": Label { text: App.usage_read_note; tone: "muted"; size: "xs"; }
                     HorizontalLayout {
                         spacing: Theme.sp6;
                         Label { text: "Read again"; tone: "muted"; size: "xs"; vertical-alignment: center; horizontal-stretch: 1; }
@@ -789,28 +820,23 @@ export component UsagePanel inherits Rectangle {
                             }
                         }
                     }
-                    if App.go_usage_note != "": Label { text: App.go_usage_note; tone: "muted"; size: "xs"; wrap: word-wrap; }
-                    for window in App.go_usage_windows: VerticalLayout {
-                        spacing: Theme.sp6;
-                        HorizontalLayout {
-                            spacing: Theme.sp8;
-                            Label { text: window.label; horizontal-stretch: 1; }
-                            Label { text: window.value; mono: true; size: "sm"; tone: window.limited ? "danger" : "secondary"; }
-                        }
-                        Meter {
-                            fraction: window.limited ? 1 : window.fraction;
-                            fill: window.limited || window.fraction >= 0.9 ? Theme.meter-full : window.fraction >= 0.7 ? Theme.meter-warn : Theme.silver;
-                        }
-                        if window.reset != "": Label { text: window.reset; tone: window.limited ? "danger" : "muted"; size: "xs"; }
+                    if App.usage_note != "": Label { text: App.usage_note; tone: "muted"; size: "xs"; wrap: word-wrap; }
+                    UsageFigures {
+                        windows: App.usage_windows;
+                        balance-short: App.usage_balance_short;
+                        balance-lines: App.usage_balance_detail;
                     }
-                    if App.usage_balance_short != "": VerticalLayout {
-                        spacing: Theme.sp4;
-                        HorizontalLayout {
-                            spacing: Theme.sp8;
-                            Label { text: App.go_usage_windows.length > 0 ? "Balance" : "Remaining"; horizontal-stretch: 1; }
-                            Label { text: App.usage_balance_short; mono: true; size: "sm"; tone: "secondary"; }
-                        }
-                        for line in App.usage_balance_lines: Label { text: line; tone: "muted"; size: "xs"; wrap: word-wrap; }
+                }
+                // Each custom usage source, under the name the owner gave it.
+                for source in App.usage_sources: VerticalLayout {
+                    spacing: Theme.sp8;
+                    SectionLabel { text: source.title; height: 22px; }
+                    if source.read_note != "": Label { text: source.read_note; tone: "muted"; size: "xs"; }
+                    if source.note != "": Label { text: source.note; tone: "muted"; size: "xs"; wrap: word-wrap; }
+                    UsageFigures {
+                        windows: source.windows;
+                        balance-short: source.balance_short;
+                        balance-lines: source.balance_lines;
                     }
                 }
                 if App.session_usage_rows.length > 0: SessionUsage { }
