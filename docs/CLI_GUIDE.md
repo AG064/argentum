@@ -165,7 +165,9 @@ In chat:
 - `/providers`, `/models`, `/setup`, `/context`, `/tools`, `/verification` and `/sessions`
   open selectable panels. `/changes` reviews recorded changes and verification.
 - `/thinking off`, `/thinking low`, `/thinking high` and `/thinking max` set how much the
-  model reasons. The composer offers only the levels the selected model supports.
+  model reasons. The composer offers the levels the selected model supports. For a model whose
+  support Argentum cannot tell, it offers Low, Medium and High, and `max` is sent as `high`.
+  See the Thinking levels section of `docs/PROVIDERS.md`.
 - `/compact` summarizes the session context to free space. It uses the selected model and
   can consume usage. `/compact deactivate` turns the summary off without calling a model.
 - `/steer TEXT` applies your text to the active run at its next request.

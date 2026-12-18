@@ -360,13 +360,22 @@ Argentum never waits for longer than 2 minutes on a provider's Retry-After.
 
 ## Thinking levels
 
-The thinking level you choose is sent only where the provider documents an effort setting for the model:
+The thinking level you choose (the **Thinking** control in the composer, or `/thinking` in the CLI) is
+sent to every model that reasons, on every route. Argentum decides per model, from what the provider's
+own model list reports or what Argentum's table says:
 
 - **DeepSeek**, and DeepSeek models through OpenCode Go: `reasoning_effort` of `low`, `high` or `max`, with thinking turned on or off. DeepSeek has no medium level, so Medium sends `high`.
 - **OpenAI API**, for the GPT-5.6 models: `reasoning_effort` of `none` (Off), `low`, `medium`, `high` or `max`, as each model's page lists them. OpenAI's `xhigh` level is not offered.
 - **ChatGPT plan**: `reasoning.effort`, only with a level the model's catalogue entry lists. When the catalogue does not list the level you chose, or the model list has not loaded yet, no effort is sent and ChatGPT uses its default.
+- **OpenRouter**: `reasoning.effort`, for a model whose list reports `reasoning` (see OpenRouter below). A model whose list does not report `reasoning` gets no field.
+- **Other OpenAI-compatible routes** (OpenCode Zen, OpenCode Go models other than DeepSeek, and custom endpoints): `reasoning_effort` of `low`, `medium` or `high`. Max sends `high`. A model whose list reports effort levels is offered those levels. A model that nothing describes has unknown support: Argentum offers Low, Medium and High and sends the field anyway. If the route answers with HTTP 400 and its message names `reasoning_effort`, Argentum sends the same request once more without that field, and does not send the field to that model again until the app restarts. The memory is in memory only and is never saved. Any other error is not retried this way.
+- **MiniMax**: its own reasoning protocol, which Argentum always turns on. It has no effort control, so no level is offered.
+- **Anthropic**: Argentum does not yet send Anthropic's thinking setting.
+- **Local models** (llama.cpp and LM Studio): the local runtime keeps its own thinking switch, so no effort is sent and no level is offered.
 
-OpenRouter takes `reasoning.effort`, for the levels its model list reports (see OpenRouter below). Other providers get no effort field. A compaction summary always asks for no thinking where the provider has a switch for it.
+Off sends nothing on the routes that take a field, so the model keeps its own default. A compaction summary asks for no thinking where the provider has a switch for it.
+
+Reasoning that a route streams is shown as thinking, whether it comes in the `reasoning_content` or `reasoning` field or inside `<think>` tags in the text. On OpenCode Zen and OpenCode Go, the tags are read the same way as for DeepSeek and MiniMax, so they appear as thinking and not as answer text.
 
 In the desktop app, the model menu above the composer shows the thinking levels of the model in use. It also asks whether a model choice applies to **This session** or becomes the **New default**. A session's own model:
 
