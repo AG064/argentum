@@ -544,15 +544,105 @@ const fn openai_effort(mode: argentum_domain::ThinkingMode) -> &'static str {
     }
 }
 
-/// The `reasoning_effort` for a request on OpenAI's own API, or `None` when the
-/// route or model has no documented effort levels. A request that asks for no
-/// thinking, such as a compaction summary, sends `none`.
-fn openai_chat_reasoning_effort(
+/// The effort word a generic OpenAI-compatible route takes for a mode. Those
+/// routes are only known to take `low`, `medium` and `high`, so Max sends `high`.
+/// Off sends nothing.
+const fn generic_effort(mode: argentum_domain::ThinkingMode) -> Option<&'static str> {
+    use argentum_domain::ThinkingMode;
+    match mode {
+        ThinkingMode::Off => None,
+        ThinkingMode::Low => Some("low"),
+        ThinkingMode::Medium => Some("medium"),
+        ThinkingMode::High | ThinkingMode::Max => Some("high"),
+    }
+}
+
+/// Models whose provider's list says they do not reason, for the rest of the
+/// process. Keyed by the route's endpoint and the model ID. Filled only from
+/// a list that names `supported_parameters` without `reasoning` (OpenRouter).
+static LISTED_WITHOUT_REASONING: std::sync::Mutex<std::collections::BTreeSet<(String, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Models a route refused for `reasoning_effort` with a 400 that named the
+/// field. In-memory only, for the rest of the process. Never persisted.
+static REFUSED_REASONING_EFFORT: std::sync::Mutex<std::collections::BTreeSet<(String, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// A bound on each memory set, so a long-running process cannot grow them
+/// without limit.
+const MAX_REASONING_MEMORY_ENTRIES: usize = 1_024;
+
+fn reasoning_memory_key(endpoint: &Url, model: &str) -> (String, String) {
+    (endpoint.as_str().to_owned(), model.to_owned())
+}
+
+fn remember_reasoning_memory(
+    memory: &std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    endpoint: &Url,
+    model: &str,
+) {
+    let mut memory = memory
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if memory.len() < MAX_REASONING_MEMORY_ENTRIES {
+        memory.insert(reasoning_memory_key(endpoint, model));
+    }
+}
+
+/// Whether the model's list or an earlier refusal says it does not reason, so
+/// no effort field is sent to it.
+fn reasoning_is_refused(endpoint: &Url, model: &str) -> bool {
+    let key = reasoning_memory_key(endpoint, model);
+    let listed = LISTED_WITHOUT_REASONING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&key);
+    listed
+        || REFUSED_REASONING_EFFORT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&key)
+}
+
+/// The `reasoning_effort` an OpenAI-compatible chat request sends for a mode.
+///
+/// DeepSeek, MiniMax and OpenRouter have their own fields, set by their own
+/// builders, so they get nothing here. OpenAI's models with documented levels
+/// keep their table, where Off is `none`. `generic` is true for a plain
+/// OpenAI-compatible route; there, a model is sent the field unless its list or
+/// an earlier refusal says it does not reason. Off sends nothing.
+fn chat_reasoning_effort_for(
+    endpoint: &Url,
+    model: &str,
+    mode: argentum_domain::ThinkingMode,
+    generic: bool,
+) -> Option<&'static str> {
+    if is_deepseek_route(endpoint, model)
+        || is_minimax_continuation_origin(endpoint)
+        || is_openrouter_route(endpoint)
+    {
+        return None;
+    }
+    if is_openai_route(endpoint)
+        && !argentum_domain::known_thinking_levels(endpoint.as_str(), model).is_empty()
+    {
+        return Some(openai_effort(mode));
+    }
+    if !generic || reasoning_is_refused(endpoint, model) {
+        return None;
+    }
+    generic_effort(mode)
+}
+
+/// The `reasoning_effort` for the owner's thinking mode, or for no thinking when
+/// `disable_thinking` is set (such as a compaction summary).
+fn chat_reasoning_effort(
     endpoint: &Url,
     model: &str,
     disable_thinking: bool,
+    generic: bool,
 ) -> Option<&'static str> {
-    openai_chat_effort_for(
+    chat_reasoning_effort_for(
         endpoint,
         model,
         if disable_thinking {
@@ -560,24 +650,20 @@ fn openai_chat_reasoning_effort(
         } else {
             thinking_mode()
         },
+        generic,
     )
-}
-
-fn openai_chat_effort_for(
-    endpoint: &Url,
-    model: &str,
-    mode: argentum_domain::ThinkingMode,
-) -> Option<&'static str> {
-    (is_openai_route(endpoint)
-        && !argentum_domain::known_thinking_levels(endpoint.as_str(), model).is_empty())
-    .then(|| openai_effort(mode))
 }
 
 /// The `reasoning` field for a request on OpenRouter, or `None` on any other
 /// route. Off sends nothing, so the model keeps its own default. A request that
-/// asks for no thinking, such as a compaction summary, sends effort `none`.
-fn openrouter_reasoning(endpoint: &Url, disable_thinking: bool) -> Option<OpenRouterReasoning> {
-    if !is_openrouter_route(endpoint) {
+/// asks for no thinking, such as a compaction summary, sends effort `none`. A
+/// model its list says does not reason gets nothing.
+fn openrouter_reasoning(
+    endpoint: &Url,
+    model: &str,
+    disable_thinking: bool,
+) -> Option<OpenRouterReasoning> {
+    if !is_openrouter_route(endpoint) || reasoning_is_refused(endpoint, model) {
         return None;
     }
     openrouter_reasoning_for(if disable_thinking {
@@ -585,6 +671,29 @@ fn openrouter_reasoning(endpoint: &Url, disable_thinking: bool) -> Option<OpenRo
     } else {
         Some(thinking_mode())
     })
+}
+
+/// Sets the reasoning fields of a chat request body, from the owner's mode and
+/// what the route and model are known to accept. A field the builder already
+/// set (DeepSeek's effort) is kept, unless the model refused the field earlier.
+fn apply_chat_reasoning(
+    body: &mut ChatCompletionRequest,
+    endpoint: &Url,
+    model: &str,
+    disable_thinking: bool,
+    generic: bool,
+) {
+    body.reasoning = openrouter_reasoning(endpoint, model, disable_thinking);
+    if reasoning_is_refused(endpoint, model) {
+        body.reasoning_effort = None;
+        return;
+    }
+    body.reasoning_effort = body.reasoning_effort.or(chat_reasoning_effort(
+        endpoint,
+        model,
+        disable_thinking,
+        generic,
+    ));
 }
 
 fn openrouter_reasoning_for(
@@ -1731,7 +1840,7 @@ impl ProviderPreset {
                 )?
                 .with_hidden_tagged_reasoning(matches!(
                     info.id,
-                    "minimax" | "deepseek" | "opencode-go"
+                    "minimax" | "deepseek" | "opencode-go" | "opencode-zen"
                 )),
             )),
             ProviderKind::Anthropic => {
@@ -2117,6 +2226,13 @@ impl OpenAiCompatibleProvider {
         is_deepseek_route(&self.endpoint, &self.model)
     }
 
+    /// A plain OpenAI-compatible route, where `reasoning_effort` is sent to any
+    /// model unless its list or a refusal says it does not reason. Local runtimes
+    /// (llama.cpp, LM Studio) and sidecars keep their own thinking switches.
+    fn generic_chat_route(&self) -> bool {
+        self.kind == ProviderKind::OpenAiCompatible && !self.sidecar_protocol
+    }
+
     fn prepare_compatible_request(
         &self,
         profile: &ProviderProfile,
@@ -2201,9 +2317,8 @@ impl OpenAiCompatibleProvider {
         } else {
             request.model.clone()
         };
-        let openai_effort =
-            openai_chat_reasoning_effort(&self.endpoint, &selected_model, request.disable_thinking);
-        let routed_reasoning = openrouter_reasoning(&self.endpoint, request.disable_thinking);
+        let reasoning_model = selected_model.clone();
+        let disable_thinking = request.disable_thinking;
         let mut body = build_chat_request_inner(
             ModelRequest {
                 model: selected_model,
@@ -2213,8 +2328,13 @@ impl OpenAiCompatibleProvider {
             self.supports_deepseek_protocol(),
             self.sidecar_protocol,
         )?;
-        body.reasoning_effort = body.reasoning_effort.or(openai_effort);
-        body.reasoning = routed_reasoning;
+        apply_chat_reasoning(
+            &mut body,
+            &self.endpoint,
+            &reasoning_model,
+            disable_thinking,
+            self.generic_chat_route(),
+        );
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         let built = self
@@ -2397,7 +2517,12 @@ impl OpenAiCompatibleProvider {
                 status: status.as_u16(),
             });
         }
-        parse_models_response(&self.read_probe_body(response).await?)
+        let body = self.read_probe_body(response).await?;
+        let models = parse_models_response(&body)?;
+        if is_openrouter_route(&self.endpoint) {
+            record_listed_reasoning(&self.endpoint, &body);
+        }
+        Ok(models)
     }
 
     async fn stream_openai(
@@ -2414,9 +2539,8 @@ impl OpenAiCompatibleProvider {
         let context_window_tokens = profile_id_for_endpoint(&self.endpoint)
             .and_then(|profile_id| canonical_context_window(profile_id, &selected_model));
         let session_id = request.continuation_scope.map(|scope| scope.session_id);
-        let openai_effort =
-            openai_chat_reasoning_effort(&self.endpoint, &selected_model, request.disable_thinking);
-        let routed_reasoning = openrouter_reasoning(&self.endpoint, request.disable_thinking);
+        let reasoning_model = selected_model.clone();
+        let disable_thinking = request.disable_thinking;
         let mut body = build_chat_request_inner(
             ModelRequest {
                 model: selected_model,
@@ -2426,8 +2550,13 @@ impl OpenAiCompatibleProvider {
             self.supports_deepseek_protocol(),
             self.sidecar_protocol,
         )?;
-        body.reasoning_effort = body.reasoning_effort.or(openai_effort);
-        body.reasoning = routed_reasoning;
+        apply_chat_reasoning(
+            &mut body,
+            &self.endpoint,
+            &reasoning_model,
+            disable_thinking,
+            self.generic_chat_route(),
+        );
         let body = Bytes::from(
             serde_json::to_vec(&body)
                 .map_err(|_| ProviderError::InvalidRequest("wire encoding failed"))?,
@@ -2436,7 +2565,42 @@ impl OpenAiCompatibleProvider {
             .await
     }
 
+    /// Sends a chat body. A route that refuses `reasoning_effort` with a 400 that
+    /// names the field gets one more send without it, and the model keeps that
+    /// memory for the rest of the process. Any other error is returned as it is.
+    /// A 400 comes before any event is sent, so nothing reaches the consumer twice.
     async fn stream_openai_body(
+        &self,
+        body: Bytes,
+        context_window_tokens: Option<u64>,
+        session_id: Option<uuid::Uuid>,
+        sender: mpsc::Sender<ProviderEvent>,
+    ) -> Result<(), ProviderError> {
+        let result = self
+            .stream_openai_body_once(
+                body.clone(),
+                context_window_tokens,
+                session_id,
+                sender.clone(),
+            )
+            .await;
+        let refused_effort = matches!(
+            &result,
+            Err(ProviderError::ApiHttpStatus { status: 400, safe_detail })
+                if safe_detail.to_ascii_lowercase().contains("reasoning_effort")
+        );
+        if !refused_effort {
+            return result;
+        }
+        let Some((model, stripped)) = without_reasoning_effort(&body) else {
+            return result;
+        };
+        remember_reasoning_memory(&REFUSED_REASONING_EFFORT, &self.endpoint, &model);
+        self.stream_openai_body_once(stripped, context_window_tokens, session_id, sender)
+            .await
+    }
+
+    async fn stream_openai_body_once(
         &self,
         body: Bytes,
         context_window_tokens: Option<u64>,
@@ -2869,6 +3033,43 @@ fn is_minimax_continuation_origin(endpoint: &Url) -> bool {
         && endpoint.host_str() == Some("api.minimax.io")
         && endpoint.port_or_known_default() == Some(443)
         && endpoint.path().trim_end_matches('/') == "/v1"
+}
+
+/// The same chat body without `reasoning_effort`, and the model it was for.
+/// `None` when the body has no such field.
+fn without_reasoning_effort(body: &Bytes) -> Option<(String, Bytes)> {
+    let mut value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let object = value.as_object_mut()?;
+    object.get("reasoning_effort")?;
+    let model = object.get("model")?.as_str()?.to_owned();
+    object.remove("reasoning_effort");
+    let stripped = serde_json::to_vec(&value).ok()?;
+    Some((model, Bytes::from(stripped)))
+}
+
+/// Remembers which OpenRouter models its list says do not reason. A model that
+/// now lists `reasoning`, or has effort levels, is taken off the memory again.
+/// A list without `supported_parameters` says nothing, so nothing changes.
+fn record_listed_reasoning(endpoint: &Url, body: &[u8]) {
+    let Ok(response) = serde_json::from_slice::<ModelsResponse>(body) else {
+        return;
+    };
+    let mut listed = LISTED_WITHOUT_REASONING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for model in response.data.iter().take(MAX_PROBE_MODELS) {
+        if model.supported_parameter_names().is_none() {
+            continue;
+        }
+        let key = reasoning_memory_key(endpoint, &model.id);
+        if model.thinking_levels().is_empty() {
+            if listed.len() < MAX_REASONING_MEMORY_ENTRIES {
+                listed.insert(key);
+            }
+        } else {
+            listed.remove(&key);
+        }
+    }
 }
 
 #[async_trait]
@@ -3628,8 +3829,10 @@ impl ProviderRegistry {
                     if api_key.is_some() && is_canonical_hosted_profile_id(&profile.id) {
                         validate_hosted_credential_origin(&profile)?;
                     }
-                    let hide_tagged_reasoning =
-                        matches!(profile.id.as_str(), "minimax" | "deepseek" | "opencode-go");
+                    let hide_tagged_reasoning = matches!(
+                        profile.id.as_str(),
+                        "minimax" | "deepseek" | "opencode-go" | "opencode-zen"
+                    );
                     Ok(Arc::new(
                         OpenAiCompatibleProvider::new(
                             &profile.endpoint,
@@ -3772,9 +3975,13 @@ impl ProviderRegistry {
                 canonical_context_window(&profile.id, &model.id).or(model.context_window_tokens);
             // ChatGPT's levels come from its own catalogue, and its request
             // builder sends only the effort words that catalogue lists.
+            // Local runtimes keep their own thinking switches, so they offer none here.
             if profile.id != "chatgpt" {
-                model.thinking_levels =
-                    sendable_thinking_levels(endpoint.as_ref(), &profile.endpoint, model);
+                model.thinking_levels = if profile.kind == ProviderKind::OpenAiCompatible {
+                    sendable_thinking_levels(endpoint.as_ref(), &profile.endpoint, model)
+                } else {
+                    Vec::new()
+                };
             }
         }
         Ok(models)
@@ -4562,12 +4769,13 @@ fn prepare_compatible_wire(
         ));
     }
     let mut body = build_chat_request_inner(request.clone(), minimax, deepseek, false)?;
-    body.reasoning = openrouter_reasoning(&endpoint, request.disable_thinking);
-    body.reasoning_effort = body.reasoning_effort.or(openai_chat_reasoning_effort(
+    apply_chat_reasoning(
+        &mut body,
         &endpoint,
         &profile.model,
         request.disable_thinking,
-    ));
+        profile.kind == ProviderKind::OpenAiCompatible,
+    );
     let messages = serde_json::to_vec(&body.messages)
         .map_err(|_| ProviderError::InvalidRequest("message accounting failed"))?
         .len() as u64;
@@ -5897,30 +6105,44 @@ fn sanitize_provider_models(
     Ok(normalized.into_values().collect())
 }
 
-/// The levels Argentum can send for a model. Only DeepSeek routes and OpenAI's
-/// own API carry the `reasoning_effort` field, so levels reported by any other
-/// route are dropped. A route that reports no levels falls back to the known
-/// table.
+/// The levels Argentum can send for a model, lowest first. Empty means the
+/// composer offers no thinking control for it.
+///
+/// OpenRouter offers what its list reports. MiniMax has its own protocol and
+/// offers none. On DeepSeek and OpenAI, a reported list wins, then the known
+/// table. On any other OpenAI-compatible route, a reported list wins; a model
+/// that its list or a refusal says does not reason offers none; any other model
+/// has unknown support, so it offers the generic levels and is sent the field.
 fn sendable_thinking_levels(
     endpoint: Option<&Url>,
     endpoint_text: &str,
     model: &ProviderModel,
 ) -> Vec<argentum_domain::ThinkingMode> {
-    if endpoint.is_some_and(is_openrouter_route) {
+    use argentum_domain::ThinkingMode::{High, Low, Medium};
+    let Some(endpoint) = endpoint else {
+        return Vec::new();
+    };
+    if is_openrouter_route(endpoint) {
         // OpenRouter takes `reasoning.effort`. Only what its list reports for the
         // model is offered; nothing is guessed from the model ID.
         return model.thinking_levels.clone();
     }
-    if !endpoint
-        .is_some_and(|endpoint| is_deepseek_route(endpoint, &model.id) || is_openai_route(endpoint))
-    {
+    if is_minimax_continuation_origin(endpoint) {
         return Vec::new();
     }
-    if model.thinking_levels.is_empty() {
-        argentum_domain::known_thinking_levels(endpoint_text, &model.id).to_vec()
-    } else {
-        model.thinking_levels.clone()
+    if !model.thinking_levels.is_empty() {
+        return model.thinking_levels.clone();
     }
+    let known = argentum_domain::known_thinking_levels(endpoint_text, &model.id);
+    if !known.is_empty() {
+        return known.to_vec();
+    }
+    // DeepSeek's own builder sends its effort for every model on its host, and
+    // the table above is the only place its levels are named.
+    if is_deepseek_route(endpoint, &model.id) || reasoning_is_refused(endpoint, &model.id) {
+        return Vec::new();
+    }
+    vec![Low, Medium, High]
 }
 
 /// Argentum's own model list for a preset, used only when the provider's list
@@ -7074,6 +7296,7 @@ Connection: close
 
     #[tokio::test]
     async fn prepared_compatible_request_reuses_the_exact_admitted_body() {
+        let _lock = THINKING_MODE_TEST_LOCK.lock().await;
         let response = event_stream_response(concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
             "data: [DONE]\n\n"
@@ -7082,11 +7305,16 @@ Connection: close
             spawn_mock_server_sequence(vec![response.clone(), response]);
         let provider = test_provider(&endpoint, None);
         let (profile, budget, request) = prepared_fixture(&endpoint);
-        let expected = serde_json::to_vec(
-            &build_chat_request_inner(request.clone(), false, false, false)
-                .expect("legacy adapter body"),
-        )
-        .expect("legacy wire encoding");
+        let mut legacy = build_chat_request_inner(request.clone(), false, false, false)
+            .expect("legacy adapter body");
+        apply_chat_reasoning(
+            &mut legacy,
+            &Url::parse(&endpoint).expect("mock endpoint"),
+            &request.model,
+            request.disable_thinking,
+            true,
+        );
+        let expected = serde_json::to_vec(&legacy).expect("legacy wire encoding");
         let prepared = provider
             .prepare_request(&profile, &budget, request)
             .expect("prepared request");
@@ -7533,6 +7761,149 @@ Connection: close
         assert!(!request.contains("reasoning_split"));
     }
 
+    /// Tests that set the process-wide thinking mode take this lock, and put it
+    /// back to Off before they finish.
+    static THINKING_MODE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn reasoning_stream_body() -> &'static str {
+        concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"weighing it\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn generic_route_sends_the_thinking_level_and_streams_its_thinking() {
+        let _lock = THINKING_MODE_TEST_LOCK.lock().await;
+        set_thinking_mode(argentum_domain::ThinkingMode::Medium);
+        let server = spawn_mock_server(
+            event_stream_response(reasoning_stream_body()),
+            Duration::ZERO,
+        );
+        let provider = test_provider(&server.endpoint, None);
+        let (sender, mut receiver) = mpsc::channel(8);
+        let result = provider.stream(empty_model_request(), sender).await;
+        set_thinking_mode(argentum_domain::ThinkingMode::Off);
+        result.expect("reasoning stream");
+
+        assert_eq!(
+            receiver.recv().await,
+            Some(ProviderEvent::ReasoningDelta("weighing it".into()))
+        );
+        assert_eq!(
+            receiver.recv().await,
+            Some(ProviderEvent::Delta("answer".into()))
+        );
+        assert_eq!(receiver.recv().await, Some(ProviderEvent::Completed));
+        let request = server.finish();
+        assert!(
+            request.contains(r#""reasoning_effort":"medium""#),
+            "{request}"
+        );
+        assert!(!request.contains("\"reasoning\":"), "{request}");
+        assert!(!request.contains("reasoning_split"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn off_and_disabled_thinking_send_no_effort_on_a_generic_route() {
+        let _lock = THINKING_MODE_TEST_LOCK.lock().await;
+        set_thinking_mode(argentum_domain::ThinkingMode::Off);
+        let server = spawn_mock_server(
+            event_stream_response(reasoning_stream_body()),
+            Duration::ZERO,
+        );
+        let provider = test_provider(&server.endpoint, None);
+        let (sender, _receiver) = mpsc::channel(8);
+        provider
+            .stream(empty_model_request(), sender)
+            .await
+            .expect("off stream");
+        let request = server.finish();
+        assert!(!request.contains("reasoning_effort"), "{request}");
+
+        // A request that asks for no thinking sends nothing, whatever the mode.
+        set_thinking_mode(argentum_domain::ThinkingMode::High);
+        let server = spawn_mock_server(
+            event_stream_response(reasoning_stream_body()),
+            Duration::ZERO,
+        );
+        let provider = test_provider(&server.endpoint, None);
+        let mut request_without_thinking = empty_model_request();
+        request_without_thinking.disable_thinking = true;
+        let (sender, _receiver) = mpsc::channel(8);
+        let result = provider.stream(request_without_thinking, sender).await;
+        set_thinking_mode(argentum_domain::ThinkingMode::Off);
+        result.expect("disabled stream");
+        let request = server.finish();
+        assert!(!request.contains("reasoning_effort"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn refused_reasoning_effort_is_retried_once_and_not_sent_again() {
+        let _lock = THINKING_MODE_TEST_LOCK.lock().await;
+        set_thinking_mode(argentum_domain::ThinkingMode::High);
+        let refusal = json_response(
+            "400 Bad Request",
+            r#"{"error":{"message":"Unknown parameter: 'reasoning_effort'.","type":"invalid_request_error"}}"#,
+        );
+        let (endpoint, requests, handle) = spawn_mock_server_sequence(vec![
+            refusal,
+            event_stream_response(reasoning_stream_body()),
+            event_stream_response(reasoning_stream_body()),
+        ]);
+        let provider = test_provider(&endpoint, None);
+        let mut results = Vec::new();
+        for _ in 0..2 {
+            let (sender, _receiver) = mpsc::channel(8);
+            results.push(provider.stream(empty_model_request(), sender).await);
+        }
+        set_thinking_mode(argentum_domain::ThinkingMode::Off);
+        for result in results {
+            result.expect("stream after the refusal");
+        }
+        handle.join().expect("mock server");
+        let requests = requests
+            .recv_timeout(Duration::from_secs(5))
+            .expect("recorded requests");
+        // First send with the field, one retry without it, then the model stays
+        // without the field for the rest of the process.
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        assert!(requests[0].contains(r#""reasoning_effort":"high""#));
+        assert!(requests[1].contains(r#""model":"local/model""#));
+        assert!(!requests[1].contains("reasoning_effort"), "{}", requests[1]);
+        assert!(!requests[2].contains("reasoning_effort"), "{}", requests[2]);
+    }
+
+    #[tokio::test]
+    async fn other_refusals_are_not_retried() {
+        let _lock = THINKING_MODE_TEST_LOCK.lock().await;
+        set_thinking_mode(argentum_domain::ThinkingMode::High);
+        // A 400 that does not name the field, and a 500 that does: neither retries.
+        for response in [
+            json_response(
+                "400 Bad Request",
+                r#"{"error":{"message":"model not found"}}"#,
+            ),
+            json_response(
+                "500 Internal Server Error",
+                r#"{"error":{"message":"reasoning_effort broke"}}"#,
+            ),
+        ] {
+            let (endpoint, requests, handle) = spawn_mock_server_sequence(vec![response]);
+            let provider = test_provider(&endpoint, None);
+            let (sender, _receiver) = mpsc::channel(8);
+            let result = provider.stream(empty_model_request(), sender).await;
+            handle.join().expect("mock server");
+            let requests = requests
+                .recv_timeout(Duration::from_secs(5))
+                .expect("recorded requests");
+            assert_eq!(requests.len(), 1, "{requests:?}");
+            assert!(result.is_err());
+        }
+        set_thinking_mode(argentum_domain::ThinkingMode::Off);
+    }
+
     #[tokio::test]
     async fn strips_fragmented_tags_from_explicit_reasoning_fields() {
         let body = concat!(
@@ -7754,6 +8125,7 @@ Connection: close
 
     #[test]
     fn minimax_request_options_and_reasoning_replay_are_provider_specific() {
+        let _lock = THINKING_MODE_TEST_LOCK.blocking_lock();
         let minimax = test_provider("https://api.minimax.io/v1/", None);
         let deepseek = test_provider("https://api.deepseek.com/", None);
         assert!(minimax.supports_minimax_reasoning_protocol());
@@ -7824,6 +8196,7 @@ Connection: close
 
     #[test]
     fn required_tool_choice_is_explicit_catalog_bound_and_non_thinking_deepseek() {
+        let _lock = THINKING_MODE_TEST_LOCK.blocking_lock();
         let ordinary = serde_json::to_value(
             build_chat_request_inner(tool_catalog_request(1), false, true, false).unwrap(),
         )
@@ -9004,8 +9377,8 @@ Connection: close
     }
 
     #[test]
-    fn effort_levels_are_kept_only_where_argentum_sends_them() {
-        use argentum_domain::ThinkingMode::{High, Low, Max};
+    fn effort_levels_are_offered_only_where_argentum_sends_them() {
+        use argentum_domain::ThinkingMode::{High, Low, Max, Medium};
         let deepseek = Url::parse("https://api.deepseek.com/").unwrap();
         let go = Url::parse("https://opencode.ai/inference/go/openai/v1/").unwrap();
         let other = Url::parse("https://api.example.com/v1/").unwrap();
@@ -9043,17 +9416,52 @@ Connection: close
             sendable_thinking_levels(Some(&go), go.as_str(), &reported("deepseek-v4-pro", vec![])),
             [High, Max]
         );
-        // Another OpenAI-compatible server has no effort field on the wire.
+        // Another OpenAI-compatible server gets the generic field, so a levels
+        // list it reports is offered, and a model with no list has unknown
+        // support: the generic levels are offered and the field is sent.
+        assert_eq!(
+            sendable_thinking_levels(
+                Some(&other),
+                other.as_str(),
+                &reported("deepseek-flash", vec![Low, High])
+            ),
+            [Low, High]
+        );
+        assert_eq!(
+            sendable_thinking_levels(
+                Some(&other),
+                other.as_str(),
+                &reported("some-model", vec![])
+            ),
+            [Low, Medium, High]
+        );
+        assert_eq!(
+            sendable_thinking_levels(Some(&go), go.as_str(), &reported("glm-5.3", vec![High])),
+            [High]
+        );
+        assert_eq!(
+            sendable_thinking_levels(
+                Some(&go),
+                go.as_str(),
+                &reported("subq-savant-1.4-free", vec![])
+            ),
+            [Low, Medium, High]
+        );
+        // MiniMax has its own protocol and no effort control.
+        let minimax = Url::parse("https://api.minimax.io/v1/").unwrap();
         assert!(sendable_thinking_levels(
-            Some(&other),
-            other.as_str(),
-            &reported("deepseek-flash", vec![Low, High])
+            Some(&minimax),
+            minimax.as_str(),
+            &reported("MiniMax-M2", vec![])
         )
         .is_empty());
-        assert!(
-            sendable_thinking_levels(Some(&go), go.as_str(), &reported("glm-5.3", vec![High]))
-                .is_empty()
-        );
+        // A DeepSeek host model outside the table is sent nothing, as before.
+        assert!(sendable_thinking_levels(
+            Some(&deepseek),
+            deepseek.as_str(),
+            &reported("deepseek-chat", vec![])
+        )
+        .is_empty());
         assert!(sendable_thinking_levels(None, "", &reported("deepseek-flash", vec![])).is_empty());
     }
 
@@ -9099,7 +9507,12 @@ Connection: close
                 model.id
             );
         }
-        assert!(custom.last().unwrap().thinking_levels.is_empty());
+        // A configured model with no documented levels on OpenAI's API has unknown
+        // support, so it offers the generic levels and is sent the field.
+        assert_eq!(
+            custom.last().unwrap().thinking_levels,
+            [Low, argentum_domain::ThinkingMode::Medium, High]
+        );
         let unknown = known_provider_models(&profile(
             "openai-compatible",
             "http://127.0.0.1:8080/v1/",
@@ -9126,35 +9539,44 @@ Connection: close
             (Max, "max"),
         ] {
             for model in ["gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] {
-                assert_eq!(openai_chat_effort_for(&openai, model, mode), Some(effort));
+                assert_eq!(
+                    chat_reasoning_effort_for(&openai, model, mode, true),
+                    Some(effort)
+                );
             }
             // The same composition the request builders use.
             let mut body =
                 build_chat_request_inner(tool_catalog_request(1), false, false, false).unwrap();
             body.reasoning_effort = body
                 .reasoning_effort
-                .or(openai_chat_effort_for(&openai, "gpt-5.6", mode));
+                .or(chat_reasoning_effort_for(&openai, "gpt-5.6", mode, true));
             let body = serde_json::to_value(body).unwrap();
             assert_eq!(body["reasoning_effort"], effort);
             assert!(body.get("thinking").is_none());
         }
-        // A request that asks for no thinking sends none, whatever the mode.
+        // A request that asks for no thinking sends `none` on the documented models.
         assert_eq!(
-            openai_chat_reasoning_effort(&openai, "gpt-5.6", true),
+            chat_reasoning_effort(&openai, "gpt-5.6", true, true),
             Some("none")
         );
-        // Other routes and models without documented levels send nothing.
+        // A model without documented levels on OpenAI's API is unknown, so it is
+        // sent the generic field. Other routes never take the OpenAI table.
+        assert_eq!(
+            chat_reasoning_effort_for(&openai, "my-fine-tune", High, true),
+            Some("high")
+        );
         for (endpoint, model) in [
-            ("https://api.openai.com/v1/", "my-fine-tune"),
             ("https://api.openai.com/v2/", "gpt-5.6"),
             ("http://api.openai.com/v1/", "gpt-5.6"),
             ("https://api.openai.com:8443/v1/", "gpt-5.6"),
             ("https://openrouter.ai/api/v1/", "gpt-5.6"),
-            ("https://example.openai.azure.com/openai/v1/", "gpt-5.6"),
         ] {
             let endpoint = Url::parse(endpoint).unwrap();
-            assert_eq!(openai_chat_effort_for(&endpoint, model, High), None);
-            assert_eq!(openai_chat_reasoning_effort(&endpoint, model, true), None);
+            assert_eq!(
+                chat_reasoning_effort_for(&endpoint, model, High, false),
+                None
+            );
+            assert_eq!(chat_reasoning_effort(&endpoint, model, true, false), None);
         }
         let plain = serde_json::to_value(
             build_chat_request_inner(tool_catalog_request(1), false, false, false).unwrap(),
@@ -10260,8 +10682,13 @@ Connection: close
                 sendable_thinking_levels(Some(&route), route.as_str(), free),
                 [Low, Medium, High]
             );
+            // A plain OpenAI-compatible route does not read OpenRouter's list, and
+            // a model with no reported levels there has unknown support.
             let other = Url::parse("https://example.test/v1/").unwrap();
-            assert!(sendable_thinking_levels(Some(&other), other.as_str(), free).is_empty());
+            assert_eq!(
+                sendable_thinking_levels(Some(&other), other.as_str(), free),
+                [Low, Medium, High]
+            );
             assert!(sendable_thinking_levels(None, "", free).is_empty());
         }
 
@@ -10322,16 +10749,70 @@ Connection: close
             // A request that asks for no thinking says so.
             assert_eq!(openrouter_reasoning_for(None).unwrap().effort, "none");
             let other = Url::parse("https://api.openai.com/v1/").unwrap();
-            assert_eq!(openrouter_reasoning(&other, true), None);
+            assert_eq!(openrouter_reasoning(&other, "gpt-5.6", true), None);
             let route = Url::parse("https://openrouter.ai/api/v1/").unwrap();
-            assert_eq!(openrouter_reasoning(&route, true).unwrap().effort, "none");
+            assert_eq!(
+                openrouter_reasoning(&route, "vendor/unlisted-effort-test", true)
+                    .unwrap()
+                    .effort,
+                "none"
+            );
+        }
+
+        #[test]
+        fn openrouter_list_decides_which_models_get_the_reasoning_field() {
+            let _lock = super::THINKING_MODE_TEST_LOCK.blocking_lock();
+            set_thinking_mode(argentum_domain::ThinkingMode::High);
+            let route = Url::parse("https://openrouter.ai/api/v1/").unwrap();
+            let body = br#"{"data":[
+                {"id":"vendor/listed-plain-effort-test","supported_parameters":["tools","temperature"]},
+                {"id":"vendor/listed-thinker-effort-test","supported_parameters":["tools","reasoning"]},
+                {"id":"vendor/unlisted-effort-test"}
+            ]}"#;
+            let models = parse_models_response(body).unwrap();
+            let level = |id: &str| {
+                models
+                    .iter()
+                    .find(|model| model.id == id)
+                    .unwrap()
+                    .thinking_levels
+                    .clone()
+            };
+            assert!(level("vendor/listed-plain-effort-test").is_empty());
+            assert!(!level("vendor/listed-thinker-effort-test").is_empty());
+            record_listed_reasoning(&route, body);
+            // The list says a model without `reasoning` does not reason: no field.
+            assert_eq!(
+                openrouter_reasoning(&route, "vendor/listed-plain-effort-test", false),
+                None
+            );
+            // A model the list reports reasoning for keeps the field, and a model
+            // the list does not describe is not refused.
+            assert!(
+                openrouter_reasoning(&route, "vendor/listed-thinker-effort-test", false).is_some()
+            );
+            assert!(openrouter_reasoning(&route, "vendor/unlisted-effort-test", false).is_some());
+            // Only OpenRouter's own list is read, so another route is not refused.
+            let other = Url::parse("https://other.example/api/v1/").unwrap();
+            assert!(!reasoning_is_refused(
+                &other,
+                "vendor/listed-plain-effort-test"
+            ));
+            set_thinking_mode(argentum_domain::ThinkingMode::Off);
+        }
+
+        #[test]
+        fn openrouter_reasoning_field_has_the_documented_shape() {
             let mut body = serde_json::to_value(
                 build_chat_request_inner(super::tool_catalog_request(1), false, false, false)
                     .unwrap(),
             )
             .unwrap();
             assert!(body.get("reasoning").is_none());
-            body["reasoning"] = serde_json::to_value(openrouter_reasoning_for(Some(High))).unwrap();
+            body["reasoning"] = serde_json::to_value(openrouter_reasoning_for(Some(
+                argentum_domain::ThinkingMode::High,
+            )))
+            .unwrap();
             assert_eq!(body["reasoning"], serde_json::json!({"effort":"high"}));
         }
 
