@@ -320,7 +320,7 @@ pub(crate) fn status_limits_label(limits: Option<&ProviderRateLimits>) -> String
 
 /// One allowance window as the Usage panel and the usage rings show it: its
 /// names, value text, share used, reset text and whether requests are refused.
-pub(crate) struct GoWindowRow {
+pub(crate) struct UsageWindowRow {
     pub label: String,
     pub short_label: String,
     /// "42% used, resets in 2h 10m", for the rings' tooltip.
@@ -331,13 +331,16 @@ pub(crate) struct GoWindowRow {
     pub limited: bool,
 }
 
-pub(crate) fn go_window_rows(usage: &argentum_domain::GoUsage, now: u64) -> Vec<GoWindowRow> {
-    usage
+pub(crate) fn usage_window_rows(
+    report: &argentum_domain::UsageReport,
+    now: u64,
+) -> Vec<UsageWindowRow> {
+    report
         .windows
         .iter()
-        .map(|window| GoWindowRow {
-            label: window.kind.label().to_owned(),
-            short_label: window.kind.short_label().to_owned(),
+        .map(|window| UsageWindowRow {
+            label: window.name(),
+            short_label: window.short_name(),
             detail: window.detail(now),
             value: if window.limited {
                 "Limit reached".to_owned()
@@ -360,11 +363,11 @@ pub(crate) fn go_window_rows(usage: &argentum_domain::GoUsage, now: u64) -> Vec<
 
 /// Every window in one text for a screen reader: "5-hour: 42% used, resets in
 /// 2h 10m. Weekly: 18% used". Empty when there are no windows.
-pub(crate) fn go_summary(usage: &argentum_domain::GoUsage, now: u64) -> String {
-    usage
+pub(crate) fn usage_summary(report: &argentum_domain::UsageReport, now: u64) -> String {
+    report
         .windows
         .iter()
-        .map(|window| format!("{}: {}", window.kind.label(), window.detail(now)))
+        .map(|window| format!("{}: {}", window.name(), window.detail(now)))
         .collect::<Vec<_>>()
         .join(". ")
 }
@@ -510,30 +513,34 @@ mod tests {
     }
 
     #[test]
-    fn go_windows_become_ring_rows_and_one_spoken_summary() {
-        use argentum_domain::{GoUsage, GoUsageWindow, GoUsageWindowKind};
-        let window = |kind, percent, limited, resets| GoUsageWindow {
-            kind,
-            percent,
-            limited,
-            resets_at_unix_seconds: resets,
+    fn usage_windows_become_ring_rows_and_one_spoken_summary() {
+        use argentum_domain::{UsageReport, UsageWindow, UsageWindowKind};
+        let window = |kind, percent, limited, resets| {
+            let mut window = UsageWindow::new(kind, percent);
+            if kind == UsageWindowKind::Session {
+                window = window.named("5-hour", "5h");
+            }
+            window.limited = limited;
+            window.resets_at_unix_seconds = resets;
+            window
         };
-        let ok = GoUsage {
+        let ok = UsageReport {
             windows: vec![
                 window(
-                    GoUsageWindowKind::Rolling,
+                    UsageWindowKind::Session,
                     12,
                     false,
                     Some(1_000 + 3 * 3600 + 1200),
                 ),
-                window(GoUsageWindowKind::Weekly, 41, false, None),
+                window(UsageWindowKind::Weekly, 41, false, None),
             ],
+            balance: None,
         };
         assert_eq!(
-            go_summary(&ok, 1_000),
+            usage_summary(&ok, 1_000),
             "5-hour: 12% used, resets in 3h 20m. Weekly: 41% used"
         );
-        let rows = go_window_rows(&ok, 1_000);
+        let rows = usage_window_rows(&ok, 1_000);
         assert_eq!(rows[0].label, "5-hour");
         assert_eq!(rows[0].short_label, "5h");
         assert_eq!(rows[0].detail, "12% used, resets in 3h 20m");
@@ -541,18 +548,19 @@ mod tests {
         assert_eq!(rows[0].reset, "Resets in 3h 20m");
         assert_eq!(rows[1].short_label, "Wk");
         assert_eq!(rows[1].reset, "");
-        let blocked = GoUsage {
+        let blocked = UsageReport {
             windows: vec![window(
-                GoUsageWindowKind::Weekly,
+                UsageWindowKind::Weekly,
                 100,
                 true,
                 Some(1_000 + 600),
             )],
+            balance: None,
         };
-        let rows = go_window_rows(&blocked, 1_000);
+        let rows = usage_window_rows(&blocked, 1_000);
         assert_eq!(rows[0].value, "Limit reached");
         assert_eq!(rows[0].detail, "limit reached, resets in 10m");
         assert!(rows[0].limited && rows[0].fraction == 1.0);
-        assert_eq!(go_summary(&GoUsage { windows: vec![] }, 0), "");
+        assert_eq!(usage_summary(&UsageReport::default(), 0), "");
     }
 }

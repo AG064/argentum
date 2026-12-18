@@ -102,6 +102,13 @@ fn footer_row(state: &TuiState, hint: &str, columns: usize) -> Row {
             left.push(usage, if *limited { Tone::Danger } else { Tone::Muted });
         }
     }
+    // The owner's custom usage sources, when they fit: "Team 42% \u{b7} Seats $4.50".
+    if let Some((usage, limited)) = &state.sources_usage {
+        if cells(&left.text) + 3 + cells(usage) < columns {
+            left.push(" \u{00b7} ", Tone::Faint);
+            left.push(usage, if *limited { Tone::Danger } else { Tone::Muted });
+        }
+    }
     // The account balance, when it fits: "bal $12.40".
     if let Some(balance) = &state.usage_balance {
         let text = format!("bal {balance}");

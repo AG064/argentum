@@ -232,11 +232,15 @@ component Sidebar inherits Rectangle {
                 clicked => { App.open_settings(); root.close-if-overlay(); }
             }
             if App.usage_rings_shown: UsageRings {
-                windows: App.go_usage_windows;
-                summary: App.go_usage_summary;
-                note: App.go_usage_read_note;
+                windows: App.usage_windows;
+                summary: App.usage_summary + App.usage_extra_summary;
+                note: App.usage_read_note;
                 balance: App.usage_balance_short;
                 balance-lines: App.usage_balance_lines;
+                main-shown: App.provider_id == App.usage_profile_id;
+                extra-windows: App.usage_extra_windows;
+                extra-balance: App.usage_extra_balance;
+                extra-balance-lines: App.usage_extra_lines;
                 activated => { App.set_inspector_surface("usage"); App.set_panel_visible(true); root.close-if-overlay(); }
             }
         }
@@ -434,11 +438,15 @@ component StatusBar inherits Rectangle {
         }
         // Usage rings, when the sidebar that normally holds them is hidden.
         if App.usage_rings_shown && !root.sidebar-visible: UsageRings {
-            windows: App.go_usage_windows;
-            summary: App.go_usage_summary;
-            note: App.go_usage_read_note;
+            windows: App.usage_windows;
+            summary: App.usage_summary + App.usage_extra_summary;
+            note: App.usage_read_note;
             balance: App.usage_balance_short;
             balance-lines: App.usage_balance_lines;
+            main-shown: App.provider_id == App.usage_profile_id;
+            extra-windows: App.usage_extra_windows;
+            extra-balance: App.usage_extra_balance;
+            extra-balance-lines: App.usage_extra_lines;
             inline: true;
             activated => { root.show-panel("usage"); }
         }

@@ -49,6 +49,7 @@ pub fn startup_error_message(error_value: &(dyn std::error::Error + 'static)) ->
             }
             HostError::Runtime(_)
             | HostError::ChatGptAuth(_)
+            | HostError::UsageSource(_)
             | HostError::ProviderCredentialUnsupported
             | HostError::ProviderCredentialStorageUnavailable
             | HostError::ProviderCredentialTransactionUnavailable => {

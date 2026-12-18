@@ -639,6 +639,75 @@ component LimitsPage inherits VerticalLayout {
     }
 }
 
+// Custom usage sources: an address the owner chose, read with a GET request
+// for limits and a balance, shown in the usage rings and the Usage panel.
+component UsageSourcesPage inherits VerticalLayout {
+    spacing: Theme.sp14;
+    Heading {
+        title: "Usage sources";
+        detail: "Show limits or a balance from an address you choose, next to your providers' own. The address must answer a GET request with JSON in the format described in docs/PROVIDERS.md.";
+    }
+    VerticalLayout {
+        spacing: Theme.sp6;
+        SectionLabel { text: "ADD A SOURCE"; height: 22px; }
+        source-name := Field {
+            value <=> App.usage_source_name;
+            label: "Name";
+            placeholder: "Team gateway";
+            hint: "Shown beside its limits. Up to 40 characters.";
+            enabled: !App.usage_source_busy;
+        }
+        source-url := Field {
+            value <=> App.usage_source_url;
+            label: "Address";
+            placeholder: "https://usage.example.com/me";
+            hint: "HTTPS only. Plain http works only for localhost.";
+            mono: true;
+            enabled: !App.usage_source_busy;
+        }
+        source-key := Field {
+            value <=> App.usage_source_key;
+            label: "Key (optional)";
+            placeholder: "Sent as a bearer token";
+            hint: "Kept in the secure store, never in settings. It is sent only to the address above.";
+            secret: true;
+            mono: true;
+            enabled: !App.usage_source_busy;
+        }
+        Rectangle { height: Theme.sp4; }
+        Notice {
+            text: "Adding a source approves network use for that one address. Argentum sends it a GET request when usage is read, and nothing else. Redirects are not followed.";
+            tone: "secondary";
+        }
+        if App.usage_source_error != "": Notice { text: App.usage_source_error; tone: "danger"; }
+        HorizontalLayout {
+            alignment: end;
+            Btn {
+                label: "Add source";
+                small: true;
+                busy: App.usage_source_busy;
+                enabled: source-name.value != "" && source-url.value != "";
+                clicked => { App.add_usage_source(source-name.value, source-url.value, source-key.value); }
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: Theme.sp6;
+        SectionLabel { text: "YOUR SOURCES"; height: 22px; }
+        if App.usage_sources.length == 0: Label { text: "No usage sources yet."; tone: "muted"; size: "sm"; }
+        for source in App.usage_sources: HorizontalLayout {
+            spacing: Theme.sp8;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Theme.sp1;
+                Label { text: source.label; strong: true; size: "sm"; }
+                Label { text: source.url; mono: true; size: "xs"; tone: "muted"; }
+            }
+            Btn { y: (parent.height - self.height) / 2; label: "Remove"; small: true; kind: "ghost"; clicked => { App.remove_usage_source(source.id); } }
+        }
+    }
+}
+
 component PermissionsPage inherits VerticalLayout {
     spacing: Theme.sp16;
     Heading {
@@ -951,6 +1020,7 @@ export component Settings inherits Rectangle {
                             { id: "diagnostics", icon: "activity", label: "Diagnostics" },
                             { id: "permissions", icon: "approval", label: "Permissions" },
                             { id: "limits", icon: "gauge", label: "Limits" },
+                            { id: "usage", icon: "activity", label: "Usage" },
                             { id: "devices", icon: "lock", label: "Devices" },
                             { id: "updates", icon: "refresh", label: "Updates" },
                             { id: "about", icon: "info", label: "About" },
@@ -1010,6 +1080,7 @@ export component Settings inherits Rectangle {
                         Row { title: "Diagnostics"; icon: "activity"; selected: App.settings_section == "diagnostics"; clicked => { App.settings_section = "diagnostics"; } }
                         Row { title: "Permissions"; icon: "approval"; selected: App.settings_section == "permissions"; clicked => { App.settings_section = "permissions"; } }
                 Row { title: "Limits"; icon: "gauge"; selected: App.settings_section == "limits"; clicked => { App.settings_section = "limits"; } }
+                        Row { title: "Usage"; icon: "activity"; selected: App.settings_section == "usage"; clicked => { App.settings_section = "usage"; } }
                         Row { title: "Devices"; icon: "lock"; selected: App.settings_section == "devices"; clicked => { App.settings_section = "devices"; } }
                         Row { title: "Updates"; icon: "refresh"; selected: App.settings_section == "updates"; clicked => { App.settings_section = "updates"; } }
                         Row { title: "About"; icon: "info"; selected: App.settings_section == "about"; clicked => { App.settings_section = "about"; } }
@@ -1032,6 +1103,7 @@ export component Settings inherits Rectangle {
                             if App.settings_section == "appearance": AppearancePage { }
                             if App.settings_section == "permissions": PermissionsPage { }
                             if App.settings_section == "limits": LimitsPage { }
+                            if App.settings_section == "usage": UsageSourcesPage { }
                             if App.settings_section == "verification": VerificationPage { }
                             if App.settings_section == "tools": ToolsPage { }
                             if App.settings_section == "capabilities": CapabilitiesPage { }

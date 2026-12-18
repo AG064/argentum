@@ -588,7 +588,7 @@ export struct RequestRowView {
 
 // One allowance window of a provider that reports limits: a row in the Usage
 // panel and a ring in the usage rings.
-export struct GoWindowView {
+export struct UsageWindowView {
     // "5-hour", "Weekly" or "Monthly".
     label: string,
     // Two letters that fit under a small ring: "5h", "Wk" or "Mo".
@@ -602,6 +602,25 @@ export struct GoWindowView {
     // "Resets in 2d 4h", or "" when the service gave no reset time.
     reset: string,
     limited: bool,
+}
+
+// A custom usage source the owner added: the limits and balance it reported,
+// shown in the Usage panel and the usage rings under its own name.
+export struct UsageSourceView {
+    // The slot id, "usage-1".
+    id: string,
+    label: string,
+    // The name in capitals, as a heading in the Usage panel.
+    title: string,
+    // The address, shown in Settings.
+    url: string,
+    // "Could not be read: ..." or "", shown above the values.
+    note: string,
+    // "Read 3 min ago", or "" before the first read.
+    read_note: string,
+    windows: [UsageWindowView],
+    balance_short: string,
+    balance_lines: [string],
 }
 
 export struct UsageDayView {

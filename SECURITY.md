@@ -88,6 +88,8 @@ Argentum contacts:
 - a web page or your search address, only when the Web fetch or Web search module is on and you approve its host
 - an http or https address the agent asks for with the Web request module, only when that module is on and you approve its method and host
 - an MCP server, only after you turn on the MCP servers and skills module and activate that server
+- the address of a custom usage source, only after you add it in Settings or with `argentum usage source add`. Argentum sends it a GET request to read limits or a balance, with its key if you gave one, to that exact host only. It uses HTTPS (plain http only for localhost), never follows redirects, and reads at most 1 MiB. Only you can add one: the agent, a model, and remote clients cannot
+- the official host of the provider you selected, to read its account balance or plan limits with the same key you set up for chat (see `docs/PROVIDERS.md`)
 
 There is no telemetry.
 

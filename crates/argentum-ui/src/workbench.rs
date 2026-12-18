@@ -517,25 +517,24 @@ pub(crate) fn parse_spend_limit(text: &str) -> Result<Option<u64>, ()> {
     }
 }
 
-/// Providers whose account balance can be read: DeepSeek and OpenRouter,
-/// over HTTPS on their own hosts.
+/// Providers whose account balance can be read, over HTTPS on their own
+/// hosts.
 fn reports_balance(endpoint: &str) -> bool {
     argentum_domain::usage_refresh::usage_source(endpoint)
-        == Some(argentum_domain::usage_refresh::UsageSource::Balance)
+        .is_some_and(argentum_domain::usage_refresh::UsageSource::reports_balance)
 }
 
 /// The saved profile whose usage is read: a profile on OpenCode Go (the
 /// selected one wins, otherwise the first), or the selected profile when it is
-/// DeepSeek or OpenRouter on its official host. A balance is never read for a
-/// profile the owner has not selected.
-pub(crate) fn go_profile_id(window: &MainWindow) -> Option<String> {
-    use argentum_domain::usage_refresh::{usage_source, UsageSource};
+/// on another provider's official host. Usage is never read for a profile the
+/// owner has not selected, except OpenCode Go.
+pub(crate) fn usage_profile_id_for(window: &MainWindow) -> Option<String> {
+    use argentum_domain::usage_refresh::usage_source;
     let profiles = window.get_provider_profiles();
     let usable = (0..profiles.row_count())
         .filter_map(|index| profiles.row_data(index))
         .filter(|profile| match usage_source(profile.endpoint.as_str()) {
-            Some(UsageSource::GoWindows) => true,
-            Some(UsageSource::Balance) => profile.selected,
+            Some(source) => source.read_when_unselected() || profile.selected,
             None => false,
         })
         .collect::<Vec<_>>();
@@ -546,40 +545,58 @@ pub(crate) fn go_profile_id(window: &MainWindow) -> Option<String> {
         .map(|profile| profile.id.to_string())
 }
 
+/// The heading of the provider's own block in the Usage panel.
+fn usage_title(window: &MainWindow, profile_id: &str, has_windows: bool) -> String {
+    let profiles = window.get_provider_profiles();
+    let source = (0..profiles.row_count())
+        .filter_map(|index| profiles.row_data(index))
+        .find(|profile| profile.id.as_str() == profile_id)
+        .and_then(|profile| {
+            argentum_domain::usage_refresh::usage_source(profile.endpoint.as_str())
+        });
+    match (has_windows, source) {
+        (true, Some(source)) => format!("{} LIMITS", source.label().to_uppercase()),
+        (true, None) => "LIMITS".to_owned(),
+        (false, _) => "ACCOUNT BALANCE".to_owned(),
+    }
+}
+
 /// Shows the allowance windows and the balance in the Usage panel and the
 /// usage rings, or clears both when the provider reported none. When a read
 /// fails and earlier values are on screen, they stay and the read note says
 /// the read failed.
-pub(crate) fn apply_go_usage(
+pub(crate) fn apply_usage(
     window: &MainWindow,
     profile_id: &str,
-    usage: Option<&argentum_domain::GoUsage>,
-    balance: Option<&argentum_domain::AccountBalance>,
+    report: Option<&argentum_domain::UsageReport>,
     error: &str,
     now_unix_seconds: u64,
 ) {
     let app = window.global::<crate::App>();
     let ok = error.is_empty();
-    let same_profile = app.get_go_usage_profile_id().as_str() == profile_id;
+    let same_profile = app.get_usage_profile_id().as_str() == profile_id;
     let has_values =
-        app.get_go_usage_windows().row_count() > 0 || !app.get_usage_balance_short().is_empty();
+        app.get_usage_windows().row_count() > 0 || !app.get_usage_balance_short().is_empty();
     // A failed read keeps the last values and says so in the note.
     if !ok && same_profile && has_values {
-        crate::finish_go_read(window, profile_id, false, now_unix_seconds);
+        crate::finish_usage_read(window, profile_id, false, now_unix_seconds);
         return;
     }
-    crate::finish_go_read(window, profile_id, ok, now_unix_seconds);
-    let balance = balance.filter(|balance| !balance.short.is_empty());
-    let usage = usage.filter(|usage| !usage.windows.is_empty());
+    crate::finish_usage_read(window, profile_id, ok, now_unix_seconds);
+    let balance = report
+        .and_then(|report| report.balance.as_ref())
+        .filter(|balance| !balance.short.is_empty());
+    let usage = report.filter(|report| !report.windows.is_empty());
     if usage.is_none() && balance.is_none() {
-        app.set_go_usage_profile_id("".into());
-        app.set_go_usage_windows(ModelRc::new(VecModel::from(
-            Vec::<crate::GoWindowView>::new(),
+        app.set_usage_profile_id("".into());
+        app.set_usage_windows(ModelRc::new(VecModel::from(
+            Vec::<crate::UsageWindowView>::new(),
         )));
-        app.set_go_usage_summary("".into());
-        app.set_go_usage_read_note("".into());
+        app.set_usage_summary("".into());
+        app.set_usage_read_note("".into());
+        app.set_usage_title("".into());
         set_balance(&app, None);
-        app.set_go_usage_note(
+        app.set_usage_note(
             if error.is_empty() {
                 ""
             } else {
@@ -590,24 +607,14 @@ pub(crate) fn apply_go_usage(
         return;
     }
     let rows = usage
-        .map(|usage| crate::usage::go_window_rows(usage, now_unix_seconds))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|row| crate::GoWindowView {
-            label: row.label.into(),
-            short_label: row.short_label.into(),
-            detail: row.detail.into(),
-            value: row.value.into(),
-            fraction: row.fraction,
-            reset: row.reset.into(),
-            limited: row.limited,
-        })
-        .collect::<Vec<_>>();
-    app.set_go_usage_profile_id(profile_id.into());
-    app.set_go_usage_windows(ModelRc::new(VecModel::from(rows)));
-    app.set_go_usage_note("".into());
+        .map(|usage| window_views(crate::usage::usage_window_rows(usage, now_unix_seconds), ""))
+        .unwrap_or_default();
+    app.set_usage_profile_id(profile_id.into());
+    app.set_usage_title(usage_title(window, profile_id, !rows.is_empty()).into());
+    app.set_usage_windows(ModelRc::new(VecModel::from(rows)));
+    app.set_usage_note("".into());
     let mut summary = usage
-        .map(|usage| crate::usage::go_summary(usage, now_unix_seconds))
+        .map(|usage| crate::usage::usage_summary(usage, now_unix_seconds))
         .unwrap_or_default();
     if let Some(balance) = balance {
         if !summary.is_empty() {
@@ -615,8 +622,239 @@ pub(crate) fn apply_go_usage(
         }
         summary.push_str(&format!("Balance {}.", balance.remaining));
     }
-    app.set_go_usage_summary(summary.into());
+    app.set_usage_summary(summary.into());
     set_balance(&app, balance);
+}
+
+/// Window rows as the views the panel and the rings use. `prefix` is a source
+/// name put before each label in the rings' tooltip, or empty.
+fn window_views(
+    rows: Vec<crate::usage::UsageWindowRow>,
+    prefix: &str,
+) -> Vec<crate::UsageWindowView> {
+    rows.into_iter()
+        .map(|row| crate::UsageWindowView {
+            label: if prefix.is_empty() {
+                row.label.into()
+            } else {
+                format!("{prefix} {}", row.label).into()
+            },
+            short_label: row.short_label.into(),
+            detail: row.detail.into(),
+            value: row.value.into(),
+            fraction: row.fraction,
+            reset: row.reset.into(),
+            limited: row.limited,
+        })
+        .collect()
+}
+
+/// What the owner's custom usage sources last reported, kept so that a failed
+/// read keeps the last values.
+struct SourceState {
+    id: String,
+    label: String,
+    url: String,
+    report: Option<argentum_domain::UsageReport>,
+    error: String,
+    /// When its values were last read, in Unix seconds.
+    read_at: u64,
+}
+
+thread_local! {
+    static SOURCES: RefCell<Vec<SourceState>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Follows the saved usage sources: new ones are listed, removed ones are
+/// dropped, and one whose address changed forgets its values. True when a
+/// source has not been read yet.
+pub(crate) fn sync_usage_sources(
+    window: &MainWindow,
+    settings: &argentum_domain::usage_settings::UsageSettings,
+    now: u64,
+) -> bool {
+    let unread = SOURCES.with(|sources| {
+        let mut sources = sources.borrow_mut();
+        let mut next = Vec::new();
+        for config in &settings.sources {
+            let kept = sources
+                .iter()
+                .position(|state| state.id == config.id && state.url == config.url);
+            let state = match kept {
+                Some(position) => {
+                    let mut state = sources.remove(position);
+                    state.label.clone_from(&config.label);
+                    state
+                }
+                None => SourceState {
+                    id: config.id.clone(),
+                    label: config.label.clone(),
+                    url: config.url.clone(),
+                    report: None,
+                    error: String::new(),
+                    read_at: 0,
+                },
+            };
+            next.push(state);
+        }
+        let unread = next
+            .iter()
+            .any(|state| state.report.is_none() && state.error.is_empty());
+        *sources = next;
+        unread
+    });
+    render_usage_sources(window, now);
+    unread
+}
+
+/// Takes what the sources reported. A source that failed keeps its last
+/// values and says the read failed.
+pub(crate) fn apply_usage_sources(
+    window: &MainWindow,
+    readings: &[argentum_domain::usage_settings::UsageSourceReading],
+    now: u64,
+) {
+    SOURCES.with(|sources| {
+        let mut sources = sources.borrow_mut();
+        for reading in readings {
+            let Some(state) = sources.iter_mut().find(|state| state.id == reading.id) else {
+                continue;
+            };
+            if reading.error.is_empty() {
+                state.report.clone_from(&reading.report);
+                state.error.clear();
+                state.read_at = now;
+            } else {
+                state.error.clone_from(&reading.error);
+            }
+        }
+    });
+    render_usage_sources(window, now);
+}
+
+/// True when some source has no values and no failed read yet.
+pub(crate) fn usage_sources_unread() -> bool {
+    SOURCES.with(|sources| {
+        sources
+            .borrow()
+            .iter()
+            .any(|state| state.report.is_none() && state.error.is_empty())
+    })
+}
+
+/// Shows every source in the Usage panel, and their windows and amounts in the
+/// usage rings.
+pub(crate) fn render_usage_sources(window: &MainWindow, now: u64) {
+    let app = window.global::<crate::App>();
+    let mut views = Vec::new();
+    let mut ring_windows = Vec::new();
+    let mut ring_amounts = Vec::new();
+    let mut ring_lines = Vec::new();
+    let mut spoken = String::new();
+    SOURCES.with(|sources| {
+        // A name is put before each line in the rings' tooltip only when more
+        // than one source reports, so a single source's lines stay short.
+        let reporting = sources
+            .borrow()
+            .iter()
+            .filter(|state| {
+                state
+                    .report
+                    .as_ref()
+                    .is_some_and(|report| !report.is_empty())
+            })
+            .count();
+        let tag = |label: &str| {
+            if reporting > 1 {
+                label.to_owned()
+            } else {
+                String::new()
+            }
+        };
+        for state in sources.borrow().iter() {
+            let report = state.report.as_ref().filter(|report| !report.is_empty());
+            let windows = report
+                .map(|report| window_views(crate::usage::usage_window_rows(report, now), ""))
+                .unwrap_or_default();
+            let balance = report
+                .and_then(|report| report.balance.as_ref())
+                .filter(|balance| !balance.short.is_empty());
+            if let Some(report) = report {
+                ring_windows.extend(window_views(
+                    crate::usage::usage_window_rows(report, now),
+                    &tag(&state.label),
+                ));
+                let summary = crate::usage::usage_summary(report, now);
+                spoken.push_str(&format!(" {}: {summary}", state.label));
+                if let Some(balance) = balance {
+                    ring_amounts.push(balance.short.clone());
+                    let prefix = if reporting > 1 {
+                        format!("{}: ", state.label)
+                    } else {
+                        String::new()
+                    };
+                    if balance.lines.is_empty() {
+                        ring_lines.push(format!("{prefix}{}", balance.remaining));
+                    }
+                    for line in &balance.lines {
+                        ring_lines.push(format!("{prefix}{line}"));
+                    }
+                    if summary.is_empty() {
+                        spoken.push_str(&format!("balance {}", balance.remaining));
+                    } else {
+                        spoken.push_str(&format!(". Balance {}", balance.remaining));
+                    }
+                }
+                spoken.push('.');
+            }
+            let note = match (&state.error, report.is_some()) {
+                (error, _) if error.is_empty() => String::new(),
+                (_, true) => "The latest read failed. Showing the last values.".to_owned(),
+                (_, false) => {
+                    "Could not be read. Check the address and the key in Settings.".to_owned()
+                }
+            };
+            views.push(crate::UsageSourceView {
+                id: state.id.clone().into(),
+                label: state.label.clone().into(),
+                title: state.label.to_uppercase().into(),
+                url: state.url.clone().into(),
+                note: note.into(),
+                read_note: if report.is_some() && state.read_at > 0 {
+                    format!(
+                        "Read {}",
+                        argentum_domain::usage_refresh::ago_text(now.saturating_sub(state.read_at))
+                    )
+                    .into()
+                } else {
+                    SharedString::default()
+                },
+                windows: ModelRc::new(VecModel::from(windows)),
+                balance_short: balance.map_or("", |balance| balance.short.as_str()).into(),
+                balance_lines: ModelRc::new(VecModel::from(
+                    balance
+                        .map(|balance| {
+                            balance
+                                .lines
+                                .iter()
+                                .map(|line| SharedString::from(line.as_str()))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default(),
+                )),
+            });
+        }
+    });
+    app.set_usage_sources(ModelRc::new(VecModel::from(views)));
+    app.set_usage_extra_windows(ModelRc::new(VecModel::from(ring_windows)));
+    app.set_usage_extra_balance(ring_amounts.join("  ").into());
+    app.set_usage_extra_lines(ModelRc::new(VecModel::from(
+        ring_lines
+            .into_iter()
+            .map(SharedString::from)
+            .collect::<Vec<_>>(),
+    )));
+    app.set_usage_extra_summary(spoken.into());
 }
 
 /// The compact balance and its breakdown, or nothing.
@@ -1283,14 +1521,15 @@ where
             let mut go_profile = None;
             if let Some(window) = weak.upgrade() {
                 window.set_usage_state("loading".into());
-                go_profile = go_profile_id(&window);
+                go_profile = usage_profile_id_for(&window);
             }
             dispatch(AppCommand::LoadProviderUsage);
             // OpenCode Go limits are read when Usage opens or is reloaded, unless
-            // a read is already waiting for its answer.
+            // a read is already waiting for its answer. So are the custom sources.
             if let Some(profile_id) = go_profile {
-                crate::request_go_usage(&profile_id);
+                crate::request_usage(&profile_id);
             }
+            crate::request_usage_sources();
         });
     }
 

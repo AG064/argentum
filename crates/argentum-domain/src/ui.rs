@@ -872,39 +872,56 @@ pub struct AccountBalance {
     pub lines: Vec<String>,
 }
 
-/// Which OpenCode Go allowance window a reading belongs to.
+/// What kind of allowance window a reading is. The kind gives a window its
+/// default name when its source gave none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum GoUsageWindowKind {
-    Rolling,
+pub enum UsageWindowKind {
+    /// A short rolling window, such as the 5-hour window of a coding plan.
+    #[serde(alias = "rolling")]
+    Session,
     Weekly,
     Monthly,
+    /// Any other allowance, named by its source.
+    Other,
 }
 
-impl GoUsageWindowKind {
-    /// The window's name as the owner reads it. The rolling window lasts five hours.
+impl UsageWindowKind {
+    /// The window's default name as the owner reads it.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Rolling => "5-hour",
+            Self::Session => "Session",
             Self::Weekly => "Weekly",
             Self::Monthly => "Monthly",
+            Self::Other => "Allowance",
         }
     }
 
-    /// A two-letter tag that fits under a small ring: "5h", "Wk" or "Mo".
+    /// A short tag that fits under a small ring: "Se", "Wk", "Mo" or "Al".
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::Rolling => "5h",
+            Self::Session => "Se",
             Self::Weekly => "Wk",
             Self::Monthly => "Mo",
+            Self::Other => "Al",
         }
     }
 }
 
-/// One OpenCode Go allowance window, as the service reported it.
+/// The most characters a source may give a window label.
+pub const MAX_USAGE_LABEL_CHARS: usize = 40;
+
+/// One allowance window, as its source reported it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoUsageWindow {
-    pub kind: GoUsageWindowKind,
+pub struct UsageWindow {
+    pub kind: UsageWindowKind,
+    /// The window's name, such as "5-hour". Empty means the kind's own name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// A tag for under a small ring, such as "5h". Empty means one made from
+    /// the label, or the kind's own tag when there is no label.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub short_label: String,
     /// Share of the allowance used, 0 to 100.
     pub percent: u8,
     /// True when the service says requests are being refused until the reset.
@@ -914,7 +931,57 @@ pub struct GoUsageWindow {
     pub resets_at_unix_seconds: Option<u64>,
 }
 
-impl GoUsageWindow {
+impl UsageWindow {
+    /// A window named by its kind.
+    pub fn new(kind: UsageWindowKind, percent: u8) -> Self {
+        Self {
+            kind,
+            label: String::new(),
+            short_label: String::new(),
+            percent,
+            limited: false,
+            resets_at_unix_seconds: None,
+        }
+    }
+
+    /// A window with its own name and tag.
+    pub fn named(mut self, label: &str, short_label: &str) -> Self {
+        self.label = label.to_owned();
+        self.short_label = short_label.to_owned();
+        self
+    }
+
+    /// The window's name: "5-hour", "Weekly" or the source's own label.
+    pub fn name(&self) -> String {
+        if self.label.is_empty() {
+            self.kind.label().to_owned()
+        } else {
+            self.label.clone()
+        }
+    }
+
+    /// The tag under a small ring. Without a given tag, a label of one word
+    /// gives its first three letters and a longer one gives its initials.
+    pub fn short_name(&self) -> String {
+        if !self.short_label.is_empty() {
+            return self.short_label.clone();
+        }
+        if self.label.is_empty() {
+            return self.kind.short_label().to_owned();
+        }
+        let words = self.label.split_whitespace().collect::<Vec<_>>();
+        if words.len() > 1 {
+            words
+                .iter()
+                .filter_map(|word| word.chars().next())
+                .take(3)
+                .collect::<String>()
+                .to_uppercase()
+        } else {
+            self.label.chars().take(3).collect()
+        }
+    }
+
     /// "21d", "2d 4h", "3h", "3h 20m", "12m" or "under a minute" until the reset, read at
     /// `now_unix_seconds`. `None` when the service gave no reset time. A reset
     /// already passed reads "now".
@@ -960,18 +1027,31 @@ impl GoUsageWindow {
 
     /// One line: "Weekly 40% used, resets in 2d 4h" or "Monthly limit reached, resets in 3h 20m".
     pub fn summary(&self, now_unix_seconds: u64) -> String {
-        format!("{} {}", self.kind.label(), self.detail(now_unix_seconds))
+        format!("{} {}", self.name(), self.detail(now_unix_seconds))
     }
 }
 
-/// The OpenCode Go allowance windows the service reported, in the order
-/// rolling, weekly, monthly. A window the service left out is absent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoUsage {
-    pub windows: Vec<GoUsageWindow>,
+/// What one usage source reported: allowance windows, an account balance, or
+/// both. Every provider and every custom source answers in this one shape.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageReport {
+    /// The windows in the order the source gave them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<UsageWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<AccountBalance>,
 }
 
-impl GoUsage {
+impl UsageReport {
+    /// True when there is nothing to show.
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+            && self
+                .balance
+                .as_ref()
+                .is_none_or(|balance| balance.short.is_empty())
+    }
+
     /// The windows on one short line for a status line, joined by a middle dot:
     /// "5h 42%", "wk 18%", "mo 6%".
     /// A window that refuses requests reads "limit" in place of its share.
@@ -980,7 +1060,7 @@ impl GoUsage {
         self.windows
             .iter()
             .map(|window| {
-                let tag = window.kind.short_label().to_lowercase();
+                let tag = window.short_name().to_lowercase();
                 if window.limited {
                     format!("{tag} limit")
                 } else {
@@ -1228,47 +1308,72 @@ mod tests {
     }
 
     #[test]
-    fn go_windows_read_short_and_long() {
-        let window = |kind, percent, limited, resets_in: Option<u64>| GoUsageWindow {
-            kind,
-            percent,
-            limited,
-            resets_at_unix_seconds: resets_in.map(|seconds| 1_000 + seconds),
+    fn usage_windows_read_short_and_long() {
+        let window = |kind, percent, limited, resets_in: Option<u64>| {
+            let mut window = UsageWindow::new(kind, percent);
+            if kind == UsageWindowKind::Session {
+                window = window.named("5-hour", "5h");
+            }
+            window.limited = limited;
+            window.resets_at_unix_seconds = resets_in.map(|seconds| 1_000 + seconds);
+            window
         };
-        let usage = GoUsage {
+        let usage = UsageReport {
             windows: vec![
-                window(GoUsageWindowKind::Rolling, 42, false, Some(2 * 3600 + 600)),
+                window(UsageWindowKind::Session, 42, false, Some(2 * 3600 + 600)),
                 window(
-                    GoUsageWindowKind::Weekly,
+                    UsageWindowKind::Weekly,
                     18,
                     false,
                     Some(4 * 86_400 + 3 * 3600),
                 ),
-                window(GoUsageWindowKind::Monthly, 6, false, None),
+                window(UsageWindowKind::Monthly, 6, false, None),
             ],
+            balance: None,
         };
-        assert_eq!(usage.windows[0].kind.label(), "5-hour");
-        assert_eq!(usage.windows[0].kind.short_label(), "5h");
+        assert_eq!(usage.windows[0].name(), "5-hour");
+        assert_eq!(usage.windows[0].short_name(), "5h");
+        assert_eq!(usage.windows[1].name(), "Weekly");
+        assert_eq!(usage.windows[1].short_name(), "Wk");
         assert_eq!(usage.windows[0].detail(1_000), "42% used, resets in 2h 10m");
         assert_eq!(
             usage.windows[1].summary(1_000),
             "Weekly 18% used, resets in 4d 3h"
         );
         assert_eq!(usage.windows[2].detail(1_000), "6% used");
-        let monthly = window(GoUsageWindowKind::Monthly, 6, false, Some(21 * 86_400));
+        let monthly = window(UsageWindowKind::Monthly, 6, false, Some(21 * 86_400));
         assert_eq!(monthly.detail(1_000), "6% used, resets in 21d");
-        let hourly = window(GoUsageWindowKind::Rolling, 6, false, Some(3 * 3600));
+        let hourly = window(UsageWindowKind::Session, 6, false, Some(3 * 3600));
         assert_eq!(hourly.detail(1_000), "6% used, resets in 3h");
         assert_eq!(usage.compact(), "5h 42% \u{b7} wk 18% \u{b7} mo 6%");
-        let blocked = GoUsage {
-            windows: vec![window(GoUsageWindowKind::Weekly, 100, true, Some(60))],
+        let blocked = UsageReport {
+            windows: vec![window(UsageWindowKind::Weekly, 100, true, Some(60))],
+            balance: None,
         };
         assert_eq!(blocked.compact(), "wk limit");
         assert_eq!(
             blocked.windows[0].detail(1_000),
             "limit reached, resets in 1m"
         );
-        assert_eq!(GoUsage { windows: vec![] }.compact(), "");
+        assert_eq!(UsageReport::default().compact(), "");
+        assert!(UsageReport::default().is_empty());
+        assert!(!usage.is_empty());
+    }
+
+    #[test]
+    fn a_source_label_gives_a_window_its_name_and_a_short_tag() {
+        let named = |label: &str| UsageWindow::new(UsageWindowKind::Other, 5).named(label, "");
+        assert_eq!(named("Token pass").name(), "Token pass");
+        assert_eq!(named("Token pass").short_name(), "TP");
+        assert_eq!(named("Credits").short_name(), "Cre");
+        assert_eq!(named("Build minutes left").short_name(), "BML");
+        assert_eq!(
+            UsageWindow::new(UsageWindowKind::Other, 5).name(),
+            "Allowance"
+        );
+        // The old wire name of the 5-hour kind still reads.
+        let kind: UsageWindowKind = serde_json::from_str("\"rolling\"").unwrap();
+        assert_eq!(kind, UsageWindowKind::Session);
     }
 
     #[test]

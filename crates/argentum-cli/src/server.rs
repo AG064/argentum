@@ -895,7 +895,8 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::SaveModelTiers { .. }
         // A balance is read with the owner's key, only when the owner asks in the app.
         | AppCommand::LoadProviderBalance { .. }
-        | AppCommand::LoadGoUsage { .. }
+        | AppCommand::LoadUsage { .. }
+        | AppCommand::LoadUsageSources
         // Imports read the owner's other agents' settings and write project
         // skills, only when the owner asks in the app or the local CLI.
         | AppCommand::ScanImports

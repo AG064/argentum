@@ -131,6 +131,19 @@ pub(crate) fn deliver_ui_provider_credential_success(
     .is_ok()
 }
 
+pub(crate) fn deliver_ui_usage_source_result(
+    ui: WeakUiHandle,
+    result: Result<(), String>,
+    added: bool,
+) -> bool {
+    slint::invoke_from_event_loop(move || {
+        if let Some(handle) = ui.upgrade() {
+            handle.apply_usage_source_result(result, added);
+        }
+    })
+    .is_ok()
+}
+
 pub(crate) fn deliver_ui_local_inference_state(
     ui: WeakUiHandle,
     active: bool,

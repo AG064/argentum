@@ -1439,6 +1439,13 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         } => {
             run_provider_usage_command(options, provider_id, json).await?;
         }
+        Arguments::UsageSource {
+            options,
+            action,
+            json,
+        } => {
+            run_usage_source_command(options, action, json).await?;
+        }
         Arguments::ProviderModelSelect {
             options,
             provider_id,
@@ -5633,54 +5640,184 @@ async fn run_provider_models_command(
     Ok(())
 }
 
-/// `argentum provider usage PROFILE_ID`: the OpenCode Go allowance windows
-/// and the account balance of DeepSeek and OpenRouter, read now from the
-/// provider's own host with the profile's saved key. Nothing is saved, so it
-/// also works while another host owns the database.
+/// Prints one usage report as indented lines: each window, then the balance.
+fn print_usage_report(report: &argentum_domain::UsageReport, now: u64) {
+    for window in &report.windows {
+        println!("  {}", window.summary(now));
+    }
+    if let Some(balance) = &report.balance {
+        println!("  Balance: {}", balance.remaining);
+        for line in &balance.lines {
+            println!("    {line}");
+        }
+        if !balance.detail.is_empty() {
+            println!("    {}", balance.detail);
+        }
+    }
+}
+
+/// `argentum provider usage [PROFILE_ID]`: what a provider reports about usage
+/// (allowance windows, an account balance, or both) and what each custom usage
+/// source reports, read now from their own addresses with their saved keys.
+/// Nothing is saved, so it also works while another host owns the database.
 async fn run_provider_usage_command(
     options: CommonOptions,
-    provider_id: String,
+    provider_id: Option<String>,
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let config = options.host_config()?;
     let _ = with_host_or_read_only(config, move |host, _access| {
         Box::pin(async move {
-            let usage = host.go_usage(&provider_id).await?;
-            let balance = host.balance(&provider_id).await?;
+            let report = match &provider_id {
+                Some(provider_id) => host.usage(provider_id).await?,
+                None => None,
+            };
+            let readings = host.read_usage_sources().await?;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs());
             if json {
                 let value = serde_json::json!({
                     "provider_id": provider_id,
-                    "available": usage.is_some() || balance.is_some(),
-                    "windows": usage.as_ref().map_or(&[][..], |usage| &usage.windows[..]),
-                    "balance": balance,
+                    "available": report.is_some(),
+                    "windows": report.as_ref().map_or(&[][..], |report| &report.windows[..]),
+                    "balance": report.as_ref().and_then(|report| report.balance.as_ref()),
+                    "sources": readings.iter().map(|reading| serde_json::json!({
+                        "id": reading.id,
+                        "label": reading.label,
+                        "windows": reading.report.as_ref().map_or(&[][..], |report| &report.windows[..]),
+                        "balance": reading.report.as_ref().and_then(|report| report.balance.as_ref()),
+                        "error": (!reading.error.is_empty()).then_some(&reading.error),
+                    })).collect::<Vec<_>>(),
                 });
                 let mut stdout = tokio::io::stdout();
                 stdout.write_all(&serde_json::to_vec(&value)?).await?;
                 stdout.write_all(b"\n").await?;
                 stdout.flush().await?;
-            } else if usage.is_none() && balance.is_none() {
-                println!("No limits or balance to show for {provider_id}: this provider reports none, or its key has no Go allowance.");
-            } else {
-                if let Some(usage) = usage {
-                    println!("OpenCode Go limits for {provider_id}");
-                    for window in &usage.windows {
-                        println!("  {}", window.summary(now));
+                return Ok::<(), Box<dyn std::error::Error>>(());
+            }
+            match (&provider_id, &report) {
+                (Some(provider_id), Some(report)) => {
+                    println!("Usage for {provider_id}");
+                    print_usage_report(report, now);
+                }
+                (Some(provider_id), None) => println!(
+                    "No limits or balance to show for {provider_id}: this provider reports none, or its key has none."
+                ),
+                (None, _) => {}
+            }
+            for reading in &readings {
+                println!("{} ({})", reading.label, reading.id);
+                match &reading.report {
+                    Some(report) => print_usage_report(report, now),
+                    None => println!("  Could not be read: {}", reading.error),
+                }
+            }
+            if provider_id.is_none() && readings.is_empty() {
+                println!("No usage sources. Add one with 'argentum usage source add LABEL URL'.");
+            }
+            Ok(())
+        })
+    })
+    .await?;
+    Ok(())
+}
+
+/// `argentum usage source list|add|remove`: the owner's custom usage sources.
+/// Adding one is the owner's own act and counts as approved network use for
+/// that one address. The key, when there is one, is read from standard input
+/// and saved in the secure store, never in the settings.
+async fn run_usage_source_command(
+    options: CommonOptions,
+    action: UsageSourceAction,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let config = options.clone().host_config()?;
+    // The key is read before the host starts, so a refused read changes nothing.
+    let key = if matches!(
+        action,
+        UsageSourceAction::Add {
+            key_from_stdin: true,
+            ..
+        }
+    ) {
+        Some(read_secret_from_stdin().await?)
+    } else {
+        None
+    };
+    with_one_shot_host(config, move |host| {
+        Box::pin(async move {
+            match action {
+                UsageSourceAction::List => {
+                    let sources = host.usage_sources()?;
+                    if json {
+                        let value = serde_json::json!({
+                            "sources": sources.iter().map(|source| serde_json::json!({
+                                "id": source.id,
+                                "label": source.label,
+                                "url": source.url,
+                                "key_saved": host.provider_credential_configured(&source.id),
+                            })).collect::<Vec<_>>(),
+                        });
+                        println!("{value}");
+                    } else if sources.is_empty() {
+                        println!(
+                            "No usage sources. Add one with 'argentum usage source add LABEL URL'."
+                        );
+                    } else {
+                        for source in &sources {
+                            println!(
+                                "{}  {}  {}  {}",
+                                source.id,
+                                source.label,
+                                source.url,
+                                if host.provider_credential_configured(&source.id) {
+                                    "key saved"
+                                } else {
+                                    "no key"
+                                }
+                            );
+                        }
                     }
                 }
-                if let Some(balance) = balance {
-                    println!("Balance for {provider_id}: {}", balance.remaining);
-                    for line in &balance.lines {
-                        println!("  {line}");
+                UsageSourceAction::Add { label, url, .. } => {
+                    let has_key = key.is_some();
+                    let source = host.add_usage_source(&label, &url, key)?;
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "id": source.id,
+                                "label": source.label,
+                                "url": source.url,
+                                "key_saved": has_key,
+                            })
+                        );
+                    } else {
+                        println!(
+                            "Added usage source {} ({}). Its address is read with a GET{}.",
+                            source.label,
+                            source.id,
+                            if has_key {
+                                ", with the saved key as a bearer token"
+                            } else {
+                                ", without a key"
+                            }
+                        );
                     }
-                    if !balance.detail.is_empty() {
-                        println!("  {}", balance.detail);
+                }
+                UsageSourceAction::Remove { target } => {
+                    let removed = host.remove_usage_source(&target)?;
+                    if json {
+                        println!("{}", serde_json::json!({ "removed": removed }));
+                    } else if removed {
+                        println!("Removed usage source {target} and its saved key.");
+                    } else {
+                        return Err(format!("no usage source named {target}").into());
                     }
                 }
             }
-            Ok::<(), Box<dyn std::error::Error>>(())
+            Ok(())
         })
     })
     .await?;
@@ -6717,7 +6854,12 @@ enum Arguments {
     },
     ProviderUsage {
         options: CommonOptions,
-        provider_id: String,
+        provider_id: Option<String>,
+        json: bool,
+    },
+    UsageSource {
+        options: CommonOptions,
+        action: UsageSourceAction,
         json: bool,
     },
     ProviderModelSelect {
@@ -7166,6 +7308,22 @@ enum VerificationAction {
     },
 }
 
+/// What `argentum usage source` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UsageSourceAction {
+    List,
+    /// A name and an address. The key, when there is one, is read from
+    /// standard input and never from an argument.
+    Add {
+        label: String,
+        url: String,
+        key_from_stdin: bool,
+    },
+    Remove {
+        target: String,
+    },
+}
+
 #[derive(Debug)]
 enum ProviderCredentialAction {
     Set,
@@ -7463,6 +7621,8 @@ where
     let mut chatgpt_account = None;
     let mut provider_subaction = None;
     let mut credential_yes = false;
+    let mut usage_words: Vec<String> = Vec::new();
+    let mut usage_key_from_stdin = false;
     let mut provider_id = None;
     let mut provider_label = None;
     let mut provider_kind = None;
@@ -7873,6 +8033,12 @@ where
                 }
                 credential_yes = true;
             }
+            "--key-stdin" if command == "usage" => {
+                if usage_key_from_stdin {
+                    return Err("--key-stdin may be supplied once".into());
+                }
+                usage_key_from_stdin = true;
+            }
             "--json" => json = true,
             "--no-color" => options.no_color = true,
             "--non-interactive" => options.non_interactive = true,
@@ -7943,6 +8109,7 @@ where
             {
                 session_title = Some(value.to_owned())
             }
+            value if command == "usage" => usage_words.push(value.to_owned()),
             value if command == "provider" && provider_action.is_none() => {
                 provider_action = Some(value.to_owned())
             }
@@ -8195,6 +8362,7 @@ where
                     | "sessions"
                     | "session"
                     | "provider"
+                    | "usage"
                     | "harness"
                     | "tool"
                     | "desktop"
@@ -8522,6 +8690,31 @@ where
                 json,
             })
         }
+        "usage" if prompt.is_some() => Err("usage does not accept a prompt".into()),
+        "usage" => {
+            let words = usage_words.iter().map(String::as_str).collect::<Vec<_>>();
+            let action = match words.as_slice() {
+                ["source", "list"] if !usage_key_from_stdin => UsageSourceAction::List,
+                ["source", "add", label, url] => UsageSourceAction::Add {
+                    label: (*label).to_owned(),
+                    url: (*url).to_owned(),
+                    key_from_stdin: usage_key_from_stdin,
+                },
+                ["source", "remove", target] if !usage_key_from_stdin => {
+                    UsageSourceAction::Remove {
+                        target: (*target).to_owned(),
+                    }
+                }
+                _ => {
+                    return Err("usage requires 'source list', 'source add LABEL URL [--key-stdin]' or 'source remove ID_OR_LABEL'".into())
+                }
+            };
+            Ok(Arguments::UsageSource {
+                options,
+                action,
+                json,
+            })
+        }
         "provider" if prompt.is_some() => Err("provider does not accept a prompt".into()),
         "provider"
             if provider_free_only && !matches!(provider_action.as_deref(), Some("models" | "refresh")) =>
@@ -8645,10 +8838,10 @@ where
                 json,
                 free_only: provider_free_only,
             }),
+            // Without a profile it shows the custom usage sources only.
             Some("usage") => Ok(Arguments::ProviderUsage {
                 options,
-                provider_id: provider_id
-                    .ok_or_else(|| "provider usage requires PROFILE_ID".to_owned())?,
+                provider_id,
                 json,
             }),
             Some("model") => Ok(Arguments::ProviderModelSelect {
@@ -9977,7 +10170,10 @@ argentum provider logout chatgpt [OPTIONS]\n  \
 argentum provider select PROFILE_ID [OPTIONS]\n  \
 argentum provider models PROFILE_ID [OPTIONS]\n  \
 argentum provider refresh PROFILE_ID [OPTIONS]\n  \
-argentum provider usage PROFILE_ID [OPTIONS]  (OpenCode Go limits, DeepSeek and OpenRouter balance)\n  \
+argentum provider usage [PROFILE_ID] [OPTIONS]  (limits and balance of a provider, and your usage sources)\n  \
+argentum usage source list [OPTIONS]\n  \
+argentum usage source add LABEL URL [--key-stdin] [OPTIONS]  (key read from standard input)\n  \
+argentum usage source remove ID_OR_LABEL [OPTIONS]\n  \
 argentum provider model PROFILE_ID --model NAME [OPTIONS]\n  \
 argentum provider budget PROFILE_ID --limits TOTAL,INPUT,MAX_OUTPUT,REQUESTED_OUTPUT,UNCERTAINTY [OPTIONS]\n  \
 argentum provider context llama-cpp [--size 8k|16k|32k|64k|128k|256k] [OPTIONS]\n  \
@@ -12250,9 +12446,76 @@ mod tests {
         ));
         assert!(matches!(
             parse_args(["provider", "usage", "opencode-go", "--json"]).expect("provider usage"),
-            Arguments::ProviderUsage { provider_id, json: true, .. } if provider_id == "opencode-go"
+            Arguments::ProviderUsage { provider_id: Some(provider_id), json: true, .. }
+                if provider_id == "opencode-go"
         ));
-        assert!(parse_args(["provider", "usage"]).is_err());
+        // Without a profile, only the custom usage sources are shown.
+        assert!(matches!(
+            parse_args(["provider", "usage"]).expect("provider usage sources"),
+            Arguments::ProviderUsage {
+                provider_id: None,
+                json: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_args(["usage", "source", "list", "--json"]).expect("usage source list"),
+            Arguments::UsageSource {
+                action: UsageSourceAction::List,
+                json: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_args([
+                "usage",
+                "source",
+                "add",
+                "Team gateway",
+                "https://usage.example.com/me",
+                "--key-stdin"
+            ])
+            .expect("usage source add"),
+            Arguments::UsageSource {
+                action: UsageSourceAction::Add { label, url, key_from_stdin: true },
+                ..
+            } if label == "Team gateway" && url == "https://usage.example.com/me"
+        ));
+        assert!(matches!(
+            parse_args(["usage", "source", "add", "Local", "http://127.0.0.1:9/u"])
+                .expect("usage source add without a key"),
+            Arguments::UsageSource {
+                action: UsageSourceAction::Add {
+                    key_from_stdin: false,
+                    ..
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_args(["usage", "source", "remove", "usage-1"]).expect("usage source remove"),
+            Arguments::UsageSource {
+                action: UsageSourceAction::Remove { target },
+                ..
+            } if target == "usage-1"
+        ));
+        // A key never comes from an argument, and the words must be complete.
+        assert!(parse_args(["usage", "source", "add", "Name"]).is_err());
+        assert!(parse_args([
+            "usage",
+            "source",
+            "add",
+            "Name",
+            "https://a.example/",
+            "key"
+        ])
+        .is_err());
+        assert!(parse_args(["usage", "source", "list", "--key-stdin"]).is_err());
+        assert!(parse_args(["usage", "source", "remove"]).is_err());
+        assert!(parse_args(["usage"]).is_err());
+        assert!(
+            parse_args(["usage", "source", "add", "N", "https://a.example/", "--key"]).is_err()
+        );
         assert!(matches!(
             parse_args(["provider", "models", "deepseek", "--json"])
                 .expect("provider models"),
