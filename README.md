@@ -57,8 +57,8 @@ on or off, and the same agent runs natively on your phone.
     <td><code>cargo run -p argentum-cli --bin argentum</code></td>
   </tr>
   <tr>
-    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.5">0.1.5</a> for Windows x64, Linux x64, macOS and Android arm64</td>
-    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.5">0.1.5</a> for Windows x64, Linux x64 and macOS</td>
+    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.6">0.1.6</a> for Windows x64, Linux x64, macOS and Android arm64</td>
+    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.6">0.1.6</a> for Windows x64, Linux x64 and macOS</td>
   </tr>
 </table>
 
@@ -91,23 +91,23 @@ tasks with `argentum device connect`; see
 
 ## Download
 
-Get [Argentum 0.1.5](https://github.com/AG064/argentum/releases/tag/v0.1.5) from the releases page. Nothing else needs installing.
+Get [Argentum 0.1.6](https://github.com/AG064/argentum/releases/tag/v0.1.6) from the releases page. Nothing else needs installing.
 What each system needs, and what has been tested, is in
 [systems, requirements and support](docs/SUPPORT_MATRIX.md).
 
 | File | What it is |
 | --- | --- |
-| `Argentum-0.1.5-windows-x64.msi` | The Windows installer. Start here on Windows |
-| `Argentum-0.1.5-windows-x64.zip` | The Windows app without installing |
-| `argentum_0.1.5_amd64.deb` | The desktop app and the command-line agent for Debian and Ubuntu |
-| `Argentum-0.1.5-linux-x64.tar.gz` | The Linux desktop app without installing |
-| `Argentum-0.1.5-macos-arm64.tar.gz` | The macOS app for Apple silicon |
-| `Argentum-0.1.5-macos-x64.tar.gz` | The macOS app for Intel Macs |
-| `Argentum-0.1.5-android-arm64.apk` | The Android app, for 64-bit ARM phones with Android 9 or later |
-| `argentum-genesis-0.1.5-windows-x64.zip` | Argentum Genesis, the command-line agent, for Windows |
-| `argentum-genesis-0.1.5-linux-x64.tar.gz` | Argentum Genesis for Linux |
-| `argentum-genesis-0.1.5-macos-arm64.tar.gz`, `argentum-genesis-0.1.5-macos-x64.tar.gz` | Argentum Genesis for macOS |
-| `argentum-genesis-desktop-control-0.1.5-windows-x64.zip` | Argentum Genesis with Windows desktop control, extensions, and MCP |
+| `Argentum-0.1.6-windows-x64.msi` | The Windows installer. Start here on Windows |
+| `Argentum-0.1.6-windows-x64.zip` | The Windows app without installing |
+| `argentum_0.1.6_amd64.deb` | The desktop app and the command-line agent for Debian and Ubuntu |
+| `Argentum-0.1.6-linux-x64.tar.gz` | The Linux desktop app without installing |
+| `Argentum-0.1.6-macos-arm64.tar.gz` | The macOS app for Apple silicon |
+| `Argentum-0.1.6-macos-x64.tar.gz` | The macOS app for Intel Macs |
+| `Argentum-0.1.6-android-arm64.apk` | The Android app, for 64-bit ARM phones with Android 9 or later |
+| `argentum-genesis-0.1.6-windows-x64.zip` | Argentum Genesis, the command-line agent, for Windows |
+| `argentum-genesis-0.1.6-linux-x64.tar.gz` | Argentum Genesis for Linux |
+| `argentum-genesis-0.1.6-macos-arm64.tar.gz`, `argentum-genesis-0.1.6-macos-x64.tar.gz` | Argentum Genesis for macOS |
+| `argentum-genesis-desktop-control-0.1.6-windows-x64.zip` | Argentum Genesis with Windows desktop control, extensions, and MCP |
 | `SHA256SUMS.txt` | Checksums for every file |
 
 The files are not code signed, and the macOS app is not notarized. Windows SmartScreen may
@@ -319,7 +319,6 @@ CLI build leaves them out.
 - The steps and diff list on each response last for the running session only.
 - Linux and macOS are new in 0.1.5. Some Windows features have no equivalent there yet, such as the local model add-on, desktop control and installing updates from the app; see [the support matrix](docs/SUPPORT_MATRIX.md#linux-and-macos). For Android, see [Argentum on Android](docs/ANDROID_HOST.md).
 - On Android, selected text has no drag handles: hold and drag to choose it, or double- or triple-tap. Formatted paragraphs (bold, code or links) are selected there by double- or triple-tap, not by holding, and selection does not span paragraphs; Copy under a reply takes all of it.
-- 0.1.5 is an interim release. Testing found problems that 0.1.6 will fix: a failed run can lose the text written so far, a new message can be refused for a few minutes after a failure, a broken reply stream is not retried, long sessions can stop on a request size limit before compacting, tool refusals give one vague message, and model lists do not refresh. See [#103](https://github.com/AG064/argentum/issues/103).
 - Linux and macOS builds are tested in CI only so far, not yet on a real Linux desktop or Mac.
 
 ## Build from source
@@ -339,7 +338,7 @@ For the terminal product, and for setup details, see
 
 ## Project status
 
-0.1.5 is the current release, for Windows x64, Linux x64, macOS (Apple silicon and Intel)
+0.1.6 is the current release, for Windows x64, Linux x64, macOS (Apple silicon and Intel)
 and Android arm64. iOS is a later target.
 
 | Read this | For |
