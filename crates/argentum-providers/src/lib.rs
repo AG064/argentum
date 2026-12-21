@@ -6530,8 +6530,18 @@ mod tests {
                             .expect("set observed stream blocking");
                         let request =
                             String::from_utf8_lossy(&read_mock_request(&mut stream)).into_owned();
-                        let _ = stream.write_all(response.as_bytes());
-                        break Some(request);
+                        // Report the request before the reply is written, and
+                        // write the reply on its own thread. A reply larger
+                        // than the socket buffers completes only once the client
+                        // reads or closes the connection, and the client's test
+                        // can be blocked in finish() waiting for this report
+                        // while it holds the runtime that would close it.
+                        let _ = request_sender.send(Some(request));
+                        let _ = thread::spawn(move || {
+                            let mut stream = stream;
+                            let _ = stream.write_all(response.as_bytes());
+                        });
+                        return;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         if Instant::now() >= deadline {
