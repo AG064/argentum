@@ -618,6 +618,27 @@ pub const COMMANDS: &[CommandEntry] = &[
         false,
     ),
     cmd(
+        "voice",
+        &["voice", "listen"],
+        "Speak and print the words, recognized on this computer",
+        Gate::None,
+        false,
+    ),
+    cmd(
+        "voice",
+        &["voice", "file"],
+        "Print the words of a WAV recording",
+        Gate::None,
+        false,
+    ),
+    cmd(
+        "voice",
+        &["voice", "say"],
+        "Read text aloud",
+        Gate::None,
+        false,
+    ),
+    cmd(
         "desktop",
         &["desktop", "status"],
         "Show desktop-control build and capability status",

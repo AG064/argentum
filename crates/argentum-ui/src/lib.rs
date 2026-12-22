@@ -42,6 +42,7 @@ mod refresh;
 mod requests;
 mod tiers;
 mod usage;
+mod voice;
 pub mod workbench;
 
 /// Formats a workspace path for presentation without exposing a raw verbatim
@@ -3542,6 +3543,7 @@ impl UiHandle {
             .set_harness_capabilities(harness_capability_model(&snapshot.capabilities));
         workbench::apply_harness_modules(&self.window, snapshot);
         module_cards::apply(&self.window, snapshot);
+        voice::apply(&self.window, snapshot);
         self.window.set_harness_loading(false);
         self.window.set_harness_pending(SharedString::default());
         self.window.set_harness_error(SharedString::default());
@@ -7104,6 +7106,7 @@ where
     {
         let workbench_dispatch = dispatch.clone();
         workbench::connect(window, move |command| workbench_dispatch(command));
+        voice::connect(window);
     }
 
     let submit_dispatch = dispatch.clone();
@@ -12077,6 +12080,7 @@ Second grows
         session_usage_and_status_bar_follow_the_owner_settings(&ui);
         go_limits_keep_their_values_when_a_read_fails(&ui);
         a_usage_limit_offers_wait_switch_and_stop(&ui);
+        voice::spoken_words_join_the_message_and_send_nothing(ui.window());
         ui.window().set_error_message(SharedString::default());
         ui.window().set_draft(SharedString::default());
         ui.window().set_active_session_id(SharedString::default());

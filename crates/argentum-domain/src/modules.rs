@@ -54,6 +54,8 @@ pub struct ModuleManifest {
     pub label: &'static str,
     /// What the owner reads before turning the module on.
     pub summary: &'static str,
+    /// What it reaches, in plain words, when that is more than its permissions say.
+    pub access: Option<&'static str>,
     pub permissions: &'static [Capability],
     pub tools: &'static [ModuleToolSpec],
     pub settings: &'static [ModuleSettingSpec],
@@ -67,6 +69,8 @@ pub const SETTING_ALLOW_LOCAL_ADDRESSES: &str = "allow-local-addresses";
 pub const SETTING_SEARCH_ADDRESS: &str = "search-address";
 pub const SETTING_IMAGE_MODELS: &str = "image-models";
 pub const IMAGES_CAPABILITY: &str = "module.images";
+pub const VOICE_INPUT_CAPABILITY: &str = "module.voice-input";
+pub const READ_ALOUD_CAPABILITY: &str = "module.read-aloud";
 
 const ALLOW_LOCAL_ADDRESSES: ModuleSettingSpec = ModuleSettingSpec {
     key: SETTING_ALLOW_LOCAL_ADDRESSES,
@@ -81,6 +85,7 @@ pub const WEB_FETCH: ModuleManifest = ModuleManifest {
     existing_capability: false,
     label: "Web fetch",
     summary: "The agent can read a web page as text. Each host asks first, and page text reaches the model as untrusted data. No scripts run and no cookies are kept.",
+    access: None,
     permissions: &[Capability::Network],
     tools: &[ModuleToolSpec {
         name: WEB_FETCH_TOOL,
@@ -99,6 +104,7 @@ pub const WEB_SEARCH: ModuleManifest = ModuleManifest {
     existing_capability: false,
     label: "Web search",
     summary: "The agent can send a search query to a search address you set, which must answer in the SearXNG JSON format. The search host asks first. Results reach the model as untrusted data.",
+    access: None,
     permissions: &[Capability::Network],
     tools: &[ModuleToolSpec {
         name: WEB_SEARCH_TOOL,
@@ -125,6 +131,7 @@ pub const WEB_REQUEST: ModuleManifest = ModuleManifest {
     existing_capability: false,
     label: "Web request",
     summary: "The agent can send one HTTP request, such as a call to a web API, with a method, headers and an optional body. Each request shows its method, address, header names and body before you approve it. Argentum adds no credentials, and headers that carry them are refused. Responses reach the model as untrusted data.",
+    access: None,
     permissions: &[Capability::Network],
     tools: &[ModuleToolSpec {
         name: WEB_REQUEST_TOOL,
@@ -145,6 +152,7 @@ pub const IMAGES: ModuleManifest = ModuleManifest {
     existing_capability: false,
     label: "Images in messages",
     summary: "Attach PNG or JPEG pictures to a message, for a model that reads images. They go only to the model provider you chose, with that message, and are not saved in the session.",
+    access: None,
     permissions: &[],
     tools: &[],
     settings: &[ModuleSettingSpec {
@@ -165,6 +173,7 @@ pub const MCP_AND_SKILLS: ModuleManifest = ModuleManifest {
     existing_capability: true,
     label: "MCP servers and skills",
     summary: "Use reviewed MCP servers and portable skills. Each server is activated by you, one at a time, and its tools ask first like built-in tools. Local MCP programs run on Windows only; elsewhere MCP servers are reached over HTTPS.",
+    access: None,
     permissions: &[Capability::UseExtensions],
     tools: &[],
     settings: &[],
@@ -182,10 +191,39 @@ pub const HOOKS: ModuleManifest = ModuleManifest {
     existing_capability: false,
     label: "Hooks",
     summary: "Your own commands run before or after a tool call, and at the start and end of a run. Each runs as a contained process under the same approvals as a shell command. A failing hook before a tool stops that call. Hook output reaches the model as untrusted data.",
+    access: None,
     permissions: &[Capability::ExecuteCommands, Capability::ExternalProcess],
     tools: &[],
     settings: &[],
     surfaces: &[],
+};
+
+/// Speaking a message. The words land in the message box and are never sent from
+/// there by voice.
+pub const VOICE_INPUT: ModuleManifest = ModuleManifest {
+    id: "voice-input",
+    capability_id: VOICE_INPUT_CAPABILITY,
+    existing_capability: false,
+    label: "Voice input",
+    summary: "Speak a message instead of typing it. The words appear in the message box for you to check and send. Uses the speech recognition of Windows, so there is nothing to download.",
+    access: Some("Your microphone, only while you record. Audio stays on this computer and is not saved"),
+    permissions: &[],
+    tools: &[],
+    settings: &[],
+    surfaces: &[SurfaceId::Conversation],
+};
+
+pub const READ_ALOUD: ModuleManifest = ModuleManifest {
+    id: "read-aloud",
+    capability_id: READ_ALOUD_CAPABILITY,
+    existing_capability: false,
+    label: "Read replies aloud",
+    summary: "Adds a button to each reply that reads it with a Windows voice. Code and addresses are left out.",
+    access: Some("Your speakers. The text stays on this computer"),
+    permissions: &[],
+    tools: &[],
+    settings: &[],
+    surfaces: &[SurfaceId::Conversation],
 };
 
 /// Every first-party agent module, in the order Settings lists them.
@@ -194,6 +232,8 @@ pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[
     WEB_SEARCH,
     WEB_REQUEST,
     IMAGES,
+    VOICE_INPUT,
+    READ_ALOUD,
     MCP_AND_SKILLS,
     HOOKS,
 ];

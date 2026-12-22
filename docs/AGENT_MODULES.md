@@ -18,6 +18,7 @@ implementation in the `argentum-modules` crate. The manifest declares:
 | `id` | Stable module id, such as `web-fetch` |
 | `capability_id` | The policy key that is the module's switch, such as `module.web-fetch` |
 | `label`, `summary` | What Settings shows before the module is turned on |
+| `access` | What it reaches in plain words, when that is more than its permissions say |
 | `permissions` | The `Capability` values its tools need, such as `Network` |
 | `tools` | Each tool's model-facing name, title, risk and whether it asks first |
 | `settings` | Owner settings, each with a key, label and kind |
@@ -128,6 +129,22 @@ accepted: a skill cannot widen what a tool may do.
 - The index format has a `kind` field for every entry (`skill` first, then
   `module`, `theme`, `mcp-server` and `model` in 0.2.0), so the 0.2.0
   marketplace reuses the index, the checksum step and the review screen.
+
+## Voice input and Read replies aloud
+
+`voice-input` (`module.voice-input`) puts a Speak button in the composer.
+`read-aloud` (`module.read-aloud`) puts a button on each reply. Both start off, add no
+tool for the agent, and run on Windows only for now, with the speech engine Windows
+already has.
+
+- The microphone is open only between pressing Speak and Stop, for two minutes at
+  most. The button says it is listening for that whole time.
+- Spoken words are added to the message box. They are never sent, and they cannot
+  approve anything or change a setting.
+- Audio stays on this computer. It is not saved, logged or sent.
+- The agent cannot start either one. Turning a module off stops it at once.
+- Windows desktop recognition is less accurate than a current cloud service. Check
+  the words before you send them. No cloud service is offered yet.
 
 ## Images in messages
 

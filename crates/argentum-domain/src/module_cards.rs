@@ -107,7 +107,9 @@ pub fn module_cards(snapshot: &HarnessSnapshot) -> Vec<ModuleCard> {
             .iter()
             .map(|permission| permission.label())
             .collect::<Vec<_>>();
-        card.access = if access.is_empty() {
+        card.access = if let Some(access) = module.access {
+            access.into()
+        } else if access.is_empty() {
             "Nothing beyond the model provider you chose".into()
         } else {
             access.join(", ")

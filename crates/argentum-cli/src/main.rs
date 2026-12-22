@@ -1689,6 +1689,11 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         Arguments::Tools { options, json } => {
             run_tool_list_command(options, json).await?;
         }
+        Arguments::Voice {
+            options,
+            action,
+            json,
+        } => run_voice_command(options, action, json).await?,
         Arguments::Desktop {
             options,
             action,
@@ -3738,6 +3743,76 @@ fn connection_state_label(state: argentum_domain::OnboardingConnectionState) -> 
         argentum_domain::OnboardingConnectionState::Reachable => "reachable",
         argentum_domain::OnboardingConnectionState::Failed => "failed",
     }
+}
+
+/// Speech on this computer. Each half needs its module on, and the microphone opens
+/// only for a person at this terminal, so a script or the agent cannot listen.
+async fn run_voice_command(
+    options: CommonOptions,
+    action: VoiceAction,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use argentum_domain::modules::{READ_ALOUD_CAPABILITY, VOICE_INPUT_CAPABILITY};
+    let at_terminal = direct_local_user_interaction(
+        options.non_interactive,
+        json,
+        io::stdin().is_terminal(),
+        io::stdout().is_terminal(),
+    );
+    let needed = match action {
+        VoiceAction::Say(_) => READ_ALOUD_CAPABILITY,
+        VoiceAction::Listen | VoiceAction::File(_) => VOICE_INPUT_CAPABILITY,
+    };
+    let config = options.host_config()?;
+    let on = with_one_shot_host(config, move |host| {
+        Box::pin(async move {
+            Ok(host
+                .harness_snapshot()?
+                .capabilities
+                .iter()
+                .any(|capability| capability.id == needed && capability.enabled))
+        })
+    })
+    .await?;
+    if !on {
+        return Err(format!(
+            "this module is off. 'argentum harness modules' shows what it reaches, and \
+             'argentum harness capability {needed} enable' turns it on"
+        )
+        .into());
+    }
+    let stop = argentum_speech::Stop::default();
+    let words = match action {
+        VoiceAction::Say(text) => {
+            tokio::task::spawn_blocking(move || argentum_speech::speak(&text, &stop)).await??;
+            return Ok(());
+        }
+        VoiceAction::File(path) => {
+            tokio::task::spawn_blocking(move || argentum_speech::transcribe_wave(&path)).await??
+        }
+        VoiceAction::Listen => {
+            if !at_terminal {
+                return Err("voice listen needs a person at an interactive terminal".into());
+            }
+            eprintln!("Listening. Press Enter to stop. Nothing is saved or sent.");
+            let done = stop.clone();
+            // Left behind if the limit ends the recording first. The process ends after this.
+            std::thread::spawn(move || {
+                let _ = io::stdin().read_line(&mut String::new());
+                done.stop();
+            });
+            tokio::task::spawn_blocking(move || {
+                argentum_speech::listen(&stop, argentum_speech::LISTEN_LIMIT)
+            })
+            .await??
+        }
+    };
+    if json {
+        println!("{}", serde_json::json!({ "text": words }));
+    } else {
+        println!("{words}");
+    }
+    Ok(())
 }
 
 fn print_module_cards(cards: &[argentum_domain::module_cards::ModuleCard]) {
@@ -7155,6 +7230,11 @@ enum Arguments {
         options: CommonOptions,
         json: bool,
     },
+    Voice {
+        options: CommonOptions,
+        action: VoiceAction,
+        json: bool,
+    },
     Desktop {
         options: CommonOptions,
         action: DesktopAction,
@@ -7424,6 +7504,14 @@ fn parse_hook_action(words: &[&str]) -> Result<HookCliAction, String> {
         }
         _ => Err(HOOK_USAGE.into()),
     }
+}
+
+#[derive(Debug)]
+enum VoiceAction {
+    /// The microphone, until Enter or the limit.
+    Listen,
+    File(PathBuf),
+    Say(String),
 }
 
 #[derive(Debug)]
@@ -7929,6 +8017,7 @@ where
     let mut harness_target = None;
     let mut harness_visibility = None;
     let mut desktop_action = None;
+    let mut voice_words = Vec::new();
     let mut desktop_window = None;
     let mut desktop_steps = None::<String>;
     let mut desktop_hwnd = None;
@@ -8506,6 +8595,7 @@ where
             unknown if command == "desktop" && unknown.starts_with('-') => {
                 return Err(format!("unknown desktop option '{unknown}'"));
             }
+            value if command == "voice" => voice_words.push(value.to_owned()),
             value if command == "desktop" && desktop_action.is_none() => {
                 desktop_action = Some(value.to_owned())
             }
@@ -8662,6 +8752,7 @@ where
                     | "harness"
                     | "tool"
                     | "desktop"
+                    | "voice"
                     | "doctor"
                     | "instructions"
                     | "context"
@@ -8775,6 +8866,20 @@ where
             Ok(Arguments::Tools { options, json })
         }
         "tool" => Err("tool requires 'list'".into()),
+        "voice" => {
+            let words = voice_words.iter().map(String::as_str).collect::<Vec<_>>();
+            let action = match words[..] {
+                ["listen"] => VoiceAction::Listen,
+                ["file", path] => VoiceAction::File(path.into()),
+                ["say", text] => VoiceAction::Say(text.into()),
+                _ => return Err("voice requires 'listen', 'file WAV_FILE' or 'say TEXT'".into()),
+            };
+            Ok(Arguments::Voice {
+                options,
+                action,
+                json,
+            })
+        }
         "desktop" if prompt.is_some() => Err("desktop does not accept a prompt".into()),
         "desktop" => {
             if !matches!(desktop_action.as_deref(), Some("look" | "run")) {
@@ -10571,6 +10676,7 @@ argentum harness backend enable|disable [OPTIONS]\n  \
 argentum harness module MODULE_ID install|enable|disable|remove [OPTIONS]\n  \
 argentum harness trajectory [SESSION_ID] [OPTIONS]\n  \
 argentum tool list [OPTIONS]\n  \
+argentum voice listen|file WAV_FILE|say TEXT [OPTIONS]\n  \
 argentum desktop status [OPTIONS]\n  \
 argentum desktop list [--json] [OPTIONS]\n  \
 argentum desktop inspect --hwnd <0x...> [--depth N] [--json] [OPTIONS]\n  \
@@ -12665,6 +12771,12 @@ mod tests {
         ));
         assert!(parse_args(["desktop", "list", "--dry-run"]).is_err());
         assert!(parse_args(["desktop", "unknown"]).is_err());
+        assert!(matches!(
+            parse_args(["voice", "say", "hello there"]).unwrap(),
+            Arguments::Voice { action: VoiceAction::Say(text), .. } if text == "hello there"
+        ));
+        assert!(parse_args(["voice", "listen", "now"]).is_err());
+        assert!(parse_args(["voice"]).is_err());
     }
 
     #[test]
