@@ -15,6 +15,9 @@ use tokio_util::sync::CancellationToken;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -123,6 +126,8 @@ fn soon(done: impl Fn() -> bool) -> bool {
 
 #[test]
 fn a_window_in_use_is_marked_and_the_mark_is_never_in_the_way() {
+    // Real pixels, or a screen at 125% rounds the places this test compares.
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let fixture = fixture();
     let target = HWND(isize::from_str_radix(&fixture.hwnd[2..], 16).unwrap() as *mut _);
     let on_target = || {
@@ -161,12 +166,13 @@ fn a_window_in_use_is_marked_and_the_mark_is_never_in_the_way() {
         place
     };
     let before = place(on_target()[0]);
+    let start = place(target);
     unsafe {
         SetWindowPos(
             target,
             None,
-            90,
-            70,
+            start.left + 50,
+            start.top + 25,
             0,
             0,
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
