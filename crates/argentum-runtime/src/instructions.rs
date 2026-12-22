@@ -225,6 +225,8 @@ fn file_paths(input: &ToolInput) -> (Vec<(&str, bool)>, bool) {
         | DesktopRun { .. }
         | InspectUi
         | UpdateUi { .. }
+        | InspectApp { .. }
+        | UpdateApp { .. }
         | Module { .. } => (vec![], false),
     }
 }

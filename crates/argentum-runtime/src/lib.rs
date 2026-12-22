@@ -59,6 +59,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex as AsyncMutex};
 mod answer_contract;
+mod app_control;
 mod approvals;
 mod presentation;
 pub mod review;
@@ -205,6 +206,8 @@ pub enum RuntimeError {
     Harness(#[from] HarnessError),
     #[error("{0}")]
     UiPreferences(String),
+    #[error("{0}")]
+    AppChangeRejected(String),
     #[error(transparent)]
     ComposableHarness(#[from] ComposableHarnessError),
     #[error(transparent)]
@@ -583,6 +586,8 @@ pub struct RuntimeService {
     git_known_paths: Arc<Mutex<BTreeMap<String, String>>>,
     run_sessions: Arc<Mutex<BTreeMap<RunId, SessionId>>>,
     active_session_runs: Arc<Mutex<BTreeMap<SessionId, RunId>>>,
+    /// Approved changes to Argentum that wait for the run to end.
+    pending_app_changes: Arc<Mutex<Vec<app_control::PendingAppChange>>>,
     retained_session_work: Arc<Mutex<BTreeMap<SessionId, usize>>>,
     active_supervisors: Arc<Mutex<BTreeMap<SessionId, LiveSupervisorClaim>>>,
     goal_runs: Arc<Mutex<BTreeMap<RunId, goal_accounting::LiveGoalRun>>>,
@@ -812,6 +817,7 @@ fn tool_failure_reaches_model(error: &RuntimeError) -> bool {
         | RuntimeError::Skill(_)
         | RuntimeError::Harness(_)
         | RuntimeError::UiPreferences(_)
+        | RuntimeError::AppChangeRejected(_)
         | RuntimeError::Platform(_)
         | RuntimeError::Instructions(_)
         | RuntimeError::CapabilityDisabled(_)
@@ -1079,6 +1085,7 @@ impl RuntimeService {
             git_known_paths: Arc::new(Mutex::new(BTreeMap::new())),
             run_sessions: Arc::new(Mutex::new(BTreeMap::new())),
             active_session_runs: Arc::new(Mutex::new(BTreeMap::new())),
+            pending_app_changes: Arc::new(Mutex::new(Vec::new())),
             retained_session_work: Arc::new(Mutex::new(BTreeMap::new())),
             active_supervisors: Arc::new(Mutex::new(BTreeMap::new())),
             goal_runs: Arc::new(Mutex::new(BTreeMap::new())),
@@ -1152,6 +1159,7 @@ impl RuntimeService {
             git_known_paths: Arc::new(Mutex::new(BTreeMap::new())),
             run_sessions: Arc::new(Mutex::new(BTreeMap::new())),
             active_session_runs: Arc::new(Mutex::new(BTreeMap::new())),
+            pending_app_changes: Arc::new(Mutex::new(Vec::new())),
             retained_session_work: Arc::new(Mutex::new(BTreeMap::new())),
             active_supervisors: Arc::new(Mutex::new(BTreeMap::new())),
             goal_runs: Arc::new(Mutex::new(BTreeMap::new())),
@@ -8029,11 +8037,25 @@ The reply stream broke. Retrying (attempt {} of {}).
                 Err(error_value) => return Err(error_value),
             }
         }
+        if let ToolInput::UpdateApp { patch } = &request.input {
+            if let Err(error_value) = self.validate_app_patch(patch, invocation.session_id) {
+                return Ok(ModelToolStep::Ready(ModelToolResult {
+                    images: Default::default(),
+                    call_id: call.id,
+                    content: format!("Rejected, nothing changed: {error_value}."),
+                }));
+            }
+        }
         let mut authorization =
             self.authorize_tool_request_with_policy(&request, &descriptor, &policy, true)?;
-        // It carries no capability, so no grant or approval mode can stand in for
-        // asking. Each interface change is shown to the person once.
-        authorization.prompt |= matches!(&request.input, ToolInput::UpdateUi { .. });
+        // They carry no capability, so no grant or approval mode can stand in for
+        // asking. Each change is shown to the person once.
+        authorization.prompt |= matches!(
+            &request.input,
+            ToolInput::UpdateUi { .. }
+                | ToolInput::UpdateApp { .. }
+                | ToolInput::InspectApp { sessions: true }
+        );
         let prepared_patch = match self.tools.prepare_mutations(
             &request,
             &self.workspace,
@@ -8631,9 +8653,11 @@ The reply stream broke. Retrying (attempt {} of {}).
                 active_runs.remove(&session_id);
             }
         }
-        if let Ok(mut lifecycles) = self.run_lifecycles.lock() {
-            lifecycles.remove(&run_id);
-        }
+        let lifecycle = self
+            .run_lifecycles
+            .lock()
+            .ok()
+            .and_then(|mut lifecycles| lifecycles.remove(&run_id));
         if let Ok(pending) = self.take_pending_for_run(run_id) {
             for (_, pending) in pending {
                 match pending.continuation {
@@ -8647,6 +8671,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                 }
             }
         }
+        self.settle_app_changes(run_id, lifecycle);
     }
 
     fn emit(&self, event: AppEvent) -> Result<(), RuntimeError> {
@@ -9260,6 +9285,15 @@ The reply stream broke. Retrying (attempt {} of {}).
             if !self.desktop_started()? {
                 reason = format!("{DESKTOP_NOTICE}\n\n{reason}");
             }
+        }
+        match &request.input {
+            ToolInput::UpdateApp { patch } => {
+                reason = format!("{reason}\n{}", self.app_patch_notice(patch)?);
+            }
+            ToolInput::InspectApp { sessions: true } => {
+                reason.push_str(" The titles go to the model you chose.");
+            }
+            _ => {}
         }
         Ok(ApprovalRequest {
             id: Uuid::new_v4(),
@@ -10866,6 +10900,34 @@ The reply stream broke. Retrying (attempt {} of {}).
                 output: self.ui_manifest()?.to_string(),
                 evidence: Default::default(),
             }),
+            ToolInput::InspectApp { sessions } => Ok(ToolResult {
+                summary: "Read Argentum's settings".into(),
+                output: self
+                    .app_manifest(
+                        self.session_for_run(request.run_id)
+                            .unwrap_or_else(|| self.session_id()),
+                        *sessions,
+                    )?
+                    .to_string(),
+                evidence: Default::default(),
+            }),
+            ToolInput::UpdateApp { patch } => {
+                let session_id = self
+                    .session_for_run(request.run_id)
+                    .unwrap_or_else(|| self.session_id());
+                match self.apply_app_patch(request.run_id, session_id, patch) {
+                    Ok(output) => Ok(ToolResult {
+                        summary: "Changed Argentum".into(),
+                        output,
+                        evidence: Default::default(),
+                    }),
+                    Err(error_value) => Ok(ToolResult {
+                        summary: "Change rejected".into(),
+                        output: format!("Rejected: {error_value}."),
+                        evidence: Default::default(),
+                    }),
+                }
+            }
             ToolInput::UpdateUi { patch } => {
                 // The approval may have sat for a while, so this validates again
                 // against current state. A rejection is an answer for the model,
@@ -12254,6 +12316,8 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
             "additionalProperties": false
         }),
         "ui_update" => ui_control::ui_update_schema(),
+        "argentum_inspect" => app_control::app_inspect_schema(),
+        "argentum_update" => app_control::app_update_schema(),
         "desktop_screenshot" => serde_json::json!({
             "type": "object",
             "properties": { "window": desktop_window },
@@ -12496,6 +12560,9 @@ fn tool_action(input: &ToolInput) -> &'static str {
         ToolInput::DesktopRun { .. } => "Use an application",
         ToolInput::InspectUi => "Read the interface settings",
         ToolInput::UpdateUi { .. } => "Change the interface",
+        ToolInput::InspectApp { sessions: true } => "List your sessions",
+        ToolInput::InspectApp { .. } => "Read Argentum's settings",
+        ToolInput::UpdateApp { .. } => "Change Argentum",
         ToolInput::Module { tool, .. } => argentum_domain::modules::module_for_tool(tool)
             .map_or("Use a module tool", |(_, spec)| spec.title),
     }
@@ -12567,6 +12634,8 @@ fn tool_target(input: &ToolInput) -> String {
         ToolInput::Module { tool, .. } => format!("module tool {tool}"),
         ToolInput::InspectUi => "interface".to_owned(),
         ToolInput::UpdateUi { patch } => patch.describe(),
+        ToolInput::InspectApp { .. } => "Argentum".to_owned(),
+        ToolInput::UpdateApp { patch } => patch.describe(),
         ToolInput::Extension { operation } => format!(
             "reviewed extension operation {}",
             hex::encode(Sha256::digest(
@@ -12858,6 +12927,26 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
                 patch: Box::new(patch),
             })
             .map_err(|_| model_input_failure(PreflightCode::InvalidArguments, None));
+    }
+    if matches!(call.name.as_str(), "argentum_inspect" | "argentum_update") {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Inspect {
+            #[serde(default)]
+            sessions: bool,
+        }
+        let parsed = if call.name == "argentum_update" {
+            serde_json::from_str(&call.arguments).map(|patch| ToolInput::UpdateApp {
+                patch: Box::new(patch),
+            })
+        } else if call.arguments.trim().is_empty() {
+            Ok(ToolInput::InspectApp { sessions: false })
+        } else {
+            serde_json::from_str::<Inspect>(&call.arguments).map(|input| ToolInput::InspectApp {
+                sessions: input.sessions,
+            })
+        };
+        return parsed.map_err(|_| model_input_failure(PreflightCode::InvalidArguments, None));
     }
     let (kind, allowed): (&str, &[&str]) = match call.name.as_str() {
         "list_directory" => ("list_directory", &["path", "max_entries"]),
@@ -13750,7 +13839,9 @@ fn validate_model_tool_input(
         | ToolInput::DesktopLook { .. }
         | ToolInput::DesktopRun { .. }
         | ToolInput::InspectUi
-        | ToolInput::UpdateUi { .. } => Vec::new(),
+        | ToolInput::UpdateUi { .. }
+        | ToolInput::InspectApp { .. }
+        | ToolInput::UpdateApp { .. } => Vec::new(),
         ToolInput::Extension { .. } | ToolInput::Module { .. } => Vec::new(),
     };
     for path in paths {
@@ -15115,6 +15206,213 @@ mod tests {
         assert_eq!(layout.visible.get(&SurfaceId::Browser), Some(&false));
     }
 
+    /// Submits a task whose model asks for `arguments`, and returns the approval.
+    async fn argentum_update_waits(
+        runtime: &TestRuntime,
+    ) -> (
+        ApprovalRequest,
+        tokio::task::JoinHandle<Result<(), RuntimeError>>,
+    ) {
+        let mut events = runtime.subscribe();
+        let running = runtime.runtime.clone();
+        let run = tokio::spawn(async move {
+            running
+                .dispatch(AppCommand::SubmitTask {
+                    prompt: "Turn on web fetch".into(),
+                })
+                .await
+        });
+        loop {
+            if let AppEvent::ApprovalRequested(approval) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                    .await
+                    .expect("approval timeout")
+                    .expect("approval event")
+            {
+                break (approval, run);
+            }
+        }
+    }
+
+    fn capability_on(runtime: &TestRuntime, id: &str) -> bool {
+        let policy = runtime.load_execution_policy().expect("policy");
+        runtime.with_harness(|harness| harness.capability_is_enabled(&policy, id))
+    }
+
+    #[tokio::test]
+    async fn the_agent_turns_a_capability_on_only_after_approval_and_after_its_turn() {
+        let id = argentum_domain::modules::FIRST_PARTY_MODULES
+            .iter()
+            .find(|module| !module.existing_capability)
+            .expect("module")
+            .capability_id;
+        let arguments: &'static str = Box::leak(
+            format!(r#"{{"capabilities":{{"{id}":true}},"sessions":[{{"title":"Set up"}}]}}"#)
+                .into_boxed_str(),
+        );
+        let (runtime, requests, _workspace_dir) =
+            interface_tool_runtime("argentum_update", arguments);
+        configure_selected_provider(&runtime, "model-tool").await;
+        // Also where nothing else asks.
+        let full = runtime.with_harness(|harness| {
+            harness
+                .apply_execution_profile(
+                    &runtime
+                        .store
+                        .load_execution_policy(runtime.project_id)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| runtime.load_execution_policy().unwrap()),
+                    "full-access",
+                )
+                .expect("full access")
+        });
+        runtime
+            .store
+            .save_execution_policy(runtime.project_id, &full)
+            .expect("save policy");
+        let _responder = runtime.connect_interactive_approval_responder();
+        let mut events = runtime.subscribe();
+
+        let (approval, run) = argentum_update_waits(&runtime).await;
+        assert!(approval.capabilities.is_empty(), "grants no capability");
+        assert!(approval.target.contains(&format!("Turn on {id}")));
+        assert!(approval
+            .target
+            .contains("Rename this session to \"Set up\""));
+        assert!(approval.reason.contains("This ends Full Access"));
+        assert!(approval.reason.contains("when this turn ends"));
+        assert!(!capability_on(&runtime, id));
+        let before = runtime.load_execution_policy().expect("policy");
+
+        runtime
+            .dispatch(AppCommand::ApproveTool {
+                approval_id: approval.id,
+                scope: ApprovalScope::Session,
+            })
+            .await
+            .expect("approve");
+        run.await.expect("join").expect("run");
+        // The run kept the policy it started with.
+        let policies = drain_events(&mut events).into_iter().position(|event| {
+            matches!(
+                event,
+                AppEvent::RunStatusChanged {
+                    lifecycle: TaskLifecycle::Complete,
+                    ..
+                }
+            )
+        });
+        assert!(policies.is_some());
+        assert!(only_tool_result(&requests).contains("takes effect when this turn ends"));
+        assert!(capability_on(&runtime, id));
+        let after = runtime.load_execution_policy().expect("policy");
+        assert_ne!(before, after);
+        assert_ne!(after.sandbox_scope, SandboxScope::Unrestricted);
+        assert_eq!(
+            runtime
+                .inspect_session(runtime.session_id())
+                .expect("session")
+                .title,
+            "Set up"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_change_to_argentum_changes_nothing() {
+        let (runtime, _requests, _workspace_dir) =
+            interface_tool_runtime("argentum_update", r#"{"capabilities":{"git.read":false}}"#);
+        configure_selected_provider(&runtime, "model-tool").await;
+        let before = runtime.load_execution_policy().expect("policy");
+        let _responder = runtime.connect_interactive_approval_responder();
+        let (approval, run) = argentum_update_waits(&runtime).await;
+        runtime
+            .dispatch(AppCommand::RejectTool {
+                approval_id: approval.id,
+            })
+            .await
+            .expect("reject");
+        let _ = run.await.expect("join");
+        assert_eq!(runtime.load_execution_policy().expect("policy"), before);
+        assert!(runtime.pending_app_changes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_run_leaves_no_change_behind_and_a_new_policy_voids_one() {
+        let (runtime, _requests, _workspace_dir) = interface_tool_runtime("ui_inspect", "{}");
+        let patch: argentum_domain::app_control::AppPatch =
+            serde_json::from_str(r#"{"capabilities":{"git.read":false}}"#).unwrap();
+        let session = runtime.session_id();
+        let before = runtime.load_execution_policy().expect("policy");
+
+        let cancelled = RunId::new_v4();
+        runtime.apply_app_patch(cancelled, session, &patch).unwrap();
+        runtime.settle_app_changes(cancelled, Some(TaskLifecycle::Cancelled));
+        assert!(runtime.pending_app_changes.lock().unwrap().is_empty());
+        assert_eq!(runtime.load_execution_policy().expect("policy"), before);
+
+        let run = RunId::new_v4();
+        runtime.apply_app_patch(run, session, &patch).unwrap();
+        let other = runtime.with_harness(|harness| {
+            harness
+                .set_capability_enabled(&before, "tool.read-output", false)
+                .unwrap()
+        });
+        runtime
+            .store
+            .save_execution_policy(runtime.project_id, &other)
+            .unwrap();
+        runtime.settle_app_changes(run, Some(TaskLifecycle::Complete));
+        assert!(runtime.pending_app_changes.lock().unwrap().is_empty());
+        assert!(capability_on(&runtime, "git.read"));
+
+        // Only the owner allows external extensions.
+        let extension: argentum_domain::app_control::AppPatch =
+            serde_json::from_str(r#"{"capabilities":{"extension.external":true}}"#).unwrap();
+        assert!(runtime.validate_app_patch(&extension, session).is_err());
+        let archive: argentum_domain::app_control::AppPatch =
+            serde_json::from_str(r#"{"sessions":[{"archived":true}]}"#).unwrap();
+        assert!(runtime.validate_app_patch(&archive, session).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_agent_reads_argentum_without_addresses_and_asks_before_session_titles() {
+        let (runtime, requests, workspace_dir) = interface_tool_runtime("argentum_inspect", "{}");
+        configure_selected_provider(&runtime, "model-tool").await;
+        let mut events = runtime.subscribe();
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "What can you do?".into(),
+            })
+            .await
+            .expect("inspect run");
+        let text = only_tool_result(&requests);
+        let manifest: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert!(manifest["capabilities"].as_array().unwrap().len() > 10);
+        assert!(manifest.get("sessions").is_none());
+        for profile in runtime.provider_profiles().unwrap() {
+            assert!(!text.contains(&profile.endpoint));
+        }
+        assert!(!text.contains(&workspace_dir.path().display().to_string()));
+        assert!(!drain_events(&mut events)
+            .iter()
+            .any(|event| matches!(event, AppEvent::ApprovalRequested(_))));
+
+        let (runtime, _requests, _workspace_dir) =
+            interface_tool_runtime("argentum_inspect", r#"{"sessions":true}"#);
+        configure_selected_provider(&runtime, "model-tool").await;
+        let _responder = runtime.connect_interactive_approval_responder();
+        let (approval, run) = argentum_update_waits(&runtime).await;
+        assert!(approval.reason.contains("titles go to the model"));
+        runtime
+            .dispatch(AppCommand::RejectTool {
+                approval_id: approval.id,
+            })
+            .await
+            .expect("reject");
+        let _ = run.await.expect("join");
+    }
+
     #[tokio::test]
     async fn rejected_interface_approval_changes_nothing() {
         let (runtime, _requests, _workspace_dir) =
@@ -16349,9 +16647,12 @@ mod tests {
         // Includes the plan, question and memory tools.
         assert_eq!(
             definitions.len(),
-            12 - hidden_by_workspace(runtime.workspace.root(), &["git_read"])
+            13 - hidden_by_workspace(runtime.workspace.root(), &["git_read"])
         );
         assert!(definitions.iter().any(|tool| tool.name == "ui_inspect"));
+        assert!(!definitions
+            .iter()
+            .any(|tool| tool.name == "argentum_update"));
         assert!(!definitions.iter().any(|tool| tool.name == "ui_update"));
         assert!(definitions.iter().any(|tool| tool.name == "read_text"));
         assert!(!definitions.iter().any(|tool| tool.name == "write_text"));
@@ -18372,8 +18673,8 @@ mod tests {
         );
         assert_eq!(
             runtime.tool_count(),
-            // 26 built-in tools and the three Web module tools.
-            29 + usize::from(cfg!(feature = "extensions"))
+            // 28 built-in tools and the three Web module tools.
+            31 + usize::from(cfg!(feature = "extensions"))
                 + 8 * usize::from(cfg!(feature = "desktop-control"))
         );
         assert!(runtime

@@ -12,6 +12,11 @@
 //!   kept in memory only, readable by the same run, and dropped when that run
 //!   ends. Nothing is written to disk.
 //!
+//! The output of a finished command is also kept in memory under its call id,
+//! so a later turn of the same session can read it again instead of running the
+//! command again. It is never written to disk, is gone when Argentum closes, and
+//! is read only while the tool that made it is still allowed.
+//!
 //! Anything that looks like a credential is never kept, in either class. The
 //! model then sees only the head and tail, with a note that the rest was not
 //! stored.
@@ -37,6 +42,12 @@ pub const READ_HEAD_BYTES: usize = 32 * 1024;
 pub const PAGE_BYTES: usize = 16 * 1024;
 /// Most turn-only outputs held in memory at once; the oldest is dropped first.
 pub const MAX_TURN_ONLY_OUTPUTS: usize = 64;
+/// Most command outputs kept in memory for later turns.
+pub const MAX_CALL_OUTPUTS: usize = 64;
+/// Most bytes of command output kept in memory for later turns.
+pub const MAX_CALL_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+/// Most characters of a command kept with its output.
+const MAX_CALL_COMMAND_CHARS: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputRetention {
@@ -93,12 +104,23 @@ struct TurnOnlyOutput {
     text: String,
 }
 
+/// The output of one finished command, for later turns of its session.
+#[derive(Debug)]
+struct CallOutput {
+    session: SessionId,
+    handle: String,
+    capability: &'static str,
+    command: Option<String>,
+    text: String,
+}
+
 /// Holds long output. `root` is the session data area for persistent output;
 /// without it, persistent output is withheld instead of written elsewhere.
 #[derive(Debug)]
 pub struct LongOutputStore {
     root: Option<PathBuf>,
     turn_only: Mutex<Vec<TurnOnlyOutput>>,
+    calls: Mutex<Vec<CallOutput>>,
 }
 
 impl LongOutputStore {
@@ -106,6 +128,7 @@ impl LongOutputStore {
         Self {
             root,
             turn_only: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -204,6 +227,79 @@ impl LongOutputStore {
             fs::read_to_string(path).map_err(|_| LongOutputError::NotFound)?
         };
         page_of(&text, offset, length)
+    }
+
+    /// Keeps the output of a finished command in memory for later turns of its
+    /// session. Output that looks like a credential is not kept, and neither is
+    /// a command that does.
+    pub fn keep_call(
+        &self,
+        session: Option<SessionId>,
+        call_id: Uuid,
+        capability: &'static str,
+        command: Option<&str>,
+        text: &str,
+    ) {
+        let Some(session) = session else { return };
+        if text.len() > MAX_CALL_OUTPUT_BYTES / 4 || looks_like_credential(text) {
+            return;
+        }
+        let command = command
+            .filter(|command| !looks_like_credential(command))
+            .map(|command| command.chars().take(MAX_CALL_COMMAND_CHARS).collect());
+        let Ok(mut calls) = self.calls.lock() else {
+            return;
+        };
+        calls.push(CallOutput {
+            session,
+            handle: call_id.to_string(),
+            capability,
+            command,
+            text: text.to_owned(),
+        });
+        let bytes = |calls: &[CallOutput]| calls.iter().map(|call| call.text.len()).sum::<usize>();
+        if calls.len() > MAX_CALL_OUTPUTS || bytes(&calls) > MAX_CALL_OUTPUT_BYTES {
+            // Several go at once, so the shown history does not change every turn.
+            while calls.len() > MAX_CALL_OUTPUTS * 3 / 4
+                || bytes(&calls) > MAX_CALL_OUTPUT_BYTES / 4 * 3
+            {
+                calls.remove(0);
+            }
+        }
+    }
+
+    /// Whether a command's output can still be read in `session`, and the
+    /// command when it was kept.
+    pub fn kept_call(&self, handle: &str, session: SessionId) -> Option<Option<String>> {
+        let calls = self.calls.lock().ok()?;
+        calls
+            .iter()
+            .find(|call| call.handle == handle && call.session == session)
+            .map(|call| call.command.clone())
+    }
+
+    /// Reads one page of a command's output from an earlier turn. `None` means
+    /// the handle names no kept command of this session. `allowed` says whether
+    /// the tool that made the output is still switched on.
+    pub fn read_call(
+        &self,
+        handle: &str,
+        session: Option<SessionId>,
+        allowed: impl Fn(&str) -> bool,
+        offset: u64,
+        length: usize,
+    ) -> Option<Result<OutputPage, LongOutputError>> {
+        let session = session?;
+        let Ok(calls) = self.calls.lock() else {
+            return Some(Err(LongOutputError::Unreadable));
+        };
+        let call = calls
+            .iter()
+            .find(|call| call.handle == handle && call.session == session)?;
+        if !allowed(call.capability) {
+            return Some(Err(LongOutputError::NotFound));
+        }
+        Some(page_of(&call.text, offset, length))
     }
 
     /// Drops the turn-only output of a run once the run has ended.
@@ -314,6 +410,57 @@ mod tests {
             store.spill("short", OutputRetention::TurnOnly, Uuid::new_v4(), None),
             SpillOutcome::Inline
         );
+    }
+
+    #[test]
+    fn a_later_turn_reads_a_command_again_only_in_its_session_and_while_allowed() {
+        let store = LongOutputStore::new(None);
+        let (session, call) = (Uuid::new_v4(), Uuid::new_v4());
+        store.keep_call(
+            Some(session),
+            call,
+            "execution.shell",
+            Some("cargo test"),
+            "12 passed",
+        );
+        store.forget_run(Uuid::new_v4());
+        let handle = call.to_string();
+        assert_eq!(
+            store.kept_call(&handle, session),
+            Some(Some("cargo test".to_owned()))
+        );
+        let read = |session, allowed: bool| {
+            store.read_call(&handle, Some(session), |_| allowed, 0, PAGE_BYTES)
+        };
+        assert_eq!(read(session, true).unwrap().unwrap().text, "12 passed");
+        assert_eq!(read(session, false), Some(Err(LongOutputError::NotFound)));
+        assert_eq!(read(Uuid::new_v4(), true), None);
+        assert_eq!(store.kept_call(&handle, Uuid::new_v4()), None);
+    }
+
+    #[test]
+    fn command_output_kept_for_later_turns_is_bounded_and_never_a_credential() {
+        let store = LongOutputStore::new(None);
+        let session = Uuid::new_v4();
+        let secret = Uuid::new_v4();
+        store.keep_call(
+            Some(session),
+            secret,
+            "execution.shell",
+            None,
+            "token ghp_0123456789abcdefABCDEF0123456789abcd",
+        );
+        assert_eq!(store.kept_call(&secret.to_string(), session), None);
+        let calls = (0..=MAX_CALL_OUTPUTS)
+            .map(|_| Uuid::new_v4())
+            .collect::<Vec<_>>();
+        for call in &calls {
+            store.keep_call(Some(session), *call, "git.read", None, "clean");
+        }
+        assert_eq!(store.kept_call(&calls[0].to_string(), session), None);
+        let last = calls.last().unwrap().to_string();
+        assert_eq!(store.kept_call(&last, session), Some(None));
+        assert!(store.calls.lock().unwrap().len() <= MAX_CALL_OUTPUTS);
     }
 
     #[test]
