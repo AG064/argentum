@@ -368,6 +368,27 @@ export struct HarnessCapabilityView {
     configurable: bool,
 }
 
+// A correction kept as a test case.
+export struct LearningCaseView {
+    id: int,
+    correction: string,
+    detail: string,
+}
+
+// One version of the workflow and how it did.
+export struct WorkflowVersionView {
+    id: int,
+    text: string,
+    in-use: bool,
+    compared: bool,
+    // The comparison is against the version in use now.
+    current: bool,
+    regressed: bool,
+    summary: string,
+    cost: string,
+    results: string,
+}
+
 // One card on the Modules page.
 export struct ModuleCardView {
     id: string,

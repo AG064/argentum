@@ -8,7 +8,7 @@ import { Badge, Btn, Divider, VDivider, Field, Focus, Icon, IconBtn, Label, Mete
 import { BrandMark } from "../components/brand.slint";
 import { RichBlocks } from "rich.slint";
 import { ModuleCardView } from "../view-models.slint";
-import { AddonProgress, BudgetSection, CapabilitiesPage, CredentialSection, DiagnosticsPage, Fact, GrantsSection, LocalModelSection, MemorySection, Notice, RuntimeOffer, PresetChips, ProviderCatalog, ToolsPage, VerificationPage } from "ops.slint";
+import { AddonProgress, BudgetSection, CapabilitiesPage, CredentialSection, DiagnosticsPage, Fact, GrantsSection, LocalModelSection, LearningSection, MemorySection, Notice, RuntimeOffer, PresetChips, ProviderCatalog, ToolsPage, VerificationPage } from "ops.slint";
 
 component Heading inherits VerticalLayout {
     in property <string> title;
@@ -979,6 +979,7 @@ component WorkspacePage inherits VerticalLayout {
         }
     }
     Text { text: "Opening a different folder keeps Argentum open. Sessions stay with the folder they belong to."; color: Theme.text-3; font-size: Theme.fs-xs + 0.5px; wrap: word-wrap; }
+    if App.learning_on: LearningSection { }
     MemorySection { }
 }
 

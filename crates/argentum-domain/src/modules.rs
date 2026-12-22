@@ -71,6 +71,7 @@ pub const SETTING_IMAGE_MODELS: &str = "image-models";
 pub const IMAGES_CAPABILITY: &str = "module.images";
 pub const VOICE_INPUT_CAPABILITY: &str = "module.voice-input";
 pub const READ_ALOUD_CAPABILITY: &str = "module.read-aloud";
+pub const LEARNING_CAPABILITY: &str = "module.learn-corrections";
 
 const ALLOW_LOCAL_ADDRESSES: ModuleSettingSpec = ModuleSettingSpec {
     key: SETTING_ALLOW_LOCAL_ADDRESSES,
@@ -226,6 +227,19 @@ pub const READ_ALOUD: ModuleManifest = ModuleManifest {
     surfaces: &[SurfaceId::Conversation],
 };
 
+pub const LEARNING: ModuleManifest = ModuleManifest {
+    id: "learn-corrections",
+    capability_id: LEARNING_CAPABILITY,
+    existing_capability: false,
+    label: "Learn from corrections",
+    summary: "Keeps your corrections as test cases and tries new working instructions against them before you use them. It starts with one thing: finding the right check to run before a pull request.",
+    access: Some("Copies of this project's CI, build and readme files, kept on this computer. They go to the model provider you chose only when you compare or ask for a proposal"),
+    permissions: &[],
+    tools: &[],
+    settings: &[],
+    surfaces: &[],
+};
+
 /// Every first-party agent module, in the order Settings lists them.
 pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[
     WEB_FETCH,
@@ -234,6 +248,7 @@ pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[
     IMAGES,
     VOICE_INPUT,
     READ_ALOUD,
+    LEARNING,
     MCP_AND_SKILLS,
     HOOKS,
 ];

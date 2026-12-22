@@ -146,6 +146,36 @@ already has.
 - Windows desktop recognition is less accurate than a current cloud service. Check
   the words before you send them. No cloud service is offered yet.
 
+## Learn from corrections
+
+`learn-corrections` (`module.learn-corrections`) turns a correction into a test case
+and tries new working instructions against it before you use them. It starts off, and
+covers one thing for now: finding the right check to run before a pull request. It is
+in Settings > Tools, next to project memory, and in `argentum learn`.
+
+1. **Keep a correction** with the command that was right. Argentum copies the
+   project's CI, build and readme files next to it, so the case can be tried later and
+   from another project. A file or a correction that looks like it holds a secret is
+   left out.
+2. **Add instructions**, in your own words or proposed by the model from this
+   project's corrections.
+3. **Compare** them with the ones in use. The same model plays every case twice, with
+   the same limits. It sees the file names, asks for the ones it wants to read, and
+   names the commands. No tool runs. Three example projects are always included, so a
+   version is also tried on projects it was not written from.
+4. **Decide.** You see which cases improved or got worse, and the requests and tokens
+   each side took. A version that got worse at something needs a second confirmation.
+   **Go back** returns to the version before.
+
+Only the owner at this computer can put a version into use. A version is text added to
+the agent's instructions. It cannot change a tool, a permission or an approval. With
+the module off, the built-in workflow is used and your cases are kept. Everything is
+stored on this computer. Cases go to the selected model provider only when you compare
+or ask for a proposal, and count toward its monthly limit.
+
+A comparison is a small sample, and models vary between runs. One case that changed is
+a hint, not proof.
+
 ## Images in messages
 
 The `images` module (`module.images`) lets the owner attach PNG or JPEG pictures

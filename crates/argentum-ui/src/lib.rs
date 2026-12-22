@@ -34,6 +34,7 @@ pub use attachments::{
     set_pending_files, AttachmentLoader,
 };
 mod drafts;
+mod learning;
 mod limits;
 mod markdown;
 mod module_cards;
@@ -1113,6 +1114,22 @@ impl UiHandle {
                 problems,
                 results,
             } => self.apply_import_scan(items, problems, results),
+            AppEvent::LearningSnapshot {
+                state,
+                most_requests,
+                notice,
+                refused,
+                operation,
+            } => learning::apply(
+                &self.window,
+                learning::Update {
+                    state,
+                    most_requests: *most_requests,
+                    notice: notice.as_deref(),
+                    refused: *refused,
+                    operation: *operation,
+                },
+            ),
             AppEvent::MemorySnapshot {
                 notes,
                 notice,
@@ -3543,6 +3560,7 @@ impl UiHandle {
             .set_harness_capabilities(harness_capability_model(&snapshot.capabilities));
         workbench::apply_harness_modules(&self.window, snapshot);
         module_cards::apply(&self.window, snapshot);
+        learning::apply_module(&self.window, snapshot);
         voice::apply(&self.window, snapshot);
         self.window.set_harness_loading(false);
         self.window.set_harness_pending(SharedString::default());
@@ -7964,6 +7982,7 @@ where
         skill_catalog_dispatch(AppCommand::ListSkillCatalog);
     });
 
+    learning::connect(window, dispatch.clone());
     let memory_dispatch = dispatch.clone();
     window
         .global::<App>()

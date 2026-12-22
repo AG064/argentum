@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AG064
 // Generated once from the previous MainWindow. Shared application state and
 // command callbacks. Rust reaches these through the aliases on MainWindow.
-import { ModuleCardView, AttachmentView, UsageWindowView, UsageSourceView, UsageTipLine, UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, LocalRunView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView, TierStepView } from "../view-models.slint";
+import { LearningCaseView, WorkflowVersionView, ModuleCardView, AttachmentView, UsageWindowView, UsageSourceView, UsageTipLine, UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, LocalRunView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView, TierStepView } from "../view-models.slint";
 
 export global App {
     in-out property <string> draft: "";
@@ -730,6 +730,27 @@ export global App {
     in-out property <bool> local_inference_busy: false;
     in-out property <string> local_inference_detail: "Optional on-device model is not loaded.";
     in-out property <[HarnessModuleView]> harness_modules: [];
+    // Learning from corrections.
+    in-out property <bool> learning_on: false;
+    in-out property <bool> learning_busy: false;
+    in-out property <bool> learning_refused: false;
+    in-out property <string> learning_operation: ""; // the run Stop cancels
+    in-out property <string> learning_notice: "";
+    in-out property <int> learning_most_requests: 0;
+    in-out property <bool> learning_built_in: true;
+    in-out property <bool> learning_can_roll_back: false;
+    in-out property <[LearningCaseView]> learning_cases: [];
+    in-out property <[WorkflowVersionView]> learning_versions: [];
+    callback learning_refresh();
+    // The correction and the right commands, one on each line.
+    callback learning_add(string, string);
+    callback learning_remove(int);
+    // Own words, or empty to have the model propose them.
+    callback learning_draft(string);
+    callback learning_compare(int);
+    callback learning_approve(int, bool);
+    callback learning_roll_back();
+    callback learning_stop(string);
     // The Modules page: browse | installed | interface.
     in-out property <string> modules_tab: "browse";
     in-out property <[ModuleCardView]> module_cards: [];

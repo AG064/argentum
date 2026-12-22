@@ -101,8 +101,9 @@ mod diagnostics;
 mod extensions;
 mod hooks;
 mod imports;
+pub mod learning;
 mod limits_settings;
-pub mod memory;
+mod memory;
 mod model_tiers;
 mod modules;
 mod run_limits;
@@ -2648,6 +2649,8 @@ impl RuntimeService {
                 | AppCommand::SetModuleSetting { .. }
                 | AppCommand::AddAgentHook { .. }
                 | AppCommand::RemoveAgentHook { .. }
+                | AppCommand::ApproveWorkflow { .. }
+                | AppCommand::RollBackWorkflow
                 | AppCommand::SetOnboardingPermission { .. }
                 | AppCommand::ApproveTool { .. }
         ) || ticket.is_some();
@@ -3335,6 +3338,13 @@ impl RuntimeService {
             AppCommand::LoadProviderUsage => self.publish_provider_usage(),
             AppCommand::ScanImports => self.publish_import_scan(Vec::new()),
             AppCommand::ImportItems { ids } => self.import_items(ids),
+            command @ (AppCommand::LoadLearning
+            | AppCommand::AddCorrection { .. }
+            | AppCommand::RemoveCorrection { .. }
+            | AppCommand::DraftWorkflow { .. }
+            | AppCommand::CompareWorkflow { .. }
+            | AppCommand::ApproveWorkflow { .. }
+            | AppCommand::RollBackWorkflow) => Box::pin(self.learning_command(command)).await,
             AppCommand::ListMemory => self.publish_memory(None),
             AppCommand::AddMemoryNote { text } => self.owner_add_memory(&text),
             AppCommand::UpdateMemoryNote { id, text } => self.owner_update_memory(id, &text),
@@ -14641,6 +14651,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::SkillInspectionSnapshot { .. }
         | AppEvent::ImportScanSnapshot { .. }
         | AppEvent::MemorySnapshot { .. }
+        | AppEvent::LearningSnapshot { .. }
         | AppEvent::AccountingSnapshot { .. }
         | AppEvent::RunDiagnosticsSnapshot { .. }
         | AppEvent::RunResultSnapshot { .. }
@@ -14814,6 +14825,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::SkillInspectionSnapshot { .. }
         | AppEvent::ImportScanSnapshot { .. }
         | AppEvent::MemorySnapshot { .. }
+        | AppEvent::LearningSnapshot { .. }
         | AppEvent::AccountingSnapshot { .. }
         | AppEvent::RunDiagnosticsSnapshot { .. }
         | AppEvent::RunResultSnapshot { .. }
@@ -14882,6 +14894,7 @@ mod tests {
     mod goal_freshness_tests;
     mod grant_lookup_tests;
     mod hook_tests;
+    mod learning_tests;
     mod local_contained_tests;
     mod minimax_continuation_tests;
     mod module_tests;

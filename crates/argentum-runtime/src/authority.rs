@@ -119,6 +119,9 @@ impl RuntimeService {
                 )
             }
             AppCommand::AddAgentHook { hook } => Ok(Some(crate::hooks::add_hook_action(hook))),
+            AppCommand::ApproveWorkflow { .. } | AppCommand::RollBackWorkflow => {
+                Ok(crate::learning::authority_action(command))
+            }
             AppCommand::RemoveAgentHook { hook_id } => {
                 Ok(Some(crate::hooks::remove_hook_action(hook_id)))
             }
