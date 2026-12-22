@@ -1284,7 +1284,7 @@ mod tests {
         let cancel = CancellationToken::new();
         phone.state.lock().unwrap().empty = 3;
         let look = engine.run("a", "Clock", &[], &cancel).unwrap();
-        assert!(look.text.contains("Save"), "{}", look.text);
+        assert!(look.text.contains("08:30"), "{}", look.text);
         phone.state.lock().unwrap().between = 3;
         let press = step(DesktopStepKind::Check, "07:00", Some("on"));
         let report = engine.run("a", "Clock", &[press], &cancel).unwrap();
