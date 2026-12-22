@@ -142,7 +142,7 @@ impl Dictation {
                         if !phrase.is_empty() {
                             let details = result.GetPhrase().map_err(engine)?;
                             let sure = !details.is_null() && {
-                                let sure = (*details).Rule.Confidence != DOUBTFUL;
+                                let sure = (*details).Base.Rule.Confidence != DOUBTFUL;
                                 CoTaskMemFree(Some(details.cast()));
                                 sure
                             };
