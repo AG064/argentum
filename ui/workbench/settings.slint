@@ -47,9 +47,9 @@ component Stepper inherits HorizontalLayout {
     callback step(int);
     spacing: Theme.sp2;
     alignment: end;
-    IconBtn { y: (parent.height - self.height) / 2; size: 26px; icon: "zoom-out"; glyph: 14px; tip: "Decrease " + label; enabled: root.enabled; clicked => { root.step(-5); } }
+    IconBtn { y: (parent.height - self.height) / 2; size: 26px; icon: "minus"; glyph: 14px; tip: "Decrease " + label; enabled: root.enabled; clicked => { root.step(-5); } }
     Text { width: 44px; text: value; color: Theme.text-2; font-size: Theme.fs-sm; horizontal-alignment: center; vertical-alignment: center; font-family: Theme.font-mono; }
-    IconBtn { y: (parent.height - self.height) / 2; size: 26px; icon: "zoom-in"; glyph: 14px; tip: "Increase " + label; enabled: root.enabled; clicked => { root.step(5); } }
+    IconBtn { y: (parent.height - self.height) / 2; size: 26px; icon: "plus"; glyph: 14px; tip: "Increase " + label; enabled: root.enabled; clicked => { root.step(5); } }
 }
 
 component Segmented inherits Rectangle {
