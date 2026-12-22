@@ -139,6 +139,7 @@ dependencies = [
  "argentum-providers",
  "argentum-runtime",
  "argentum-security",
+ "argentum-speech",
  "argentum-store",
  "argentum-tools",
  "argentum-update",
@@ -411,6 +412,14 @@ dependencies = [
  "time",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "argentum-speech"
+version = "0.1.8"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows",
 ]
 
 [[package]]

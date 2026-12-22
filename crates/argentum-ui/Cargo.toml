@@ -10,6 +10,7 @@ build = "build.rs"
 
 [dependencies]
 argentum-domain.workspace = true
+argentum-speech.workspace = true
 base64.workspace = true
 # Card thumbnails and the larger preview decode a chosen PNG or JPEG. Already
 # in the build through Slint.

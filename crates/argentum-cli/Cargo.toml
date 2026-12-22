@@ -41,6 +41,7 @@ argentum-providers.workspace = true
 base64.workspace = true
 argentum-runtime.workspace = true
 argentum-security.workspace = true
+argentum-speech.workspace = true
 argentum-store.workspace = true
 argentum-tools.workspace = true
 argentum-update.workspace = true
