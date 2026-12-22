@@ -55,6 +55,8 @@ const LINGER: Duration = Duration::from_secs(30);
 const RING: Duration = Duration::from_millis(900);
 /// How often the sign follows its window.
 const FOLLOW: Duration = Duration::from_millis(33);
+/// A ring as large as an 8K screen.
+const MAX_RING_PIXELS: i64 = 7_680 * 4_320;
 /// The Argentum red, as red, green and blue.
 const RED: (u32, u32, u32) = (0xD2, 0x20, 0x2E);
 
@@ -375,7 +377,8 @@ fn ring(window: HWND, place: [i32; 4]) -> Option<Placed> {
     let gap = (2.0 * scale).round() as i32;
     let margin = (4.0 * scale).ceil() as i32 + gap;
     let (wide, high) = (place[2] - place[0], place[3] - place[1]);
-    if wide > 20_000 || high > 20_000 {
+    // The application says how large its control is, so it cannot ask for any size.
+    if wide > 20_000 || high > 20_000 || i64::from(wide) * i64::from(high) > MAX_RING_PIXELS {
         return None;
     }
     Some((
