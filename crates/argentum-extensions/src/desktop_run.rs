@@ -58,13 +58,13 @@ use crate::desktop::{
 };
 use crate::desktop_drawn::{self, Reader};
 use crate::desktop_sign;
+use crate::screen_view::{
+    changes, clip, lines, number, one_line, plain, whole_view, Can, Control, Found, Target, DRAWN,
+    MAX_NAME, MAX_VALUE,
+};
 
-/// Controls read from one application, and lines sent to the model.
+/// Controls read from one application.
 const MAX_NODES: usize = 2_000;
-const MAX_LINES: usize = 300;
-const MAX_VIEW_BYTES: usize = 24 * 1024;
-const MAX_NAME: usize = 160;
-const MAX_VALUE: usize = 200;
 /// How long a step waits for its control, and a whole run for everything.
 const STEP_WAIT: Duration = Duration::from_secs(4);
 const RUN_WAIT: Duration = Duration::from_secs(30);
@@ -347,45 +347,33 @@ struct Engine {
     reader: Option<Option<Reader>>,
 }
 
-/// The role of text that was read from a picture.
-const DRAWN: &str = "drawn";
-
 /// One control, as read in one look.
 struct Node {
     element: IUIAutomationElement,
     process: u32,
     top: HWND,
-    role: &'static str,
-    name: String,
-    id: String,
-    value: Option<String>,
-    toggle: Option<bool>,
-    expanded: Option<bool>,
-    selected: bool,
-    enabled: bool,
-    focused: bool,
-    offscreen: bool,
-    password: bool,
-    can: Can,
-    depth: usize,
     /// Where it is on the screen.
     place: RECT,
-    /// For drawn text, the middle of it counted from the window's corner.
-    at: Option<(i32, i32)>,
-    /// Its number among controls with the same role and name, when there are
-    /// more than one.
-    number: usize,
+    control: Control,
 }
 
-#[derive(Default, Clone, Copy)]
-struct Can {
-    invoke: bool,
-    toggle: bool,
-    select: bool,
-    expand: bool,
-    set: bool,
-    scroll: bool,
-    scroll_to: bool,
+impl std::ops::Deref for Node {
+    type Target = Control;
+    fn deref(&self) -> &Control {
+        &self.control
+    }
+}
+
+impl AsRef<Control> for Node {
+    fn as_ref(&self) -> &Control {
+        &self.control
+    }
+}
+
+impl AsMut<Control> for Node {
+    fn as_mut(&mut self) -> &mut Control {
+        &mut self.control
+    }
 }
 
 const PROPERTIES: [UIA_PROPERTY_ID; 23] = [
@@ -413,12 +401,6 @@ const PROPERTIES: [UIA_PROPERTY_ID; 23] = [
     UIA_ExpandCollapseExpandCollapseStatePropertyId,
     UIA_SelectionItemIsSelectedPropertyId,
 ];
-
-enum Found {
-    One(usize),
-    None,
-    Many(Vec<String>),
-}
 
 impl Engine {
     fn new() -> windows::core::Result<Self> {
@@ -635,22 +617,15 @@ impl Engine {
                 element: element.clone(),
                 process,
                 top: hwnd,
-                role: DRAWN,
-                name,
-                id: String::new(),
-                value: None,
-                toggle: None,
-                expanded: None,
-                selected: false,
-                enabled: true,
-                focused: false,
-                offscreen: false,
-                password: false,
-                can: Can::default(),
-                depth: 1,
                 place: RECT::default(),
-                at: Some(drawn.at),
-                number: 0,
+                control: Control {
+                    role: DRAWN,
+                    name,
+                    enabled: true,
+                    depth: 1,
+                    at: Some(drawn.at),
+                    ..Control::default()
+                },
             });
         }
     }
@@ -728,7 +703,7 @@ impl Engine {
             if looked {
                 *nodes = self.look(root, process, cancel)?;
             }
-            let reason = match target.find(nodes, step.kind) {
+            let reason = match target.find(nodes, step.kind, &|node| ready(node).is_ok()) {
                 Found::One(index) => {
                     let node = &nodes[index];
                     if !looked && !self.same(node) {
@@ -1205,30 +1180,32 @@ fn node(element: &IUIAutomationElement, top: HWND, process: u32, depth: usize) -
     Some(Node {
         process,
         top,
-        role: role(number(UIA_ControlTypePropertyId).unwrap_or(0)),
-        name: one_line(&string(UIA_NamePropertyId), MAX_NAME),
-        id: one_line(&string(UIA_AutomationIdPropertyId), 64),
-        value: value.map(|value| one_line(&value, MAX_VALUE)),
-        toggle: can
-            .toggle
-            .then(|| number(UIA_ToggleToggleStatePropertyId) == Some(ToggleState_On.0)),
-        expanded: can
-            .expand
-            .then(|| number(UIA_ExpandCollapseExpandCollapseStatePropertyId))
-            .flatten()
-            .filter(|state| *state != ExpandCollapseState_LeafNode.0)
-            .map(|state| state != ExpandCollapseState_Collapsed.0),
-        selected: can.select && flag(UIA_SelectionItemIsSelectedPropertyId, false),
-        enabled: flag(UIA_IsEnabledPropertyId, false),
-        focused: flag(UIA_HasKeyboardFocusPropertyId, false),
-        offscreen: flag(UIA_IsOffscreenPropertyId, true),
-        password,
-        can,
-        depth,
         place: unsafe { element.CachedBoundingRectangle() }.unwrap_or_default(),
-        at: None,
-        number: 0,
         element: element.clone(),
+        control: Control {
+            role: role(number(UIA_ControlTypePropertyId).unwrap_or(0)),
+            name: one_line(&string(UIA_NamePropertyId), MAX_NAME),
+            id: one_line(&string(UIA_AutomationIdPropertyId), 64),
+            value: value.map(|value| one_line(&value, MAX_VALUE)),
+            toggle: can
+                .toggle
+                .then(|| number(UIA_ToggleToggleStatePropertyId) == Some(ToggleState_On.0)),
+            expanded: can
+                .expand
+                .then(|| number(UIA_ExpandCollapseExpandCollapseStatePropertyId))
+                .flatten()
+                .filter(|state| *state != ExpandCollapseState_LeafNode.0)
+                .map(|state| state != ExpandCollapseState_Collapsed.0),
+            selected: can.select && flag(UIA_SelectionItemIsSelectedPropertyId, false),
+            enabled: flag(UIA_IsEnabledPropertyId, false),
+            focused: flag(UIA_HasKeyboardFocusPropertyId, false),
+            offscreen: flag(UIA_IsOffscreenPropertyId, true),
+            password,
+            can,
+            depth,
+            at: None,
+            number: 0,
+        },
     })
 }
 
@@ -1275,361 +1252,6 @@ fn role(control_type: i32) -> &'static str {
             _ => "control",
         },
     }
-}
-
-const ROLES: [&str; 41] = [
-    DRAWN,
-    "button",
-    "calendar",
-    "checkbox",
-    "combobox",
-    "edit",
-    "link",
-    "image",
-    "item",
-    "list",
-    "menu",
-    "menubar",
-    "menuitem",
-    "progress",
-    "radio",
-    "scrollbar",
-    "slider",
-    "spinner",
-    "statusbar",
-    "tabs",
-    "tab",
-    "text",
-    "toolbar",
-    "tree",
-    "treeitem",
-    "group",
-    "thumb",
-    "grid",
-    "row",
-    "document",
-    "splitbutton",
-    "window",
-    "pane",
-    "header",
-    "column",
-    "table",
-    "titlebar",
-    "separator",
-    "control",
-    "tooltip",
-    "custom",
-];
-
-/// Two controls with the same role and name are told apart by their order.
-fn number(nodes: &mut [Node]) {
-    let mut seen: HashMap<(&'static str, String), Vec<usize>> = HashMap::new();
-    for (index, node) in nodes.iter().enumerate() {
-        let name = if node.name.is_empty() {
-            format!("id:{}", node.id)
-        } else {
-            plain(&node.name)
-        };
-        seen.entry((node.role, name)).or_default().push(index);
-    }
-    for same in seen.into_values().filter(|same| same.len() > 1) {
-        for (position, index) in same.into_iter().enumerate() {
-            nodes[index].number = position + 1;
-        }
-    }
-}
-
-impl Node {
-    /// How the model names this control.
-    fn label(&self) -> String {
-        let mut label = self.role.to_owned();
-        if !self.name.is_empty() {
-            label.push_str(&format!(" \"{}\"", self.name));
-        } else if !self.id.is_empty() {
-            label.push_str(&format!(" id:{}", self.id));
-        }
-        if self.number > 0 {
-            label.push_str(&format!(" #{}", self.number));
-        }
-        label
-    }
-
-    fn acts(&self) -> bool {
-        let can = self.can;
-        self.at.is_some() || can.invoke || can.toggle || can.select || can.expand || can.set
-    }
-
-    /// Frames and decoration tell the model nothing.
-    fn shown(&self) -> bool {
-        if self.depth == 0 {
-            return true;
-        }
-        if self.offscreen || matches!(self.role, "scrollbar" | "thumb" | "titlebar" | "separator") {
-            return false;
-        }
-        self.password
-            || self.acts()
-            || self.value.as_deref().is_some_and(|value| !value.is_empty())
-            || (!self.name.is_empty() && !matches!(self.role, "pane" | "group" | "image"))
-    }
-
-    fn line(&self) -> String {
-        use std::fmt::Write as _;
-        let mut line = self.label();
-        if let Some((x, y)) = self.at {
-            let _ = write!(line, " at {x},{y}");
-            return line;
-        }
-        if self.password {
-            line.push_str(" password, not usable");
-            return line;
-        }
-        if let Some(value) = self.value.as_deref().filter(|value| *value != self.name) {
-            let _ = write!(line, " = \"{value}\"");
-        }
-        match self.toggle {
-            Some(true) => line.push_str(" on"),
-            Some(false) => line.push_str(" off"),
-            None => {}
-        }
-        match self.expanded {
-            Some(true) => line.push_str(" open"),
-            Some(false) => line.push_str(" closed"),
-            None => {}
-        }
-        if self.selected {
-            line.push_str(" selected");
-        }
-        if !self.enabled {
-            line.push_str(" disabled");
-        }
-        if self.focused {
-            line.push_str(" focused");
-        }
-        line
-    }
-}
-
-fn lines(nodes: &[Node]) -> Vec<String> {
-    let mut lines = nodes
-        .iter()
-        .filter(|node| node.shown())
-        .map(Node::line)
-        .collect::<Vec<_>>();
-    let hidden = nodes
-        .iter()
-        .filter(|node| node.offscreen && node.acts())
-        .count();
-    if hidden > 0 {
-        lines.push(format!("({hidden} more controls are scrolled out of view)"));
-    }
-    lines
-}
-
-fn whole_view(lines: &[String]) -> String {
-    let mut text = String::new();
-    for (index, line) in lines.iter().enumerate() {
-        if index >= MAX_LINES || text.len() + line.len() > MAX_VIEW_BYTES {
-            text.push_str(&format!("({} more lines left out)\n", lines.len() - index));
-            break;
-        }
-        text.push_str(line);
-        text.push('\n');
-    }
-    text
-}
-
-/// Lines that went and lines that came, or `None` when most of it changed and
-/// the whole view is shorter.
-fn changes(before: &[String], after: &[String]) -> Option<String> {
-    let count = |lines: &[String]| {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for line in lines {
-            *counts.entry(line.clone()).or_default() += 1;
-        }
-        counts
-    };
-    let left_out = |from: &[String], mut other: HashMap<String, usize>| {
-        from.iter()
-            .filter(|line| match other.get_mut(*line) {
-                Some(count) if *count > 0 => {
-                    *count -= 1;
-                    false
-                }
-                _ => true,
-            })
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let gone = left_out(before, count(after));
-    let new = left_out(after, count(before));
-    if gone.is_empty() && new.is_empty() {
-        return Some("Nothing visible changed.\n".into());
-    }
-    if gone.len() + new.len() > after.len() {
-        return None;
-    }
-    let mut text = String::from("Changed:\n");
-    for line in &gone {
-        text.push_str(&format!("- {line}\n"));
-    }
-    for line in &new {
-        text.push_str(&format!("+ {line}\n"));
-    }
-    (text.len() <= MAX_VIEW_BYTES).then_some(text)
-}
-
-/// A control as a step names it: a role, a name or `id:`, and a number, each
-/// optional.
-struct Target {
-    role: Option<String>,
-    name: String,
-    id: Option<String>,
-    number: usize,
-}
-
-impl Target {
-    fn parse(text: &str) -> Self {
-        let mut rest = text.trim();
-        let mut number = 0;
-        if let Some((head, tail)) = rest.rsplit_once('#') {
-            if let Ok(value) = tail.trim().parse::<usize>() {
-                if head.is_empty() || head.ends_with(char::is_whitespace) {
-                    number = value;
-                    rest = head.trim_end();
-                }
-            }
-        }
-        let first = rest.split_whitespace().next().unwrap_or("");
-        let word = first.to_ascii_lowercase();
-        let after = rest[first.len()..].trim_start();
-        // "Menu" alone is a name. A role is followed by a name, or numbered.
-        let mut role = None;
-        if ROLES.contains(&word.as_str())
-            && (after.starts_with('"')
-                || after.starts_with("id:")
-                || (after.is_empty() && number > 0))
-        {
-            role = Some(word);
-            rest = after;
-        }
-        if let Some(id) = rest.strip_prefix("id:") {
-            return Self {
-                role,
-                name: String::new(),
-                id: Some(id.trim().to_owned()),
-                number,
-            };
-        }
-        let name = rest
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix('"'))
-            .unwrap_or(rest);
-        Self {
-            role,
-            name: plain(name),
-            id: None,
-            number,
-        }
-    }
-
-    fn find(&self, nodes: &[Node], kind: DesktopStepKind) -> Found {
-        let role = |node: &Node| self.role.as_deref().is_none_or(|role| role == node.role);
-        let mut matches = nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| role(node))
-            .filter(|(_, node)| match &self.id {
-                Some(id) => node.id == *id,
-                None => plain(&node.name) == self.name,
-            })
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        if self.number > 0 {
-            return matches
-                .iter()
-                .copied()
-                .find(|index| nodes[*index].number == self.number)
-                .map_or(Found::None, Found::One);
-        }
-        if matches.is_empty() && self.id.is_none() && self.name.chars().count() >= 3 {
-            // A part of a name is enough when only one control has it.
-            matches = nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, node)| role(node) && plain(&node.name).contains(&self.name))
-                .map(|(index, _)| index)
-                .collect();
-        }
-        // A label and its button often share a name. Take the one that can do
-        // what the step asks.
-        let able = |node: &Node| match kind {
-            DesktopStepKind::Press => node.acts(),
-            DesktopStepKind::Set => node.can.set || node.password,
-            DesktopStepKind::Check => node.can.toggle,
-            DesktopStepKind::Expand | DesktopStepKind::Collapse => node.can.expand,
-            DesktopStepKind::Scroll => node.can.scroll,
-            _ => true,
-        };
-        let mut narrow = |keep: &dyn Fn(&Node) -> bool| {
-            if matches.len() > 1 {
-                let kept = matches
-                    .iter()
-                    .copied()
-                    .filter(|index| keep(&nodes[*index]))
-                    .collect::<Vec<_>>();
-                if !kept.is_empty() {
-                    matches = kept;
-                }
-            }
-        };
-        narrow(&able);
-        narrow(&|node| ready(node).is_ok());
-        narrow(&|node| node.acts());
-        match matches.as_slice() {
-            [] => Found::None,
-            [one] => Found::One(*one),
-            // Waiting for a name is over when any control has it.
-            [first, ..] if kind == DesktopStepKind::Wait => Found::One(*first),
-            many => Found::Many(many.iter().take(6).map(|i| nodes[*i].label()).collect()),
-        }
-    }
-}
-
-/// Names without the marks that differ between what is shown and what a
-/// person writes: access keys, trailing dots and colons, case.
-fn plain(name: &str) -> String {
-    name.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('&', "")
-        .trim_end_matches(['.', '\u{2026}', ':'])
-        .to_lowercase()
-}
-
-fn one_line(text: &str, limit: usize) -> String {
-    let text = text
-        .chars()
-        .take(limit * 4)
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
-    clip(
-        &text.split_whitespace().collect::<Vec<_>>().join(" "),
-        limit,
-    )
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_owned();
-    }
-    text.chars().take(limit).chain("...".chars()).collect()
 }
 
 fn top_level_windows() -> Vec<HWND> {
@@ -1832,42 +1454,6 @@ fn check_live(hwnd: HWND, process: u32) -> Result<(), DesktopError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn text(lines: &[&str]) -> Vec<String> {
-        lines.iter().map(|line| (*line).to_owned()).collect()
-    }
-
-    #[test]
-    fn targets_are_read_the_way_a_view_shows_them() {
-        let target = Target::parse("button \"Save &As...\" #2");
-        assert_eq!(target.role.as_deref(), Some("button"));
-        assert_eq!((target.name.as_str(), target.number), ("save as", 2));
-        let target = Target::parse("Menu");
-        assert_eq!((target.role, target.name.as_str()), (None, "menu"));
-        let target = Target::parse("edit #3");
-        assert_eq!(target.role.as_deref(), Some("edit"));
-        assert_eq!((target.name.as_str(), target.number), ("", 3));
-        let target = Target::parse("edit id:first name");
-        assert_eq!(target.id.as_deref(), Some("first name"));
-        // A name with a number sign in it stays a name.
-        assert_eq!(Target::parse("Issue#12").name, "issue#12");
-    }
-
-    #[test]
-    fn only_what_changed_is_sent() {
-        let before = text(&["window \"A\"", "edit \"Name\"", "button \"Save\" disabled"]);
-        let after = text(&[
-            "window \"A\"",
-            "edit \"Name\" = \"x\"",
-            "button \"Save\" disabled",
-        ]);
-        assert_eq!(
-            changes(&before, &after).unwrap(),
-            "Changed:\n- edit \"Name\"\n+ edit \"Name\" = \"x\"\n"
-        );
-        assert!(changes(&before, &before).unwrap().contains("Nothing"));
-        assert!(changes(&before, &text(&["window \"B\""])).is_none());
-    }
 
     #[test]
     fn programs_that_could_widen_a_run_are_refused() {

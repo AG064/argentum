@@ -36,6 +36,7 @@ argentum-app.workspace = true
 argentum-android-inference = { workspace = true, optional = true }
 argentum-cli.workspace = true
 argentum-domain.workspace = true
+argentum-extensions = { workspace = true, features = ["desktop-control"] }
 argentum-platform.workspace = true
 argentum-providers = { workspace = true, optional = true }
 argentum-security = { workspace = true, optional = true }

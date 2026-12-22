@@ -3049,7 +3049,10 @@ impl RuntimeService {
                 Ok(())
             }
             AppCommand::LoadDesktopStatus => {
-                let built = cfg!(all(windows, feature = "desktop-control"));
+                let built = cfg!(all(
+                    any(windows, target_os = "android"),
+                    feature = "desktop-control"
+                ));
                 let harness = self.harness_snapshot()?;
                 let capability = harness
                     .capabilities
@@ -12115,10 +12118,30 @@ const SINGLE_DESKTOP_TOOLS: [&str; 6] = [
     "desktop_screenshot",
 ];
 
-/// Shown with the first desktop approval in a workspace.
+/// Shown with the first approval for using applications in a workspace.
+#[cfg(target_os = "android")]
+const DESKTOP_NOTICE: &str = "Phone use starts here for the first time. Argentum can open your applications and read the text they show, and what it reads goes to the model you chose. No picture of the screen is taken. Argentum can also press controls and type in your applications. It does not use password fields, Android settings, permission questions, terminals, password managers or itself. While it uses the phone, a red frame and a Stop button show on the screen. After this, it opens and reads applications without asking. Pressing or typing still asks, unless you use Full Access with approvals off. You can turn phone use off in the capabilities or in Android settings at any time.";
+/// Shown with the first approval for using applications in a workspace.
+#[cfg(not(target_os = "android"))]
 const DESKTOP_NOTICE: &str = "Computer use starts here for the first time. Argentum can read the text in your open windows, and what it reads goes to the model you chose. Where an application draws its text itself, a picture of that window is read on this computer and not sent. Argentum can also press controls, click and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window. After this, it looks at windows without asking. Pressing, clicking or typing still asks, unless you use Full Access with approvals off. You can turn computer use off in the capabilities at any time.";
 /// The record of the owner's yes to that notice.
 const DESKTOP_START_GRANT: &str = "Owner approved the first use of the desktop";
+
+/// What the model is told about naming a window and a step. A phone has
+/// applications in place of windows, and no mouse or keyboard.
+#[cfg(not(target_os = "android"))]
+const LOOK_WINDOW_HELP: &str = "A handle from the list, or a part of a title only one window has.";
+#[cfg(not(target_os = "android"))]
+const RUN_WINDOW_HELP: &str =
+    "A handle from desktop_look, or a part of a title only one window has.";
+#[cfg(not(target_os = "android"))]
+const STEP_HELP: &str = "press: activate a control or drawn text. click: a mouse click, only for what press cannot do; `on` may also be a point such as `120,340`, counted from the window's corner. set: replace a field's text. check: on or off. scroll: up, down, left or right. wait: until a control is there. keys: chords such as Ctrl+S, separated by spaces. type: text as keys. keys and type work only while the window is in front; use press and set when you can.";
+#[cfg(target_os = "android")]
+const LOOK_WINDOW_HELP: &str = "The name of an application, or its package from the list.";
+#[cfg(target_os = "android")]
+const RUN_WINDOW_HELP: &str = "The name of an application, or its package from desktop_look.";
+#[cfg(target_os = "android")]
+const STEP_HELP: &str = "press: tap a control. click: a tap where press does not work; `on` may also be a point on the screen such as `120,340`. set: replace a field's text. type: add to a field's text. check: on or off. expand, collapse: open or close a control. scroll: up, down, left or right, one page. wait: until a control is there. keys: Back, Home or Enter, separated by spaces.";
 
 fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinition> {
     if let Some(tool) = argentum_modules::module_tool(&descriptor.id) {
@@ -12217,14 +12240,14 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
         "desktop_look" => serde_json::json!({
             "type": "object",
             "properties": {
-                "window": { "type": "string", "maxLength": 256, "description": "A handle from the list, or a part of a title only one window has." }
+                "window": { "type": "string", "maxLength": 256, "description": LOOK_WINDOW_HELP }
             },
             "additionalProperties": false
         }),
         "desktop_run" => serde_json::json!({
             "type": "object",
             "properties": {
-                "window": { "type": "string", "minLength": 1, "maxLength": 256, "description": "A handle from desktop_look, or a part of a title only one window has." },
+                "window": { "type": "string", "minLength": 1, "maxLength": 256, "description": RUN_WINDOW_HELP },
                 "steps": {
                     "type": "array",
                     "minItems": 1,
@@ -12235,7 +12258,7 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                             "do": {
                                 "type": "string",
                                 "enum": ["press", "click", "set", "check", "expand", "collapse", "scroll", "wait", "keys", "type"],
-                                "description": "press: activate a control or drawn text. click: a mouse click, only for what press cannot do; `on` may also be a point such as `120,340`, counted from the window's corner. set: replace a field's text. check: on or off. scroll: up, down, left or right. wait: until a control is there. keys: chords such as Ctrl+S, separated by spaces. type: text as keys. keys and type work only while the window is in front; use press and set when you can."
+                                "description": STEP_HELP
                             },
                             "on": { "type": "string", "maxLength": argentum_domain::desktop::MAX_DESKTOP_TARGET_CHARS, "description": "The control as desktop_look shows it, such as `button \"Save\"`, `edit id:name` or `button \"Edit\" #2`. Its name alone is enough when only one control has it. Text the application draws itself is shown as `drawn \"Play\" at 120,340`." },
                             "text": { "type": "string", "maxLength": 1024, "description": "For set, check, scroll, keys and type." }

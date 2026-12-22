@@ -549,6 +549,12 @@ export global App {
     in-out property <bool> workspace_is_chosen_folder: false;
     in-out property <string> workspace_path_example: "C:\\projects\\my-app";
     callback open_all_files_settings();
+    // Android only: the accessibility service that phone use works through.
+    // The owner turns it on in Android settings.
+    in-out property <bool> phone_use_supported: false;
+    in-out property <bool> phone_use_on: false;
+    callback open_phone_use_settings();
+    callback refresh_phone_use();
     callback refresh_workspace_access();
     callback use_app_workspace();
     // Writes one session's messages and events, with credentials removed, to a

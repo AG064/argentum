@@ -209,6 +209,19 @@ public final class ArgentumActivity extends NativeActivity {
         return com.argentum.bridge.ArgentumFilePicker.takePickedFiles();
     }
 
+    /** One request of phone use and its answer. Null while the owner has it off. */
+    public String argentumPhoneCall(String request) {
+        return com.argentum.bridge.ArgentumPhoneUse.call(request);
+    }
+
+    public boolean argentumPhoneUseOn() {
+        return com.argentum.bridge.ArgentumPhoneUse.isOn();
+    }
+
+    public boolean argentumOpenPhoneUseSettings() {
+        return com.argentum.bridge.ArgentumPhoneUse.openSettings(this);
+    }
+
     public void argentumRestart() {
         com.argentum.bridge.ArgentumSharedStorage.restart(this);
     }

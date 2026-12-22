@@ -16,6 +16,10 @@ pub mod desktop_sign;
 pub mod http;
 pub mod lifecycle;
 pub mod package;
+#[cfg(feature = "desktop-control")]
+pub mod phone;
+#[cfg(feature = "desktop-control")]
+mod screen_view;
 pub mod wire;
 
 /// The first-party desktop path exists only when the optional Windows feature

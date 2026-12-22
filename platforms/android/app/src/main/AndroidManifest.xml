@@ -14,6 +14,14 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <!-- Phone use lists the applications that have an icon, to open one by name. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
@@ -46,6 +54,21 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-requested on-device model operation" />
+        </service>
+
+        <!-- Off until the owner turns it on in Android settings. Only Android
+             itself can connect to it. -->
+        <service
+            android:name=".bridge.ArgentumPhoneUse"
+            android:exported="true"
+            android:label="@string/phone_use_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/phone_use" />
         </service>
     </application>
 </manifest>

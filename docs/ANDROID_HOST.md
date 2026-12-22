@@ -152,6 +152,45 @@ storage does not allow running programs from it, so scripts there run as
 Argentum is distributed as an APK from GitHub, not Google Play, which restricts
 All files access.
 
+## Phone use
+
+Phone use is [computer use](WINDOWS_APPLICATION_CONTROL.md) for the phone. You ask for
+something, and the agent opens an application, reads what it shows and presses its
+controls. It uses the same two tools and the same steps as on Windows.
+
+To turn it on:
+
+1. Open Settings > Workspace, tap Turn on in Android settings under Phone use, and
+   turn on Argentum phone use there. Android calls this a restricted setting for
+   applications from outside a store. If it refuses, open the app info of Argentum,
+   choose Allow restricted settings in the menu, and try again.
+2. Turn on Phone use in the capabilities of Argentum.
+
+`desktop_look` lists the applications that have an icon. With the name of one, it
+opens that application and reads its controls. `desktop_run` carries out up to 32
+steps in one application: `press`, `click`, `set`, `type`, `check`, `expand`,
+`collapse`, `scroll`, `wait`, and `keys` for Back, Home and Enter. Enter needs Android
+11 or later. The result lists what changed.
+
+- It works through the accessibility interface of Android. It takes no picture of the
+  screen, so any model that can call tools can use it. What an application draws
+  itself, such as a game, is not readable.
+- While a run uses the phone, there is a red frame around the screen, a ring on the
+  control in use, and an Argentum: Stop button over the clock in the status bar. The
+  frame and the ring let every touch through. Stop ends phone use for that run.
+- When a step needs your approval, Argentum comes to the front and asks. After you
+  allow it, the application comes back.
+- A run stays in one application and stops when another one comes to the front.
+- Argentum itself, Android settings, permission questions, installers, the status bar,
+  terminals and known password managers are never read or pressed, and neither are
+  password fields.
+- Before it presses something, it checks that the control still says what it said when
+  it was read.
+- Nothing works while the phone is locked.
+
+The rules are in `crates/argentum-extensions/src/phone.rs`, tested without a phone. The
+Android side is `ArgentumPhoneUse.java`.
+
 ## Session export
 
 Settings > About > Export this session, or Export in a conversation's actions,
