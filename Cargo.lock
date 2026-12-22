@@ -300,6 +300,7 @@ dependencies = [
  "argentum-ui",
  "cc",
  "jni 0.22.5",
+ "serde_json",
  "slint",
  "tokio",
  "tracing",
