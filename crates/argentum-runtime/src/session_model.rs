@@ -148,7 +148,21 @@ impl RuntimeService {
         budget: &ModelBudget,
         model: &str,
     ) -> Option<(ProviderProfile, ModelBudget)> {
-        if budget.revision.get_version_num() != 8 {
+        // A pre-upgrade automatic budget used a v4 ID and had no owner input
+        // limit. Recognize it only when its complete values still equal today's
+        // automatic settings for this exact profile. Do not rewrite the saved
+        // record; an explicit session choice may only make the limits smaller.
+        let legacy_auto = budget.revision.get_version_num() == 4
+            && budget.input_limit_tokens.is_none()
+            && self
+                .automatic_model_budget(profile)
+                .ok()
+                .flatten()
+                .is_some_and(|mut candidate| {
+                    candidate.revision = budget.revision;
+                    &candidate == budget
+                });
+        if budget.revision.get_version_num() != 8 && !legacy_auto {
             return self.fallback_profile_budget(profile, budget, model);
         }
         let mut selected = profile.clone();

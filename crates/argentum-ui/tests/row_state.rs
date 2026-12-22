@@ -163,4 +163,29 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
     assert!(app.invoke_row_open(key.as_str().into()));
     let back = picture(&window);
     assert!(back == open, "the row came back as it was left");
+
+    // The second delta is still queued when another task is accepted. Even
+    // after the old redraw timer fires it must not repopulate the new turn.
+    ui.apply_event(&AppEvent::AssistantReasoningDelta {
+        run_id: run,
+        text: "previous evidence".into(),
+    });
+    ui.apply_event(&AppEvent::AssistantReasoningDelta {
+        run_id: run,
+        text: " queued tail".into(),
+    });
+    ui.apply_event(&AppEvent::TaskAccepted(argentum_domain::Task {
+        id: argentum_domain::TaskId::new_v4(),
+        session_id,
+        prompt: "Next turn".into(),
+        lifecycle: argentum_domain::TaskLifecycle::Queued,
+        created_at: time::OffsetDateTime::UNIX_EPOCH,
+    }));
+    std::thread::sleep(Duration::from_millis(150));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.window().get_user_prompt(), "Next turn");
+    assert_eq!(ui.window().get_current_reasoning(), "");
+    assert_eq!(app.get_live_segments().row_count(), 0);
+    assert_eq!(app.get_live_changes().row_count(), 0);
+    assert_eq!(app.get_live_final().row_count(), 0);
 }

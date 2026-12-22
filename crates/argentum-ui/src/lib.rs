@@ -1322,6 +1322,18 @@ impl UiHandle {
                 if self.active_session_id() != Some(task.session_id) {
                     return;
                 }
+                // A scheduled redraw may still be holding the previous turn's
+                // buffered deltas. Do not let it redraw the previous run's
+                // activity while the newly accepted task awaits its run ID.
+                {
+                    let mut projection = self.projection();
+                    projection.pending_reply.clear();
+                    projection.pending_reasoning.clear();
+                    projection.live_settled = Settled::default();
+                    projection.final_settled = Settled::default();
+                    projection.step_settled.clear();
+                }
+                self.window.set_active_run_id(SharedString::default());
                 self.window.set_submission_pending(false);
                 clear_question(&self.window.global::<App>());
                 // A new turn, whoever sent it, replaces the choices at a limit.
@@ -8411,6 +8423,10 @@ where
         let Some(window) = reset_budget_window.upgrade() else {
             return;
         };
+        if !window.global::<App>().get_advanced_context() {
+            window.set_provider_budget_error("Enable Advanced context controls first.".into());
+            return;
+        }
         if window.get_running() || !window.get_provider_pending().is_empty() {
             return;
         }
@@ -8436,6 +8452,10 @@ where
                 return;
             };
             if tokens <= 0 || window.get_running() || !window.get_provider_pending().is_empty() {
+                return;
+            }
+            if !window.global::<App>().get_advanced_context() {
+                window.set_provider_context_error("Enable Advanced context controls first.".into());
                 return;
             }
             let profile_id = window.get_provider_id().to_string();

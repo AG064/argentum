@@ -379,7 +379,7 @@ Reasoning that a route streams is shown as thinking, whether it comes in the `re
 
 In the desktop app, the model menu above the composer shows the thinking levels of the model in use. It also asks whether a model choice applies to **This session** or becomes the **New default**. A session's own model:
 
-- is another model of the same provider, and only one whose known context window holds the run's limits;
+- is another model of the same provider; automatic budgets narrow to the selected model, while explicit and legacy budgets require a model known to hold those limits;
 - changes only the model a request names, as a fallback does. The run keeps its provider, budget, spend limit, goal budgets, approvals and permissions;
 - is named in run details for each step that used it;
 - is kept in memory only. It ends when the session is archived, when you choose a new default model or provider, or when the app closes.

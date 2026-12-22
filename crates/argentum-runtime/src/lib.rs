@@ -17260,6 +17260,16 @@ mod tests {
             )
             .expect("an explicit session model selection sizes its own requests");
         assert_eq!(session_budget.usable_context_tokens, 16_384);
+        let mut legacy_auto = resolved.clone();
+        legacy_auto.revision = uuid::Uuid::new_v4();
+        assert!(runtime
+            .session_model_route(
+                argentum_domain::model_tiers::ModelStep::Planning,
+                &profile,
+                &legacy_auto,
+                "deepseek-v4.1-flash-fast"
+            )
+            .is_ok());
         assert!(runtime
             .session_model_route(
                 argentum_domain::model_tiers::ModelStep::Planning,
@@ -20185,6 +20195,51 @@ mod tests {
                 ..
             } if *run_budget == budget
         )));
+    }
+
+    #[tokio::test]
+    async fn new_hosted_session_model_can_complete_a_short_turn_without_manual_context() {
+        let workspace = tempfile::tempdir().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "deepseek",
+                mode: ScriptedMode::Answers,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        runtime
+            .dispatch(AppCommand::SaveProviderProfile {
+                profile: ProviderProfile {
+                    id: "deepseek".into(),
+                    label: "DeepSeek".into(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: "https://api.deepseek.com/".into(),
+                    model: "deepseek-v4-pro".into(),
+                    selected: true,
+                },
+            })
+            .await
+            .unwrap();
+        runtime
+            .dispatch(AppCommand::SetSessionModel {
+                session_id: runtime.session_id(),
+                model: Some("deepseek-v4.1-flash-fast".into()),
+            })
+            .await
+            .expect("unlisted Fast model selectable on an automatic budget");
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("the first coding turn fits the provisional model budget");
+        assert!(requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.model == "deepseek-v4.1-flash-fast"));
     }
 
     #[tokio::test]
