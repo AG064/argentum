@@ -1160,7 +1160,7 @@ impl AgentTool for InspectAppTool {
             id: "argentum_inspect".into(),
             capability_id: "tool.app-inspect".into(),
             title: "Inspect Argentum".into(),
-            summary: "Read what this app, Argentum, can do and how it is set up: capabilities and modules such as web search, providers, models and token use. Call it when the user asks about Argentum or wants something it cannot do yet."
+            summary: "Read how this app, Argentum, is set up: modules such as web search, providers, models, token use. For questions about Argentum, or when something is not turned on."
                 .into(),
             capabilities: Vec::new(),
             risk: ToolRisk::ReadOnly,
@@ -1189,7 +1189,7 @@ impl AgentTool for UpdateAppTool {
             id: "argentum_update".into(),
             capability_id: "tool.app-update".into(),
             title: "Change Argentum".into(),
-            summary: "Turn Argentum's capabilities on or off, switch the provider or model, or rename, pin and archive sessions. The user approves every request. Call argentum_inspect first for the ids.".into(),
+            summary: "Turn capabilities on or off, switch provider or model, rename, pin or archive sessions. The user approves each request. Get ids from argentum_inspect.".into(),
             capabilities: Vec::new(),
             risk: ToolRisk::Mutation,
             requires_approval: true,

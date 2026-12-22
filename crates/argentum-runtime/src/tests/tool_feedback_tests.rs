@@ -2154,7 +2154,8 @@ async fn mutation_trace_uses_verified_creation_modification_and_deletion_paths()
     assert!(!root.path().join("delete.txt").exists());
 }
 
-fn builtin_catalog_bytes(needs: WorkspaceNeeds) -> (usize, usize) {
+/// Counts the tools `counted` picks, and the bytes that describe them.
+fn builtin_catalog_bytes(needs: WorkspaceNeeds, counted: fn(&str) -> bool) -> (usize, usize) {
     let root = tempfile::tempdir().unwrap();
     let registry = ToolRegistry::with_builtins(WorkspaceManager::new(
         CapabilityBroker::new(root.path(), ApprovalPolicy::default()).unwrap(),
@@ -2168,7 +2169,7 @@ fn builtin_catalog_bytes(needs: WorkspaceNeeds) -> (usize, usize) {
         .descriptors()
         .iter()
         .filter(|descriptor| harness.capability_is_enabled(&policy, &descriptor.capability_id))
-        .filter(|descriptor| needs.offers(&descriptor.id))
+        .filter(|descriptor| needs.offers(&descriptor.id) && counted(&descriptor.id))
         .filter_map(model_tool_definition)
         .collect::<Vec<_>>();
     let bytes = definitions
@@ -2187,19 +2188,38 @@ const CATALOG_BYTES_BEFORE: usize = 17_211;
 
 #[test]
 fn the_builtin_tool_catalog_stays_small() {
-    let (count, bytes) = builtin_catalog_bytes(WorkspaceNeeds {
-        git: true,
-        cargo: true,
-    });
+    // The two tools that operate Argentum came later and have their own limit.
+    let operates = |id: &str| id.starts_with("argentum_");
+    let (count, bytes) = builtin_catalog_bytes(
+        WorkspaceNeeds {
+            git: false,
+            cargo: false,
+        },
+        operates,
+    );
+    eprintln!("tools that operate Argentum: {count} tools, {bytes} bytes");
+    assert_eq!(count, 2);
+    assert!(bytes <= 1_500, "{bytes}");
+    let others = |id: &str| !id.starts_with("argentum_");
+    let (count, bytes) = builtin_catalog_bytes(
+        WorkspaceNeeds {
+            git: true,
+            cargo: true,
+        },
+        others,
+    );
     eprintln!("builtin catalog in a Rust repository: {count} tools, {bytes} bytes");
     assert!(count > 10, "{count}");
     // Shorter descriptions alone cut about a third.
     assert!(bytes * 3 <= CATALOG_BYTES_BEFORE * 2, "{bytes}");
     // A workspace with neither Git nor Cargo is offered about half.
-    let (plain_count, plain_bytes) = builtin_catalog_bytes(WorkspaceNeeds {
-        git: false,
-        cargo: false,
-    });
+    let (plain_count, plain_bytes) = builtin_catalog_bytes(
+        WorkspaceNeeds {
+            git: false,
+            cargo: false,
+        },
+        others,
+    );
     eprintln!("builtin catalog in a plain folder: {plain_count} tools, {plain_bytes} bytes");
     // The read_output tool is always offered, and execute_shell gained the
     // background flag. Together they add 129 bytes over the half-size guard,
