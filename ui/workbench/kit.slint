@@ -384,6 +384,8 @@ export component Chip inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> max-label: 220px;
     in property <color> tint: Theme.text-2;
+    // Other buttons give way first, so this label is never cut.
+    in property <bool> whole-label: false;
     // Shows the icon alone, where there is no room. Screen readers still get the label.
     in property <bool> icon-only: false;
     // An icon alone is square, so it is as wide as a finger needs on a phone.
@@ -414,7 +416,7 @@ export component Chip inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
             max-width: max-label;
-            min-width: 24px;
+            min-width: root.whole-label ? min(self.preferred-width, root.max-label) : 24px;
         }
         if trailing-chevron: AgIcon { name: "chevron-down"; size: 12px; tint: Theme.text-3; y: (parent.height - self.height) / 2; }
     }
