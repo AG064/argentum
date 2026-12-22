@@ -7760,6 +7760,8 @@ The reply stream broke. Retrying (attempt {} of {}).
                 // model promise work it could never do.
                 .filter(|descriptor| process_tool_supported(&descriptor.capability_id))
                 .filter(|descriptor| needs.offers(&descriptor.id))
+                // desktop_look and desktop_run do all of this in fewer calls.
+                .filter(|descriptor| !SINGLE_DESKTOP_TOOLS.contains(&descriptor.id.as_str()))
                 .filter(|descriptor| {
                     let fixed_verification_scope = policy.profile_id == "verification"
                         || policy.source_profile_id.as_deref() == Some("verification");
@@ -8931,6 +8933,14 @@ The reply stream broke. Retrying (attempt {} of {}).
         tool_binding(input)
     }
 
+    fn desktop_started(&self) -> Result<bool, RuntimeError> {
+        Ok(self.store.owner_granted(
+            self.project_id,
+            argentum_domain::Capability::ControlDesktop,
+            DESKTOP_START_GRANT,
+        )?)
+    }
+
     fn authorize_tool_request(
         &self,
         request: &ToolRequest,
@@ -8985,6 +8995,10 @@ The reply stream broke. Retrying (attempt {} of {}).
             self.store
                 .authorization_grants(self.project_id, &descriptor.capabilities, &subjects)?
         };
+        let desktop_started = descriptor
+            .capabilities
+            .contains(&argentum_domain::Capability::ControlDesktop)
+            && self.desktop_started()?;
         let mut grant_ids = Vec::new();
         let mut prompt = false;
         let mut try_without_grant = false;
@@ -9004,6 +9018,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                     session_id,
                     project_id: self.project_id,
                     at: now(),
+                    desktop_started,
                 },
                 &grants,
             )?;
@@ -9228,6 +9243,23 @@ The reply stream broke. Retrying (attempt {} of {}).
                 );
             }
         }
+        if descriptor
+            .capabilities
+            .contains(&argentum_domain::Capability::ControlDesktop)
+        {
+            if let ToolInput::DesktopRun { window, .. }
+            | ToolInput::DesktopLook {
+                window: Some(window),
+            } = &request.input
+            {
+                if let Some(label) = argentum_tools::desktop_window_label(window) {
+                    reason = format!("{reason} The window is {label}.");
+                }
+            }
+            if !self.desktop_started()? {
+                reason = format!("{DESKTOP_NOTICE}\n\n{reason}");
+            }
+        }
         Ok(ApprovalRequest {
             id: Uuid::new_v4(),
             run_id: request.run_id,
@@ -9294,7 +9326,13 @@ The reply stream broke. Retrying (attempt {} of {}).
                 created_at: now(),
                 expires_at: None,
                 issuer: GrantIssuer::User,
-                reason: format!("User approved {}", approval.action),
+                reason: if capability == argentum_domain::Capability::ControlDesktop
+                    && approval.reason.starts_with(DESKTOP_NOTICE)
+                {
+                    DESKTOP_START_GRANT.into()
+                } else {
+                    format!("User approved {}", approval.action)
+                },
                 revoked_at: None,
             };
             self.store.save_approval_grant(self.project_id, &record)?;
@@ -12065,6 +12103,22 @@ pub(crate) fn set_read_text_line_maximum(parameters: &mut serde_json::Value, max
     }
 }
 
+/// One small desktop action for each call. They stay for the command line and
+/// for older sessions, and are not offered to a model.
+const SINGLE_DESKTOP_TOOLS: [&str; 6] = [
+    "desktop_list_windows",
+    "desktop_inspect",
+    "desktop_invoke",
+    "desktop_type_text",
+    "desktop_press_keys",
+    "desktop_screenshot",
+];
+
+/// Shown with the first desktop approval in a workspace.
+const DESKTOP_NOTICE: &str = "Computer use starts here for the first time. Argentum can read the text in your open windows, and what it reads goes to the model you chose. It can also press controls and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window. After this, it looks at windows without asking. Pressing or typing still asks, unless you use Full Access with approvals off. You can turn computer use off in the capabilities at any time.";
+/// The record of the owner's yes to that notice.
+const DESKTOP_START_GRANT: &str = "Owner approved the first use of the desktop";
+
 fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinition> {
     if let Some(tool) = argentum_modules::module_tool(&descriptor.id) {
         return Some(ModelToolDefinition {
@@ -12157,6 +12211,40 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                 "keys": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 32 } }
             },
             "required": ["window", "element", "keys"],
+            "additionalProperties": false
+        }),
+        "desktop_look" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "window": { "type": "string", "maxLength": 256, "description": "A handle from the list, or a part of a title only one window has." }
+            },
+            "additionalProperties": false
+        }),
+        "desktop_run" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "window": { "type": "string", "minLength": 1, "maxLength": 256, "description": "A handle from desktop_look, or a part of a title only one window has." },
+                "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": argentum_domain::desktop::MAX_DESKTOP_STEPS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "do": {
+                                "type": "string",
+                                "enum": ["press", "set", "check", "expand", "collapse", "scroll", "wait", "keys", "type"],
+                                "description": "press: click a control. set: replace a field's text. check: on or off. scroll: up, down, left or right. wait: until a control is there. keys: chords such as Ctrl+S, separated by spaces. type: text as keys. keys and type work only while the window is in front; use press and set when you can."
+                            },
+                            "on": { "type": "string", "maxLength": argentum_domain::desktop::MAX_DESKTOP_TARGET_CHARS, "description": "The control as desktop_look shows it, such as `button \"Save\"`, `edit id:name` or `button \"Edit\" #2`. Its name alone is enough when only one control has it." },
+                            "text": { "type": "string", "maxLength": 1024, "description": "For set, check, scroll, keys and type." }
+                        },
+                        "required": ["do"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["window", "steps"],
             "additionalProperties": false
         }),
         "ui_inspect" => serde_json::json!({
@@ -12402,6 +12490,9 @@ fn tool_action(input: &ToolInput) -> &'static str {
         ToolInput::DesktopTypeText { .. } => "Type bounded desktop text",
         ToolInput::DesktopPressKeys { .. } => "Press bounded desktop keys",
         ToolInput::DesktopScreenshot { .. } => "Capture desktop window",
+        ToolInput::DesktopLook { window: None } => "List the open windows",
+        ToolInput::DesktopLook { .. } => "Read a window",
+        ToolInput::DesktopRun { .. } => "Use an application",
         ToolInput::InspectUi => "Read the interface settings",
         ToolInput::UpdateUi { .. } => "Change the interface",
         ToolInput::Module { tool, .. } => argentum_domain::modules::module_for_tool(tool)
@@ -12526,6 +12617,21 @@ fn tool_target(input: &ToolInput) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        ToolInput::DesktopLook { window: None } => "open windows".to_owned(),
+        ToolInput::DesktopLook {
+            window: Some(window),
+        } => format!("window {:?}", truncate_utf8_bytes(window.clone(), 256)),
+        ToolInput::DesktopRun { window, steps } => {
+            // Every step is shown. Long text is cut, with its length.
+            let mut target = format!("window {:?}", truncate_utf8_bytes(window.clone(), 256));
+            for step in steps {
+                target.push('\n');
+                target.push_str(&argentum_domain::secret_mask::mask_command(
+                    &step.describe(),
+                ));
+            }
+            target
+        }
         ToolInput::DesktopScreenshot { window } => format!(
             "desktop window {} pid {}; PrintWindow capture",
             window.hwnd, window.process_id
@@ -12834,6 +12940,8 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
         "desktop_type_text" => ("desktop_type_text", &["window", "element", "text", "mode"]),
         "desktop_press_keys" => ("desktop_press_keys", &["window", "element", "keys"]),
         "desktop_screenshot" => ("desktop_screenshot", &["window"]),
+        "desktop_look" => ("desktop_look", &["window"]),
+        "desktop_run" => ("desktop_run", &["window", "steps"]),
         _ => return Err(model_input_failure(PreflightCode::InvalidArguments, None)),
     };
     let mut value = serde_json::from_str::<serde_json::Value>(&call.arguments)
@@ -12871,6 +12979,31 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
     let mut input: ToolInput = serde_json::from_value(value)
         .map_err(|_| model_input_failure(PreflightCode::InvalidArguments, None))?;
     normalize_model_workspace_paths(&mut input);
+    // Checked before anyone is asked: an approval shows these words.
+    let desktop = match &input {
+        ToolInput::DesktopLook {
+            window: Some(window),
+        } => argentum_domain::desktop::validate_run(window, &[]),
+        ToolInput::DesktopRun { window, steps } if !steps.is_empty() => {
+            argentum_domain::desktop::validate_run(window, steps)
+        }
+        ToolInput::DesktopRun { .. } => Err("send at least one step"),
+        _ => Ok(()),
+    };
+    desktop.map_err(|correction| {
+        model_input_failure(
+            PreflightCode::InvalidArguments,
+            Some(FeedbackIssue {
+                category: "desktop_step",
+                field: None,
+                expected: None,
+                actual: None,
+                decoded_bytes: None,
+                limit_bytes: None,
+                correction,
+            }),
+        )
+    })?;
     Ok(input)
 }
 
@@ -12903,6 +13036,7 @@ fn validate_model_tool_object(
         "desktop_type_text" => &["window", "element", "text"],
         "desktop_press_keys" => &["window", "element", "keys"],
         "desktop_screenshot" => &["window"],
+        "desktop_run" => &["window", "steps"],
         _ => &[],
     };
     for field in required {
@@ -13018,6 +13152,8 @@ fn validate_model_tool_object(
             ("keys", "array"),
         ],
         "desktop_screenshot" => &[("window", "object")],
+        "desktop_look" => &[("window", "string")],
+        "desktop_run" => &[("window", "string"), ("steps", "array")],
         _ => &[],
     };
     for (field, expected) in types {
@@ -13610,6 +13746,8 @@ fn validate_model_tool_input(
         | ToolInput::DesktopTypeText { .. }
         | ToolInput::DesktopPressKeys { .. }
         | ToolInput::DesktopScreenshot { .. }
+        | ToolInput::DesktopLook { .. }
+        | ToolInput::DesktopRun { .. }
         | ToolInput::InspectUi
         | ToolInput::UpdateUi { .. } => Vec::new(),
         ToolInput::Extension { .. } | ToolInput::Module { .. } => Vec::new(),
@@ -18235,6 +18373,7 @@ mod tests {
             runtime.tool_count(),
             // 26 built-in tools and the three Web module tools.
             29 + usize::from(cfg!(feature = "extensions"))
+                + 8 * usize::from(cfg!(feature = "desktop-control"))
         );
         assert!(runtime
             .tools
@@ -19262,7 +19401,7 @@ mod tests {
                 // are off by default, so they are not offered.
                 - 3
                 - usize::from(cfg!(feature = "extensions"))
-                - 6 * usize::from(cfg!(feature = "desktop-control"))
+                - 8 * usize::from(cfg!(feature = "desktop-control"))
                 - hidden_by_workspace(
                     runtime.workspace.root(),
                     &[
@@ -22887,6 +23026,86 @@ mod tests {
                 .expect("audit")
                 .is_empty());
         }
+    }
+
+    #[cfg(feature = "desktop-control")]
+    #[tokio::test]
+    async fn the_first_computer_use_asks_with_a_notice_even_under_full_access() {
+        let workspace_dir = tempfile::tempdir().expect("workspace");
+        let broker =
+            CapabilityBroker::new(workspace_dir.path(), ApprovalPolicy::default()).expect("broker");
+        let workspace = WorkspaceManager::new(broker);
+        let runtime = test_runtime(
+            Store::open_in_memory().expect("store"),
+            ProviderRegistry::default(),
+            ToolRegistry::with_builtins(workspace.clone()),
+            workspace,
+        );
+        let policy = |profile: &str, sandbox_scope, approval_mode| HarnessExecutionPolicy {
+            profile_id: profile.into(),
+            source_profile_id: Some(profile.into()),
+            sandbox_scope,
+            approval_mode,
+            capability_enabled: Default::default(),
+        };
+        let full = policy(
+            "full-access",
+            SandboxScope::Unrestricted,
+            ApprovalMode::Never,
+        );
+        let write = policy(
+            "workspace-write",
+            SandboxScope::WorkspaceWrite,
+            ApprovalMode::OnRisk,
+        );
+        let request = |input| ToolRequest {
+            call_id: Uuid::new_v4(),
+            run_id: RunId::new_v4(),
+            input,
+        };
+        let look = || request(ToolInput::DesktopLook { window: None });
+        let act = || {
+            request(ToolInput::DesktopRun {
+                window: "No such window 7f3a".into(),
+                steps: serde_json::from_str(r#"[{"do":"press","on":"Save"}]"#).unwrap(),
+            })
+        };
+        let asks = |request: &ToolRequest, policy: &HarnessExecutionPolicy| {
+            let descriptor = runtime.tool_descriptor(request).unwrap();
+            runtime
+                .authorize_tool_request_with_policy(request, &descriptor, policy, false)
+                .unwrap()
+                .prompt
+        };
+        assert!(asks(&look(), &full) && asks(&act(), &full));
+
+        let first = act();
+        let descriptor = runtime.tool_descriptor(&first).unwrap();
+        let approval = runtime
+            .tool_approval_request(&first, descriptor.clone())
+            .unwrap();
+        assert!(approval.reason.starts_with("Computer use starts here"));
+        assert!(
+            approval.target.contains("press Save"),
+            "{}",
+            approval.target
+        );
+        // An ordinary desktop approval is not the answer to the notice.
+        let mut plain = approval.clone();
+        plain.reason = "Argentum requested permission to use an application.".into();
+        runtime
+            .issue_user_grants(&first, &plain, ApprovalScope::Session)
+            .unwrap();
+        assert!(asks(&act(), &full));
+
+        runtime
+            .issue_user_grants(&first, &approval, ApprovalScope::Once)
+            .unwrap();
+        assert!(!asks(&first, &write), "the approved call runs");
+        assert!(!asks(&look(), &write) && !asks(&look(), &full));
+        assert!(!asks(&act(), &full));
+        let next = runtime.tool_approval_request(&act(), descriptor).unwrap();
+        assert!(!next.reason.contains("Computer use starts here"));
     }
 
     #[test]

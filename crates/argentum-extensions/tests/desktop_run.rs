@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! Runs against a real window of another process. The window opens behind all
+//! others and never takes the focus.
+#![cfg(all(windows, feature = "desktop-control"))]
+
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::time::Instant;
+
+use argentum_domain::desktop::{DesktopStep, DesktopStepKind as K};
+use argentum_extensions::{desktop, desktop_run};
+use tokio_util::sync::CancellationToken;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const CHILD: &str = "ARGENTUM_DESKTOP_RUN_CHILD";
+
+struct Fixture {
+    child: Child,
+    hwnd: String,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn fixture() -> Fixture {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "the_window_the_tests_use",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let hwnd = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| line.split("hwnd=").nth(1).map(str::to_owned))
+        .expect("window");
+    Fixture { child, hwnd }
+}
+
+fn step(kind: K, on: &str, text: Option<&str>) -> DesktopStep {
+    DesktopStep {
+        kind,
+        on: (!on.is_empty()).then(|| on.into()),
+        text: text.map(Into::into),
+    }
+}
+
+#[test]
+fn a_whole_dialog_is_one_run() {
+    let fixture = fixture();
+    let cancel = CancellationToken::new();
+    let look = desktop_run::run("test", &fixture.hwnd, &[], &cancel).unwrap();
+    println!("{}", look.text);
+    assert!(look.text.contains("edit \"Name\""));
+    assert!(look.text.contains("checkbox \"Remember\" off"));
+    assert!(look.text.contains("button \"Filler\" #2"));
+    assert!(look.text.contains("password, not usable"));
+    assert!(!look.text.contains("hunter2"));
+
+    // The dialog opens a moment after Save, and OK is only in the dialog.
+    let steps = [
+        step(K::Set, "Name", Some("Ada")),
+        step(K::Check, "Remember", Some("on")),
+        step(K::Press, "Save", None),
+        step(K::Press, "button \"OK\"", None),
+        step(K::Wait, "Saved Ada", None),
+    ];
+    let run = desktop_run::run("test", &fixture.hwnd, &steps, &cancel).unwrap();
+    println!("{}", run.text);
+    assert_eq!((run.done, &run.stopped), (5, &None));
+    assert!(run.text.contains("+ edit \"Name\" = \"Ada\""));
+    assert!(run.text.contains("+ checkbox \"Remember\" on"));
+    assert!(run.text.contains("+ text \"Saved Ada\""));
+    assert!(!run.text.contains("Filler"), "only changes are sent");
+}
+
+#[test]
+fn a_run_stops_at_the_first_step_that_cannot_be_done() {
+    let fixture = fixture();
+    let cancel = CancellationToken::new();
+    for (bad, reason) in [
+        (step(K::Press, "Missing", None), "no such control"),
+        (step(K::Press, "Filler", None), "more than one"),
+        (step(K::Set, "Secret", Some("x")), "password"),
+        // The window is behind the others, and is never brought forward.
+        (step(K::Keys, "", Some("Ctrl+S")), "foreground"),
+    ] {
+        // Each case starts with a view of its own.
+        desktop_run::run("test", &fixture.hwnd, &[], &cancel).unwrap();
+        let steps = [bad, step(K::Set, "Name", Some("never"))];
+        let run = desktop_run::run("test", &fixture.hwnd, &steps, &cancel).unwrap();
+        assert_eq!(run.done, 0, "{}", run.text);
+        assert!(run.stopped.unwrap().contains(reason), "{}", run.text);
+        assert!(!run.text.contains("never"));
+    }
+    cancel.cancel();
+    assert!(desktop_run::run("test", &fixture.hwnd, &[], &cancel).is_err());
+}
+
+/// `cargo test --features desktop-control --test desktop_run -- --ignored --nocapture compare`
+#[test]
+#[ignore = "prints timings"]
+fn compare_with_one_call_for_each_control() {
+    let fixture = fixture();
+    let cancel = CancellationToken::new();
+    let median = |mut work: Box<dyn FnMut()>| {
+        let mut times = (0..15)
+            .map(|_| {
+                let clock = Instant::now();
+                work();
+                clock.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect::<Vec<_>>();
+        times.sort_by(f64::total_cmp);
+        times[7]
+    };
+    let window = desktop::window_by_hwnd(&fixture.hwnd, &cancel)
+        .unwrap()
+        .identity;
+    let tree = desktop::inspect(&window, 8, 256, &cancel).unwrap();
+    let view = desktop_run::run("test", &fixture.hwnd, &[], &cancel).unwrap();
+    println!(
+        "{} controls; result {} bytes before, {} now",
+        tree.elements.len(),
+        serde_json::to_string(&tree).unwrap().len(),
+        view.text.len()
+    );
+    let save = tree
+        .elements
+        .iter()
+        .find(|e| e.identity.name == "Filler")
+        .unwrap()
+        .identity
+        .clone();
+    let (w, c) = (window.clone(), cancel.clone());
+    println!(
+        "look before: {:.1} ms",
+        median(Box::new(move || drop(
+            desktop::inspect(&w, 8, 256, &c).unwrap()
+        )))
+    );
+    let (h, c) = (fixture.hwnd.clone(), cancel.clone());
+    println!(
+        "look now: {:.1} ms",
+        median(Box::new(move || drop(
+            desktop_run::run("test", &h, &[], &c).unwrap()
+        )))
+    );
+    let (w, c) = (window.clone(), cancel.clone());
+    println!(
+        "press and look before: {:.1} ms",
+        median(Box::new(move || {
+            desktop::invoke(&w, &save, &c).unwrap();
+            desktop::inspect(&w, 8, 256, &c).unwrap();
+        }))
+    );
+    let (h, c) = (fixture.hwnd.clone(), cancel.clone());
+    println!(
+        "press and look now: {:.1} ms",
+        median(Box::new(move || {
+            let run = desktop_run::run(
+                "test",
+                &h,
+                &[step(K::Press, "button \"Filler\" #1", None)],
+                &c,
+            )
+            .unwrap();
+            assert_eq!(run.done, 1, "{}", run.text);
+        }))
+    );
+}
+
+#[test]
+#[ignore = "the window, started by the tests"]
+fn the_window_the_tests_use() {
+    if std::env::var_os(CHILD).is_none() {
+        return;
+    }
+    unsafe {
+        let class = w!("ArgentumDesktopRunFixture");
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            lpszClassName: class,
+            ..Default::default()
+        });
+        let window = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            class,
+            w!("Desktop run fixture"),
+            WS_OVERLAPPEDWINDOW,
+            40,
+            40,
+            700,
+            620,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        control(window, w!("STATIC"), w!("Name"), 0, 10, 10, 100);
+        control(window, w!("EDIT"), w!(""), 1, 120, 10, 200);
+        control(window, w!("STATIC"), w!("Secret"), 0, 10, 40, 100);
+        control(window, w!("EDIT"), w!("hunter2"), 2, 120, 40, 200);
+        control(window, w!("BUTTON"), w!("Remember"), 3, 10, 70, 200);
+        control(window, w!("BUTTON"), w!("&Save..."), 4, 10, 100, 100);
+        control(window, w!("STATIC"), w!("Not saved"), 5, 10, 130, 300);
+        for index in 0..100 {
+            control(
+                window,
+                w!("BUTTON"),
+                w!("Filler"),
+                100,
+                10 + index % 8 * 80,
+                160 + index / 8 * 30,
+                75,
+            );
+        }
+        let _ = SetWindowPos(
+            window,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        println!("\nhwnd=0x{:x}", window.0 as isize);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+unsafe fn control(
+    parent: HWND,
+    class: PCWSTR,
+    text: PCWSTR,
+    id: isize,
+    x: i32,
+    y: i32,
+    width: i32,
+) {
+    let style = match id {
+        1 => WS_BORDER.0,
+        2 => WS_BORDER.0 | ES_PASSWORD as u32,
+        3 => BS_AUTOCHECKBOX as u32,
+        _ => 0,
+    };
+    unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            text,
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
+            x,
+            y,
+            width,
+            24,
+            Some(parent),
+            Some(HMENU(id as *mut _)),
+            None,
+            None,
+        )
+        .unwrap();
+    }
+}
+
+unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let id = w.0 & 0xffff;
+        match message {
+            WM_COMMAND if id == 4 => {
+                SetTimer(Some(window), 1, 120, None);
+            }
+            WM_TIMER => {
+                let _ = KillTimer(Some(window), 1);
+                let dialog = CreateWindowExW(
+                    WS_EX_NOACTIVATE,
+                    w!("ArgentumDesktopRunFixture"),
+                    w!("Save as"),
+                    WS_POPUP | WS_CAPTION,
+                    80,
+                    80,
+                    300,
+                    120,
+                    Some(window),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                control(dialog, w!("BUTTON"), w!("OK"), 6, 10, 10, 80);
+                let _ = EnableWindow(window, false);
+                let _ = ShowWindow(dialog, SW_SHOWNOACTIVATE);
+            }
+            WM_COMMAND if id == 6 => {
+                let owner = GetWindow(window, GW_OWNER).unwrap();
+                let _ = EnableWindow(owner, true);
+                let mut name = [0u16; 64];
+                let edit = GetDlgItem(Some(owner), 1).unwrap();
+                let length = SendMessageW(
+                    edit,
+                    WM_GETTEXT,
+                    Some(WPARAM(64)),
+                    Some(LPARAM(name.as_mut_ptr() as isize)),
+                )
+                .0;
+                let text = format!(
+                    "Saved {}\0",
+                    String::from_utf16_lossy(&name[..length as usize])
+                );
+                let text = text.encode_utf16().collect::<Vec<_>>();
+                let _ = SetDlgItemTextW(owner, 5, PCWSTR(text.as_ptr()));
+                let _ = DestroyWindow(window);
+            }
+            WM_DESTROY if GetWindow(window, GW_OWNER).is_err() => PostQuitMessage(0),
+            _ => return DefWindowProcW(window, message, w, l),
+        }
+        LRESULT(0)
+    }
+}

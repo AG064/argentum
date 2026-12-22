@@ -9,8 +9,8 @@ core.
 
 `argentum-cli` owns the command host and the terminal and JSONL output.
 `argentum-app` and `argentum-ui` are the Slint frontend. The Android app
-(`argentum-android`) uses the same command host. General computer use is not
-supported in 0.1.0.
+(`argentum-android`) uses the same command host. Computer use is Windows-only and
+off by default. See [WINDOWS_APPLICATION_CONTROL.md](WINDOWS_APPLICATION_CONTROL.md).
 
 ## CLI dependencies and packaging
 
@@ -30,9 +30,10 @@ cargo tree -p argentum-cli --target x86_64-pc-windows-msvc --edges normal,build 
 only through switches:
 
 - `-Extensions` builds with `argentum-cli/extensions`: `argentum-extensions` and
-  its MCP client (`rmcp`), which are absent from the default build.
+  its MCP client (`rmcp`).
 - `-DesktopControl` builds with `argentum-cli/desktop-control`, which includes
-  `extensions` (Windows desktop control for one declared workflow).
+  `extensions`, and adds the adapter for a reviewed application. Both features are
+  in the default build.
 - `-Artifacts` builds with `argentum-cli/artifacts`, which also includes
   `extensions`.
 

@@ -1,36 +1,68 @@
-# Windows desktop control
+# Windows computer use
 
-Windows desktop control lets Argentum Genesis (the `argentum` CLI) look at and
-operate Windows applications through UI Automation, the accessibility interface
-Windows provides. It works in two ways:
+Computer use lets the agent read and operate Windows applications through UI
+Automation, the accessibility interface Windows provides. It works in three ways:
 
-- **Direct commands.** You run `argentum desktop ...` yourself to list windows,
-  inspect their controls, take a screenshot, or activate a control or type into it.
-- **Model tools.** The model operates one application that Argentum launches for
-  it, using the tools `desktop_launch`, `desktop_observe`, `desktop_action`,
-  `desktop_screenshot` and `desktop_close`.
+- **Agent tools.** The agent looks at the windows you have open and carries out
+  steps in them with `desktop_look` and `desktop_run`.
+- **Direct commands.** You run `argentum desktop ...` yourself.
+- **Reviewed application.** The agent operates one application that Argentum
+  launches from a configuration you reviewed, with the tools of the desktop
+  extension.
 
-Desktop control is not a general computer-use sandbox. It works through controls
-that applications expose, not through the mouse or screen coordinates.
+Computer use is not a sandbox. It works through the controls applications
+expose, not through the mouse or screen coordinates.
 
 ## Where it is available
 
-It is in the `argentum-genesis-desktop-control-0.1.0-windows-x64.zip` download.
-The default `argentum-genesis` download and the desktop app do not include it.
-You can also build the CLI with `--features desktop-control` on Windows, or run
-`scripts/package-windows-cli.ps1 -DesktopControl`. The package contains no
-application, configuration, documents or account data.
+It is part of the desktop app and the `argentum` CLI on Windows, and it is off.
+Turn on **Windows desktop control** in the capabilities to let the agent use it.
+The direct commands work without that switch, because you run them yourself. The
+reviewed application adapter is in the `argentum-genesis-desktop-control`
+download.
 
-In builds without the feature the `desktop` commands report that desktop control
-is unavailable. `argentum desktop status --json` shows whether the build includes
-it, the capability state and the registered tools. It lists no windows and sends
-no input.
+`argentum desktop status --json` shows whether the build includes it, the
+capability state and the registered tools. It lists no windows and sends no input.
+
+## Agent tools
+
+`desktop_look` lists the windows that can be used. With a window, it reads the
+controls that window shows, one line each, such as `button "Save"` or
+`edit "Name" = "Ada"`.
+
+`desktop_run` carries out up to 32 steps in one application in a single call:
+
+| Step | What it does |
+| --- | --- |
+| `press` | Activates a control, as a click does |
+| `set` | Replaces the text of a field |
+| `check` | Turns a check box or switch `on` or `off` |
+| `expand`, `collapse` | Opens or closes a menu, list or tree branch |
+| `scroll` | Scrolls a control `up`, `down`, `left` or `right` by a page |
+| `wait` | Waits until a control is there |
+| `keys` | Presses key chords, such as `Ctrl+S`, in the window in front |
+| `type` | Types text as keys in the window in front |
+
+A step names its control the way `desktop_look` shows it. The control may belong
+to a dialog that only opens after an earlier step, so a whole dialog can be one
+call. Each step waits up to 4 seconds for its control, and no longer than needed.
+The run stops at the first step that cannot be done, when a name fits more than
+one control, or after 30 seconds. The result lists what changed in the window.
+
+It is fast because it reads a window with one request instead of one for each
+control, waits for Windows to report a change instead of for a fixed time, and
+needs fewer answers from the model.
+
+Each step checks the live control again before it acts, and stays inside the
+windows of that one application.
 
 ## Direct commands
 
-You run these yourself at a terminal. A model cannot run them.
+You run these yourself at a terminal.
 
 ```powershell
+argentum desktop look [--window TITLE_OR_HANDLE] [--json]
+argentum desktop run --window TITLE_OR_HANDLE --steps FILE_OR_JSON --confirm TITLE_OR_HANDLE [--dry-run] [--json]
 argentum desktop list [--json]
 argentum desktop inspect --hwnd 0x... [--depth N] [--json]
 argentum desktop screenshot --hwnd 0x... --output C:\path\window.png [--json]
@@ -39,6 +71,11 @@ argentum desktop type --hwnd 0x... --element <selector> --text TEXT [--mode valu
 argentum desktop keys --hwnd 0x... --element <selector> --chord CHORD [--chord CHORD ...] --confirm <HWND> [--dry-run] [--json]
 ```
 
+- `look` and `run` do what the agent tools above do. `--steps` takes a JSON list or
+  a file with one, for example
+  `[{"do":"set","on":"Name","text":"Ada"},{"do":"press","on":"Save"}]`. `--confirm`
+  repeats the window. `--dry-run` checks the steps and prints them, and touches no
+  window.
 - `list` shows up to 64 top-level windows with handle, process, title, class and
   position.
 - `inspect` prints the control tree of one window: name, type, automation id,
@@ -62,16 +99,16 @@ argentum desktop keys --hwnd 0x... --element <selector> --chord CHORD [--chord C
 Text is limited to 1,024 characters, with newline and tab as the only control
 characters. Element references are only valid for the window state you just inspected.
 
-Before each action Argentum looks the window and control up again and checks that
+Before each `invoke`, `type` and `keys` Argentum looks the window and control up again and checks that
 nothing changed (title, class, position, process, control name, type and
 position). It fails if any of those differ.
 
 A successful command means Windows accepted the request, not that the application
 did what you wanted. Inspect again after every action.
 
-## Model tools
+## Reviewed application tools
 
-The model tools drive one application at a time, and only one that Argentum
+These tools drive one application at a time, and only one that Argentum
 launched itself from a configuration you reviewed. They cannot attach to
 applications that are already running or look through your windows.
 
@@ -103,17 +140,33 @@ result is unknown.
 
 ## Approval
 
-Every desktop action asks for your approval, in every permission profile. The
-`never` approval mode and full-access profiles do not skip it. Even observing
-needs approval, because window titles and text can be private. Model output,
-window text and document content cannot grant approval.
+The first use in a workspace always asks, in every permission profile. That
+approval says what computer use can read and do. Nothing is read before you
+answer, and approvals from versions before 0.1.9 do not count as an answer.
+
+After that:
+
+| | Looking at windows | Pressing and typing |
+| --- | --- | --- |
+| Read only | Not available | Not available |
+| Profiles that ask | Allowed | Asks, as a command does |
+| Full Access with approvals off | Allowed | Allowed |
+
+You can approve one call, the run or the session, as with other tools. An
+approval shows every step, with secrets masked. Turning the capability off stops
+computer use at once. Model output, window text and document content cannot grant
+approval.
+
+The reviewed application tools ask as extensions do.
 
 ## Limits
 
 | Limit | Value |
 | --- | --- |
 | Windows listed | 64 |
-| Control tree | 8 levels, 256 elements, 64 KiB |
+| Steps in one run | 32, at most 30 seconds |
+| Controls read by `look` and `run` | 2,000, of which 300 lines or 24 KiB are shown |
+| Control tree of `inspect` | 8 levels, 256 elements, 64 KiB |
 | Text per command | 1,024 characters |
 | Key chords per command | 8, each up to 32 characters |
 | Screenshot | 8 megapixels in, 32 KiB PNG out |
@@ -139,25 +192,29 @@ navigation and editing keys, and F1 to F12. These are rejected:
 - **Password fields.** They are rejected for actions and screenshots, and
   their values are never read. Applications that do not tell Windows a field is a
   password cannot be detected.
-- Control values are not read, and there is no clipboard access, shell, general
+- **Programs that could widen access.** Argentum's own windows, terminals, password
+  managers, the registry editor, Task Manager and Windows settings are refused.
+  Other applications can still contain a terminal, such as a code editor.
+- `inspect` does not read control values; `look` and `run` read the text of fields
+  that are not passwords. There is no clipboard access, shell, general
   file access or whole-desktop capture.
 - Elevated applications are refused unless Argentum is also elevated. Windows in
   another session, on the secure desktop (such as the UAC prompt), minimized,
   hidden or not responding are refused.
 
 An application can still do anything your Windows account can do in response to a
-click or keystroke, including network access. Desktop control is not an operating
+click or keystroke, including network access. Computer use is not an operating
 system sandbox.
 
 ## Privacy
 
 Window titles, control names, document text and screenshots can contain private
-information. In the model tools, observations and screenshots are sent to your
-model provider. Do not share or commit them. Image input works only on the
+information. What the agent reads, and screenshots of a reviewed application, are
+sent to your model provider. Do not share or commit them. Image input works only on the
 ChatGPT route.
 
 ## Limitations
 
-Desktop control is tested with automated checks. It has not been validated across
+Computer use is tested with automated checks. It has not been validated across
 many different desktops, display scaling (DPI) settings and multi-monitor setups,
 and applications differ in how well they support UI Automation.

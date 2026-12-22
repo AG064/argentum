@@ -149,7 +149,7 @@ address, default model, and key variable, is in [PROVIDERS.md](PROVIDERS.md).
 
 | Feature | Where |
 | --- | --- |
-| Windows desktop control | In the `argentum-genesis-desktop-control` download. See [WINDOWS_APPLICATION_CONTROL.md](WINDOWS_APPLICATION_CONTROL.md) |
+| Windows computer use | In the app and the CLI, off by default. The reviewed application adapter is in the `argentum-genesis-desktop-control` download. See [WINDOWS_APPLICATION_CONTROL.md](WINDOWS_APPLICATION_CONTROL.md) |
 | MCP servers and skills | In every download, off by default. On Android, MCP servers over HTTPS only, and no local MCP programs. See [EXTENSIONS_BROWSER.md](EXTENSIONS_BROWSER.md) |
 | Playwright browser adapter | In the `argentum-genesis-desktop-control` download, Windows only. Node.js and the browser are installed separately |
 | Local PDF artifacts | Build from source. See [LOCAL_ARTIFACTS.md](LOCAL_ARTIFACTS.md) |

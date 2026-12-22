@@ -149,6 +149,41 @@ impl Store {
         Ok(grants)
     }
 
+    /// Whether the owner ever answered yes to an approval that is recorded with
+    /// this capability and reason. Taking the grant back ends that, except for
+    /// a grant for one run, which ends by itself.
+    pub fn owner_granted(
+        &self,
+        project_id: ProjectId,
+        capability: Capability,
+        reason: &str,
+    ) -> Result<bool, StoreError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| StoreError::LockPoisoned)?;
+        let mut statement = connection.prepare(
+            "SELECT payload FROM approval_grants
+             WHERE project_id = ?1 AND capability = ?2 AND json_extract(payload, '$.reason') = ?3
+               AND length(CAST(payload AS BLOB)) <= 65536",
+        )?;
+        let mut rows = statement.query(params![
+            project_id.to_string(),
+            format!("{capability:?}"),
+            reason
+        ])?;
+        while let Some(row) = rows.next()? {
+            let grant: ApprovalGrantRecord = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            validate_approval_grant(project_id, &grant)?;
+            if grant.issuer == argentum_domain::GrantIssuer::User
+                && (grant.revoked_at.is_none() || matches!(grant.subject, GrantSubject::Run { .. }))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// A read snapshot gives the display page truthful completeness metadata.
     pub fn approval_grants_history_page(
         &self,

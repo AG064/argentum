@@ -154,7 +154,7 @@ fn phase4_cli_lists_tools_profiles_grants_and_verification_evidence() {
     assert_eq!(
         tools.len(),
         29 + usize::from(cfg!(feature = "extensions"))
-            + 6 * usize::from(cfg!(feature = "desktop-control"))
+            + 8 * usize::from(cfg!(feature = "desktop-control"))
     );
     for id in [
         "start_verification",

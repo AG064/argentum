@@ -4096,6 +4096,81 @@ async fn run_desktop_control_command(
                 }
                 Ok(())
             }
+            DesktopAction::Look { window } => {
+                let text = match window {
+                    None => argentum_extensions::desktop_run::windows(&cancel)?,
+                    Some(window) => {
+                        argentum_extensions::desktop_run::run("cli", &window, &[], &cancel)?.text
+                    }
+                };
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&desktop_success(
+                            "look",
+                            false,
+                            false,
+                            serde_json::json!({ "text": text })
+                        ))?
+                    );
+                } else {
+                    println!("{}", text.trim_end());
+                }
+                Ok(())
+            }
+            DesktopAction::Run {
+                window,
+                steps,
+                dry_run,
+            } => {
+                let planned = steps
+                    .iter()
+                    .map(argentum_domain::desktop::DesktopStep::describe)
+                    .collect::<Vec<_>>();
+                if dry_run {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&desktop_success(
+                                "run",
+                                true,
+                                false,
+                                serde_json::json!({ "window": window, "steps": planned })
+                            ))?
+                        );
+                    } else {
+                        println!("Dry run in {window}. Nothing was done.\n{}", planned.join("\n"));
+                    }
+                    return Ok(());
+                }
+                let report =
+                    argentum_extensions::desktop_run::run("cli", &window, &steps, &cancel)?;
+                if json {
+                    let mut result = desktop_success(
+                        "run",
+                        false,
+                        report.done > 0,
+                        serde_json::json!({
+                            "done": report.done,
+                            "steps": report.steps,
+                            "stopped": report.stopped,
+                            "elapsed_ms": report.elapsed.as_millis() as u64,
+                            "text": report.text,
+                        }),
+                    );
+                    result["ok"] = report.stopped.is_none().into();
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                    if report.stopped.is_some() {
+                        return Err(json_contract::JsonEmitted.into());
+                    }
+                } else {
+                    println!("{}", report.text.trim_end());
+                    if report.stopped.is_some() {
+                        return Err("the run stopped before its last step".into());
+                    }
+                }
+                Ok(())
+            }
             DesktopAction::Screenshot { hwnd, output } => {
                 let window = desktop_api::window_by_hwnd(&hwnd, &cancel)?;
                 let (capture, png) = desktop_api::capture_png(&window.identity, &cancel)?;
@@ -7345,6 +7420,14 @@ enum DesktopAction {
         hwnd: String,
         output: PathBuf,
     },
+    Look {
+        window: Option<String>,
+    },
+    Run {
+        window: String,
+        steps: Vec<argentum_domain::desktop::DesktopStep>,
+        dry_run: bool,
+    },
     Invoke {
         hwnd: String,
         element: String,
@@ -7378,6 +7461,8 @@ impl DesktopAction {
             Self::List => "list",
             Self::Inspect { .. } => "inspect",
             Self::Screenshot { .. } => "screenshot",
+            Self::Look { .. } => "look",
+            Self::Run { .. } => "run",
             Self::Invoke { .. } => "invoke",
             Self::Type { .. } => "type",
             Self::Keys { .. } => "keys",
@@ -7388,10 +7473,36 @@ impl DesktopAction {
         match self {
             Self::Invoke { dry_run, .. }
             | Self::Type { dry_run, .. }
-            | Self::Keys { dry_run, .. } => *dry_run,
+            | Self::Keys { dry_run, .. }
+            | Self::Run { dry_run, .. } => *dry_run,
             _ => false,
         }
     }
+}
+
+/// Steps as a JSON list, or the path of a file that holds one.
+fn read_desktop_steps(value: &str) -> Result<Vec<argentum_domain::desktop::DesktopStep>, String> {
+    let text = if value.trim_start().starts_with('[') {
+        value.to_owned()
+    } else {
+        let size = std::fs::metadata(value)
+            .map_err(|error| format!("--steps file could not be read: {error}"))?
+            .len();
+        if size > 256 * 1024 {
+            return Err("--steps file is larger than 256 KiB".into());
+        }
+        std::fs::read_to_string(value)
+            .map_err(|error| format!("--steps file could not be read: {error}"))?
+    };
+    let steps = serde_json::from_str::<Vec<argentum_domain::desktop::DesktopStep>>(&text)
+        .map_err(|error| format!("--steps is not a list of steps: {error}"))?;
+    if steps.is_empty() || steps.len() > argentum_domain::desktop::MAX_DESKTOP_STEPS {
+        return Err("--steps needs 1 to 32 steps".into());
+    }
+    for step in &steps {
+        step.validate()?;
+    }
+    Ok(steps)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -7754,6 +7865,8 @@ where
     let mut harness_target = None;
     let mut harness_visibility = None;
     let mut desktop_action = None;
+    let mut desktop_window = None;
+    let mut desktop_steps = None::<String>;
     let mut desktop_hwnd = None;
     let mut desktop_depth = None;
     let mut desktop_output: Option<PathBuf> = None;
@@ -8240,6 +8353,20 @@ where
             value if command == "tool" && tool_action.is_none() => {
                 tool_action = Some(value.to_owned())
             }
+            "--window" if command == "desktop" => {
+                if desktop_window.is_some() {
+                    return Err("--window may be supplied once".into());
+                }
+                index += 1;
+                desktop_window = Some(required_value(&values, index, "--window")?.to_owned());
+            }
+            "--steps" if command == "desktop" => {
+                if desktop_steps.is_some() {
+                    return Err("--steps may be supplied once".into());
+                }
+                index += 1;
+                desktop_steps = Some(required_value(&values, index, "--steps")?.to_owned());
+            }
             "--hwnd" if command == "desktop" => {
                 if desktop_hwnd.is_some() {
                     return Err("--hwnd may be supplied once".into());
@@ -8586,7 +8713,49 @@ where
         "tool" => Err("tool requires 'list'".into()),
         "desktop" if prompt.is_some() => Err("desktop does not accept a prompt".into()),
         "desktop" => {
+            if !matches!(desktop_action.as_deref(), Some("look" | "run")) {
+                reject_desktop_flags(&[
+                    ("--window", desktop_window.is_some()),
+                    ("--steps", desktop_steps.is_some()),
+                ])?;
+            }
             let action = match desktop_action.as_deref() {
+                Some(name @ ("look" | "run")) => {
+                    reject_desktop_flags(&[
+                        ("--hwnd", desktop_hwnd.is_some()),
+                        ("--depth", desktop_depth.is_some()),
+                        ("--output", desktop_output.is_some()),
+                        ("--element", desktop_element.is_some()),
+                        ("--text", desktop_text.is_some()),
+                        ("--mode", desktop_text_mode.is_some()),
+                        ("--chord", !desktop_chords.is_empty()),
+                    ])?;
+                    if name == "look" {
+                        reject_desktop_flags(&[
+                            ("--steps", desktop_steps.is_some()),
+                            ("--confirm", desktop_confirm.is_some()),
+                            ("--dry-run", desktop_dry_run),
+                        ])?;
+                        DesktopAction::Look {
+                            window: desktop_window,
+                        }
+                    } else {
+                        let window = desktop_window.ok_or_else(|| {
+                            "desktop run requires --window with a handle or a title".to_owned()
+                        })?;
+                        let steps = desktop_steps.ok_or_else(|| {
+                            "desktop run requires --steps with a JSON file or a JSON list".to_owned()
+                        })?;
+                        if !desktop_dry_run && desktop_confirm.as_deref() != Some(window.as_str()) {
+                            return Err("--confirm must exactly match --window".into());
+                        }
+                        DesktopAction::Run {
+                            window,
+                            steps: read_desktop_steps(&steps)?,
+                            dry_run: desktop_dry_run,
+                        }
+                    }
+                }
                 Some("status") => {
                     reject_desktop_flags(&[
                         ("--hwnd", desktop_hwnd.is_some()),
@@ -8724,7 +8893,7 @@ where
                 Some(other) => return Err(format!("unknown desktop action '{other}'")),
                 None => {
                     return Err(
-                        "desktop requires 'status', 'list', 'inspect', 'screenshot', 'invoke', 'type', or 'keys'"
+                        "desktop requires 'status', 'list', 'inspect', 'screenshot', 'invoke', 'type', 'keys', 'look', or 'run'"
                             .into(),
                     )
                 }
@@ -12207,6 +12376,44 @@ mod tests {
         assert!(parse_args(["provider"]).is_err());
         assert!(parse_args(["provider", "status"]).is_err());
         assert!(parse_args(["provider", "probe", "one", "two"]).is_err());
+    }
+
+    #[test]
+    fn parses_desktop_look_and_run() {
+        assert!(matches!(
+            parse_args(["desktop", "look", "--window", "Notepad"]).unwrap(),
+            Arguments::Desktop { action: DesktopAction::Look { window: Some(window) }, .. }
+                if window == "Notepad"
+        ));
+        let steps = r#"[{"do":"set","on":"Name","text":"Ada"},{"do":"press","on":"Save"}]"#;
+        let run = |window: &str, steps: &str, confirm: &str| {
+            parse_args([
+                "desktop",
+                "run",
+                "--window",
+                window,
+                "--steps",
+                steps,
+                "--confirm",
+                confirm,
+            ])
+        };
+        assert!(matches!(
+            run("Notepad", steps, "Notepad").unwrap(),
+            Arguments::Desktop { action: DesktopAction::Run { steps, dry_run: false, .. }, .. }
+                if steps.len() == 2
+        ));
+        assert!(run("Notepad", steps, "Other").is_err());
+        assert!(run("Notepad", "[]", "Notepad").is_err());
+        assert!(run("Notepad", r#"[{"do":"set","on":"Name"}]"#, "Notepad").is_err());
+        assert!(run(
+            "Notepad",
+            r#"[{"do":"press","on":"OK","then":1}]"#,
+            "Notepad"
+        )
+        .is_err());
+        assert!(parse_args(["desktop", "list", "--window", "Notepad"]).is_err());
+        assert!(parse_args(["desktop", "look", "--steps", steps]).is_err());
     }
 
     #[test]

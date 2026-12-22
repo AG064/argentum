@@ -499,10 +499,12 @@ computer. `argentum device serve` offers the same from a terminal session on a c
 
 ## Desktop commands
 
-These are available in the `argentum-genesis-desktop-control` download.
+These are available on Windows.
 
 ```powershell
 & $exe desktop status --json
+& $exe desktop look --window 'Untitled - Notepad'
+& $exe desktop run --window 0x1234 --steps '[{"do":"press","on":"Save"}]' --confirm 0x1234
 & $exe desktop list --json
 & $exe desktop inspect --hwnd 0x1234 --depth 4 --json
 & $exe desktop screenshot --hwnd 0x1234 --output C:\absolute\shot.png --json
@@ -623,6 +625,8 @@ few suggest. Shell completion is not included.
 | `desktop invoke` | desktop | Invoke one observed element | `desktop-control` build |
 | `desktop type` | desktop | Type bounded text into one element | `desktop-control` build |
 | `desktop keys` | desktop | Send bounded key chords | `desktop-control` build |
+| `desktop look` | desktop | List usable windows, or read one window quickly | `desktop-control` build |
+| `desktop run` | desktop | Carry out several steps in one application | `desktop-control` build |
 | `permissions list` | permissions | Inspect permission profiles |  |
 | `permissions select` | permissions | Select a permission profile |  |
 | `permissions grants` | permissions | List approval grants |  |

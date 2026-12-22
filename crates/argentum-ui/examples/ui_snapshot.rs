@@ -44,6 +44,17 @@ const LONG_NOTES_TABLE: &str = "| Language | Year | Typing | Notes |
 | Rust | 2015 | Static | Memory safety without a garbage collector, checked at compile time. The borrow checker takes time to learn, and compile times are long, but whole classes of bugs disappear. |
 | Go | 2009 | Static | Small language with fast builds and simple concurrency through goroutines. Generics arrived late, in 1.18, and error handling stays verbose. |";
 
+fn computer_use_approval(ui: &UiHandle) {
+    ui.window().set_approval_open(true);
+    ui.window().set_approval_action("Use an application".into());
+    let mut target = "window \"Untitled - Notepad\"".to_owned();
+    for index in 1..=14 {
+        target.push_str(&format!("\nset edit \"Field {index}\": \"Value {index}\""));
+    }
+    ui.window().set_approval_target(target.into());
+    ui.window().set_approval_reason("Computer use starts here for the first time. Argentum can read the text in your open windows, and what it reads goes to the model you chose. It can also press controls and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window. After this, it looks at windows without asking. Pressing or typing still asks, unless you use Full Access with approvals off. You can turn computer use off in the capabilities at any time.\n\nArgentum requested permission to use an application. The window is \"Untitled - Notepad\" (Notepad.exe).".into());
+}
+
 fn conversation(ui: &UiHandle) {
     conversation_with(ui, REPLY);
 }
@@ -3218,6 +3229,16 @@ If you choose to share it, this is the whole report:
             ui.window()
                 .set_approval_target("theme to ember, text size to 110%, turn on browser".into());
             ui.window().set_approval_reason("The agent asked to change how Argentum looks. This grants no permissions, and you can undo it afterwards.".into());
+        }),
+        s("14b-approval-computer-use", D, |ui| {
+            modules(ui, "standard");
+            conversation(ui);
+            computer_use_approval(ui);
+        }),
+        s("14c-approval-computer-use-narrow", (420, 760), |ui| {
+            modules(ui, "standard");
+            conversation(ui);
+            computer_use_approval(ui);
         }),
         s("15-provider-menu", D, |ui| {
             modules(ui, "standard");

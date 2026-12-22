@@ -554,15 +554,22 @@ component ApprovalPrompt inherits FocusScope {
                 background: TrustTheme.code-bg;
                 height: min(target.preferred-height + 20px, 180px);
                 clip: true;
-                target := Text {
-                    x: 10px;
-                    y: 10px;
-                    width: parent.width - 20px;
-                    text: App.approval_target;
-                    color: TrustTheme.text;
-                    font-family: App.touch_device ? "Droid Sans Mono" : "Cascadia Mono";
-                    font-size: 12.5px;
-                    wrap: word-wrap;
+                // Everything an approval covers can be read, however long it is.
+                Scroller {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: target.preferred-height + 20px;
+                    target := Text {
+                        x: 10px;
+                        y: 10px;
+                        width: parent.width - 24px;
+                        height: self.preferred-height;
+                        text: App.approval_target;
+                        color: TrustTheme.text;
+                        font-family: App.touch_device ? "Droid Sans Mono" : "Cascadia Mono";
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                    }
                 }
             }
             if App.approval_capabilities != "": Text { text: "Needs: " + App.approval_capabilities; color: TrustTheme.text-2; font-size: 12px; wrap: word-wrap; }

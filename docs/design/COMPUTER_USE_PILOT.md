@@ -7,6 +7,18 @@ Status: design proposal. No code changes. Written 2026-12-17 against
 `development` at 0.1.6. It answers the "Computer use" item in
 [ROADMAP.md](../../ROADMAP.md) under "Planned for future builds".
 
+Since 0.1.9 a first part is built, and the owner decided two points differently
+from this proposal. [WINDOWS_APPLICATION_CONTROL.md](../WINDOWS_APPLICATION_CONTROL.md)
+says how it works now:
+
+- **Several steps in one call.** `desktop_run` carries out up to 32 steps and stops
+  at the first that cannot be done. This proposal asked for one action at a time.
+- **Approval follows the overall setting.** After a first approval with a notice,
+  Full Access with approvals off also covers computer use. This proposal kept an
+  approval for every action.
+
+Pointer input, tiers for each application and the virtual machine are not built.
+
 Read first: [AGENTS.md](../../AGENTS.md), [SECURITY.md](../../SECURITY.md),
 [WINDOWS_APPLICATION_CONTROL.md](../WINDOWS_APPLICATION_CONTROL.md),
 [AGENT_MODULES.md](../AGENT_MODULES.md), [EXTENSIONS_BROWSER.md](../EXTENSIONS_BROWSER.md).
