@@ -40,7 +40,7 @@ fn results(comparison: &Comparison) -> String {
         .iter()
         .map(|result| {
             format!(
-                "{}{}: {} before, {} now. {}",
+                "{}{}: was {}, now {}. {}",
                 result.repository,
                 if result.unseen { " (new to it)" } else { "" },
                 word(result.before),
