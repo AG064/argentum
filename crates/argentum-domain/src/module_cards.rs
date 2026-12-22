@@ -10,6 +10,9 @@ use serde::Serialize;
 use crate::modules::FIRST_PARTY_MODULES;
 use crate::{HarnessAvailability, HarnessCapabilityState, HarnessSnapshot};
 
+/// On a phone the same capability uses the applications of the phone.
+const PHONE: bool = cfg!(target_os = "android");
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ModuleCardKind {
@@ -136,12 +139,22 @@ pub fn module_cards(snapshot: &HarnessSnapshot) -> Vec<ModuleCard> {
         let mut card = ModuleCard::new(
             "desktop.control",
             ModuleCardKind::Capability,
-            "Computer use",
+            if PHONE { "Phone use" } else { "Computer use" },
             &desktop.detail,
         );
-        card.access = "Reads the text of your open windows and works in your applications with your account's rights".into();
+        card.access = if PHONE {
+            "Reads the text of one application at a time and presses its controls"
+        } else {
+            "Reads the text of your open windows and works in your applications with your account's rights"
+        }
+        .into();
         card.tools = vec![
-            "Look at the desktop".into(),
+            if PHONE {
+                "Look at an application"
+            } else {
+                "Look at the desktop"
+            }
+            .into(),
             "Use an application, asks first".into(),
         ];
         cards.push(card.with_state(Some(desktop)));
