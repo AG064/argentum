@@ -43,6 +43,7 @@ mod queue;
 mod review;
 mod screen;
 mod settings;
+mod speaking;
 mod style;
 mod transcript;
 pub use local_text::run_local_text_session;
@@ -237,6 +238,7 @@ pub enum TuiError {
 }
 
 pub struct TuiState {
+    speaking: speaking::Speaking,
     settings_busy: bool,
     /// The project's memory notes from the latest snapshot, newest first.
     memory_notes: Vec<argentum_domain::memory::MemoryNote>,
@@ -396,6 +398,7 @@ impl TuiState {
             go_refresh: argentum_domain::usage_refresh::UsageRefresh::new(),
             refresh_minutes: argentum_domain::usage_refresh::DEFAULT_REFRESH_MINUTES,
             interrupt_armed: false,
+            speaking: speaking::Speaking::default(),
             terminal_width: DEFAULT_TERMINAL_WIDTH,
             coding_preflight_issue: None,
             diagnostic_active: false,
@@ -894,6 +897,15 @@ impl TuiState {
                     if belongs_here {
                         self.status = lifecycle.label().into();
                         self.interrupt_armed = false;
+                        if lifecycle == TaskLifecycle::Complete && self.speaking.wants_replies() {
+                            let reply = self.timeline.iter().rev().find(|entry| {
+                                entry.run_id == Some(run_id)
+                                    && entry.kind == TimelineKind::Assistant
+                            });
+                            if let Some(reply) = reply.map(|entry| entry.text.clone()) {
+                                self.speaking.read(reply);
+                            }
+                        }
                     }
                 } else if belongs_here {
                     self.active_run_id = Some(run_id);
@@ -1228,7 +1240,11 @@ impl TuiState {
                     self.sources_wanted = true;
                 }
             }
+            AppEvent::ModuleSettingsSnapshot { settings } => {
+                self.speaking.apply_settings(&settings);
+            }
             AppEvent::HarnessSnapshotLoaded(snapshot) => {
+                self.speaking.apply_harness(&snapshot);
                 self.permission_mode = snapshot
                     .execution_profiles
                     .iter()
@@ -1895,6 +1911,7 @@ impl TuiState {
         match command.as_str() {
             "/attach" => self.attach_command(prompt),
             "/detach" => self.detach_command(prompt),
+            "/live" => self.live_command(),
             "/steer" => {
                 if self.steering_with_files_refused() {
                     return TuiAction::Redraw;
@@ -2143,6 +2160,10 @@ impl TuiState {
     }
 
     fn handle_ctrl_c(&mut self) -> TuiAction {
+        if self.active_run_id.is_none() && self.speaking.stop() {
+            self.status = "Stopped reading".into();
+            return TuiAction::Redraw;
+        }
         if let Some(cancellation) = &self.manual_cancellation {
             cancellation.cancel();
         }
@@ -3099,6 +3120,7 @@ where
                 for command in [
                     state.take_go_usage_command(now_seconds()),
                     state.take_usage_sources_command(now_seconds()),
+                    state.speaking.take_command(),
                 ]
                 .into_iter()
                 .flatten()
@@ -3135,6 +3157,13 @@ where
                 if drives_queue {dispatch_ready(state, local, command_tasks);}
                 dirty = true;
             }
+            heard = state.speaking.heard.recv() => {
+                if let Some(heard) = heard {
+                    let action = state.apply_heard(heard);
+                    dispatch_tui_action(state, local, command_tasks, action);
+                    dirty = true;
+                }
+            }
             message = state.attach_rx.recv() => {
                 if let Some(message) = message {
                     let action = state.apply_attach_message(message);
@@ -3160,6 +3189,7 @@ where
                         for command in [
                             state.take_go_usage_command(now_seconds()),
                             state.take_usage_sources_command(now_seconds()),
+                            state.speaking.take_command(),
                         ]
                         .into_iter()
                         .flatten()

@@ -31,7 +31,15 @@ pub enum ModuleSettingKind {
     Flag,
     /// Model ids separated by commas.
     ModelList,
+    /// The name of an installed voice, or empty for the one Windows uses.
+    Voice,
+    /// A whole number from -10 to 10.
+    Step,
 }
+
+/// Saved owner settings, by module id and then key.
+pub type ModuleSettings =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
 
 /// An owner setting. Changing one needs local owner authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +79,10 @@ pub const SETTING_IMAGE_MODELS: &str = "image-models";
 pub const IMAGES_CAPABILITY: &str = "module.images";
 pub const VOICE_INPUT_CAPABILITY: &str = "module.voice-input";
 pub const READ_ALOUD_CAPABILITY: &str = "module.read-aloud";
+pub const SETTING_VOICE: &str = "voice";
+pub const SETTING_VOICE_SPEED: &str = "speed";
+pub const SETTING_VOICE_PITCH: &str = "pitch";
+pub const SETTING_EVERY_REPLY: &str = "every-reply";
 pub const LEARNING_CAPABILITY: &str = "module.learn-corrections";
 
 const ALLOW_LOCAL_ADDRESSES: ModuleSettingSpec = ModuleSettingSpec {
@@ -199,15 +211,15 @@ pub const HOOKS: ModuleManifest = ModuleManifest {
     surfaces: &[],
 };
 
-/// Speaking a message. The words land in the message box and are never sent from
-/// there by voice.
+/// Speaking a message. The words land in the message box and are not sent. Live,
+/// which the owner starts each time, sends each phrase as it ends.
 pub const VOICE_INPUT: ModuleManifest = ModuleManifest {
     id: "voice-input",
     capability_id: VOICE_INPUT_CAPABILITY,
     existing_capability: false,
     label: "Voice input",
-    summary: "Speak a message instead of typing it. The words appear in the message box for you to check and send. Uses the speech recognition of Windows, so there is nothing to download.",
-    access: Some("Your microphone, only while you record. Audio stays on this computer and is not saved"),
+    summary: "Speak a message instead of typing it. The words appear in the message box for you to check and send. With Live, each phrase is sent as you finish it, so you can talk to a run while it works. Uses the speech recognition of Windows, so there is nothing to download.",
+    access: Some("Your microphone, only while you record or Live is on. Audio stays on this computer and is not saved"),
     permissions: &[],
     tools: &[],
     settings: &[],
@@ -219,11 +231,36 @@ pub const READ_ALOUD: ModuleManifest = ModuleManifest {
     capability_id: READ_ALOUD_CAPABILITY,
     existing_capability: false,
     label: "Read replies aloud",
-    summary: "Adds a button to each reply that reads it with a Windows voice. Code and addresses are left out.",
+    summary: "Adds a button to each reply that reads it with the voice, speed and pitch you choose. Code and addresses are left out.",
     access: Some("Your speakers. The text stays on this computer"),
     permissions: &[],
     tools: &[],
-    settings: &[],
+    settings: &[
+        ModuleSettingSpec {
+            key: SETTING_VOICE,
+            label: "Voice",
+            detail: "One of the voices installed in Windows. Empty uses the one Windows is set to.",
+            kind: ModuleSettingKind::Voice,
+        },
+        ModuleSettingSpec {
+            key: SETTING_VOICE_SPEED,
+            label: "Speed",
+            detail: "From -10 to 10. 0 is normal.",
+            kind: ModuleSettingKind::Step,
+        },
+        ModuleSettingSpec {
+            key: SETTING_VOICE_PITCH,
+            label: "Pitch",
+            detail: "From -10 to 10. 0 is normal. Some voices ignore it.",
+            kind: ModuleSettingKind::Step,
+        },
+        ModuleSettingSpec {
+            key: SETTING_EVERY_REPLY,
+            label: "Read every reply",
+            detail: "Reads each finished reply of the open session without pressing a button.",
+            kind: ModuleSettingKind::Flag,
+        },
+    ],
     surfaces: &[SurfaceId::Conversation],
 };
 
@@ -233,12 +270,39 @@ pub const LEARNING: ModuleManifest = ModuleManifest {
     existing_capability: false,
     label: "Learn from corrections",
     summary: "Keeps your corrections as test cases and tries new working instructions against them before you use them. It starts with one thing: finding the right check to run before a pull request.",
-    access: Some("Copies of this project's CI, build and readme files, kept on this computer. They go to the model provider you chose only when you compare or ask for a proposal"),
+    access: Some("Copies of the CI, build and readme files of each project you add a correction from, kept on this computer. When you compare, the copies from every project go to the model provider in use. A proposal sends this project's corrections"),
     permissions: &[],
     tools: &[],
     settings: &[],
     surfaces: &[],
 };
+
+/// How Argentum sounds, from the saved settings of this module.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VoiceChoice {
+    pub voice: String,
+    pub speed: i32,
+    pub pitch: i32,
+    pub every_reply: bool,
+}
+
+impl VoiceChoice {
+    pub fn from_settings(settings: &ModuleSettings) -> Self {
+        let value = |key: &str| {
+            settings
+                .get(READ_ALOUD.id)
+                .and_then(|values| values.get(key))
+                .map_or("", String::as_str)
+        };
+        let step = |key| value(key).parse::<i32>().unwrap_or(0).clamp(-10, 10);
+        Self {
+            voice: value(SETTING_VOICE).to_owned(),
+            speed: step(SETTING_VOICE_SPEED),
+            pitch: step(SETTING_VOICE_PITCH),
+            every_reply: value(SETTING_EVERY_REPLY) == "true",
+        }
+    }
+}
 
 /// Every first-party agent module, in the order Settings lists them.
 pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[
@@ -297,6 +361,16 @@ pub fn validate_setting(module_id: &str, key: &str, value: &str) -> Result<Strin
             }
             Ok(ids.join(","))
         }
+        ModuleSettingKind::Voice if value.chars().count() > 200 => {
+            Err("use the name of an installed voice".into())
+        }
+        ModuleSettingKind::Voice => Ok(value.into()),
+        ModuleSettingKind::Step => match value.parse::<i32>() {
+            Ok(0) => Ok(String::new()),
+            Ok(step @ -10..=10) => Ok(step.to_string()),
+            _ if value.is_empty() => Ok(String::new()),
+            _ => Err("use a whole number from -10 to 10".into()),
+        },
         ModuleSettingKind::Address if value.is_empty() => Ok(String::new()),
         ModuleSettingKind::Address => {
             let lower = value.to_ascii_lowercase();
@@ -349,6 +423,13 @@ mod tests {
         );
         assert!(validate_setting("web-fetch", SETTING_SEARCH_ADDRESS, "x").is_err());
         assert!(validate_setting("nope", "x", "y").is_err());
+        assert_eq!(
+            validate_setting("read-aloud", SETTING_VOICE_SPEED, " 3 "),
+            Ok("3".into())
+        );
+        for bad in ["11", "-11", "fast", "1.5"] {
+            assert!(validate_setting("read-aloud", SETTING_VOICE_PITCH, bad).is_err());
+        }
         assert_eq!(
             validate_setting("images", SETTING_IMAGE_MODELS, " gpt-4o , ,claude-x "),
             Ok("gpt-4o,claude-x".into())

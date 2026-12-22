@@ -904,6 +904,7 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         // Corrections and workflow versions are the owner's, changed only on
         // the owner's computer.
         | AppCommand::LoadLearning
+        | AppCommand::LoadModuleSettings
         | AppCommand::AddCorrection { .. }
         | AppCommand::RemoveCorrection { .. }
         | AppCommand::DraftWorkflow { .. }

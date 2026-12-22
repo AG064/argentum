@@ -173,6 +173,9 @@ In chat:
 - `/compact` summarizes the session context to free space. It uses the selected model and
   can consume usage. `/compact deactivate` turns the summary off without calling a model.
 - `/steer TEXT` applies your text to the active run at its next request.
+- `/live` sends each phrase you speak as you finish it, as a new message or as a note to the
+  active run. Say "stop" to end the run and use `/live` again to close the microphone. It needs
+  the Voice input module and works on Windows only.
 - `/attach PATH...` attaches files to your next message. Put quotes around a path that has
   spaces. Ctrl+V or Alt+V attaches files or a picture you copied (Alt+V is the one to use in
   Windows Terminal and WSL, which keep Ctrl+V for text). Dragging a picture into the terminal
@@ -630,6 +633,8 @@ few suggest. Shell completion is not included.
 | `voice listen` | voice | Speak and print the words, recognized on this computer |  |
 | `voice file` | voice | Print the words of a WAV recording |  |
 | `voice say` | voice | Read text aloud |  |
+| `voice list` | voice | List the installed voices and the one in use |  |
+| `voice set` | voice | Choose the voice, speed, pitch and reading every reply |  |
 | `desktop status` | desktop | Show desktop-control build and capability status | `desktop-control` build |
 | `desktop list` | desktop | List bounded top-level windows | `desktop-control` build |
 | `desktop inspect` | desktop | Inspect a bounded UIA element tree | `desktop-control` build |
@@ -708,12 +713,25 @@ argentum harness capability module.voice-input enable
 argentum voice listen
 argentum voice file C:\path\to\speech.wav
 argentum harness capability module.read-aloud enable
+argentum voice list
+argentum voice set voice zira
+argentum voice set speed 2
+argentum voice set pitch -1
+argentum voice set every-reply on
 argentum voice say "The tests passed"
 ```
 
+`voice set` changes how Argentum sounds, in the app and here. Part of a voice's name is
+enough when only one voice has it, and `voice set voice ""` goes back to the voice
+Windows is set to. Speed and pitch go from -10 to 10, and 0 is normal. With
+`every-reply` on, `argentum chat` and the app read each finished reply of the open
+session. In chat, Ctrl+C stops the reading. Add voices in Windows Settings > Time and
+language > Speech.
+
 `voice listen` records until you press Enter, for two minutes at most, and prints the
 words. It needs a person at an interactive terminal, so a script or the agent cannot
-open the microphone. Linux, macOS and Android have no voice support yet.
+open the microphone. To talk to a run while it works, use `/live` in chat. Linux, macOS and
+Android have no voice support yet.
 
 ## Windows voice draft companion
 
