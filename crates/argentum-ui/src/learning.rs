@@ -3,6 +3,8 @@
 
 //! The Learn from corrections section of Settings.
 
+use std::rc::Rc;
+
 use argentum_domain::learning::{Comparison, LearningCost, LearningState};
 use argentum_domain::modules::LEARNING_CAPABILITY;
 use argentum_domain::{AppCommand, HarnessSnapshot, RunId};
@@ -118,7 +120,7 @@ pub(crate) fn apply(window: &MainWindow, update: Update<'_>) {
     )));
 }
 
-pub(crate) fn connect(window: &MainWindow, dispatch: impl Fn(AppCommand) + Clone + 'static) {
+pub(crate) fn connect(window: &MainWindow, dispatch: Rc<impl Fn(AppCommand) + 'static>) {
     let app = window.global::<App>();
     let send = dispatch.clone();
     app.on_learning_refresh(move || send(AppCommand::LoadLearning));
