@@ -134,8 +134,8 @@ accepted: a skill cannot widen what a tool may do.
 
 `voice-input` (`module.voice-input`) puts a Speak button in the composer.
 `read-aloud` (`module.read-aloud`) puts a button on each reply. Both start off, add no
-tool for the agent, and run on Windows only for now, with the speech engine Windows
-already has.
+tool for the agent, and run on Windows and Android for now, with the speech engine
+the system already has.
 
 - With Speak, the microphone is open only until you press Stop, for two minutes at
   most, and the words are added to the message box. Speak never sends them.
@@ -147,12 +147,17 @@ already has.
 - The button says that it is listening for the whole time the microphone is open.
 - Spoken words are never an answer to an approval and change no setting. A run started
   by voice has the same limits and asks the same approvals as a typed one.
-- Audio stays on this computer. It is not saved, logged or sent.
+- Audio stays on this device. It is not saved, logged or sent.
 - The owner chooses which installed voice reads, its speed and pitch, and whether every
   finished reply of the open session is read. The choices are in Settings > Modules on
   the Read replies aloud card, and in `argentum voice set`. Changing one needs the
   owner, like any module setting.
 - The agent cannot start either one. Turning a module off stops it at once.
+- On Android, voice input needs Android 12 or later and an offline speech language.
+  A phone that could only recognize speech by sending it away says so and does not
+  listen. Reading aloud works from Android 9, with voices that work offline. Android
+  gives the microphone only to the application in front, so Live ends when you leave
+  Argentum.
 - Windows desktop recognition is less accurate than a current cloud service. Check
   the words before you send them. No cloud service is offered yet.
 

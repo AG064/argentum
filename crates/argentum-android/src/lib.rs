@@ -11,6 +11,8 @@ mod host;
 mod file_picker;
 #[cfg(target_os = "android")]
 mod shared_storage;
+#[cfg(target_os = "android")]
+mod voice;
 
 #[cfg(all(target_os = "android", feature = "android-inference-test-hook"))]
 mod inference_test_hook;

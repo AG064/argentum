@@ -194,6 +194,7 @@ fn run_android(app: AndroidApp) -> Result<(), AndroidHostError> {
             let copy_app = configure_app.clone();
             app.on_copy_text(move |text| copy_text(&copy_app, text.as_str()));
             crate::file_picker::connect(ui, configure_app.clone());
+            crate::voice::connect(&configure_app);
             crate::shared_storage::connect(
                 ui,
                 configure_app.clone(),
