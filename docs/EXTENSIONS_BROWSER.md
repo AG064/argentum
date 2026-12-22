@@ -115,7 +115,7 @@ program gives it your account's access.
 
 ## MCP client
 
-Argentum uses the Rust MCP SDK `rmcp 3.9.0`. It speaks MCP 2026-07-28 and falls
+Argentum uses the Rust MCP SDK `rmcp 3.16.0`. It speaks MCP 2026-07-28 and falls
 back to 2025-11-25. It supports stdio and Streamable HTTP. Sampling,
 elicitation, roots callbacks and automatic OAuth are not supported.
 

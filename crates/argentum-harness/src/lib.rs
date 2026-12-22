@@ -685,11 +685,13 @@ impl HarnessRegistry {
             resolved
                 .capability_enabled
                 .entry(capability.id.clone())
-                .or_insert(if capability.id == "tool.ui-update" {
-                    write_enabled
-                } else {
-                    capability.enabled
-                });
+                .or_insert(
+                    if matches!(capability.id.as_str(), "tool.ui-update" | "tool.app-update") {
+                        write_enabled
+                    } else {
+                        capability.enabled
+                    },
+                );
         }
 
         loop {
@@ -1018,6 +1020,20 @@ fn built_in_capabilities() -> Vec<CapabilityRegistration> {
             "Interface changes",
             HarnessCapabilityKind::Tool,
             "The agent can change modules, layout, and theme, one approval at a time. Presentation only.",
+            vec!["approval.write"],
+        ),
+        configurable_capability(
+            "tool.app-inspect",
+            "Argentum awareness",
+            HarnessCapabilityKind::Tool,
+            "The agent can read which capabilities, providers and models Argentum has, and how many tokens were used. Listing sessions asks first. It never sees keys.",
+            vec![],
+        ),
+        configurable_capability(
+            "tool.app-update",
+            "Argentum changes",
+            HarnessCapabilityKind::Tool,
+            "The agent can ask to turn capabilities on or off, switch the provider or model, and rename, pin or archive sessions. You approve every change, also under Full Access.",
             vec!["approval.write"],
         ),
         configurable_capability(
@@ -1526,10 +1542,12 @@ fn execution_profile(
         "tool.search-filenames",
         "tool.read-output",
         "tool.ui-inspect",
+        "tool.app-inspect",
         "git.read",
     ];
     let execution_capabilities = [
         "tool.ui-update",
+        "tool.app-update",
         "tool.create-directory",
         "tool.apply-patch",
         "tool.write-text",
@@ -2064,6 +2082,7 @@ mod tests {
         };
         let policy = registry.reconcile_execution_policy(&saved);
         assert!(!registry.capability_is_enabled(&policy, "tool.ui-update"));
+        assert!(!registry.capability_is_enabled(&policy, "tool.app-update"));
         assert!(registry.capability_is_enabled(&policy, "tool.ui-inspect"));
     }
 
@@ -2141,9 +2160,10 @@ mod tests {
         // Release builds list the Page reader as coming soon, so it is not
         // configurable there. The last eight are the Web fetch, Web search,
         // Web request, Images, Hooks, Voice input, Read aloud and Learn from
-        // corrections agent modules. A build with extensions, now the
+        // corrections agent modules, and the two that read and change Argentum
+        // itself are configurable too. A build with extensions, now the
         // default CLI build, also makes `extension.external` configurable.
-        let configurable = if PREVIEW_MODULES { 32 } else { 31 }
+        let configurable = if PREVIEW_MODULES { 34 } else { 33 }
             + usize::from(cfg!(feature = "extensions"))
             + usize::from(cfg!(feature = "desktop-control"));
         assert_eq!(policy.capability_enabled.len(), configurable);
