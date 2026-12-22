@@ -1188,6 +1188,7 @@ export component Composer inherits Rectangle {
                 icon: "paperclip";
                 label: App.pending_attachments.length == 0 ? "Attach" : (App.pending_attachments.length == 1 ? "1 file" : "\{App.pending_attachments.length} files");
                 tint: App.pending_attachments.length == 0 ? Theme.text-2 : Theme.text;
+                icon-only: root.narrow && App.voice_input_on && App.pending_attachments.length == 0;
                 trailing-chevron: false;
                 max-label: 120px;
                 clicked => { App.attach_files(); }
@@ -1195,8 +1196,9 @@ export component Composer inherits Rectangle {
             // The label says it is listening, so the state is never only color.
             if App.voice_input_on && App.voice_state != "live": Chip {
                 y: (parent.height - self.height) / 2;
-                icon: App.voice_state == "listening" ? "stop" : "radio";
-                label: App.voice_state == "listening" ? "Listening, \{App.voice_seconds} s. Stop" : App.voice_state == "working" ? "Finishing" : "Speak";
+                icon: App.voice_state == "listening" ? "stop" : "mic";
+                icon-only: root.narrow && App.voice_state == "idle";
+                label: App.voice_state == "listening" ? (root.narrow ? "Stop, \{App.voice_seconds} s" : "Listening, \{App.voice_seconds} s. Stop") : App.voice_state == "working" ? "Finishing" : "Speak";
                 tint: App.voice_state == "listening" ? Theme.danger : Theme.text-2;
                 enabled: App.voice_state != "working";
                 trailing-chevron: false;
@@ -1207,7 +1209,7 @@ export component Composer inherits Rectangle {
             if App.voice_input_on && (App.voice_state == "idle" || App.voice_state == "live"): Chip {
                 y: (parent.height - self.height) / 2;
                 icon: App.voice_state == "live" ? "stop" : "activity";
-                label: App.voice_state != "live" ? "Live" : App.reading_id != "" ? "Live, speaking. Stop" : "Live, listening. Stop";
+                label: App.voice_state != "live" ? "Live" : root.narrow ? "Live. Stop" : App.reading_id != "" ? "Live, speaking. Stop" : "Live, listening. Stop";
                 tint: App.voice_state == "live" ? Theme.danger : Theme.text-2;
                 trailing-chevron: false;
                 max-label: 180px;

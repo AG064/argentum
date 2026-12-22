@@ -384,6 +384,10 @@ export component Chip inherits Rectangle {
     in property <bool> enabled: true;
     in property <length> max-label: 220px;
     in property <color> tint: Theme.text-2;
+    // Shows the icon alone, where there is no room. Screen readers still get the label.
+    in property <bool> icon-only: false;
+    // An icon alone is as wide as a finger needs.
+    property <length> side: root.icon-only && App.touch_device ? (Theme.touch-target - Theme.icon-sm) / 2 : Theme.sp8;
     callback clicked();
     height: Theme.chip;
     min-width: lay.min-width;
@@ -399,11 +403,11 @@ export component Chip inherits Rectangle {
     accessible-action-default => { clicked(); }
     ink := Ripple { border-radius: root.border-radius; }
     lay := HorizontalLayout {
-        padding-left: Theme.sp8;
-        padding-right: Theme.sp8;
+        padding-left: root.side;
+        padding-right: root.side;
         spacing: Theme.sp6;
         if icon != "": AgIcon { name: icon; size: Theme.icon-sm; tint: root.tint; y: (parent.height - self.height) / 2; }
-        Text {
+        if !root.icon-only: Text {
             text: label;
             color: root.tint;
             font-size: Theme.fs-sm;

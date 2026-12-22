@@ -222,6 +222,11 @@ export component AgIcon inherits Rectangle {
         source: @image-url("../assets/icons/lucide/text-cursor-input.svg");
         colorize: root.tint; image-fit: contain;
     }
+    if root.name == "mic": Image {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        source: @image-url("../assets/icons/lucide/mic.svg");
+        colorize: root.tint; image-fit: contain;
+    }
     if root.name == "radio": Image {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         source: @image-url("../assets/icons/lucide/radio.svg");

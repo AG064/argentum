@@ -5943,8 +5943,11 @@ fn record_line_model(lines: &[RecordLine]) -> ModelRc<RecordLineView> {
 /// settings list shows the first sentence, cut at a word near 140 characters.
 fn short_summary(summary: &str) -> String {
     const LIMIT: usize = 140;
+    // The dot in "(. is the workspace root)" is a path and ends no sentence.
     let first = summary
-        .find(". ")
+        .match_indices(". ")
+        .map(|(end, _)| end)
+        .find(|end| !summary[..*end].ends_with('('))
         .or_else(|| summary.find("; "))
         .map_or(summary, |end| &summary[..end]);
     let first = first.trim().trim_end_matches('.');
@@ -9100,6 +9103,10 @@ mod tests {
         assert_eq!(
             short_summary("Make a localized edit. Prefer old_text for one match."),
             "Make a localized edit"
+        );
+        assert_eq!(
+            short_summary("Search under path (. is the workspace root). Literal."),
+            "Search under path (. is the workspace root)"
         );
         assert_eq!(
             short_summary("Cancel a job; cancellation does not undo effects"),
