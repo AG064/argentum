@@ -3905,7 +3905,7 @@ fn print_learning(state: &argentum_domain::learning::LearningState, most_request
 
 /// How the owner wants Argentum to sound.
 async fn saved_voice(
-    config: CommandHostConfig,
+    config: HostConfig,
 ) -> Result<argentum_domain::modules::VoiceChoice, Box<dyn std::error::Error>> {
     with_one_shot_host(config, move |host| {
         Box::pin(async move {
