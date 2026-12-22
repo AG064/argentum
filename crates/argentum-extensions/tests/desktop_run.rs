@@ -10,7 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
 use argentum_domain::desktop::{DesktopStep, DesktopStepKind as K};
-use argentum_extensions::{desktop, desktop_run};
+use argentum_extensions::{desktop, desktop_run, desktop_sign};
 use tokio_util::sync::CancellationToken;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -91,6 +91,102 @@ fn a_whole_dialog_is_one_run() {
     assert!(run.text.contains("+ checkbox \"Remember\" on"));
     assert!(run.text.contains("+ text \"Saved Ada\""));
     assert!(!run.text.contains("Filler"), "only changes are sent");
+}
+
+fn signs() -> Vec<HWND> {
+    unsafe extern "system" fn add(hwnd: HWND, list: LPARAM) -> windows::core::BOOL {
+        let mut class = [0; 64];
+        let length = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+        if class[..length] == *unsafe { desktop_sign::CLASS.as_wide() }
+            && unsafe { IsWindowVisible(hwnd) }.as_bool()
+        {
+            unsafe { &mut *(list.0 as *mut Vec<HWND>) }.push(hwnd);
+        }
+        true.into()
+    }
+    let mut list: Vec<HWND> = Vec::new();
+    unsafe { EnumWindows(Some(add), LPARAM(&raw mut list as isize)) }.unwrap();
+    list
+}
+
+/// Waits a moment for what the sign's own thread does.
+fn soon(done: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed().as_secs() < 5 {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
+#[test]
+fn a_window_in_use_is_marked_and_the_mark_is_never_in_the_way() {
+    let fixture = fixture();
+    let target = HWND(isize::from_str_radix(&fixture.hwnd[2..], 16).unwrap() as *mut _);
+    let on_target = || {
+        signs()
+            .into_iter()
+            .filter(|sign| {
+                // Other tests of this file use windows at the same time.
+                let mut below = *sign;
+                for _ in 0..3 {
+                    below = unsafe { GetWindow(below, GW_HWNDNEXT) }.unwrap_or_default();
+                    if below == target {
+                        return true;
+                    }
+                }
+                false
+            })
+            .collect::<Vec<_>>()
+    };
+    let cancel = CancellationToken::new();
+    let steps = [step(K::Check, "Remember", Some("on"))];
+    let run = desktop_run::run("sign", &fixture.hwnd, &steps, &cancel).unwrap();
+    assert_eq!(run.done, 1, "{}", run.text);
+    // The outline and the ring on the check box.
+    assert!(soon(|| on_target().len() == 2), "{:?}", on_target());
+    for sign in on_target() {
+        let style = WINDOW_EX_STYLE(unsafe { GetWindowLongW(sign, GWL_EXSTYLE) } as u32);
+        assert!(style.contains(WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE));
+        assert!(!style.contains(WS_EX_TOPMOST));
+        assert_ne!(unsafe { GetForegroundWindow() }, sign);
+    }
+    // The ring goes by itself, and the outline follows the window.
+    assert!(soon(|| on_target().len() == 1));
+    let place = |window: HWND| {
+        let mut place = RECT::default();
+        unsafe { GetWindowRect(window, &mut place) }.unwrap();
+        place
+    };
+    let before = place(on_target()[0]);
+    unsafe {
+        SetWindowPos(
+            target,
+            None,
+            90,
+            70,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .unwrap();
+    assert!(soon(|| on_target().first().is_some_and(|sign| place(
+        *sign
+    )
+    .left
+        == before.left + 50)));
+    // The sign is not one of the windows an agent can use.
+    assert!(!desktop_run::windows(&cancel)
+        .unwrap()
+        .contains("ArgentumComputerUseSign"));
+    desktop_sign::finished("someone else");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(on_target().len(), 1);
+    desktop_sign::finished("sign");
+    assert!(soon(|| on_target().is_empty()));
 }
 
 /// The window behind this test has no controls. It paints its words itself.
