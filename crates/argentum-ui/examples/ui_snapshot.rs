@@ -277,6 +277,57 @@ fn base(ui: &UiHandle) {
     );
 }
 
+fn learning() -> argentum_domain::learning::LearningState {
+    use argentum_domain::learning::*;
+    let mut state = LearningState::default();
+    let correction = "Check the CI configuration before guessing which tests to run";
+    state
+        .add_case(LearningCase {
+            id: 0,
+            correction: correction.into(),
+            repository: "argentum".into(),
+            expected: vec!["cargo test --workspace --locked".into()],
+            files: Vec::new(),
+            created_at: 0,
+        })
+        .expect("case");
+    state
+        .add_revision(
+            "Open the CI configuration first. Name the commands it runs on a pull request, exactly as written there.",
+            true,
+            vec!["argentum".into()],
+            0,
+        )
+        .expect("revision");
+    state.revisions[0].comparison = Some(Comparison {
+        model: "qwen4".into(),
+        baseline: None,
+        results: ["argentum", "example-rust", "example-node", "example-python"]
+            .into_iter()
+            .map(|repository| CaseResult {
+                case_id: 1,
+                correction: correction.into(),
+                repository: repository.into(),
+                unseen: repository != "argentum",
+                before: repository == "example-rust",
+                after: true,
+            })
+            .collect(),
+        before_cost: LearningCost {
+            requests: 6,
+            input_tokens: 3_120,
+            output_tokens: 240,
+        },
+        after_cost: LearningCost {
+            requests: 9,
+            input_tokens: 5_480,
+            output_tokens: 310,
+        },
+        created_at: 0,
+    });
+    state
+}
+
 fn modules(ui: &UiHandle, profile: &str) {
     let registry = HarnessRegistry::built_in().expect("registry");
     let layout = registry
@@ -2946,7 +2997,7 @@ If you choose to share it, this is the whole report:
             ui.window().set_settings_open(true);
             ui.window().set_settings_section("modules".into());
             ui.window()
-                .global::<argentum_ui::App>()
+                .global::<App>()
                 .set_modules_tab("installed".into());
         }),
         s("11d-settings-modules-interface", D, |ui| {
@@ -2954,8 +3005,34 @@ If you choose to share it, this is the whole report:
             ui.window().set_settings_open(true);
             ui.window().set_settings_section("modules".into());
             ui.window()
-                .global::<argentum_ui::App>()
+                .global::<App>()
                 .set_modules_tab("interface".into());
+        }),
+        s("11e-settings-modules-phone", (360, 760), |ui| {
+            modules(ui, "standard");
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("modules".into());
+        }),
+        s("11f-learning", (1280, 1500), |ui| {
+            modules(ui, "standard");
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("workspace".into());
+            ui.window().global::<App>().set_learning_on(true);
+            ui.apply_event(&argentum_domain::AppEvent::LearningSnapshot {
+                state: Box::new(learning()),
+                most_requests: 40,
+                notice: Some("Compared version 2: 3 improved, 0 got worse.".into()),
+                refused: false,
+                operation: None,
+            });
+        }),
+        s("11g-voice", D, |ui| {
+            modules(ui, "standard");
+            let app = ui.window().global::<App>();
+            app.set_voice_input_on(true);
+            app.set_read_aloud_on(true);
+            app.set_voice_state("listening".into());
+            app.set_voice_seconds(12);
         }),
         s("11b-settings-modules-tall", (1280, 1500), |ui| {
             modules(ui, "standard");
