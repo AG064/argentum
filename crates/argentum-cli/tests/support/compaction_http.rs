@@ -1045,10 +1045,17 @@ fn summary_sources_exclude_process_payloads_private_files_and_automatic_instruct
             .request()
             .to_string()
             .contains("F06B_EXCLUDED_PRIVATE_FILE"));
+        // CI machines have many cloud modules installed. Loading the one module
+        // by path keeps PowerShell from searching them all before it runs echo.
+        let command = if cfg!(windows) {
+            "Import-Module ($PSHOME+'\\Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop; echo F06B_PRIVATE_PROCESS_BODY_AND_ARGUMENT"
+        } else {
+            "echo F06B_PRIVATE_PROCESS_BODY_AND_ARGUMENT"
+        };
         server.tool(
             "privacy-process",
             "execute_shell",
-            json!({"command":"echo F06B_PRIVATE_PROCESS_BODY_AND_ARGUMENT", "timeout_ms":60000}),
+            json!({"command":command, "timeout_ms":60000}),
         );
         assert!(server
             .request()
