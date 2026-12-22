@@ -15213,7 +15213,7 @@ mod tests {
         tokio::task::JoinHandle<Result<(), RuntimeError>>,
     ) {
         let mut events = runtime.subscribe();
-        let running = runtime.clone();
+        let running = runtime.runtime.clone();
         let run = tokio::spawn(async move {
             running
                 .dispatch(AppCommand::SubmitTask {
