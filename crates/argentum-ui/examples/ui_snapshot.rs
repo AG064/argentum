@@ -3069,6 +3069,26 @@ If you choose to share it, this is the whole report:
             app.set_voice_state("listening".into());
             app.set_voice_seconds(12);
         }),
+        s("11k-voice-phone", (407, 760), |ui| {
+            modules(ui, "standard");
+            let app = ui.window().global::<App>();
+            app.set_voice_input_on(true);
+            app.set_file_picker_available(true);
+        }),
+        s("11l-voice-live-phone", (407, 760), |ui| {
+            modules(ui, "standard");
+            let app = ui.window().global::<App>();
+            app.set_voice_input_on(true);
+            app.set_file_picker_available(true);
+            app.set_voice_state("live".into());
+        }),
+        s("11m-voice-live-light", D, |ui| {
+            modules(ui, "standard");
+            let app = ui.window().global::<App>();
+            app.set_voice_input_on(true);
+            app.set_voice_state("live".into());
+            silver(ui);
+        }),
         s("11b-settings-modules-tall", (1280, 1500), |ui| {
             modules(ui, "standard");
             ui.window().set_settings_open(true);
