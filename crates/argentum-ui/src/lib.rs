@@ -9990,6 +9990,7 @@ mod tests {
         );
         assert!(take().is_empty());
         // The server step validates its fields and the context size.
+        let previous_advanced_context = app.get_advanced_context();
         app.set_advanced_context(true);
         app.invoke_first_run_save_server("not a url".into(), "model".into(), "32768".into());
         assert!(!ui.window().get_first_run_error().is_empty());
@@ -10019,6 +10020,8 @@ mod tests {
         app.invoke_first_run_finish();
         assert!(!ui.window().get_first_run_open());
         assert_eq!(patch(&take()[0]).first_run_complete, Some(true));
+
+        app.set_advanced_context(previous_advanced_context);
 
         // Panel, layout, Git and usage.
         app.invoke_set_panel_visible(false);
@@ -12566,6 +12569,7 @@ Second grows
         commands.borrow_mut().clear();
         ui.window().global::<App>().invoke_save_provider_budget();
         assert!(ui.window().get_provider_budget_error().contains("Advanced"));
+        assert!(commands.borrow().is_empty());
         ui.window().global::<App>().set_advanced_context(true);
         ui.window().global::<App>().invoke_save_provider_budget();
         assert!(matches!(
