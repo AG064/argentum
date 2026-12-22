@@ -4,6 +4,7 @@
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use argentum_domain::TextSearchMode;
 use argentum_security::CapabilityBroker;
@@ -207,7 +208,8 @@ impl<T> WorkspaceSearchReport<T> {
 
 #[derive(Debug, Clone)]
 struct IgnoreRule {
-    base: PathBuf,
+    /// Shared by the rules of one file, so a path is related to it once.
+    base: Arc<Path>,
     pattern: String,
     negated: bool,
     directory_only: bool,
@@ -216,16 +218,9 @@ struct IgnoreRule {
 }
 
 impl IgnoreRule {
-    fn matches(&self, candidate: &Path, is_directory: bool) -> bool {
-        if self.directory_only && !is_directory {
-            return false;
-        }
-        // The ignore file's own directory is the origin for every pattern, so a
-        // candidate outside that subtree can never match this rule.
-        let Ok(relative) = candidate.strip_prefix(&self.base) else {
-            return false;
-        };
-        let relative = normalize_display_path(relative);
+    /// `relative` is the candidate below this rule's own directory. A candidate
+    /// outside that directory can never match.
+    fn matches(&self, relative: &str) -> bool {
         if relative.is_empty() {
             return false;
         }
@@ -238,20 +233,13 @@ impl IgnoreRule {
                 .next()
                 .is_some_and(|name| wildcard_matches(&self.pattern, name));
         }
-        if wildcard_matches(&self.pattern, &relative) {
+        if wildcard_matches(&self.pattern, relative) {
             return true;
         }
-        if self.anchored_to_base {
-            return false;
-        }
-        let mut components = relative.split('/').collect::<Vec<_>>();
-        while components.len() > 1 {
-            components.remove(0);
-            if wildcard_matches(&self.pattern, &components.join("/")) {
-                return true;
-            }
-        }
-        false
+        !self.anchored_to_base
+            && relative
+                .match_indices('/')
+                .any(|(at, _)| wildcard_matches(&self.pattern, &relative[at + 1..]))
     }
 }
 
@@ -264,6 +252,8 @@ enum SearchKind {
 #[derive(Debug)]
 struct TextSearch {
     matcher: TextMatcher,
+    /// Whether a whole file can hold a match. `None` when only lines can tell.
+    whole_file: Option<regex::Regex>,
     before_context: u8,
     after_context: u8,
     file_offset: u64,
@@ -285,6 +275,47 @@ impl TextMatcher {
     }
 }
 
+impl TextSearch {
+    /// False only when no line of `text` can match, found in one pass instead of
+    /// one search per line. Most files of a project end here.
+    fn may_match(&self, text: &str) -> bool {
+        match (&self.whole_file, &self.matcher) {
+            (None, _) => true,
+            // Lines end before "\r\n", which `$` on the whole text does not see.
+            (Some(regex), TextMatcher::Regex(_))
+                if regex.as_str().contains('$') && text.contains('\r') =>
+            {
+                true
+            }
+            (Some(regex), _) => regex.is_match(text),
+        }
+    }
+}
+
+/// The pattern for `TextSearch::may_match`. Patterns that name the start or end of
+/// the text, or set flags, mean something else on a whole file, so they get none.
+fn whole_file_regex(query: &str, mode: TextSearchMode) -> Option<regex::Regex> {
+    let pattern = match mode {
+        TextSearchMode::Literal => regex::escape(query),
+        TextSearchMode::Regex => {
+            let flags = query
+                .match_indices("(?")
+                .any(|(at, _)| !matches!(query.as_bytes().get(at + 2), Some(b':' | b'<' | b'P')));
+            if flags || query.contains("\\A") || query.contains("\\z") {
+                return None;
+            }
+            query.to_owned()
+        }
+    };
+    RegexBuilder::new(&pattern)
+        .multi_line(true)
+        .size_limit(MAX_REGEX_COMPILED_BYTES)
+        .dfa_size_limit(MAX_REGEX_DFA_BYTES)
+        .nest_limit(MAX_REGEX_NESTING)
+        .build()
+        .ok()
+}
+
 #[derive(Debug)]
 struct SearchWalker<'a, C> {
     broker: Option<&'a CapabilityBroker>,
@@ -299,6 +330,8 @@ struct SearchWalker<'a, C> {
     stop: bool,
     /// Regular files seen so far in walk order, including files before the page.
     files_seen: u64,
+    /// Holds one file at a time.
+    buffer: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -351,6 +384,7 @@ fn text_search_kind(
     };
     Ok(SearchKind::Text(TextSearch {
         matcher,
+        whole_file: whole_file_regex(query, options.mode),
         before_context: options.before_context,
         after_context: options.after_context,
         file_offset: options.file_offset,
@@ -503,6 +537,7 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
             rules: Vec::new(),
             stop: false,
             files_seen: 0,
+            buffer: Vec::new(),
         })
     }
 
@@ -630,6 +665,7 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
                 .incomplete(WorkspaceSearchStopReason::InvalidIgnoreSource);
             return;
         };
+        let base: Arc<Path> = directory.into();
         for line in text.lines() {
             if line.len() > MAX_SEARCH_LINE_BYTES || line.contains('\0') {
                 self.report
@@ -671,7 +707,7 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
                 continue;
             }
             self.rules.push(IgnoreRule {
-                base: directory.to_path_buf(),
+                base: base.clone(),
                 pattern: pattern.to_owned(),
                 negated,
                 directory_only,
@@ -735,9 +771,21 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
             return;
         }
         self.report.directories_opened = self.report.directories_opened.saturating_add(1);
+        let outer_rules = self.rules.len();
         if !ignore_loaded {
             self.load_ignore_file(directory);
         }
+        self.walk_entries(directory, workspace_relative, depth);
+        // This directory's rules say nothing about what is outside it.
+        self.rules.truncate(outer_rules);
+    }
+
+    fn walk_entries(
+        &mut self,
+        directory: &Path,
+        workspace_relative: Option<PathBuf>,
+        depth: usize,
+    ) {
         let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
             Err(_) => {
@@ -758,12 +806,8 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
         let mut entries = entries
             .take(usize::try_from(remaining).unwrap_or(usize::MAX))
             .collect::<Vec<_>>();
-        entries.sort_by(|left, right| match (left, right) {
-            (Ok(left), Ok(right)) => left.file_name().cmp(&right.file_name()),
-            (Err(_), Ok(_)) => std::cmp::Ordering::Less,
-            (Ok(_), Err(_)) => std::cmp::Ordering::Greater,
-            (Err(_), Err(_)) => std::cmp::Ordering::Equal,
-        });
+        // An entry that cannot be read has no name and comes first.
+        entries.sort_by_cached_key(|entry| entry.as_ref().ok().map(fs::DirEntry::file_name));
         for entry in entries {
             if self.stop || self.cancelled() {
                 return;
@@ -786,7 +830,9 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
                 return;
             }
             let path = entry.path();
-            let metadata = match fs::symlink_metadata(&path) {
+            // Does not follow links. Windows returns it with the listing, so no
+            // file is opened for it.
+            let metadata = match entry.metadata() {
                 Ok(metadata) => metadata,
                 Err(_) => {
                     self.report.unreadable_files = self.report.unreadable_files.saturating_add(1);
@@ -902,7 +948,7 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
                     return;
                 }
                 self.report.files_read = self.report.files_read.saturating_add(1);
-                let mut file = match self.open_file(path, relative) {
+                let file = match self.open_file(path, relative) {
                     Ok(file) => file,
                     Err(_) => {
                         self.report.unreadable_files =
@@ -912,147 +958,130 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
                         return;
                     }
                 };
-                let mut bytes = Vec::with_capacity(size as usize);
-                let mut file_bytes_read = 0_u64;
-                let mut buffer = [0_u8; 64 * 1024];
-                loop {
-                    if self.cancelled() {
-                        return;
+                let remaining_total_bytes =
+                    MAX_SEARCH_TOTAL_BYTES.saturating_sub(self.report.bytes_read);
+                let read_limit = MAX_SEARCH_FILE_BYTES.min(remaining_total_bytes);
+                let mut bytes = std::mem::take(&mut self.buffer);
+                bytes.clear();
+                bytes.reserve(size as usize + 1);
+                // One byte more than allowed tells a full file from a cut one.
+                let read = match file {
+                    SearchFile::Workspace(file) => {
+                        file.take(read_limit + 1).read_to_end(&mut bytes)
                     }
-                    let remaining_file_bytes =
-                        MAX_SEARCH_FILE_BYTES.saturating_sub(file_bytes_read);
-                    let remaining_total_bytes =
-                        MAX_SEARCH_TOTAL_BYTES.saturating_sub(self.report.bytes_read);
-                    if remaining_file_bytes == 0 {
-                        if size > file_bytes_read {
-                            self.report.oversized_files_skipped =
-                                self.report.oversized_files_skipped.saturating_add(1);
-                            self.report
-                                .incomplete(WorkspaceSearchStopReason::OversizedContent);
-                        }
-                        return;
-                    }
-                    if remaining_total_bytes == 0 {
-                        self.report.incomplete(WorkspaceSearchStopReason::ByteLimit);
-                        self.stop = true;
-                        return;
-                    }
-                    let read_limit = buffer
-                        .len()
-                        .min(remaining_file_bytes as usize)
-                        .min(remaining_total_bytes as usize);
-                    let read = match &mut file {
-                        SearchFile::Workspace(file) => file.read(&mut buffer[..read_limit]),
-                        SearchFile::Ambient(file) => file.read(&mut buffer[..read_limit]),
-                    };
-                    let read = match read {
-                        Ok(read) => read,
-                        Err(_) => {
-                            self.report.unreadable_files =
-                                self.report.unreadable_files.saturating_add(1);
-                            self.report
-                                .incomplete(WorkspaceSearchStopReason::UnreadableContent);
-                            return;
-                        }
-                    };
-                    if read == 0 {
-                        break;
-                    }
-                    file_bytes_read = file_bytes_read.saturating_add(read as u64);
-                    self.report.bytes_read = self.report.bytes_read.saturating_add(read as u64);
-                    bytes.extend_from_slice(&buffer[..read]);
-                    if file_bytes_read > MAX_SEARCH_FILE_BYTES {
-                        self.report.oversized_files_skipped =
-                            self.report.oversized_files_skipped.saturating_add(1);
-                        self.report
-                            .incomplete(WorkspaceSearchStopReason::OversizedContent);
-                        return;
-                    }
-                }
-                if bytes.contains(&0) {
-                    self.report.binary_files_skipped =
-                        self.report.binary_files_skipped.saturating_add(1);
-                    return;
-                }
-                let expected_sha256 = sha256_digest(&bytes);
-                let Ok(text) = String::from_utf8(bytes) else {
-                    self.report.invalid_files_skipped =
-                        self.report.invalid_files_skipped.saturating_add(1);
+                    SearchFile::Ambient(file) => file.take(read_limit + 1).read_to_end(&mut bytes),
+                };
+                let length = bytes.len() as u64;
+                self.report.bytes_read = self
+                    .report
+                    .bytes_read
+                    .saturating_add(length.min(read_limit));
+                if read.is_err() {
+                    self.report.unreadable_files = self.report.unreadable_files.saturating_add(1);
                     self.report
-                        .incomplete(WorkspaceSearchStopReason::InvalidContent);
+                        .incomplete(WorkspaceSearchStopReason::UnreadableContent);
+                } else if length > MAX_SEARCH_FILE_BYTES {
+                    self.report.oversized_files_skipped =
+                        self.report.oversized_files_skipped.saturating_add(1);
+                    self.report
+                        .incomplete(WorkspaceSearchStopReason::OversizedContent);
+                } else if length > remaining_total_bytes {
+                    self.report.incomplete(WorkspaceSearchStopReason::ByteLimit);
+                    self.stop = true;
+                } else {
+                    self.search_content(&bytes, path, relative);
+                }
+                self.buffer = bytes;
+            }
+        }
+    }
+
+    fn search_content(&mut self, bytes: &[u8], path: &Path, relative: &Path) {
+        if bytes.contains(&0) {
+            self.report.binary_files_skipped = self.report.binary_files_skipped.saturating_add(1);
+            return;
+        }
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            self.report.invalid_files_skipped = self.report.invalid_files_skipped.saturating_add(1);
+            self.report
+                .incomplete(WorkspaceSearchStopReason::InvalidContent);
+            return;
+        };
+        let SearchKind::Text(search) = &self.kind else {
+            return;
+        };
+        if !search.may_match(text) {
+            return;
+        }
+        // Only a file with a match is hashed.
+        let mut expected_sha256 = None;
+        let lines = text.lines().collect::<Vec<_>>();
+        let (before_context_requested, after_context_requested) =
+            (search.before_context, search.after_context);
+        for (index, line) in lines.iter().copied().enumerate() {
+            if self.cancelled() {
+                return;
+            }
+            let matched = match &self.kind {
+                SearchKind::Text(search) => search.matcher.is_match(line),
+                SearchKind::Filename(_) => false,
+            };
+            if matched {
+                let before_start = index.saturating_sub(before_context_requested.into());
+                let before_context = lines[before_start..index]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, line)| bounded_context_line(before_start + offset, line))
+                    .collect::<Vec<_>>();
+                let after_end = lines
+                    .len()
+                    .min(index.saturating_add(1 + usize::from(after_context_requested)));
+                let after_context = lines[index.saturating_add(1)..after_end]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, line)| {
+                        bounded_context_line(index.saturating_add(1 + offset), line)
+                    })
+                    .collect::<Vec<_>>();
+                let context_complete = before_context
+                    .iter()
+                    .chain(&after_context)
+                    .all(|line| !line.truncated);
+                let read_start_index = index.saturating_sub(SEARCH_READ_SELECTION_RADIUS_LINES);
+                let read_end_index = lines
+                    .len()
+                    .min(index.saturating_add(SEARCH_READ_SELECTION_RADIUS_LINES + 1));
+                let display_path = self.display_path(relative, path);
+                self.report.matches_observed = self.report.matches_observed.saturating_add(1);
+                self.add_match(SearchMatch::Text(WorkspaceTextMatch {
+                    path: display_path.clone(),
+                    line_number: index.saturating_add(1).try_into().unwrap_or(u64::MAX),
+                    line: truncate_utf8(line, MAX_SEARCH_LINE_BYTES),
+                    line_truncated: line.len() > MAX_SEARCH_LINE_BYTES,
+                    read_selection: WorkspaceTextReadSelection {
+                        path: display_path,
+                        start_line: read_start_index
+                            .saturating_add(1)
+                            .try_into()
+                            .unwrap_or(u64::MAX),
+                        line_count: (read_end_index - read_start_index)
+                            .try_into()
+                            .expect("fixed search read window fits u16"),
+                        expected_sha256: expected_sha256
+                            .get_or_insert_with(|| sha256_digest(bytes))
+                            .clone(),
+                    },
+                    before_context_requested,
+                    after_context_requested,
+                    before_context,
+                    after_context,
+                    context_complete,
+                }));
+                if self.report.matches.len() >= self.max_results {
+                    self.report
+                        .incomplete(WorkspaceSearchStopReason::ResultLimit);
+                    self.stop = true;
                     return;
-                };
-                let lines = text.lines().collect::<Vec<_>>();
-                let (before_context_requested, after_context_requested) = match &self.kind {
-                    SearchKind::Text(search) => (search.before_context, search.after_context),
-                    SearchKind::Filename(_) => unreachable!("text branch"),
-                };
-                for (index, line) in lines.iter().copied().enumerate() {
-                    if self.cancelled() {
-                        return;
-                    }
-                    let matched = match &self.kind {
-                        SearchKind::Text(search) => search.matcher.is_match(line),
-                        SearchKind::Filename(_) => false,
-                    };
-                    if matched {
-                        let before_start = index.saturating_sub(before_context_requested.into());
-                        let before_context = lines[before_start..index]
-                            .iter()
-                            .enumerate()
-                            .map(|(offset, line)| bounded_context_line(before_start + offset, line))
-                            .collect::<Vec<_>>();
-                        let after_end = lines
-                            .len()
-                            .min(index.saturating_add(1 + usize::from(after_context_requested)));
-                        let after_context = lines[index.saturating_add(1)..after_end]
-                            .iter()
-                            .enumerate()
-                            .map(|(offset, line)| {
-                                bounded_context_line(index.saturating_add(1 + offset), line)
-                            })
-                            .collect::<Vec<_>>();
-                        let context_complete = before_context
-                            .iter()
-                            .chain(&after_context)
-                            .all(|line| !line.truncated);
-                        let read_start_index =
-                            index.saturating_sub(SEARCH_READ_SELECTION_RADIUS_LINES);
-                        let read_end_index = lines
-                            .len()
-                            .min(index.saturating_add(SEARCH_READ_SELECTION_RADIUS_LINES + 1));
-                        let display_path = self.display_path(relative, path);
-                        self.report.matches_observed =
-                            self.report.matches_observed.saturating_add(1);
-                        self.add_match(SearchMatch::Text(WorkspaceTextMatch {
-                            path: display_path.clone(),
-                            line_number: index.saturating_add(1).try_into().unwrap_or(u64::MAX),
-                            line: truncate_utf8(line, MAX_SEARCH_LINE_BYTES),
-                            line_truncated: line.len() > MAX_SEARCH_LINE_BYTES,
-                            read_selection: WorkspaceTextReadSelection {
-                                path: display_path,
-                                start_line: read_start_index
-                                    .saturating_add(1)
-                                    .try_into()
-                                    .unwrap_or(u64::MAX),
-                                line_count: (read_end_index - read_start_index)
-                                    .try_into()
-                                    .expect("fixed search read window fits u16"),
-                                expected_sha256: expected_sha256.clone(),
-                            },
-                            before_context_requested,
-                            after_context_requested,
-                            before_context,
-                            after_context,
-                            context_complete,
-                        }));
-                        if self.report.matches.len() >= self.max_results {
-                            self.report
-                                .incomplete(WorkspaceSearchStopReason::ResultLimit);
-                            self.stop = true;
-                            return;
-                        }
-                    }
                 }
             }
         }
@@ -1107,14 +1136,27 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
         })
     }
 
+    /// The last rule that matches decides, so they are tried from the end.
     fn ignored(&self, path: &Path, is_directory: bool) -> bool {
-        let mut ignored = false;
-        for rule in &self.rules {
-            if rule.matches(path, is_directory) {
-                ignored = !rule.negated;
+        let mut related: Option<(&Arc<Path>, Option<String>)> = None;
+        for rule in self.rules.iter().rev() {
+            if rule.directory_only && !is_directory {
+                continue;
+            }
+            if !related
+                .as_ref()
+                .is_some_and(|(base, _)| Arc::ptr_eq(base, &rule.base))
+            {
+                let relative = path.strip_prefix(&rule.base).ok();
+                related = Some((&rule.base, relative.map(normalize_display_path)));
+            }
+            if let Some((_, Some(relative))) = &related {
+                if rule.matches(relative) {
+                    return !rule.negated;
+                }
             }
         }
-        ignored
+        false
     }
 
     fn cancelled(&mut self) -> bool {
@@ -1170,6 +1212,90 @@ mod tests {
     fn manager(root: &Path) -> WorkspaceManager {
         let broker = CapabilityBroker::new(root, ApprovalPolicy::default()).expect("search broker");
         WorkspaceManager::new(broker)
+    }
+
+    #[test]
+    fn the_whole_file_check_never_hides_a_matching_line() {
+        let texts = [
+            "alpha\nbeta gamma\n",
+            "alpha\r\nbeta gamma\r\n",
+            "a\rb end\nlast",
+            "\n\nzażółć x\n",
+            "",
+            "one line",
+            "tab\tend \n",
+        ];
+        let patterns = [
+            "^alpha$",
+            "gamma$",
+            "^beta",
+            "a.b",
+            "end$",
+            "^$",
+            "^\\s*$",
+            r"\bgamma\b",
+            r"\Bta",
+            r"\Aalpha",
+            r"gamma\z",
+            "(?i)ALPHA",
+            "(?:one|last)$",
+            "[^a-z]$",
+            "ż+",
+            "x|y",
+            r"\n",
+            "(?-u:\\w)$",
+            r"\$",
+            "alpha\nbeta",
+            "(?P<n>line)",
+            "a{0}",
+        ];
+        for mode in [TextSearchMode::Regex, TextSearchMode::Literal] {
+            for pattern in patterns {
+                let options = WorkspaceTextSearchOptions {
+                    mode,
+                    ..WorkspaceTextSearchOptions::default()
+                };
+                let Ok(SearchKind::Text(search)) = text_search_kind(pattern, options) else {
+                    continue;
+                };
+                for text in texts {
+                    if text.lines().any(|line| search.matcher.is_match(line)) {
+                        assert!(search.may_match(text), "{mode:?} {pattern:?} {text:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_of_exactly_the_limit_is_searched_and_one_byte_more_is_not() {
+        let fixture = tempfile::tempdir().expect("search fixture");
+        let mut text = "x".repeat(MAX_SEARCH_FILE_BYTES as usize - 7);
+        text.push_str("\nneedle");
+        fs::write(fixture.path().join("full.txt"), &text).expect("full file");
+        text.insert(0, 'x');
+        fs::write(fixture.path().join("over.txt"), &text).expect("larger file");
+        let report = manager(fixture.path())
+            .search_text_bounded_report("", "needle", 10)
+            .expect("search");
+        assert_eq!(report.matches.len(), 1);
+        assert_eq!(report.matches[0].path, "full.txt");
+        assert_eq!(report.oversized_files_skipped, 1);
+    }
+
+    #[test]
+    fn ignore_rules_of_one_directory_do_not_reach_its_neighbour() {
+        let fixture = tempfile::tempdir().expect("search fixture");
+        for directory in ["a", "b"] {
+            fs::create_dir(fixture.path().join(directory)).expect("directory");
+            fs::write(fixture.path().join(directory).join("x.log"), "needle").expect("file");
+        }
+        fs::write(fixture.path().join("a/.gitignore"), "*.log\n").expect("ignore file");
+        let report = manager(fixture.path())
+            .search_text_bounded_report("", "needle", 10)
+            .expect("search");
+        let paths = report.matches.iter().map(|m| m.path.as_str());
+        assert_eq!(paths.collect::<Vec<_>>(), ["b/x.log"]);
     }
 
     #[test]

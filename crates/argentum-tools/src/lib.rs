@@ -1269,6 +1269,16 @@ fn tool_id_for_input(input: &ToolInput) -> &str {
     }
 }
 
+/// Runs a search on a thread of its own, so searches of one round run side by side
+/// and nothing else waits for them.
+async fn search_worker<T: Send + 'static>(
+    search: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ToolError> {
+    tokio::task::spawn_blocking(search)
+        .await
+        .map_err(|_| ToolError::Execution("the search stopped unexpectedly".into()))
+}
+
 async fn execute_builtin(
     request: ToolRequest,
     mut context: ToolContext,
@@ -1476,28 +1486,30 @@ async fn execute_builtin(
                 ));
             }
             let search_cancellation = context.cancellation.clone();
-            let report = context
-                .workspace
-                .search_text_bounded_report_with_options_and_scope_and_cancellation(
+            let workspace = context.workspace.clone();
+            let scope = context.policy.sandbox_scope;
+            let options = WorkspaceTextSearchOptions {
+                mode,
+                before_context,
+                after_context,
+                file_offset,
+                file_limit: context.tool_limits.search_files,
+            };
+            let report = search_worker(move || {
+                workspace.search_text_bounded_report_with_options_and_scope_and_cancellation(
                     path,
                     &query,
                     usize::from(max_results),
-                    WorkspaceTextSearchOptions {
-                        mode,
-                        before_context,
-                        after_context,
-                        file_offset,
-                        file_limit: context.tool_limits.search_files,
-                    },
-                    context.policy.sandbox_scope,
+                    options,
+                    scope,
                     move || search_cancellation.is_cancelled(),
                 )
-                .map_err(|error_value| match error_value {
-                    WorkspaceError::InvalidText(reason) => {
-                        ToolError::InvalidInput(reason.to_owned())
-                    }
-                    error_value => ToolError::Workspace(error_value),
-                })?;
+            })
+            .await?
+            .map_err(|error_value| match error_value {
+                WorkspaceError::InvalidText(reason) => ToolError::InvalidInput(reason.to_owned()),
+                error_value => ToolError::Workspace(error_value),
+            })?;
             let matches = report
                 .matches
                 .iter()
@@ -1565,15 +1577,18 @@ async fn execute_builtin(
                 ));
             }
             let search_cancellation = context.cancellation.clone();
-            let report = context
-                .workspace
-                .search_filenames_bounded_report_with_scope_and_cancellation(
+            let workspace = context.workspace.clone();
+            let scope = context.policy.sandbox_scope;
+            let report = search_worker(move || {
+                workspace.search_filenames_bounded_report_with_scope_and_cancellation(
                     path,
                     &pattern,
                     usize::from(max_results),
-                    context.policy.sandbox_scope,
+                    scope,
                     move || search_cancellation.is_cancelled(),
-                )?;
+                )
+            })
+            .await??;
             let matches = report
                 .matches
                 .iter()

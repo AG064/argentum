@@ -774,11 +774,14 @@ fn parallel_read_tool_name(name: &str) -> bool {
             | "search_text"
             | "search_filenames"
             | "read_output"
+            | argentum_domain::modules::WEB_FETCH_TOOL
+            | argentum_domain::modules::WEB_SEARCH_TOOL
     )
 }
 
-/// Inputs that only read. Writes, commands, network and approvals never take
-/// this path: they run one at a time, in call order.
+/// Inputs that only read. Writes, commands, web requests and approvals never take
+/// this path: they run one at a time, in call order. A page or search joins only
+/// when its host already has the owner's approval.
 fn parallel_read_input(input: &ToolInput) -> bool {
     matches!(
         input,
@@ -789,7 +792,7 @@ fn parallel_read_input(input: &ToolInput) -> bool {
             | ToolInput::SearchText { .. }
             | ToolInput::SearchFilenames { .. }
             | ToolInput::ReadOutput { .. }
-    )
+    ) || matches!(input, ToolInput::Module { tool, .. } if parallel_read_tool_name(tool))
 }
 
 /// Polls the futures together, with at most `MAX_PARALLEL_READS` running at a

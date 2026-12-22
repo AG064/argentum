@@ -11,7 +11,9 @@
 //! host resolves to is checked and then pinned for the request, so a second
 //! lookup cannot swap in another address.
 
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use url::Url;
@@ -167,43 +169,124 @@ async fn pinned_addresses(
     Ok(addresses)
 }
 
+/// Connections kept for another request to the same host.
+const MAX_CLIENTS: usize = 16;
+const IDLE_CONNECTION: Duration = Duration::from_secs(60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct HostClient {
+    host: String,
+    addresses: Vec<SocketAddr>,
+    client: reqwest::Client,
+}
+
+/// The most recently used client is last.
+static CLIENTS: Mutex<Vec<HostClient>> = Mutex::new(Vec::new());
+
+/// A client that can reach only `addresses`. It is shared by requests to the same
+/// host, so the second one skips the connection and TLS setup. The caller resolves
+/// and checks the addresses for every request, and other addresses get another
+/// client, so sharing one never skips the address rules. No client keeps cookies.
+fn client_for(host: &str, addresses: &[SocketAddr]) -> Result<reqwest::Client, AgentFetchError> {
+    // Name servers rotate the order, which does not matter here.
+    let mut sorted = addresses.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut clients = CLIENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(at) = clients
+        .iter()
+        .position(|known| known.host == host && known.addresses == sorted)
+    {
+        let known = clients.remove(at);
+        let client = known.client.clone();
+        clients.push(known);
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .pool_idle_timeout(IDLE_CONNECTION)
+        .pool_max_idle_per_host(4)
+        .user_agent(USER_AGENT)
+        .resolve_to_addrs(host, addresses)
+        .build()
+        .map_err(|_| error("the request could not be prepared"))?;
+    if clients.len() >= MAX_CLIENTS {
+        clients.remove(0);
+    }
+    clients.push(HostClient {
+        host: host.to_owned(),
+        addresses: sorted,
+        client: client.clone(),
+    });
+    Ok(client)
+}
+
 async fn send(
+    url: &Url,
+    options: AgentFetchOptions,
+    method: reqwest::Method,
+    timeout: Duration,
+    prepare: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, AgentFetchError> {
+    let slow = || error("the server took too long to answer");
+    let started = tokio::time::Instant::now();
+    let addresses = tokio::time::timeout(timeout, pinned_addresses(url, options))
+        .await
+        .map_err(|_| slow())??;
+    let host = url.host_str().unwrap_or_default();
+    let client = client_for(
+        host.trim_start_matches('[').trim_end_matches(']'),
+        &addresses,
+    )?;
+    let request = client
+        .request(method, url.clone())
+        .timeout(timeout.saturating_sub(started.elapsed()));
+    prepare(request).send().await.map_err(|failure| {
+        if failure.is_timeout() {
+            slow()
+        } else {
+            error("the server could not be reached")
+        }
+    })
+}
+
+/// Get one page or answer, compressed when the server can.
+async fn get(
     url: &Url,
     options: AgentFetchOptions,
     accept: &str,
 ) -> Result<reqwest::Response, AgentFetchError> {
-    let addresses = pinned_addresses(url, options).await?;
-    let host = url.host_str().unwrap_or_default();
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(REQUEST_TIMEOUT)
-        .user_agent(USER_AGENT)
-        .resolve_to_addrs(
-            host.trim_start_matches('[').trim_end_matches(']'),
-            &addresses,
-        )
-        .build()
-        .map_err(|_| error("the request could not be prepared"))?;
-    client
-        .get(url.clone())
-        .header(reqwest::header::ACCEPT, accept)
-        .send()
-        .await
-        .map_err(|failure| {
-            if failure.is_timeout() {
-                error("the server took too long to answer")
-            } else {
-                error("the server could not be reached")
-            }
-        })
+    send(
+        url,
+        options,
+        reqwest::Method::GET,
+        REQUEST_TIMEOUT,
+        |request| {
+            request
+                .header(reqwest::header::ACCEPT, accept)
+                .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        },
+    )
+    .await
 }
 
+/// The body up to `limit` bytes, unpacked, and whether it was cut there. A small
+/// answer cannot unpack to more than the limit.
 async fn read_body(
     mut response: reqwest::Response,
     limit: usize,
 ) -> Result<(Vec<u8>, bool), AgentFetchError> {
+    let packed = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| matches!(value.trim(), "gzip" | "x-gzip"));
     let mut body = Vec::new();
+    let mut cut = false;
     while let Some(chunk) = response
         .chunk()
         .await
@@ -212,11 +295,27 @@ async fn read_body(
         let room = limit.saturating_sub(body.len());
         if chunk.len() > room {
             body.extend_from_slice(&chunk[..room]);
-            return Ok((body, true));
+            cut = true;
+            break;
         }
         body.extend_from_slice(&chunk);
     }
-    Ok((body, false))
+    if !packed || body.is_empty() {
+        return Ok((body, cut));
+    }
+    let mut text = Vec::new();
+    let unpacked = flate2::read::MultiGzDecoder::new(body.as_slice())
+        .take(limit as u64 + 1)
+        .read_to_end(&mut text);
+    // A cut body ends in the middle, and what came before it is still good.
+    if unpacked.is_err() && !cut {
+        return Err(error("the server sent a damaged compressed answer"));
+    }
+    if text.len() > limit {
+        text.truncate(limit);
+        cut = true;
+    }
+    Ok((text, cut))
 }
 
 /// Read one page as text for the agent.
@@ -227,7 +326,7 @@ pub async fn fetch_for_agent(
     let (mut url, approved_host) = agent_address(address)?;
     let mut response = None;
     for _ in 0..=MAX_REDIRECTS {
-        let current = send(&url, options, "text/html, text/plain;q=0.9, */*;q=0.1").await?;
+        let current = get(&url, options, "text/html, text/plain;q=0.9, */*;q=0.1").await?;
         if !current.status().is_redirection() {
             response = Some(current);
             break;
@@ -303,7 +402,7 @@ pub async fn search_for_agent(
     url.query_pairs_mut()
         .append_pair("q", query)
         .append_pair("format", "json");
-    let response = send(&url, options, "application/json").await?;
+    let response = get(&url, options, "application/json").await?;
     let status = response.status();
     if !status.is_success() {
         return Err(error(format!(
@@ -536,7 +635,7 @@ pub struct AgentResponse {
     pub location: Option<String>,
     /// Text of the body, empty for a binary or HEAD response.
     pub body: String,
-    /// Bytes the server sent, up to the cap.
+    /// Bytes of the body after unpacking, up to the cap.
     pub body_bytes: usize,
     /// True when the body was cut at the response cap.
     pub truncated: bool,
@@ -559,33 +658,32 @@ async fn send_request(
     options: AgentFetchOptions,
     request: &AgentRequest,
 ) -> Result<reqwest::Response, AgentFetchError> {
-    let addresses = pinned_addresses(url, options).await?;
-    let host = url.host_str().unwrap_or_default();
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(Duration::from_secs(request.timeout_seconds))
-        .user_agent(USER_AGENT)
-        .resolve_to_addrs(
-            host.trim_start_matches('[').trim_end_matches(']'),
-            &addresses,
-        )
-        .build()
-        .map_err(|_| error("the request could not be prepared"))?;
-    let mut builder = client.request(request.method.to_reqwest(), url.clone());
-    for (name, value) in &request.headers {
-        builder = builder.header(name.as_str(), value.as_str());
-    }
-    if let Some(body) = &request.body {
-        builder = builder.body(body.clone());
-    }
-    builder.send().await.map_err(|failure| {
-        if failure.is_timeout() {
-            error("the server took too long to answer")
-        } else {
-            error("the server could not be reached")
-        }
-    })
+    // A compressed part of a file could not be read back, and a HEAD answer
+    // describes the plain file.
+    let compress = request.method != AgentMethod::Head
+        && !request
+            .headers
+            .iter()
+            .any(|(name, _)| matches!(name.as_str(), "accept-encoding" | "range"));
+    send(
+        url,
+        options,
+        request.method.to_reqwest(),
+        Duration::from_secs(request.timeout_seconds),
+        |mut builder| {
+            for (name, value) in &request.headers {
+                builder = builder.header(name.as_str(), value.as_str());
+            }
+            if compress {
+                builder = builder.header(reqwest::header::ACCEPT_ENCODING, "gzip");
+            }
+            if let Some(body) = &request.body {
+                builder = builder.body(body.clone());
+            }
+            builder
+        },
+    )
+    .await
 }
 
 /// Whether a response type is text the model may read.
@@ -700,6 +798,7 @@ fn cut_utf8(mut text: String, limit: usize) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -736,6 +835,99 @@ mod tests {
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
             body.len()
         )
+    }
+
+    /// Answers requests on kept connections with a gzip body, and counts the
+    /// connections.
+    async fn serve_packed(body: &'static [u8]) -> (u16, std::sync::Arc<AtomicUsize>) {
+        let mut packer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut packer, body).expect("pack");
+        let packed = std::sync::Arc::new(packer.finish().expect("pack"));
+        let connections = std::sync::Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let counted = connections.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let packed = packed.clone();
+                tokio::spawn(async move {
+                    let mut buffer = vec![0_u8; 8192];
+                    while let Ok(read) = stream.read(&mut buffer).await {
+                        let asked = String::from_utf8_lossy(&buffer[..read]).to_lowercase();
+                        if read == 0 || !asked.contains("accept-encoding: gzip") {
+                            return;
+                        }
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                            packed.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&packed).await;
+                    }
+                });
+            }
+        });
+        (port, connections)
+    }
+
+    #[tokio::test]
+    async fn a_second_page_of_a_host_uses_the_same_connection_and_the_same_rules() {
+        let (port, connections) = serve_packed(b"packed words").await;
+        let address = format!("http://127.0.0.1:{port}/a");
+        for _ in 0..3 {
+            let AgentFetchOutcome::Page(page) =
+                fetch_for_agent(&address, LOCAL).await.expect("page")
+            else {
+                panic!("no redirect was sent");
+            };
+            assert_eq!(page.text, "packed words");
+        }
+        let request = prepare_request("POST", &address, &[], Some("x"), None).expect("request");
+        let AgentRequestOutcome::Response(response) =
+            request_for_agent(&request, LOCAL).await.expect("answer")
+        else {
+            panic!("no redirect was sent");
+        };
+        assert_eq!(
+            (response.body.as_str(), response.body_bytes),
+            ("packed words", 12)
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        // The kept connection does not outlive the owner's setting.
+        assert!(fetch_for_agent(&address, AgentFetchOptions::default())
+            .await
+            .is_err());
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_small_answer_cannot_unpack_past_the_limit() {
+        static ZEROS: [u8; 8 * MAX_PAGE_BYTES] = [b'0'; 8 * MAX_PAGE_BYTES];
+        let (port, _) = serve_packed(&ZEROS).await;
+        let request = prepare_request("GET", &format!("http://127.0.0.1:{port}/"), &[], None, None)
+            .expect("request");
+        let AgentRequestOutcome::Response(response) =
+            request_for_agent(&request, LOCAL).await.expect("answer")
+        else {
+            panic!("no redirect was sent");
+        };
+        assert_eq!(response.body_bytes, MAX_REQUEST_RESPONSE_BYTES);
+        assert!(response.truncated);
+    }
+
+    #[test]
+    fn another_address_never_shares_a_client() {
+        let at = |text: &str| vec![text.parse::<SocketAddr>().expect("address")];
+        let count = || {
+            let clients = CLIENTS.lock().expect("clients");
+            clients.iter().filter(|c| c.host == "pin.example").count()
+        };
+        client_for("pin.example", &at("192.0.2.1:443")).expect("client");
+        client_for("pin.example", &at("192.0.2.1:443")).expect("client");
+        assert_eq!(count(), 1);
+        client_for("pin.example", &at("192.0.2.2:443")).expect("client");
+        assert_eq!(count(), 2);
     }
 
     #[test]
