@@ -1520,8 +1520,12 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(())
             })).await?;
         }
-        Arguments::Workspace { action, json } => {
-            run_workspace_command(action, json).await?;
+        Arguments::Workspace {
+            action,
+            database,
+            json,
+        } => {
+            run_workspace_command(action, database.as_deref(), json).await?;
         }
         Arguments::Sessions {
             options,
@@ -5699,9 +5703,10 @@ fn print_credential_cleared(provider_id: &str, removed: bool, json: bool) {
 
 async fn run_workspace_command(
     action: WorkspaceAction,
+    database: Option<&Path>,
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let paths = AppPaths::discover()?;
+    let paths = setup_paths(database)?;
     match action {
         WorkspaceAction::Status => {
             let workspace = paths.load_workspace()?;
@@ -7054,6 +7059,7 @@ enum Arguments {
     },
     Workspace {
         action: WorkspaceAction,
+        database: Option<PathBuf>,
         json: bool,
     },
     Sessions {
@@ -9353,6 +9359,7 @@ where
         "workspace" => match workspace_action.as_deref() {
             Some("status") if workspace_path.is_none() => Ok(Arguments::Workspace {
                 action: WorkspaceAction::Status,
+                database: options.database,
                 json,
             }),
             Some("set") => Ok(Arguments::Workspace {
@@ -9360,6 +9367,7 @@ where
                     path: workspace_path
                         .ok_or_else(|| "workspace set requires PATH".to_owned())?,
                 },
+                database: options.database,
                 json,
             }),
             _ => Err("workspace requires 'status' or 'set PATH'".into()),
@@ -12967,6 +12975,7 @@ mod tests {
             parse_args(["workspace", "status", "--json"]).expect("workspace status"),
             Arguments::Workspace {
                 action: WorkspaceAction::Status,
+                database: None,
                 json: true,
             }
         ));
@@ -12974,8 +12983,15 @@ mod tests {
             parse_args(["workspace", "set", r"A:\workspace"]).expect("workspace set"),
             Arguments::Workspace {
                 action: WorkspaceAction::Set { path },
+                database: None,
                 json: false,
             } if path == Path::new(r"A:\workspace")
+        ));
+        assert!(matches!(
+            parse_args(["workspace", "set", r"A:\workspace", "--database", r"A:\test.db"])
+                .expect("workspace set for another database"),
+            Arguments::Workspace { database: Some(database), .. }
+                if database == Path::new(r"A:\test.db")
         ));
         assert!(matches!(
             parse_args(["provider", "credential", "set", "minimax", "--json"])

@@ -661,6 +661,69 @@ async fn fixture(
 }
 
 #[tokio::test]
+async fn a_later_turn_can_read_a_finished_command_again_without_running_it() {
+    let root = tempfile::tempdir().unwrap();
+    let command = if cfg!(windows) {
+        "[Console]::Out.Write('LATER_TURN_CANARY')"
+    } else {
+        "printf LATER_TURN_CANARY"
+    };
+    let (runtime, requests) = fixture(
+        root.path(),
+        vec![call(
+            "once",
+            "execute_shell",
+            json!({"command": command, "timeout_ms": 60000}),
+        )],
+        true,
+    )
+    .await;
+    let ask = |prompt: &str| AppCommand::SubmitTask {
+        prompt: prompt.into(),
+    };
+    runtime.dispatch(ask("Run it")).await.unwrap();
+    let _ = runtime.dispatch(ask("What did it print?")).await;
+
+    let results = |request: &ModelRequest| {
+        request
+            .history
+            .iter()
+            .filter_map(|message| message.tool_exchange.as_ref())
+            .flat_map(|exchange| exchange.results.iter())
+            .filter_map(|result| serde_json::from_str::<Value>(&result.content).ok())
+            .collect::<Vec<_>>()
+    };
+    let last = requests.lock().unwrap().last().cloned().unwrap();
+    let shown = results(&last);
+    let shown = shown
+        .iter()
+        .find(|result| result["output_handle"].is_string())
+        .expect("the earlier command offers its output");
+    assert_eq!(shown["command"], command);
+    assert!(!shown.to_string().contains("\"output\":"));
+    let handle = shown["output_handle"].as_str().unwrap();
+    let page = runtime
+        .long_output
+        .read_call(handle, Some(runtime.session_id()), |_| true, 0, 1024)
+        .unwrap()
+        .unwrap();
+    assert!(page.text.contains("LATER_TURN_CANARY"));
+
+    // Switching the command tool off takes the offer away.
+    runtime
+        .dispatch(AppCommand::SelectExecutionProfile {
+            profile_id: "read-only".into(),
+        })
+        .await
+        .unwrap();
+    let _ = runtime.dispatch(ask("And now?")).await;
+    let last = requests.lock().unwrap().last().cloned().unwrap();
+    assert!(results(&last)
+        .iter()
+        .all(|result| result["output_handle"].is_null()));
+}
+
+#[tokio::test]
 async fn confirmed_edit_preview_reaches_next_request_and_exposes_removed_neighbor_context() {
     use sha2::{Digest, Sha256};
     let root = tempfile::tempdir().unwrap();
@@ -2091,7 +2154,8 @@ async fn mutation_trace_uses_verified_creation_modification_and_deletion_paths()
     assert!(!root.path().join("delete.txt").exists());
 }
 
-fn builtin_catalog_bytes(needs: WorkspaceNeeds) -> (usize, usize) {
+/// Counts the tools `counted` picks, and the bytes that describe them.
+fn builtin_catalog_bytes(needs: WorkspaceNeeds, counted: fn(&str) -> bool) -> (usize, usize) {
     let root = tempfile::tempdir().unwrap();
     let registry = ToolRegistry::with_builtins(WorkspaceManager::new(
         CapabilityBroker::new(root.path(), ApprovalPolicy::default()).unwrap(),
@@ -2105,7 +2169,7 @@ fn builtin_catalog_bytes(needs: WorkspaceNeeds) -> (usize, usize) {
         .descriptors()
         .iter()
         .filter(|descriptor| harness.capability_is_enabled(&policy, &descriptor.capability_id))
-        .filter(|descriptor| needs.offers(&descriptor.id))
+        .filter(|descriptor| needs.offers(&descriptor.id) && counted(&descriptor.id))
         .filter_map(model_tool_definition)
         .collect::<Vec<_>>();
     let bytes = definitions
@@ -2124,19 +2188,38 @@ const CATALOG_BYTES_BEFORE: usize = 17_211;
 
 #[test]
 fn the_builtin_tool_catalog_stays_small() {
-    let (count, bytes) = builtin_catalog_bytes(WorkspaceNeeds {
-        git: true,
-        cargo: true,
-    });
+    // The two tools that operate Argentum came later and have their own limit.
+    let operates = |id: &str| id.starts_with("argentum_");
+    let (count, bytes) = builtin_catalog_bytes(
+        WorkspaceNeeds {
+            git: false,
+            cargo: false,
+        },
+        operates,
+    );
+    eprintln!("tools that operate Argentum: {count} tools, {bytes} bytes");
+    assert_eq!(count, 2);
+    assert!(bytes <= 1_500, "{bytes}");
+    let others = |id: &str| !id.starts_with("argentum_");
+    let (count, bytes) = builtin_catalog_bytes(
+        WorkspaceNeeds {
+            git: true,
+            cargo: true,
+        },
+        others,
+    );
     eprintln!("builtin catalog in a Rust repository: {count} tools, {bytes} bytes");
     assert!(count > 10, "{count}");
     // Shorter descriptions alone cut about a third.
     assert!(bytes * 3 <= CATALOG_BYTES_BEFORE * 2, "{bytes}");
     // A workspace with neither Git nor Cargo is offered about half.
-    let (plain_count, plain_bytes) = builtin_catalog_bytes(WorkspaceNeeds {
-        git: false,
-        cargo: false,
-    });
+    let (plain_count, plain_bytes) = builtin_catalog_bytes(
+        WorkspaceNeeds {
+            git: false,
+            cargo: false,
+        },
+        others,
+    );
     eprintln!("builtin catalog in a plain folder: {plain_count} tools, {plain_bytes} bytes");
     // The read_output tool is always offered, and execute_shell gained the
     // background flag. Together they add 129 bytes over the half-size guard,

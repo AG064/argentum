@@ -566,7 +566,7 @@ few suggest. Shell completion is not included.
 | `instructions` | core | Preview selected project instruction metadata |  |
 | `compact` | core | Compact or deactivate the active session context |  |
 | `workspace status` | core | Show the persisted workspace selection |  |
-| `workspace set` | core | Set the persisted workspace selection |  |
+| `workspace set` | core | Set the persisted workspace selection, or the one kept beside a --database |  |
 | `sessions` | core | List durable sessions for the current workspace. Read-only while another host owns the database |  |
 | `tool list` | core | List registered developer tools and availability |  |
 | `provider probe` | provider | Probe one configured provider |  |

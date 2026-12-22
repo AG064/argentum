@@ -2348,6 +2348,8 @@ fn inherited_environment_names() -> &'static [&'static str] {
         "COMSPEC",
         "TEMP",
         "TMP",
+        "USERNAME",
+        "USERDOMAIN",
         "USERPROFILE",
         "LOCALAPPDATA",
         "APPDATA",
@@ -3696,7 +3698,7 @@ mod tests {
         let _process_fixture_guard = process_fixture_lock().lock().await;
         let workspace = workspace();
         let spec = powershell_spec(
-            "[Console]::Out.Write($env:ARGENTUM_TEST_VALUE + '|' + $env:OPENAI_API_KEY)",
+            "[Console]::Out.Write($env:ARGENTUM_TEST_VALUE + '|' + $env:OPENAI_API_KEY + '|' + ($env:USERNAME.Length -gt 0) + '|' + ($env:USERDOMAIN.Length -gt 0))",
             workspace.path(),
         )
         .with_environment(BTreeMap::from([(
@@ -3708,7 +3710,22 @@ mod tests {
             .run(spec, CancellationToken::new())
             .await
             .expect("process result");
-        assert_eq!(result.stdout, "visible|");
+        assert_eq!(
+            result.stdout,
+            format!(
+                "visible||{}|{}",
+                if std::env::var_os("USERNAME").is_some() {
+                    "True"
+                } else {
+                    "False"
+                },
+                if std::env::var_os("USERDOMAIN").is_some() {
+                    "True"
+                } else {
+                    "False"
+                }
+            )
+        );
     }
 
     #[cfg(windows)]

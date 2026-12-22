@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub mod app_control;
 pub mod attachments;
 mod authority;
 pub mod context_budget;
@@ -507,6 +508,14 @@ pub enum ToolInput {
     InspectUi,
     UpdateUi {
         patch: Box<UiPatch>,
+    },
+    /// What the agent can see and change in Argentum itself.
+    InspectApp {
+        #[serde(default)]
+        sessions: bool,
+    },
+    UpdateApp {
+        patch: Box<app_control::AppPatch>,
     },
     /// A tool offered by an optional agent module. The arguments are the
     /// normal form returned by the module's parser. See `modules.rs`.
@@ -1998,6 +2007,8 @@ impl ToolInput {
             Self::CancelProcessJob { .. } => "Cancelled a running job".to_owned(),
             Self::InspectUi => "Read the interface settings".to_owned(),
             Self::UpdateUi { .. } => "Changed the interface".to_owned(),
+            Self::InspectApp { .. } => "Read Argentum's settings".to_owned(),
+            Self::UpdateApp { .. } => "Changed Argentum's settings".to_owned(),
             Self::Module { tool, arguments } if tool == modules::WEB_FETCH_TOOL => format!(
                 "Read {}",
                 path(&secret_mask::mask_command(

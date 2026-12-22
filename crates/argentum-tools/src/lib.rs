@@ -291,6 +291,8 @@ impl ToolRegistry {
         }
         registry.register(InspectUiTool);
         registry.register(UpdateUiTool);
+        registry.register(InspectAppTool);
+        registry.register(UpdateAppTool);
         let _ = workspace;
         registry
     }
@@ -418,6 +420,8 @@ impl ToolRegistry {
             | ToolInput::Extension { .. }
             | ToolInput::InspectUi
             | ToolInput::UpdateUi { .. }
+            | ToolInput::InspectApp { .. }
+            | ToolInput::UpdateApp { .. }
             | ToolInput::Module { .. } => None,
             ToolInput::DesktopListWindows { .. }
             | ToolInput::DesktopInspect { .. }
@@ -1164,6 +1168,63 @@ impl AgentTool for UpdateUiTool {
     }
 }
 
+/// Reports what the agent can change in Argentum. Answered by the runtime.
+pub struct InspectAppTool;
+
+#[async_trait]
+impl AgentTool for InspectAppTool {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "argentum_inspect".into(),
+            capability_id: "tool.app-inspect".into(),
+            title: "Inspect Argentum".into(),
+            summary: "Read how this app, Argentum, is set up: modules such as web search, providers, models, token use. For questions about Argentum, or when something is not turned on."
+                .into(),
+            capabilities: Vec::new(),
+            risk: ToolRisk::ReadOnly,
+            requires_approval: false,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _request: ToolRequest,
+        _context: ToolContext,
+    ) -> Result<ToolResult, ToolError> {
+        Err(ToolError::Execution(
+            "argentum_inspect is runtime-owned".into(),
+        ))
+    }
+}
+
+/// Changes Argentum itself, after one approval for each request.
+pub struct UpdateAppTool;
+
+#[async_trait]
+impl AgentTool for UpdateAppTool {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            id: "argentum_update".into(),
+            capability_id: "tool.app-update".into(),
+            title: "Change Argentum".into(),
+            summary: "Turn capabilities on or off, switch provider or model, rename, pin or archive sessions. The user approves each request. Get ids from argentum_inspect.".into(),
+            capabilities: Vec::new(),
+            risk: ToolRisk::Mutation,
+            requires_approval: true,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _request: ToolRequest,
+        _context: ToolContext,
+    ) -> Result<ToolResult, ToolError> {
+        Err(ToolError::Execution(
+            "argentum_update is runtime-owned".into(),
+        ))
+    }
+}
+
 #[async_trait]
 impl AgentTool for BuiltinTool {
     fn descriptor(&self) -> ToolDescriptor {
@@ -1189,6 +1250,8 @@ fn tool_id_for_input(input: &ToolInput) -> &str {
         ToolInput::Module { tool, .. } => tool,
         ToolInput::InspectUi => "ui_inspect",
         ToolInput::UpdateUi { .. } => "ui_update",
+        ToolInput::InspectApp { .. } => "argentum_inspect",
+        ToolInput::UpdateApp { .. } => "argentum_update",
         ToolInput::ListDirectory { .. } => "list_directory",
         ToolInput::FileMetadata { .. } => "file_metadata",
         ToolInput::ReadText { .. } => "read_text",
@@ -1237,6 +1300,7 @@ async fn execute_builtin(
             .await;
     }
     let run_id = request.run_id;
+    let call_id = request.call_id;
     let owner_session = context
         .process_job_owner
         .as_ref()
@@ -1617,6 +1681,7 @@ async fn execute_builtin(
         } => {
             let cwd = resolve_cwd(&context.workspace, context.policy.sandbox_scope, cwd)?;
             let timeout = Duration::from_millis(timeout_ms);
+            let shown = format!("{program} {}", args.join(" "));
             let spec = ProcessSpec::argv(program, args, cwd)?
                 .with_timeout(timeout)?
                 .with_environment(environment)?;
@@ -1657,12 +1722,20 @@ async fn execute_builtin(
                 });
             }
             let result = ProcessRunner.run(spec, context.cancellation).await?;
+            let result = process_tool_result("Executed argument vector", result);
+            outputs.keep_call(
+                owner_session,
+                call_id,
+                "execution.argv",
+                Some(&shown),
+                &result.output,
+            );
             Ok(keep_long_output(
                 &outputs,
                 owner_session,
                 run_id,
                 OutputRetention::TurnOnly,
-                process_tool_result("Executed argument vector", result),
+                result,
             ))
         }
         ToolInput::ExecuteShell {
@@ -1674,6 +1747,7 @@ async fn execute_builtin(
         } => {
             let cwd = resolve_cwd(&context.workspace, context.policy.sandbox_scope, cwd)?;
             let timeout = Duration::from_millis(timeout_ms);
+            let shown = command.clone();
             let spec = ProcessSpec::shell(command, cwd)?
                 .with_timeout(timeout)?
                 .with_environment(environment)?;
@@ -1714,24 +1788,39 @@ async fn execute_builtin(
                 });
             }
             let result = ProcessRunner.run(spec, context.cancellation).await?;
+            let result = process_tool_result("Executed explicit shell", result);
+            outputs.keep_call(
+                owner_session,
+                call_id,
+                "execution.shell",
+                Some(&shown),
+                &result.output,
+            );
             Ok(keep_long_output(
                 &outputs,
                 owner_session,
                 run_id,
                 OutputRetention::TurnOnly,
-                process_tool_result("Executed explicit shell", result),
+                result,
             ))
         }
         ToolInput::Git { operation } => {
+            let git_capability = if operation.risk() == ToolRisk::GitRead {
+                "git.read"
+            } else {
+                "git.write"
+            };
             let result = GitExecutor::default()
                 .execute(&operation, context.workspace.root(), context.cancellation)
                 .await?;
+            let result = process_tool_result("Executed Git operation", result);
+            outputs.keep_call(owner_session, call_id, git_capability, None, &result.output);
             Ok(keep_long_output(
                 &outputs,
                 owner_session,
                 run_id,
                 OutputRetention::TurnOnly,
-                process_tool_result("Executed Git operation", result),
+                result,
             ))
         }
         ToolInput::Verify { runners } => {
@@ -1985,14 +2074,19 @@ async fn execute_builtin(
             offset,
             length,
         } => {
+            let length = usize::try_from(length).unwrap_or(usize::MAX);
+            // A command from an earlier turn is read under today's permissions.
+            let allowed = |capability: &str| {
+                context
+                    .policy
+                    .capability_enabled
+                    .get(capability)
+                    .copied()
+                    .unwrap_or(false)
+            };
             let page = outputs
-                .read(
-                    &handle,
-                    run_id,
-                    owner_session,
-                    offset,
-                    usize::try_from(length).unwrap_or(usize::MAX),
-                )
+                .read_call(&handle, owner_session, allowed, offset, length)
+                .unwrap_or_else(|| outputs.read(&handle, run_id, owner_session, offset, length))
                 .map_err(|error_value| match error_value {
                     LongOutputError::InvalidHandle | LongOutputError::InvalidOffset => {
                         ToolError::InvalidInput(error_value.to_string())
@@ -2243,7 +2337,10 @@ async fn execute_builtin(
         ToolInput::Module { .. } => Err(ToolError::Execution(
             "module tools run through their module".into(),
         )),
-        ToolInput::InspectUi | ToolInput::UpdateUi { .. } => Err(ToolError::Execution(
+        ToolInput::InspectUi
+        | ToolInput::UpdateUi { .. }
+        | ToolInput::InspectApp { .. }
+        | ToolInput::UpdateApp { .. } => Err(ToolError::Execution(
             "interface tools are runtime-owned".into(),
         )),
     }
@@ -3653,7 +3750,10 @@ mod tests {
         assert!(descriptors.iter().all(|descriptor| {
             !descriptor.capability_id.is_empty()
                 && (descriptor.capabilities.is_empty()
-                    == matches!(descriptor.id.as_str(), "ui_inspect" | "ui_update"))
+                    == matches!(
+                        descriptor.id.as_str(),
+                        "ui_inspect" | "ui_update" | "argentum_inspect" | "argentum_update"
+                    ))
         }));
     }
 
