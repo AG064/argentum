@@ -259,10 +259,6 @@ pub(crate) fn timing_lines(timing: &LocalResponseTiming) -> Vec<(&'static str, S
     ]
 }
 
-/// Share of the usable context at which compaction starts, in percent. It
-/// matches the runtime, which shortens old tool output from here.
-pub(crate) const COMPACTION_START_PERCENT: u64 = 85;
-
 /// How serialized bytes become tokens for the breakdown.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TokenScale {
@@ -374,9 +370,15 @@ pub(crate) fn context_parts(accounting: &RequestAccounting, scale: TokenScale) -
         .collect()
 }
 
-/// Tokens left before compaction starts, given what the request holds.
-pub(crate) fn left_before_compaction(accounting: &RequestAccounting, input_tokens: u64) -> u64 {
-    (accounting.usable_context * COMPACTION_START_PERCENT / 100).saturating_sub(input_tokens)
+/// Tokens left before compaction starts at the owner's percentage, given what
+/// the request holds.
+pub(crate) fn left_before_compaction(
+    accounting: &RequestAccounting,
+    input_tokens: u64,
+    percent: u8,
+) -> u64 {
+    (accounting.input_window().saturating_mul(u64::from(percent)) / 100)
+        .saturating_sub(input_tokens)
 }
 
 #[cfg(test)]
@@ -435,8 +437,8 @@ mod tests {
         assert_eq!(parts.last().unwrap().label, "Free space");
         let total: u64 = parts.iter().map(|part| part.amount).sum();
         assert_eq!(total, accounting.usable_context);
-        assert_eq!(left_before_compaction(&accounting, 30_000), 55_000);
-        assert_eq!(left_before_compaction(&accounting, 90_000), 0);
+        assert_eq!(left_before_compaction(&accounting, 30_000, 80), 50_000);
+        assert_eq!(left_before_compaction(&accounting, 90_000, 80), 0);
     }
 
     #[test]

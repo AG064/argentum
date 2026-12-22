@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AG064
 // Generated once from the previous MainWindow. Shared application state and
 // command callbacks. Rust reaches these through the aliases on MainWindow.
-import { AttachmentView, UsageWindowView, UsageSourceView, UsageTipLine, UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView, TierStepView } from "../view-models.slint";
+import { AttachmentView, UsageWindowView, UsageSourceView, UsageTipLine, UsageDayView, ProjectView, ContextPartView, RequestRowView, WorkspaceEntryView, MessageChangeView, PlanStepView, ActivityItemView, FileChangeView, TrajectoryItemView, InspectorModeView, ConversationMessageView, ReplyStepView, SteerNoteView, SessionItemView, RecordLineView, ApprovalGrantView, ToolCatalogView, SkillCatalogView, ImportRowView, MemoryNoteView, ApprovalScopeChoiceView, VerificationRunnerView, VerificationEvidenceView, ProviderProfileView, ProviderModelView, ProviderPresetView, DesktopToolView, ProviderContextChoiceView, HarnessProfileView, HarnessExecutionProfileView, HarnessSurfaceView, HarnessCapabilityView, HarnessModuleView, DiagnosticRecordView, AddonModelView, LocalRunView, MarketRepoView, MarketFileView, RichBlockView, DiffLineView, GitFileView, ProviderUsageView, SessionModelUsageView, UiChangeView, ThemePresetView, PaletteItemView, DeviceView, ChoiceView, TierStepView } from "../view-models.slint";
 
 export global App {
     in-out property <string> draft: "";
@@ -10,6 +10,7 @@ export global App {
     in-out property <string> transcript: "";
     in-out property <string> current_reasoning: "";
     // The streaming reply by model step: each step's thinking, then its answer.
+    in-out property <[RichBlockView]> live_final: [];
     in-out property <[ReplyStepView]> live_segments: [];
     // What the running turn is doing now, such as "Running a command".
     in-out property <string> live_status: "";
@@ -111,6 +112,9 @@ export global App {
     in-out property <string> limits_search_files: "";
     in-out property <string> limits_budget_tokens: "";
     in-out property <string> limits_budget_minutes: "";
+    in-out property <string> limits_compact_percent: "";
+    // The saved percentage, for the context display.
+    in property <int> compact_percent: 80;
     // Values set with --tool-limit when Argentum started, or "".
     in-out property <string> limits_command_line: "";
     in-out property <bool> limits_can_save_tool_limits: true;
@@ -472,6 +476,7 @@ export global App {
     callback first_run_choose(ProviderPresetView);
     // Saves a server chosen at first run with the context size the owner gave.
     callback first_run_save_server(string, string, string);
+    in-out property <bool> advanced_context: false;
     in-out property <string> provider_draft_context: "32768";
     callback first_run_finish();
     in-out property <bool> provider_credential_needed: false;
@@ -735,6 +740,13 @@ export global App {
     in-out property <string> addon_hardware: "";
     in-out property <string> addon_fit_rule: "";
     in-out property <[AddonModelView]> addon_models: [];
+    // Downloaded models and starting one. A start is reviewed and approved here.
+    in-out property <[LocalRunView]> local_run_models: [];
+    in-out property <string> local_run_state: "idle"; // idle | checking | confirm | starting | stopping
+    in-out property <string> local_run_active: ""; // the model the state is about
+    in-out property <string> local_run_text: "";
+    in-out property <bool> local_run_error: false;
+
     // The model marketplace: GGUF models from Hugging Face. Each request starts
     // from a button, and a download only after the owner has seen its files.
     in-out property <bool> market_supported: false;
@@ -924,6 +936,11 @@ export global App {
     callback addon_install();
     callback addon_cancel();
     callback addon_remove();
+    callback local_run_refresh();
+    callback local_run_choose(string);
+    callback local_run_start();
+    callback local_run_cancel();
+    callback local_run_stop();
     callback market_search(string);
     callback market_open(string);
     callback market_back();

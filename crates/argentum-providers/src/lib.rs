@@ -206,7 +206,7 @@ pub enum ProviderError {
     LocalRuntimeStartFailed { stage: &'static str, detail: String },
     #[error("local runtime lifecycle operation failed")]
     LocalRuntimeLifecycleFailed,
-    #[error("local runtime client lease is stale")]
+    #[error("the local model is not running, or it was started for another model or context size; start it again")]
     LocalRuntimeLeaseStale,
     #[error("local inference backend is being reconfigured")]
     LocalBackendBusy,
@@ -1968,7 +1968,11 @@ pub trait ModelProvider: Send + Sync {
         sender: mpsc::Sender<ProviderEvent>,
         cancellation: CancellationToken,
     ) -> Result<(), ProviderError> {
+        if cancellation.is_cancelled() {
+            return Err(ProviderError::RequestCancelled);
+        }
         tokio::select! {
+            biased;
             _ = cancellation.cancelled() => Err(ProviderError::RequestCancelled),
             result = self.stream(request, sender) => result,
         }
@@ -2056,6 +2060,10 @@ const MAX_PROVIDER_ERROR_CODE_BYTES: usize = 64;
 const MAX_PROVIDER_ERROR_MESSAGE_BYTES: usize = 512;
 const MAX_PROVIDER_ERROR_REQUEST_ID_BYTES: usize = 128;
 const MAX_TOOL_EXCHANGES: usize = argentum_domain::working_context::MAX_RUN_GROUPS as usize - 1;
+/// The most history any window is given. The runtime applies the smaller share
+/// that belongs to the model in use.
+const MAX_HISTORY_MESSAGES: usize = argentum_domain::working_context::MAX_HISTORY_MESSAGES
+    * argentum_domain::working_context::MAX_HISTORY_SCALE;
 const MAX_TOOL_CALLS_PER_RESPONSE: usize = 8;
 const MAX_TOOL_CALL_ID_BYTES: usize = 256;
 const MAX_TOOL_NAME_BYTES: usize = 64;
@@ -3178,6 +3186,9 @@ impl ModelProvider for OpenAiCompatibleProvider {
         sender: mpsc::Sender<ProviderEvent>,
         cancellation: CancellationToken,
     ) -> Result<(), ProviderError> {
+        if cancellation.is_cancelled() {
+            return Err(ProviderError::RequestCancelled);
+        }
         if self.sidecar_protocol {
             return self
                 .stream_validated_with_cancellation(
@@ -3196,6 +3207,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             .continuation_scope
             .map(|scope| scope.session_id);
         tokio::select! {
+            biased;
             _ = cancellation.cancelled() => Err(ProviderError::RequestCancelled),
             result = self.stream_openai_body(body, context_window_tokens, session_id, sender) => result,
         }
@@ -3971,8 +3983,13 @@ impl ProviderRegistry {
         }
         let endpoint = Url::parse(&profile.endpoint).ok();
         for model in &mut models {
-            model.context_window_tokens =
-                canonical_context_window(&profile.id, &model.id).or(model.context_window_tokens);
+            model.context_window_tokens = match (
+                model.context_window_tokens,
+                canonical_context_window(&profile.id, &model.id),
+            ) {
+                (Some(live), Some(ceiling)) => Some(live.min(ceiling)),
+                (live, ceiling) => live.or(ceiling),
+            };
             // ChatGPT's levels come from its own catalogue, and its request
             // builder sends only the effort words that catalogue lists.
             // Local runtimes keep their own thinking switches, so they offer none here.
@@ -4491,6 +4508,21 @@ fn build_chat_request_inner(
     build_chat_request_with_effort(request, minimax, deepseek, sidecar, effort)
 }
 
+/// llama.cpp turns a tool's schema into the grammar its output must follow. A
+/// rule about which fields go together, beside the fields themselves, makes it
+/// drop the fields, and the model then calls the tool with none. The fields
+/// and which are required are enough here: Argentum checks every call against
+/// the whole schema before it runs.
+fn plain_object_schema(schema: &mut serde_json::Value) {
+    if let Some(schema) = schema.as_object_mut() {
+        if schema.contains_key("properties") {
+            for rule in ["oneOf", "anyOf", "allOf", "not"] {
+                schema.remove(rule);
+            }
+        }
+    }
+}
+
 fn build_chat_request_with_effort(
     request: ModelRequest,
     minimax: bool,
@@ -4559,7 +4591,12 @@ fn build_chat_request_with_effort(
         tools: request
             .tools
             .into_iter()
-            .map(ChatToolDefinition::from)
+            .map(|mut tool| {
+                if sidecar {
+                    plain_object_schema(&mut tool.parameters);
+                }
+                ChatToolDefinition::from(tool)
+            })
             .collect(),
         stream_options: ChatStreamOptions {
             include_usage: true,
@@ -5604,7 +5641,7 @@ fn validate_model_tool_payload(request: &ModelRequest) -> Result<(), ProviderErr
     if request.tool_exchanges.len() > MAX_TOOL_EXCHANGES {
         return Err(invalid_tool_request("too many tool exchanges"));
     }
-    if request.history.len() > 128 {
+    if request.history.len() > MAX_HISTORY_MESSAGES {
         return Err(invalid_tool_request("too many historical messages"));
     }
     for message in &request.history {
@@ -6328,6 +6365,23 @@ mod tests {
         handle: thread::JoinHandle<()>,
     }
 
+    #[test]
+    fn a_local_model_gets_the_tool_fields_without_rules_between_them() {
+        // With the rules, llama.cpp dropped the fields, and every local model
+        // called read_text without a path.
+        let mut schema = serde_json::json!({
+            "type": "object",
+            "properties": {"path": {"oneOf": [{"type": "string"}]}, "line": {"type": "integer"}},
+            "required": ["path"],
+            "oneOf": [{"required": ["line"]}, {"not": {"required": ["line"]}}],
+            "additionalProperties": false
+        });
+        let mut expected = schema.clone();
+        expected.as_object_mut().unwrap().remove("oneOf");
+        plain_object_schema(&mut schema);
+        assert_eq!(schema, expected);
+    }
+
     #[tokio::test]
     async fn sidecar_tools_and_uncapped_output_use_identical_count_and_generation_bodies() {
         let reply = |body: serde_json::Value| {
@@ -6492,20 +6546,15 @@ mod tests {
 
     struct ObservedServer {
         endpoint: String,
-        request: std_mpsc::Receiver<Option<String>>,
         stop: std_mpsc::Sender<()>,
-        handle: thread::JoinHandle<()>,
+        handle: thread::JoinHandle<Option<String>>,
     }
 
     impl ObservedServer {
         fn finish(self) -> Option<String> {
             let _ = self.stop.send(());
-            let request = self
-                .request
-                .recv_timeout(Duration::from_secs(2))
-                .expect("observed server result");
-            self.handle.join().expect("observed server");
-            request
+            // Wait for the worker itself, not a second, competing timeout.
+            self.handle.join().expect("observed server")
         }
     }
 
@@ -6515,14 +6564,10 @@ mod tests {
             .set_nonblocking(true)
             .expect("set observed server nonblocking");
         let address = listener.local_addr().expect("observed address");
-        let (request_sender, request) = std_mpsc::channel();
         let (stop, stop_receiver) = std_mpsc::channel();
         let handle = thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
-            let observed = loop {
-                if stop_receiver.try_recv().is_ok() {
-                    break None;
-                }
+            loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         stream
@@ -6530,29 +6575,43 @@ mod tests {
                             .expect("set observed stream blocking");
                         let request =
                             String::from_utf8_lossy(&read_mock_request(&mut stream)).into_owned();
+                        // Oversized-response tests deliberately stop reading early.
+                        stream
+                            .set_write_timeout(Some(Duration::from_secs(1)))
+                            .expect("set observed write timeout");
                         let _ = stream.write_all(response.as_bytes());
                         break Some(request);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        if Instant::now() >= deadline {
+                        if stop_receiver.try_recv().is_ok() || Instant::now() >= deadline {
                             break None;
                         }
                         thread::sleep(Duration::from_millis(5));
                     }
                     Err(error) => panic!("accept observed request: {error}"),
                 }
-            };
-            request_sender
-                .send(observed)
-                .expect("record observed request");
+            }
         });
 
         ObservedServer {
             endpoint: format!("http://{address}/v1"),
-            request,
             stop,
             handle,
         }
+    }
+
+    #[test]
+    fn finishing_an_observer_does_not_discard_a_queued_request() {
+        let server = spawn_observed_server(String::new());
+        let addr = server
+            .endpoint
+            .trim_start_matches("http://")
+            .trim_end_matches("/v1");
+        let mut client = TcpStream::connect(addr).expect("connect to observer");
+        client
+            .write_all(b"GET /queued HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        assert!(server.finish().unwrap().starts_with("GET /queued "));
     }
 
     #[tokio::test]

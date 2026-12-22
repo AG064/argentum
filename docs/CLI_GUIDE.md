@@ -96,7 +96,9 @@ to one profile, model and endpoint. If you change the model, set the budget agai
 `argentum context --json` shows how full the next request is against each bound: the token
 budget (`context_tokens`), the request history in bytes (`history_bytes`) and the number of
 messages (`history_messages`), in `limits`. `closest_limit` names the one nearest its bound.
-Compaction and the shortening of old tool output start at 85 percent of a bound.
+Compaction starts at 80 percent of the token budget, or the percentage saved with
+`argentum compact --at PERCENT --json`, and at 85 percent of a byte or message bound. The byte
+and message bounds grow with the model's window above 131,072 input tokens.
 
 `status` checks local configuration only. It does not contact the provider.
 
@@ -352,11 +354,18 @@ desktop app's Settings > Providers (see `docs/LOCAL_MODEL_ADDON.md`).
 & $exe local status [--json]
 & $exe local install-runtime [--yes]
 & $exe local models [--json]
+& $exe local search WORDS
+& $exe local download OWNER/NAME [FILE_OR_QUANTIZATION] [--yes]
+& $exe local use [MODEL_FILE] [--context 32K]
 & $exe local download MODEL_ID [--yes]
 ```
 
 - `local status` says whether the runtime is installed. When it is not, it prints its
   download size and `argentum local install-runtime`.
+- `local search` searches Hugging Face for GGUF models. `local download OWNER/NAME` lists a
+  model's files, and with a file or quantization shows the review and downloads it.
+- `local use` lists the downloaded models. With a file name it selects that model for the
+  workspace. It starts nothing: `chat` asks before it starts the model.
 - `local models` lists every model and quantization with its size, how it would run on
   this computer, and whether it is installed. The fit comes from the memory and GPU that
   Windows reports, read locally and never sent: `Fits on GPU`, `Needs offload`, `CPU only`
@@ -635,6 +644,8 @@ few suggest. Shell completion is not included.
 | `device connect` | core | Send command protocol requests to a paired device |  |
 | `local status` | local | Show whether the optional llama.cpp runtime is installed and how to install it |  |
 | `local install-runtime` | local | Download and install the llama.cpp runtime after you confirm it |  |
+| `local search` | local | Search Hugging Face for GGUF models |  |
+| `local use` | local | List downloaded models, or select one for the workspace |  |
 | `local models` | local | List local models and quantizations with this computer's fit estimate |  |
 | `local download` | local | Download one model and quantization after you confirm it, with a percentage |  |
 | `recovery inspect` | recovery | Inspect abandoned local owner state |  |
@@ -669,3 +680,16 @@ few suggest. Shell completion is not included.
 | `prompt` | reserved | Reserved prompt-template management | Reserved |
 | `self` | reserved | Reserved self-management command | Reserved |
 | `update` | reserved | Reserved self-update command | Reserved |
+
+## Windows voice draft companion
+
+In the Windows CLI package, open `argentum-voice.exe`. Confirm to listen for
+one phrase, up to 12 seconds. Windows recognizes it locally using an installed
+desktop speech language. Review the result and choose Yes only if you want it
+on the **system clipboard**. Paste into the Argentum composer, edit the draft,
+and press Send yourself. Clipboard history or sync, if enabled in Windows, may
+retain copied text. No audio is saved or sent by the companion. For a recording,
+use `argentum-voice.exe --wave C:\path\to\speech.wav` instead. To emit the
+transcript to standard output rather than the clipboard, explicitly add
+`--transcript-only` to that file command. This is a separate Windows utility,
+not an in-app microphone or a cross-platform transcription service.

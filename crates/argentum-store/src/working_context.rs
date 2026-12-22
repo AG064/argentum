@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-use argentum_domain::working_context::{
-    ContextGroup, GroupBody, MAX_GROUP_BYTES, MAX_SOURCE_GROUPS,
-};
+use argentum_domain::working_context::{ContextGroup, GroupBody, HistoryBounds, MAX_GROUP_BYTES};
 use argentum_domain::{ConversationRole, ProjectId, RunId, SessionForkSource, SessionId};
 use rusqlite::{params, OptionalExtension};
 
@@ -72,6 +70,41 @@ pub enum ContextSource {
         reason: &'static str,
         source: String,
     },
+}
+
+impl ContextSource {
+    /// The name a projection of `session` gives this source. One a fork
+    /// inherited names its own session first.
+    pub fn identity(&self, session: SessionId) -> String {
+        let (own, name) = match self {
+            Self::Group(group) => (
+                group.session_id,
+                format!("{}:{}:group", group.run_id, group.ordinal),
+            ),
+            Self::Legacy {
+                session_id,
+                message_id,
+                role,
+                ..
+            } => (
+                *session_id,
+                format!(
+                    "{message_id}:0:{}",
+                    if *role == ConversationRole::User {
+                        "user"
+                    } else {
+                        "assistant"
+                    }
+                ),
+            ),
+            Self::Unavailable { source, .. } => return source.clone(),
+        };
+        if own == session {
+            name
+        } else {
+            format!("{own}:{name}")
+        }
+    }
 }
 
 impl std::fmt::Debug for ContextSource {
@@ -509,11 +542,41 @@ mod tests {
     }
 }
 
+/// The first and last source a summary covers, by the names a projection
+/// gives them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoveredSpan {
+    pub first: String,
+    pub last: String,
+}
+
+/// Which sources after the covered ones are read when not all fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UncoveredPick {
+    /// The newest, for a request to the model.
+    Newest,
+    /// The oldest, for the next summary.
+    Oldest,
+}
+
+/// How many windows of sources the first summary of a session reaches back.
+const OLDEST_PICK_WINDOWS: u64 = 4;
+
+/// Kind, run, status, source, task, ordinal and consistency of one source.
+type SourceKey = (String, String, String, String, String, u32, bool);
+
 #[derive(Debug, Clone)]
 pub struct ContextSourceWindow {
     pub sources: Vec<ContextSource>,
     pub total_sources: u64,
     pub omitted_older: u64,
+    /// How many of `sources`, from the first, the summary covers.
+    pub covered: usize,
+    /// Stored sources before the first one here.
+    pub before: u64,
+    /// Stored sources left out after the covered ones: between them and the
+    /// newest, or behind the oldest picked.
+    pub gap: u64,
     pub runs_without_completed_assistant: u64,
     pub first_source: Option<String>,
     pub last_source: Option<String>,
@@ -768,7 +831,7 @@ impl Store {
         project_id: ProjectId,
         session_id: SessionId,
     ) -> Result<ContextSourceWindow, StoreError> {
-        self.context_sources_before_run(project_id, session_id, None)
+        self.context_sources_before_run(project_id, session_id, None, HistoryBounds::default())
     }
 
     pub fn context_sources_before_run(
@@ -776,43 +839,128 @@ impl Store {
         project_id: ProjectId,
         session_id: SessionId,
         exclude_run: Option<RunId>,
+        bounds: HistoryBounds,
     ) -> Result<ContextSourceWindow, StoreError> {
-        if let Some(fork) = self.session_fork_snapshot(project_id, session_id)? {
-            let inherited = self.context_sources_for_fork(&fork)?;
-            let child =
-                self.context_sources_direct_before_run(project_id, session_id, exclude_run)?;
-            let mut sources = inherited.sources;
-            sources.extend(child.sources);
-            let excess = sources.len().saturating_sub(MAX_SOURCE_GROUPS);
-            if excess > 0 {
-                sources.drain(0..excess);
-            }
-            return Ok(ContextSourceWindow {
-                total_sources: inherited.total_sources.saturating_add(child.total_sources),
-                omitted_older: inherited
-                    .omitted_older
-                    .saturating_add(child.omitted_older)
-                    .saturating_add(excess as u64),
-                first_source: inherited.first_source.or(child.first_source),
-                last_source: child.last_source.or(inherited.last_source),
-                runs_without_completed_assistant: child.runs_without_completed_assistant,
-                inconsistent_source_runs: inherited
-                    .inconsistent_source_runs
-                    .saturating_add(child.inconsistent_source_runs),
-                missing_checkpoint_groups: inherited
-                    .missing_checkpoint_groups
-                    .saturating_add(child.missing_checkpoint_groups),
-                sources,
-            });
-        }
-        self.context_sources_direct_before_run(project_id, session_id, exclude_run)
+        self.context_sources_around(
+            project_id,
+            session_id,
+            exclude_run,
+            bounds,
+            None,
+            UncoveredPick::Newest,
+        )
     }
 
-    fn context_sources_direct_before_run(
+    /// The sources a summary covers, all of them, followed by as many of the
+    /// later ones as the bounds allow. A summary can so be checked against its
+    /// sources however much the session has grown since.
+    pub fn context_sources_around(
         &self,
         project_id: ProjectId,
         session_id: SessionId,
         exclude_run: Option<RunId>,
+        bounds: HistoryBounds,
+        span: Option<&CoveredSpan>,
+        pick: UncoveredPick,
+    ) -> Result<ContextSourceWindow, StoreError> {
+        let direct = |span: Option<(Option<&str>, &str)>| {
+            self.context_sources_direct(project_id, session_id, exclude_run, bounds, span, pick)
+        };
+        let Some(fork) = self.session_fork_snapshot(project_id, session_id)? else {
+            return direct(span.map(|span| (Some(span.first.as_str()), span.last.as_str())));
+        };
+        let mut inherited = self.context_sources_for_fork(&fork)?;
+        let position = |name: &str| {
+            inherited
+                .sources
+                .iter()
+                .position(|source| source.identity(session_id) == name)
+        };
+        let first = span.and_then(|span| position(&span.first));
+        let last = span.and_then(|span| position(&span.last));
+        let mut child = match (span, first, last) {
+            (None, ..) | (_, Some(_), Some(_)) => direct(None)?,
+            (Some(span), Some(_), None) => direct(Some((None, &span.last)))?,
+            (Some(span), None, _) => direct(Some((Some(&span.first), &span.last)))?,
+        };
+        let mut before = fork.omitted_older_sources;
+        let mut covered = 0;
+        let mut gap = child.gap;
+        let sources = match (span, first, last) {
+            (Some(_), Some(first), Some(last)) if first <= last => {
+                before += first as u64;
+                let mut later = inherited.sources.split_off(last + 1);
+                let mut kept = inherited.sources.split_off(first);
+                covered = kept.len();
+                if pick == UncoveredPick::Newest && child.before > 0 {
+                    // The newest sources do not reach back to the inherited
+                    // ones, so those are part of what is left out.
+                    gap += child.before + later.len() as u64;
+                    later.clear();
+                }
+                kept.append(&mut later);
+                kept.append(&mut child.sources);
+                kept
+            }
+            (Some(_), Some(first), None) if child.covered > 0 => {
+                before += first as u64;
+                let mut kept = inherited.sources.split_off(first);
+                covered = kept.len() + child.covered;
+                kept.append(&mut child.sources);
+                kept
+            }
+            (Some(_), None, _) if child.covered > 0 => {
+                before += inherited.sources.len() as u64 + child.before;
+                covered = child.covered;
+                child.sources
+            }
+            _ => {
+                let mut sources = inherited.sources;
+                sources.append(&mut child.sources);
+                let excess = sources.len().saturating_sub(bounds.sources);
+                match pick {
+                    UncoveredPick::Newest => {
+                        sources.drain(..excess);
+                        before += child.before + excess as u64;
+                    }
+                    UncoveredPick::Oldest => {
+                        sources.truncate(sources.len() - excess);
+                        gap += excess as u64;
+                    }
+                }
+                sources
+            }
+        };
+        let total_sources = inherited.total_sources.saturating_add(child.total_sources);
+        Ok(ContextSourceWindow {
+            total_sources,
+            omitted_older: before.saturating_add(gap),
+            covered,
+            before,
+            gap,
+            first_source: inherited.first_source.or(child.first_source),
+            last_source: child.last_source.or(inherited.last_source),
+            runs_without_completed_assistant: child.runs_without_completed_assistant,
+            inconsistent_source_runs: inherited
+                .inconsistent_source_runs
+                .saturating_add(child.inconsistent_source_runs),
+            missing_checkpoint_groups: inherited
+                .missing_checkpoint_groups
+                .saturating_add(child.missing_checkpoint_groups),
+            sources,
+        })
+    }
+
+    /// The session's own sources. `span` names the first and last source a
+    /// summary covers; no first name means from the session's start.
+    fn context_sources_direct(
+        &self,
+        project_id: ProjectId,
+        session_id: SessionId,
+        exclude_run: Option<RunId>,
+        bounds: HistoryBounds,
+        span: Option<(Option<&str>, &str)>,
+        pick: UncoveredPick,
     ) -> Result<ContextSourceWindow, StoreError> {
         let connection = self
             .connection
@@ -874,106 +1022,229 @@ impl Store {
         };
         let first_source = range_edge("ASC")?;
         let last_source = range_edge("DESC")?;
-        let mut statement = connection.prepare(&format!(
-            "SELECT kind, run_id, status, source_id, task_id, ordinal, consistent
-             FROM ({source_sql}) ORDER BY source_order DESC, ordinal DESC LIMIT ?4"
-        ))?;
-        let rows = statement.query_map(
-            params![
-                project_id.to_string(),
-                session_id.to_string(),
-                exclude_run.map(|id| id.to_string()),
-                MAX_SOURCE_GROUPS as i64
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, u32>(5)?,
-                    row.get::<_, bool>(6)?,
-                ))
-            },
-        )?;
-        let mut sources = Vec::new();
-        let mut bytes = 0usize;
-        for row in rows {
-            let (kind, run, status, source_id, task_id, ordinal, consistent) = row?;
-            let source_key = format!("{source_id}:{ordinal}:{kind}");
-            if !consistent {
-                sources.push(ContextSource::Unavailable {
-                    reason: "context_source_checkpoint_gap",
-                    source: source_key,
-                });
-                continue;
+        // Keys are unique and ordered by the message that started the run, then
+        // by the step inside it.
+        let position = |name: &str| -> Result<Option<(i64, i64)>, StoreError> {
+            Ok(connection
+                .query_row(
+                    &format!(
+                        "SELECT source_order, ordinal FROM ({source_sql})
+                         WHERE source_id || ':' || ordinal || ':' || kind = ?4"
+                    ),
+                    params![
+                        project_id.to_string(),
+                        session_id.to_string(),
+                        exclude_run.map(|id| id.to_string()),
+                        name
+                    ],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?)
+        };
+        let count_before = |(order, ordinal): (i64, i64)| -> Result<u64, StoreError> {
+            Ok(connection.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM ({source_sql})
+                     WHERE (source_order, ordinal) < (?4, ?5)"
+                ),
+                params![
+                    project_id.to_string(),
+                    session_id.to_string(),
+                    exclude_run.map(|id| id.to_string()),
+                    order,
+                    ordinal
+                ],
+                |row| row.get(0),
+            )?)
+        };
+        const START: (i64, i64) = (i64::MIN, i64::MIN);
+        let covered_range = match span {
+            None => None,
+            Some((first, last)) => {
+                let first = match first {
+                    Some(name) => position(name)?,
+                    None => Some(START),
+                };
+                first
+                    .zip(position(last)?)
+                    .filter(|(first, last)| first <= last)
             }
-            // Sorting and LIMIT above touch keys only, not historical payloads.
-            let (size, body): (usize, Option<String>) = if kind == "group" {
-                connection.query_row(
-                    "SELECT length(CAST(payload AS BLOB)), CASE WHEN length(CAST(payload AS BLOB)) <= ?3 THEN payload END
-                     FROM context_groups WHERE run_id = ?1 AND ordinal = ?2",
-                    params![run, ordinal, MAX_GROUP_BYTES.saturating_sub(bytes) as i64],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?
-            } else {
-                connection.query_row(
-                    "SELECT length(CAST(text AS BLOB)), CASE WHEN length(CAST(text AS BLOB)) <= ?4 THEN text END
-                     FROM conversation_messages WHERE id = ?1 AND project_id = ?2 AND session_id = ?3",
-                    params![source_id, project_id.to_string(), session_id.to_string(), MAX_GROUP_BYTES.saturating_sub(bytes) as i64],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?
-            };
-            let Some(body) = body else {
-                if size > MAX_GROUP_BYTES {
+        };
+        let read_keys = |from: (i64, i64),
+                         after: (i64, i64),
+                         direction: &str,
+                         limit: u64,
+                         offset: u64|
+         -> Result<Vec<SourceKey>, StoreError> {
+            let mut statement = connection.prepare(&format!(
+                "SELECT kind, run_id, status, source_id, task_id, ordinal, consistent
+             FROM ({source_sql})
+             WHERE (source_order, ordinal) >= (?4, ?5) AND (source_order, ordinal) > (?6, ?7)
+             ORDER BY source_order {direction}, ordinal {direction} LIMIT ?8 OFFSET ?9"
+            ))?;
+            let rows = statement.query_map(
+                params![
+                    project_id.to_string(),
+                    session_id.to_string(),
+                    exclude_run.map(|id| id.to_string()),
+                    from.0,
+                    from.1,
+                    after.0,
+                    after.1,
+                    i64::try_from(limit).unwrap_or(i64::MAX),
+                    i64::try_from(offset).unwrap_or(i64::MAX)
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, u32>(5)?,
+                        row.get::<_, bool>(6)?,
+                    ))
+                },
+            )?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        };
+        let load = |keys: Vec<SourceKey>,
+                    mut room: usize|
+         -> Result<Vec<ContextSource>, StoreError> {
+            let mut sources = Vec::new();
+            for (kind, run, status, source_id, task_id, ordinal, consistent) in keys {
+                let source_key = format!("{source_id}:{ordinal}:{kind}");
+                if !consistent {
                     sources.push(ContextSource::Unavailable {
-                        reason: "source_body_limit",
+                        reason: "context_source_checkpoint_gap",
                         source: source_key,
                     });
+                    continue;
                 }
-                break;
-            };
-            bytes += body.len();
-            let source = if kind == "group" {
-                match serde_json::from_str::<ContextGroup>(&body) {
-                    Ok(group)
-                        if group.validate().is_ok()
-                            && group.project_id == project_id
-                            && group.session_id == session_id
-                            && group.run_id.to_string() == run
-                            && group.task_id.to_string() == task_id
-                            && group.ordinal == ordinal =>
-                    {
-                        ContextSource::Group(group)
+                // Sorting and LIMIT above touch keys only, not historical payloads.
+                let (size, body): (usize, Option<String>) = if kind == "group" {
+                    connection.query_row(
+                    "SELECT length(CAST(payload AS BLOB)), CASE WHEN length(CAST(payload AS BLOB)) <= ?3 THEN payload END
+                     FROM context_groups WHERE run_id = ?1 AND ordinal = ?2",
+                    params![run, ordinal, room as i64],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?
+                } else {
+                    connection.query_row(
+                    "SELECT length(CAST(text AS BLOB)), CASE WHEN length(CAST(text AS BLOB)) <= ?4 THEN text END
+                     FROM conversation_messages WHERE id = ?1 AND project_id = ?2 AND session_id = ?3",
+                    params![source_id, project_id.to_string(), session_id.to_string(), room as i64],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?
+                };
+                let Some(body) = body else {
+                    if size > MAX_GROUP_BYTES {
+                        sources.push(ContextSource::Unavailable {
+                            reason: "source_body_limit",
+                            source: source_key,
+                        });
                     }
-                    _ => ContextSource::Unavailable {
-                        reason: "invalid_context_group",
-                        source: source_key,
-                    },
-                }
-            } else {
-                let run_id = run
-                    .parse()
-                    .map_err(|_| StoreError::InvalidRecord("invalid legacy context run".into()))?;
-                let message_id = source_id.parse().map_err(|_| {
-                    StoreError::InvalidRecord("invalid legacy context message id".into())
-                })?;
-                let role = super::parse_conversation_role(&kind)?;
-                let complete = super::parse_conversation_status(&status)?
-                    == argentum_domain::ConversationMessageStatus::Complete;
-                ContextSource::Legacy {
-                    session_id,
-                    message_id,
-                    run_id,
-                    role,
-                    text: body,
-                    complete,
-                }
-            };
-            sources.push(source);
+                    break;
+                };
+                room = room.saturating_sub(body.len());
+                let source = if kind == "group" {
+                    match serde_json::from_str::<ContextGroup>(&body) {
+                        Ok(group)
+                            if group.validate().is_ok()
+                                && group.project_id == project_id
+                                && group.session_id == session_id
+                                && group.run_id.to_string() == run
+                                && group.task_id.to_string() == task_id
+                                && group.ordinal == ordinal =>
+                        {
+                            ContextSource::Group(group)
+                        }
+                        _ => ContextSource::Unavailable {
+                            reason: "invalid_context_group",
+                            source: source_key,
+                        },
+                    }
+                } else {
+                    let run_id = run.parse().map_err(|_| {
+                        StoreError::InvalidRecord("invalid legacy context run".into())
+                    })?;
+                    let message_id = source_id.parse().map_err(|_| {
+                        StoreError::InvalidRecord("invalid legacy context message id".into())
+                    })?;
+                    let role = super::parse_conversation_role(&kind)?;
+                    let complete = super::parse_conversation_status(&status)?
+                        == argentum_domain::ConversationMessageStatus::Complete;
+                    ContextSource::Legacy {
+                        session_id,
+                        message_id,
+                        run_id,
+                        role,
+                        text: body,
+                        complete,
+                    }
+                };
+                sources.push(source);
+            }
+            Ok(sources)
+        };
+        let mut sources = Vec::new();
+        let mut before = 0;
+        let mut after = START;
+        if let Some((first, last)) = covered_range {
+            before = count_before(first)?;
+            let covered = count_before(last)? + 1 - before;
+            // Each body keeps its own bound; the span itself is bounded by the
+            // number of sources a summary can name.
+            sources = load(read_keys(first, START, "ASC", covered, 0)?, usize::MAX / 2)?;
+            if sources.len() as u64 != covered {
+                sources.clear();
+            }
+            after = last;
         }
-        sources.reverse();
+        let covered = sources.len();
+        let uncovered = total_sources
+            .saturating_sub(before)
+            .saturating_sub(covered as u64);
+        let mut gap = 0;
+        if covered_range.is_some() && covered == 0 {
+            // The summary's own sources cannot be read, so it cannot apply.
+            before = total_sources;
+        } else {
+            match pick {
+                UncoveredPick::Newest => {
+                    let mut newest = load(
+                        read_keys(START, after, "DESC", bounds.sources as u64, 0)?,
+                        bounds.bytes,
+                    )?;
+                    newest.reverse();
+                    let left_out = uncovered.saturating_sub(newest.len() as u64);
+                    if covered > 0 {
+                        gap = left_out;
+                    } else {
+                        before = left_out;
+                    }
+                    sources.append(&mut newest);
+                }
+                UncoveredPick::Oldest => {
+                    // Without a summary, a very long session starts a few
+                    // windows back instead of at its first message.
+                    let skipped = if covered > 0 {
+                        0
+                    } else {
+                        uncovered.saturating_sub(bounds.sources as u64 * OLDEST_PICK_WINDOWS)
+                    };
+                    let mut oldest = load(
+                        read_keys(START, after, "ASC", bounds.sources as u64, skipped)?,
+                        bounds.bytes,
+                    )?;
+                    before += skipped;
+                    gap = uncovered
+                        .saturating_sub(skipped)
+                        .saturating_sub(oldest.len() as u64);
+                    sources.append(&mut oldest);
+                }
+            }
+        }
         let runs_without_completed_assistant = connection.query_row(
             "SELECT COUNT(*) FROM context_runs WHERE project_id = ?1 AND session_id = ?2 AND assistant_complete = 0 AND (?3 IS NULL OR run_id <> ?3)",
             params![project_id.to_string(), session_id.to_string(), exclude_run.map(|id| id.to_string())], |row| row.get(0),
@@ -989,6 +1260,9 @@ impl Store {
         )?;
         Ok(ContextSourceWindow {
             omitted_older: total_sources.saturating_sub(sources.len() as u64),
+            covered,
+            before,
+            gap,
             sources,
             total_sources,
             runs_without_completed_assistant,
@@ -1110,6 +1384,9 @@ impl Store {
         Ok(ContextSourceWindow {
             total_sources: fork.sources.len() as u64,
             omitted_older: fork.omitted_older_sources,
+            covered: 0,
+            before: 0,
+            gap: 0,
             first_source,
             last_source,
             runs_without_completed_assistant: 0,

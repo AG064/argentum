@@ -238,7 +238,7 @@ pub(super) const COMMANDS: &[Command] = &[
     ),
     cmd!(
         "/compact",
-        "Request bounded compaction",
+        "Compact now, or at PERCENT of the window",
         "diagnostics",
         None,
         false
@@ -344,7 +344,10 @@ impl TuiState {
                     .filter(|p| {
                         p.selectable
                             && (o.advanced
-                                || matches!(p.id.as_str(), "observe" | "guided" | "verification"))
+                                || matches!(
+                                    p.id.as_str(),
+                                    "conversation" | "observe" | "guided" | "verification"
+                                ))
                     })
                     .collect()
             })

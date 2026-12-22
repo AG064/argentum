@@ -39,6 +39,7 @@ Useful commands inside chat:
 | `/detach [N]` | Removes all attachments, or number N |
 | `/stop` or Esc | Cancels the run and waits for its work to finish |
 | `/compact` | Summarizes the session to free context |
+| `/compact at 70` | Compacts sessions in this project at 70 percent of the context window |
 | `/changes` | Reviews recorded changes and verification |
 
 When the agent needs approval, the terminal asks.

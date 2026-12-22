@@ -61,6 +61,41 @@ fn conversation_full(ui: &UiHandle, reply: &str, reasoning: &str) {
 }
 
 /// A finished reply whose tool calls ran with these ids, tools and lines.
+/// A turn that is still running: a finished step, then one the agent thinks in.
+fn live_turn(ui: &UiHandle, answering: bool) {
+    use argentum_ui::{markdown_blocks_for_tools as paragraph, ReplyStepView};
+    conversation(ui);
+    let window = ui.window();
+    window.set_active_run_id("run-1".into());
+    window.set_running(true);
+    window.set_run_state("Running".into());
+    window.set_user_prompt("Now run the tests and fix what fails.".into());
+    let app = window.global::<App>();
+    app.set_live_status(if answering { "Writing" } else { "Thinking" }.into());
+    app.set_live_additions(12);
+    app.set_live_removals(3);
+    app.set_live_segments(ModelRc::new(VecModel::from(vec![
+        ReplyStepView {
+            reasoning: "The import tests cover the batch path. Run those first.".into(),
+            title: "Thought for 4s".into(),
+            blocks: paragraph("I will run the store tests first."),
+            tools: "Ran `cargo test -p argentum-store --token=***`\nRead src/import.rs".into(),
+            tools_title: "Read a file, ran a command".into(),
+            tools_running: false,
+        },
+        ReplyStepView {
+            reasoning: "One test still expects a transaction per row. The new batch size makes it write 500 rows at a time, so the count in the test is out of date and not the code.".into(),
+            title: if answering { "Thought for 6s" } else { "Thinking" }.into(),
+            ..Default::default()
+        },
+    ])));
+    if answering {
+        app.set_live_final(paragraph(
+            "All store tests pass now. The one failure was a test that counted transactions.",
+        ));
+    }
+}
+
 fn conversation_with_tools(
     ui: &UiHandle,
     reply: &str,
@@ -1707,6 +1742,41 @@ fn local_models(ui: &UiHandle, state: &str) {
         )
         .collect::<Vec<_>>();
     app.set_addon_models(ModelRc::new(VecModel::from(views)));
+    let downloaded = [
+        (
+            "Qwen3.5-4B-Q4_K_M.gguf",
+            "2.74 GB, starts with 32K tokens of context. Fits fully on GPU.",
+            true,
+        ),
+        (
+            "a-model-with-a-long-file-name-Coder-14B-Instruct-UD-Q4_K_XL.gguf",
+            "9.05 GB, starts with 32K tokens of context. Fits with offload to system memory.",
+            false,
+        ),
+    ];
+    app.set_local_run_models(ModelRc::new(VecModel::from(
+        downloaded
+            .iter()
+            .map(|(name, detail, running)| argentum_ui::LocalRunView {
+                name: (*name).into(),
+                detail: (*detail).into(),
+                fit: if *running {
+                    "Fits on GPU"
+                } else {
+                    "Needs offload"
+                }
+                .into(),
+                fit_tone: if *running { "ok" } else { "secondary" }.into(),
+                running: *running,
+            })
+            .collect::<Vec<_>>(),
+    )));
+    app.set_local_run_active(downloaded[1].0.into());
+    app.set_local_run_state("confirm".into());
+    app.set_local_run_text(
+        "Start a-model-with-a-long-file-name-Coder-14B-Instruct-UD-Q4_K_XL.gguf (9.05 GB) with 32K tokens of context. Fits with offload to system memory.\nProgram: llama.cpp v0.4.0 at C:\\Example\\runtimes\\llama-server.exe\nIt answers only to Argentum, on 127.0.0.1:60164, and stops when Argentum closes. It may use up to 14.2 GB of memory.\nModel SHA-256: 49738991d8d1441056f9048043a518bf61ff8c83bb51eed9b621358f7797da30"
+            .into(),
+    );
 }
 
 /// The model marketplace in Settings > Providers, with fixture search results.
@@ -1862,6 +1932,7 @@ fn scenes() -> Vec<Scene> {
             run_budget: RunBudget {
                 max_tokens: 2_000_000,
                 max_seconds: 1_800,
+                ..RunBudget::default()
             },
             can_save_tool_limits: true,
         });
@@ -1949,6 +2020,24 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
             ui.window().set_settings_open(true);
             ui.window().set_settings_section("providers".into());
         }),
+        s("78-local-models-on-this-computer", (1280, 900), |ui| {
+            modules(ui, "standard");
+            local_models(ui, "idle");
+            let app = ui.window().global::<App>();
+            app.set_addon_runtime_installed(true);
+            app.set_addon_any_installed(true);
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("providers".into());
+        }),
+        s("79-local-models-on-this-computer-phone", (360, 760), |ui| {
+            modules(ui, "standard");
+            local_models(ui, "idle");
+            let app = ui.window().global::<App>();
+            app.set_addon_runtime_installed(true);
+            app.set_addon_any_installed(true);
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("providers".into());
+        }),
         s("76-settings-refresh-failed", D, |ui| {
             modules(ui, "standard");
             ui.window().set_provider_models_error("Checking is taking longer than 20 seconds. Showing the last known state. Press Refresh to try again.".into());
@@ -1980,6 +2069,11 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
             provider_catalog(ui);
             modules(ui, "focused");
             ui.window().set_first_run_open(true);
+        }),
+        s("01b-first-run-server", D, |ui| {
+            modules(ui, "focused");
+            ui.window().set_first_run_open(true);
+            ui.window().set_first_run_stage("server".into());
         }),
         s("02-first-run-modules", D, |ui| {
             modules(ui, "focused");
@@ -2674,6 +2768,38 @@ and list the files touched, with a line each for the reason"),
             ui.window()
                 .set_conversation_messages(ModelRc::new(VecModel::from(rows)));
         }),
+        s("60-live-turn-thinking", D, |ui| {
+            modules(ui, "standard");
+            live_turn(ui, false);
+        }),
+        s("60b-live-turn-answering", D, |ui| {
+            modules(ui, "standard");
+            live_turn(ui, true);
+        }),
+        s("60c-live-turn-closed", D, |ui| {
+            modules(ui, "standard");
+            live_turn(ui, false);
+            ui.window()
+                .global::<App>()
+                .invoke_set_row_open("run-1/work-closed".into(), true);
+        }),
+        s("60f-live-turn-command", D, |ui| {
+            modules(ui, "standard");
+            live_turn(ui, true);
+            ui.window()
+                .global::<App>()
+                .invoke_set_row_open("run-1/w0/t".into(), true);
+        }),
+        s("60d-phone-live-turn", (360, 760), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "standard");
+            live_turn(ui, false);
+        }),
+        s("60e-live-turn-light", D, |ui| {
+            modules(ui, "standard");
+            live_turn(ui, false);
+            silver(ui);
+        }),
         s("49-phone-running", (360, 760), |ui| {
             modules(ui, "standard");
             conversation(ui);
@@ -2749,11 +2875,7 @@ and list the files touched, with a line each for the reason"),
                 &[
                     (ids[0], "read_text", "Read `store/import.rs`"),
                     (ids[1], "read_text", "Read `store/session.rs`"),
-                    (
-                        ids[2],
-                        "execute_shell",
-                        "Ran `argentum import big.json --trace`",
-                    ),
+                    (ids[2], "execute_shell", "argentum import big.json --trace"),
                 ],
             );
         }),
@@ -3449,6 +3571,19 @@ fn main() {
                 slint::platform::update_timers_and_animations();
                 let _ = ui.window().window().take_snapshot();
             }
+        }
+        // Back up from the end of the page to the downloaded models.
+        if scene.name.contains("on-this-computer") {
+            let (width, height) = (scene.size.0 as f32, scene.size.1 as f32);
+            ui.window()
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(width * 0.6, height * 0.5),
+                    delta_x: 0.0,
+                    delta_y: 700.0,
+                });
+            slint::platform::update_timers_and_animations();
+            let _ = ui.window().window().take_snapshot();
         }
         if scene.name.contains("select-text") {
             select_text(&ui);

@@ -3,7 +3,9 @@
 
 pub mod attach_input;
 pub mod clipboard;
+pub mod local_hub;
 pub mod local_setup;
+pub mod local_use;
 pub mod onboarding;
 pub mod pdf_attach;
 pub use pdf_attach::read_pdf_text;
@@ -1557,6 +1559,12 @@ impl CommandHost {
         Ok(self.runtime.declare_model_budget(profile_id, limits)?)
     }
 
+    /// Percent of the context window at which this project's sessions are
+    /// compacted.
+    pub fn set_compact_percent(&self, percent: u8) -> Result<(), HostError> {
+        Ok(self.runtime.set_compact_percent(percent)?)
+    }
+
     pub fn configure_local_context(
         &self,
         profile_id: &str,
@@ -2195,6 +2203,12 @@ impl LocalCommandHandle {
             .map(|model| (model.id, model.label))
             .collect())
     }
+    /// Percent of the context window at which this project's sessions are
+    /// compacted.
+    pub fn set_compact_percent(&self, percent: u8) -> Result<(), HostError> {
+        Ok(self.runtime.set_compact_percent(percent)?)
+    }
+
     pub fn configure_local_context(
         &self,
         id: &str,
@@ -2221,8 +2235,10 @@ impl LocalCommandHandle {
             return Ok(false);
         };
         if profile.kind == ProviderKind::LocalLlamaCpp {
-            self.runtime
-                .configure_local_context(&profile.id, argentum_providers::SIDECAR_CONTEXT_TOKENS)?;
+            self.runtime.configure_local_context(
+                &profile.id,
+                self.suggested_local_context(&profile.model),
+            )?;
             return Ok(true);
         }
         // Hosted declarations require explicit owner input. Catalog capacity is
@@ -2937,6 +2953,10 @@ impl InProcessClient {
             .compact_context(session, operation, deactivate)
             .await?)
     }
+    pub fn set_compact_percent(&self, percent: u8) -> Result<(), HostError> {
+        Ok(self.runtime.set_compact_percent(percent)?)
+    }
+
     pub fn context_preview(
         &self,
         session_id: argentum_domain::SessionId,

@@ -305,23 +305,30 @@ fn retained_search_prefix_automatically_compacts_at_unchanged_declared_limits() 
 }
 
 #[test]
-fn history_near_the_byte_bound_shortens_old_tool_output_and_the_run_continues() {
+fn a_nearly_full_window_shortens_old_tool_output_before_any_summary() {
+    // Seven reads of 64 KB are more than 80 percent of this window.
+    bulk_history_request("131072,126976,4096,4096,1024", true);
+}
+
+#[test]
+fn a_million_token_window_keeps_the_same_history_whole() {
+    bulk_history_request("1000000,995904,4096,4096,1024", false);
+}
+
+fn bulk_history_request(limits: &str, shortened: bool) {
     let server = Server::start();
     let fixture = CliFixture::new(&server.endpoint);
-    // Tokens never bind here, so only the 512 KiB history bound can stop the run.
     assert!(fixture
         .run(&[
             "provider",
             "budget",
             "f01-fixture",
             "--limits",
-            "1000000,995904,4096,4096,1024",
+            limits,
             "--json"
         ])
         .status
         .success());
-    // Seven reads of about 64 KB. Six of them stay under 85 percent of the
-    // bound, so no run is interrupted while they are seeded. Seven reach it.
     let line = "bulk tool output kept in the history for the byte bound
 ";
     for index in 0..7 {
@@ -348,12 +355,14 @@ fn history_near_the_byte_bound_shortens_old_tool_output_and_the_run_continues() 
                 "--json",
             ])
         });
-        // The first request of the run is already the shortened one: older tool
-        // output is cut before the bound is reached, with no model summary.
+        // The first request of the run is already the shortened one: older tool output is cut, with no model summary.
         let first = server.request();
-        assert!(first
-            .to_string()
-            .contains("Earlier tool output, shortened to keep the context small"));
+        assert_eq!(
+            first
+                .to_string()
+                .contains("Earlier tool output, shortened to keep the context small"),
+            shortened
+        );
         assert!(!first.to_string().contains("historical_lossy_summary"));
         server.complete();
         process.join().unwrap()
@@ -1036,7 +1045,11 @@ fn summary_sources_exclude_process_payloads_private_files_and_automatic_instruct
             .request()
             .to_string()
             .contains("F06B_EXCLUDED_PRIVATE_FILE"));
-        server.tool("privacy-process", "execute_shell", json!({"command":"Write-Output 'F06B_PRIVATE_PROCESS_BODY_AND_ARGUMENT'", "timeout_ms":5000}));
+        server.tool(
+            "privacy-process",
+            "execute_shell",
+            json!({"command":"echo F06B_PRIVATE_PROCESS_BODY_AND_ARGUMENT", "timeout_ms":60000}),
+        );
         assert!(server
             .request()
             .to_string()

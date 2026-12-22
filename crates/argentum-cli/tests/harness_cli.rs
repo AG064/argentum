@@ -111,6 +111,30 @@ fn isolated_cli_adds_presets_without_overwriting_and_controls_optional_capture()
 }
 
 #[test]
+fn conversation_execution_preset_persists_without_optional_tools() {
+    let workspace = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let db = data.path().join("state.db");
+    let run = |args: &[&str]| harness_snapshot(&run_cli(workspace.path(), &db, args));
+    let selected = run(&["harness", "execution", "conversation"]);
+    let reopened = run(&["harness", "status"]);
+    for snapshot in [&selected, &reopened] {
+        assert_eq!(
+            snapshot["harness"]["selected_execution_profile_id"],
+            "conversation"
+        );
+        let caps = snapshot["harness"]["capabilities"].as_array().unwrap();
+        assert!(caps
+            .iter()
+            .any(|c| c["id"] == "tool.read-text" && c["configurable"] == true));
+        assert!(caps
+            .iter()
+            .filter(|c| c["configurable"] == true)
+            .all(|c| c["enabled"] == false));
+    }
+}
+
+#[test]
 fn harness_presentation_and_execution_policy_persist_without_enabling_missing_work() {
     let workspace = tempfile::tempdir().expect("workspace");
     let database_dir = tempfile::tempdir().expect("database directory");

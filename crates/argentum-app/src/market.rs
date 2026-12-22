@@ -19,9 +19,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use argentum_cli::local_hub::{hub_token as token, review_text as confirm_text, HUB_TOKEN_KEY};
 use argentum_platform::{AppPaths, HardwareInfo, SecretStore};
 use argentum_providers::{launcher_context_tokens, local_model_fit, LocalModelFit, MemoryFacts};
-use argentum_security::SecretValue;
 use argentum_ui::{App, MainWindow, MarketFileView, MarketRepoView, UiHandle};
 use argentum_update::hub::{self, Hub, HubToken, Repo, RepoSummary, Variant, VariantKind};
 use argentum_update::speeds::{self, SpeedTable};
@@ -29,8 +29,6 @@ use argentum_update::UpdateError;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 use tokio_util::sync::CancellationToken;
 
-/// Where the token is kept in the OS credential store.
-pub(crate) const HUB_TOKEN_KEY: &str = "marketplace/huggingface-token";
 /// The name the system credential prompt shows.
 const HUB_TOKEN_PROMPT: &str = "huggingface-hub";
 
@@ -286,9 +284,10 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
                                 crate::speed_report::record_source(&models_dir, &file.local_name, &repo.id);
                             }
                             app.set_market_state("repo".into());
+                            offer_start(&window, &variant);
                             app.set_market_detail(
                                 format!(
-                                    "Downloaded {} to {}. Its SHA-256 matches the one Hugging Face publishes. Choose llama.cpp in Providers and pick this model. Starting it asks for your approval.",
+                                    "Downloaded {} to {}. Its SHA-256 matches the one Hugging Face publishes.",
                                     variant.label(),
                                     path.display()
                                 )
@@ -509,14 +508,6 @@ fn fit_tone(fit: LocalModelFit) -> &'static str {
 
 const IDLE_TEXT: &str = "Search Hugging Face for GGUF models to run with the local model add-on. Searches go to huggingface.co only when you press Search, and nothing about this computer is sent.";
 
-fn token(secrets: &dyn SecretStore) -> Option<HubToken> {
-    secrets
-        .get(HUB_TOKEN_KEY)
-        .ok()
-        .flatten()
-        .and_then(|value: SecretValue| HubToken::new(value.expose()))
-}
-
 fn take_busy(shared: &Mutex<Shared>) -> bool {
     let Ok(mut state) = shared.lock() else {
         return false;
@@ -546,6 +537,16 @@ fn block_on<T>(
         .build()
         .map_err(|_| UpdateError("The request could not start.".into()))?
         .block_on(future)
+}
+
+/// After a download, the model is selected and its start is put up for
+/// approval, so using it takes one more click.
+fn offer_start(window: &MainWindow, variant: &Variant) {
+    let app = window.global::<App>();
+    app.invoke_local_run_refresh();
+    if variant.kind == VariantKind::Model && app.get_addon_runtime_installed() {
+        app.invoke_local_run_choose(variant.model_file().into());
+    }
 }
 
 fn run_download(
@@ -754,67 +755,6 @@ fn show_repo(window: &MainWindow, repo: &Repo, models_dir: &Path, has_token: boo
             SharedString::default()
         },
     );
-}
-
-/// What the owner approves: every file, its size, where it comes from, how it
-/// is checked, where it goes, and the disk space it needs.
-pub(crate) fn confirm_text(
-    repo: &Repo,
-    variant: &Variant,
-    plan: &hub::DownloadPlan,
-    models_dir: &Path,
-    has_token: bool,
-) -> String {
-    let mut lines = vec![format!(
-        "{} from huggingface.co/{} at commit {}.",
-        variant.label(),
-        repo.id,
-        &repo.commit[..12]
-    )];
-    for file in &variant.files {
-        let state = if plan.present.contains(&file.local_name) {
-            " Already in the model folder, checked again before it is kept."
-        } else {
-            ""
-        };
-        lines.push(format!(
-            "{}: {}, checked against the SHA-256 Hugging Face publishes ({}...).{state}",
-            file.path,
-            hub::size_text(file.size_bytes),
-            &file.sha256[..16]
-        ));
-    }
-    lines.push(format!(
-        "License: {}. Read it on the model page before you use the model.",
-        repo.license.as_deref().unwrap_or("not stated")
-    ));
-    let space = match (plan.space_problem(), plan.free_bytes) {
-        (Some(problem), _) => problem,
-        (None, Some(free)) => format!(
-            "Needs {} on disk, {} is free.",
-            hub::size_text(plan.remaining_bytes),
-            hub::size_text(free)
-        ),
-        (None, None) => format!(
-            "Needs {} on disk. Free space could not be read.",
-            hub::size_text(plan.remaining_bytes)
-        ),
-    };
-    lines.push(space);
-    if plan.resumed_bytes > 0 {
-        lines.push(format!(
-            "{} were downloaded earlier and will be resumed.",
-            hub::size_text(plan.resumed_bytes)
-        ));
-    }
-    if repo.gated && !has_token {
-        lines.push("This model is gated, so the download needs a Hugging Face token and its accepted terms.".into());
-    }
-    lines.push(format!(
-        "The files go to {}. A file that fails its check is deleted. Nothing runs until you start the local model, which asks for approval.",
-        models_dir.display()
-    ));
-    lines.join("\n")
 }
 
 #[cfg(test)]

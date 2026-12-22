@@ -70,6 +70,16 @@ Agent modules, which add tools for the agent such as Web fetch, are separate.
 They are switched in Settings > Capabilities and described in
 `docs/AGENT_MODULES.md`.
 
+### Choose defaults for what the agent can do
+
+In Settings > Permissions, choose Conversation for chat with all configurable
+harness capabilities off, Observe to inspect workspace files, or Guided for
+changes that require approval. These are execution presets, not layout sets.
+Conversation is optional: existing projects keep their saved choice. It does
+not change providers, clear messages, or guarantee an offline conversation.
+Switching to a broader preset uses the existing local authorization flow.
+Individual capability edits use the existing Custom policy.
+
 ## A module never grants authority
 
 Turning a module on changes what is shown. The capability behind it is decided

@@ -5,6 +5,7 @@ pub mod devices_ui;
 mod file_attach;
 pub use file_attach::{is_picker_copy_slot, parse_picked_files, read_file_attachments, FileRead};
 mod local_addon;
+mod local_run;
 mod market;
 pub mod native_host;
 pub mod remote_control;

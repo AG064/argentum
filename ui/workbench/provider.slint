@@ -361,7 +361,7 @@ export component FirstRun inherits Rectangle {
             }
             server-context := Field {
                 label: "Context size, in tokens";
-                hint: "The server's context setting, such as --ctx-size for llama-server. You can change it later in Settings.";
+                hint: "The server's context setting, such as --ctx-size for llama-server. Leave it empty for a hosted https endpoint to use the model's own limits.";
                 mono: true;
                 value: App.provider_draft_context;
                 edited(text) => { App.provider_draft_context = text; }

@@ -13,10 +13,106 @@ pub const MAX_RECORD_BYTES: usize = 128 * 1024;
 pub const MAX_RESULT_BYTES: usize = crate::text_contract::MAX_TEXT_RESULT_BYTES;
 pub const MAX_GROUP_BYTES: usize = 512 * 1024;
 pub const MAX_HISTORY_BYTES: usize = 512 * 1024;
-pub const MAX_HISTORY_MESSAGES: usize = 128;
+pub const MAX_HISTORY_MESSAGES: usize = 512;
 pub const MAX_GROUP_CALLS: usize = 8;
-pub const MAX_SOURCE_GROUPS: usize = 128;
+pub const MAX_SOURCE_GROUPS: usize = 512;
 pub const MAX_RUN_GROUPS: u32 = 121;
+
+/// How far the history bounds may grow for a large context window. Eight times
+/// the base is 4 MiB of history and 6 MiB for the whole request, which a window
+/// of about one million tokens reaches. A larger window gets no more than this.
+pub const MAX_HISTORY_SCALE: usize = 8;
+
+/// The byte and message bounds of one model's requests. They protect memory and
+/// the transport; the context window itself decides when a session is
+/// compacted. A window of up to about 131,000 tokens uses the base bounds;
+/// above it they all grow together with the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryBounds {
+    /// History and required context of one request.
+    pub bytes: usize,
+    /// Messages, tool results included.
+    pub messages: usize,
+    /// Newest stored sources that are looked at.
+    pub sources: usize,
+    /// The whole request.
+    pub request_bytes: usize,
+    /// Sources one summary may cover.
+    pub coverage: usize,
+    /// Input of one summary request.
+    pub summary_prompt_bytes: usize,
+}
+
+impl HistoryBounds {
+    /// The bounds for a model that accepts `input_tokens`. Measured requests
+    /// run near 3.6 bytes per token, so four bytes per token lets the window
+    /// fill before a bound is reached.
+    #[must_use]
+    pub fn for_input_tokens(input_tokens: u64) -> Self {
+        let bytes = usize::try_from(input_tokens)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(4)
+            .clamp(MAX_HISTORY_BYTES, MAX_HISTORY_BYTES * MAX_HISTORY_SCALE);
+        let scaled = |base: usize| base * (bytes / 1024) / (MAX_HISTORY_BYTES / 1024);
+        Self {
+            bytes,
+            messages: scaled(MAX_HISTORY_MESSAGES),
+            sources: scaled(MAX_SOURCE_GROUPS),
+            request_bytes: bytes + bytes / 2,
+            coverage: scaled(crate::context_summary::BASE_COVERAGE)
+                .min(crate::context_summary::MAX_COVERAGE),
+            summary_prompt_bytes: scaled(256 * 1024),
+        }
+    }
+
+    /// The bounds for a model with this budget.
+    #[must_use]
+    pub fn for_budget(budget: &crate::context_budget::ModelBudget) -> Self {
+        Self::for_input_tokens(
+            budget
+                .input_limit_tokens
+                .unwrap_or(budget.usable_context_tokens)
+                .min(budget.usable_context_tokens),
+        )
+    }
+}
+
+impl Default for HistoryBounds {
+    fn default() -> Self {
+        Self::for_input_tokens(0)
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    #[test]
+    fn small_windows_keep_the_base_bounds() {
+        for tokens in [0, 16_384, 64_000, 128_000, 131_072] {
+            let bounds = HistoryBounds::for_input_tokens(tokens);
+            assert_eq!(bounds, HistoryBounds::default(), "{tokens}");
+            assert_eq!(bounds.bytes, 512 * 1024);
+            assert_eq!(bounds.messages, 512);
+            assert_eq!(bounds.sources, 512);
+            assert_eq!(bounds.request_bytes, 768 * 1024);
+            assert_eq!(bounds.coverage, 96);
+            assert_eq!(bounds.summary_prompt_bytes, 256 * 1024);
+        }
+    }
+
+    #[test]
+    fn large_windows_grow_every_bound_together_up_to_the_cap() {
+        let half = HistoryBounds::for_input_tokens(262_144);
+        assert_eq!((half.bytes, half.messages), (1024 * 1024, 1024));
+        assert_eq!((half.sources, half.coverage), (1024, 192));
+        let cap = HistoryBounds::for_input_tokens(4_000_000);
+        assert_eq!((cap.bytes, cap.messages), (4 * 1024 * 1024, 4096));
+        assert_eq!(cap.request_bytes, 6 * 1024 * 1024);
+        assert_eq!(cap.coverage, crate::context_summary::MAX_COVERAGE);
+        assert_eq!(cap, HistoryBounds::for_input_tokens(u64::MAX));
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

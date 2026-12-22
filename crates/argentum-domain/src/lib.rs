@@ -33,6 +33,7 @@ pub mod modules;
 pub mod process_job_contract;
 pub mod recovery;
 pub mod run_budget;
+pub mod secret_mask;
 pub mod supplemental;
 pub mod text_contract;
 pub mod tool_limits;
@@ -1906,8 +1907,41 @@ fn activity_text(text: &str) -> String {
     shown
 }
 
+/// "Ran `cargo test`", with values that look like secrets hidden.
+fn command_activity(command: &str) -> String {
+    format!(
+        "Ran `{}`",
+        activity_text(&secret_mask::mask_command(command))
+    )
+}
+
+impl ToolTrace {
+    /// What a recorded command call ran, for the owner's screen, or `None` for
+    /// any other tool. The record keeps the command, then a line with its
+    /// folder and limits, which is left out here.
+    #[must_use]
+    pub fn command_activity(&self) -> Option<String> {
+        if !matches!(self.tool_id.as_str(), "execute_shell" | "execute_argv") {
+            return None;
+        }
+        let command = match self.summary.rfind("\ncwd ") {
+            Some(end) => &self.summary[..end],
+            None => &self.summary,
+        };
+        Some(command_activity(command))
+    }
+
+    /// The record's text for the owner's screen, with a command's secrets hidden.
+    #[must_use]
+    pub fn shown_summary(&self) -> String {
+        self.command_activity()
+            .unwrap_or_else(|| self.summary.clone())
+    }
+}
+
 impl ToolInput {
-    /// What this call does, for the owner's screen.
+    /// What this call does, for the owner's screen. Values in a command or web
+    /// address that look like secrets are hidden.
     #[must_use]
     pub fn activity(&self) -> String {
         let path = activity_text;
@@ -1933,9 +1967,12 @@ impl ToolInput {
             Self::CopyFile { from, to, .. } => format!("Copied {} to {}", path(from), path(to)),
             Self::DeleteFile { path: target, .. } => format!("Deleted {}", path(target)),
             Self::ExecuteArgv { program, args, .. } => {
-                format!("Ran `{}`", path(&format!("{program} {}", args.join(" "))))
+                format!(
+                    "Ran `{}`",
+                    path(&secret_mask::mask_arguments(program, args))
+                )
             }
-            Self::ExecuteShell { command, .. } => format!("Ran `{}`", path(command)),
+            Self::ExecuteShell { command, .. } => command_activity(command),
             Self::Git { operation } => {
                 let debug = format!("{operation:?}");
                 let name = debug
@@ -1953,12 +1990,12 @@ impl ToolInput {
             Self::UpdateUi { .. } => "Changed the interface".to_owned(),
             Self::Module { tool, arguments } if tool == modules::WEB_FETCH_TOOL => format!(
                 "Read {}",
-                path(
+                path(&secret_mask::mask_command(
                     arguments
                         .get("url")
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("")
-                )
+                ))
             ),
             Self::Module { tool, arguments } if tool == modules::WEB_REQUEST_TOOL => format!(
                 "Sent a {} request to {}",
@@ -1966,12 +2003,12 @@ impl ToolInput {
                     .get("method")
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("GET"),
-                path(
+                path(&secret_mask::mask_command(
                     arguments
                         .get("url")
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("")
-                )
+                ))
             ),
             Self::Module { tool, arguments } if tool == modules::WEB_SEARCH_TOOL => format!(
                 "Searched the web for \"{}\"",

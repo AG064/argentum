@@ -50,14 +50,15 @@ limit. When visible text was cut short, the reason stays the plain output-limit 
 
 ## Request bounds
 
-Besides the token budget, a request has two fixed byte bounds, not scaled to the context
-size: 512 KiB for the history and the context a run must send, and 768 KiB for the whole
-request. They also count the message count, which is 128. They protect the local store
-and the request body. No provider has been measured with multi-megabyte bodies, so the
-bounds are not raised for a large window. Instead, compaction and the shortening of old
-tool output start when a request reaches 85 percent of a byte or message bound, before
-the bound is reached. Only earlier turns' tool output is shortened. A run's own tool
-results stay whole, so one run whose own results alone exceed the bound still stops with
+Besides the token budget, a request has bounds on its size, which protect the local store
+and the request body. They follow the model's window: 4 bytes of history for each token,
+at least 512 KiB and at most 4 MiB, half as much again for the whole request, and 512
+to 4,096 messages. Larger bodies have not been measured with a live provider.
+
+A request is compacted before it reaches a bound, and before that when it fills the
+percentage of the window the owner chose, 80 by default (`argentum compact --at`). A run
+whose own tool results grow past a little under half the window shortens the oldest of
+them and goes on. When nothing more can be shortened or summarized, the run stops with
 `context_capacity_exceeded`, and the reason names the bound. `argentum context --json`
 shows each bound and which one is closest, in `limits` and `closest_limit`.
 
@@ -379,7 +380,7 @@ Reasoning that a route streams is shown as thinking, whether it comes in the `re
 
 In the desktop app, the model menu above the composer shows the thinking levels of the model in use. It also asks whether a model choice applies to **This session** or becomes the **New default**. A session's own model:
 
-- is another model of the same provider, and only one whose known context window holds the run's limits;
+- is another model of the same provider; automatic budgets narrow to the selected model, while explicit and legacy budgets require a model known to hold those limits;
 - changes only the model a request names, as a fallback does. The run keeps its provider, budget, spend limit, goal budgets, approvals and permissions;
 - is named in run details for each step that used it;
 - is kept in memory only. It ends when the session is archived, when you choose a new default model or provider, or when the app closes.
@@ -495,3 +496,20 @@ These need a sign-in scheme other than an API key, so they are not available yet
 | --- | --- |
 | Amazon Bedrock | Requires AWS SigV4 credentials; not an OpenAI-compatible endpoint. |
 | Google Vertex AI | Requires Google service-account credentials; not an OpenAI-compatible endpoint. |
+
+
+### Hosted model context defaults
+
+For an HTTPS OpenAI-compatible route, selecting a model does not require typing
+a token budget. Argentum uses the selected endpoint/model's reported window and
+output limit, bounded by any built-in adapter ceiling. If the catalog omits the
+window and the adapter does not know the model, Argentum uses a **provisional
+client cap**, not a claim about the model (16,384 tokens, at most 2,048 output).
+Refreshing the model list updates automatic budgets; manual budgets and older
+saved declarations are preserved. For a legacy declaration, use **Use defaults**
+to opt into automatic updates. Models with a smaller real window can still reject
+a request. Local engines retain their loaded-context checks.
+
+In the desktop provider settings, enable **Advanced context controls** to edit
+limits, use the context command in the palette, or reset to the model defaults.
+Hiding advanced controls only locks editing; it does not erase a saved override.

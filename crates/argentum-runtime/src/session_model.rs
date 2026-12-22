@@ -13,8 +13,8 @@
 //! - It changes only the model a request names, as a fallback does: the run
 //!   keeps its profile, budget, spend limit, goal budgets, approvals and
 //!   permissions. Run details journal the model each step used.
-//! - A model whose known context window cannot hold the run's limits is
-//!   refused when it is chosen, and stops the run if that changes later.
+//! - Automatic limits narrow to the selected model. Explicit or legacy limits
+//!   still require a model that can accommodate the declared run budget.
 
 use argentum_domain::context_budget::ModelBudget;
 use argentum_domain::model_tiers::{ModelStep, StepModelChoice};
@@ -58,7 +58,7 @@ impl RuntimeService {
             }
             let budget = self.resolve_model_budget(&profile)?;
             if self
-                .fallback_profile_budget(&profile, &budget, model)
+                .selected_session_profile_budget(&profile, &budget, model)
                 .is_none()
             {
                 return Err(RuntimeError::ContextBudget(
@@ -139,6 +139,50 @@ impl RuntimeService {
             .map(|(_, model)| model.clone()))
     }
 
+    /// A user-selected model is not a silent fallback. Size automatic limits
+    /// for the chosen model instead of requiring its window to be as large as
+    /// the provider's default model. Never grow the admitted run limits.
+    fn selected_session_profile_budget(
+        &self,
+        profile: &ProviderProfile,
+        budget: &ModelBudget,
+        model: &str,
+    ) -> Option<(ProviderProfile, ModelBudget)> {
+        // A pre-upgrade automatic budget used a v4 ID and had no owner input
+        // limit. Recognize it only when its complete values still equal today's
+        // automatic settings for this exact profile. Do not rewrite the saved
+        // record; an explicit session choice may only make the limits smaller.
+        let legacy_auto = budget.revision.get_version_num() == 4
+            && budget.input_limit_tokens.is_none()
+            && self
+                .automatic_model_budget(profile)
+                .ok()
+                .flatten()
+                .is_some_and(|mut candidate| {
+                    candidate.revision = budget.revision;
+                    &candidate == budget
+                });
+        if budget.revision.get_version_num() != 8 && !legacy_auto {
+            return self.fallback_profile_budget(profile, budget, model);
+        }
+        let mut selected = profile.clone();
+        selected.model = model.to_owned();
+        let mut effective = self.automatic_model_budget(&selected).ok()??;
+        effective.revision = budget.revision;
+        effective.usable_context_tokens = effective
+            .usable_context_tokens
+            .min(budget.usable_context_tokens);
+        effective.maximum_output_tokens = effective
+            .maximum_output_tokens
+            .min(budget.maximum_output_tokens);
+        effective.requested_output_tokens = effective
+            .requested_output_tokens
+            .min(budget.requested_output_tokens);
+        effective.uncertainty_tokens = effective.uncertainty_tokens.min(budget.uncertainty_tokens);
+        self.validate_model_budget(&selected, &effective).ok()?;
+        Some((selected, effective))
+    }
+
     /// The route for a request in a session with its own model: that model on
     /// the run's own profile, with the run's budget and permissions unchanged.
     pub(super) fn session_model_route(
@@ -148,10 +192,11 @@ impl RuntimeService {
         budget: &ModelBudget,
         model: &str,
     ) -> Result<(ProviderProfile, ModelBudget, StepModelChoice), RuntimeError> {
-        let (step_profile, step_budget) =
-            self.fallback_profile_budget(profile, budget, model).ok_or(
-                RuntimeError::ContextBudget("the session's model cannot hold the run's limits"),
-            )?;
+        let (step_profile, step_budget) = self
+            .selected_session_profile_budget(profile, budget, model)
+            .ok_or(RuntimeError::ContextBudget(
+                "the session's model cannot hold the run's limits",
+            ))?;
         Ok((
             step_profile,
             step_budget,

@@ -75,6 +75,7 @@ pub mod instructions;
 mod plan;
 mod retry;
 mod submission;
+mod token_calibration;
 mod trim;
 pub mod working_context;
 pub use answer_contract::{
@@ -550,6 +551,8 @@ const MAX_TRACKED_RUN_TOOL_LIMITS: usize = 64;
 const MAX_MODEL_TOOL_RESULT_BYTES: usize = argentum_domain::text_contract::MAX_TEXT_RESULT_BYTES;
 const MAX_MODEL_CONTEXT_CACHE_ENTRIES: usize = 16_384;
 const MAX_SKILL_SYSTEM_BYTES: usize = 128 * 1024;
+/// The whole request of a delegated worker, which keeps the base bounds. A
+/// session's own requests use `HistoryBounds::request_bytes`.
 const MAX_MODEL_CONTEXT_PROJECTION_BYTES: usize = 768 * 1024;
 const MAX_CACHED_PROVIDER_CATALOGS: usize = 256;
 type ModelContextKey = (String, String, String);
@@ -591,6 +594,7 @@ pub struct RuntimeService {
         Arc<Mutex<std::collections::VecDeque<(RunId, argentum_domain::tool_limits::ToolLimits)>>>,
     /// Owner overrides for tool limits, from the settings file and the command line.
     tool_limit_overrides: Arc<Mutex<limits_settings::ToolLimitSources>>,
+    reported_counts: Arc<Mutex<token_calibration::ReportedCounts>>,
     /// Long tool output kept in full and read back in pages.
     long_output: Arc<argentum_tools::long_output::LongOutputStore>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
@@ -1083,6 +1087,7 @@ impl RuntimeService {
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
             run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             tool_limit_overrides: Arc::new(Mutex::new(Default::default())),
+            reported_counts: Arc::default(),
             long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
                 long_output_root,
             )),
@@ -1155,6 +1160,7 @@ impl RuntimeService {
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
             run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             tool_limit_overrides: Arc::new(Mutex::new(Default::default())),
+            reported_counts: Arc::default(),
             long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
                 long_output_root,
             )),
@@ -5707,6 +5713,7 @@ impl RuntimeService {
         let mut stream = ModelStreamState::default();
         let mut exchanges = Vec::new();
         let mut model_seen_exchanges = 0_usize;
+        let mut bounds_compaction_failed = false;
         let mut promoted_run_history = Vec::new();
         let mut current_prompt = format!(
             "{}{}",
@@ -5756,6 +5763,35 @@ impl RuntimeService {
                         });
                     }
                     None => {}
+                }
+                // The calls of this run may take up to about half the window,
+                // so a long run shortens its own oldest output and goes on.
+                let own_room = self
+                    .request_budget(
+                        context.session_id,
+                        &context.profile,
+                        context.budget_snapshot.as_ref().and_then(Option::as_ref),
+                    )
+                    .map_or(usize::MAX, |budget| {
+                        own_exchange_room(budget.usable_context_tokens)
+                    });
+                let unseen = exchanges.len().saturating_sub(model_seen_exchanges);
+                let shortened = trim::shorten_own_exchanges(
+                    promoted_run_history
+                        .iter_mut()
+                        .filter_map(|message: &mut argentum_providers::ModelMessage| {
+                            message.tool_exchange.as_mut()
+                        })
+                        .chain(exchanges.iter_mut()),
+                    unseen,
+                    own_room,
+                );
+                if shortened > 0 {
+                    self.publish_transient(AppEvent::ContextCompactionProgress {
+                        session_id: context.session_id,
+                        operation_id: context.run_id,
+                        phase: format!("old_tool_output_shortened:{shortened}"),
+                    });
                 }
                 let mut handoff_report = self.native_soft_handoff(context.run_id, round_index)?;
                 if exchanges.is_empty() {
@@ -5841,10 +5877,17 @@ impl RuntimeService {
                         .map_err(|_| RuntimeError::ContextCapacity)?
                         .len()
                 };
+                // Scaled to the window of the model this run uses.
+                let bounds = self.history_bounds(
+                    context.session_id,
+                    &context.profile,
+                    context.budget_snapshot.as_ref().and_then(Option::as_ref),
+                );
                 let history_budget = working_context::history_budget(
                     &system,
                     &current_prompt,
                     &exchanges,
+                    bounds,
                 )?
                 .checked_sub(promoted_bytes)
                 .ok_or(RuntimeError::ContextCapacity)?;
@@ -5853,16 +5896,16 @@ impl RuntimeService {
                     Some(context.run_id),
                     history_budget,
                     !context.tools.is_empty(),
+                    bounds,
                 )?;
-                if promoted_run_history.len() > argentum_domain::working_context::MAX_HISTORY_MESSAGES
-                {
+                if promoted_run_history.len() > bounds.messages {
                     return Err(RuntimeError::ContextCapacity);
                 }
                 let excess = history
                     .messages
                     .len()
                     .saturating_add(promoted_run_history.len())
-                    .saturating_sub(argentum_domain::working_context::MAX_HISTORY_MESSAGES);
+                    .saturating_sub(bounds.messages);
                 if excess > 0 {
                     history.messages.drain(..excess.min(history.messages.len()));
                 }
@@ -5975,9 +6018,9 @@ impl RuntimeService {
                     },
                     tool_exchanges: exchanges.clone(),
                 };
-                if model_request_projection_bytes(&request) > MAX_MODEL_CONTEXT_PROJECTION_BYTES {
+                if model_request_projection_bytes(&request) > bounds.request_bytes {
                     return Err(RuntimeError::ModelContextTooLarge {
-                        limit_bytes: MAX_MODEL_CONTEXT_PROJECTION_BYTES,
+                        limit_bytes: bounds.request_bytes,
                     });
                 }
                 if let Some(guidance) = self.goal_guidance(context.run_id, context.session_id)? {
@@ -6036,8 +6079,8 @@ impl RuntimeService {
                         feedback.require_tool_call = false;
                         feedback.tools.clear();
                         feedback.prompt.push_str(NATIVE_HANDOFF_FEEDBACK);
-                        if model_request_projection_bytes(&feedback) > MAX_MODEL_CONTEXT_PROJECTION_BYTES {
-                            return Err(RuntimeError::ModelContextTooLarge {limit_bytes:MAX_MODEL_CONTEXT_PROJECTION_BYTES});
+                        if model_request_projection_bytes(&feedback) > bounds.request_bytes {
+                            return Err(RuntimeError::ModelContextTooLarge {limit_bytes:bounds.request_bytes});
                         }
                         prepared = self.prepare_context_request(provider.as_ref(), &profile, &budget, feedback)?;
                         accounting = prepared.accounting().clone();
@@ -6047,11 +6090,12 @@ impl RuntimeService {
                     }
                 }
                 // Compaction starts before the window is full, with the free
-                // step: near the limit, older tool output is shortened with no
-                // model call. A request that no longer fits keeps the model
-                // summary below, unchanged.
-                if accounting.fits
-                    && (trim::near_full(&accounting) || request_near_history_bounds(prepared.request()))
+                // step: at the owner's percentage, or when the request does not
+                // fit, older tool output is shortened with no model call. When
+                // that is not enough, the model summary below follows.
+                if !accounting.fits
+                    || trim::near_full(&accounting, run_budget.compact_percent)
+                    || request_near_history_bounds(prepared.request(), bounds)
                 {
                     if let Some((shorter, shortened)) =
                         trim::trim_old_tool_output(prepared.request())
@@ -6083,12 +6127,20 @@ impl RuntimeService {
                         }
                     }
                 }
-                // Compaction also starts near the request byte or message bound,
-                // which token accounting cannot see. When only that bound is near,
-                // a compaction that cannot help keeps the request as it is.
+                // The model summary starts at the owner's percentage of the
+                // window, and near the request byte or message bound, which
+                // token accounting cannot see. While the request still fits, a
+                // compaction that cannot help keeps the request as it is.
                 let bounds_only = accounting.fits;
-                if !accounting.fits || request_near_history_bounds(prepared.request()) {
+                if !accounting.fits
+                    || (!bounds_compaction_failed
+                        && (trim::near_full(&accounting, run_budget.compact_percent)
+                            || request_near_history_bounds(prepared.request(), bounds)))
+                {
                   'compaction: {
+                    // Earlier turns do not change during a run, so a compaction
+                    // that could not help near a bound is not paid for again.
+                    bounds_compaction_failed = bounds_only;
                     let mut required = prepared.request().clone();
                     required.history = promoted_run_history.clone();
                     if let Some(guidance) = self.goal_guidance(context.run_id, context.session_id)? {
@@ -6128,7 +6180,11 @@ impl RuntimeService {
                         prepared.request(),
                         &mut instruction_run,
                         &context.cancellation,
-                        true,
+                        compaction::CompactionNeed {
+                            host_fallback: true,
+                            must_fit: !bounds_only,
+                            percent: run_budget.compact_percent,
+                        },
                     ))
                     .await;
                     if let Ok(compacted) = &compaction {
@@ -6162,6 +6218,7 @@ impl RuntimeService {
                         }
                         return Err(RuntimeError::ContextTokenCapacity);
                     }
+                    bounds_compaction_failed = false;
                     self.publish_transient(AppEvent::ContextCompactionProgress {
                         session_id: context.session_id,
                         operation_id: context.run_id,
@@ -6226,6 +6283,7 @@ impl RuntimeService {
                         request.system.as_deref().unwrap_or(""),
                         &request.prompt,
                         &request.tool_exchanges,
+                        bounds,
                     )?
                     .checked_sub(promoted_bytes)
                     .ok_or(RuntimeError::ContextCapacity)?;
@@ -6235,23 +6293,23 @@ impl RuntimeService {
                             Some(context.run_id),
                             byte_budget,
                             !context.tools.is_empty(),
+                            bounds,
                         )?
                         .messages;
                     let excess = request
                         .history
                         .len()
                         .saturating_add(promoted_run_history.len())
-                        .saturating_sub(argentum_domain::working_context::MAX_HISTORY_MESSAGES);
+                        .saturating_sub(bounds.messages);
                     if excess > 0 {
                         request
                             .history
                             .drain(..excess.min(request.history.len()));
                     }
                     request.history.extend(promoted_run_history.clone());
-                    if model_request_projection_bytes(&request) > MAX_MODEL_CONTEXT_PROJECTION_BYTES
-                    {
+                    if model_request_projection_bytes(&request) > bounds.request_bytes {
                         return Err(RuntimeError::ModelContextTooLarge {
-                            limit_bytes: MAX_MODEL_CONTEXT_PROJECTION_BYTES,
+                            limit_bytes: bounds.request_bytes,
                         });
                     }
                     if let Some(guidance) = self.goal_guidance(context.run_id, context.session_id)? {
@@ -6415,6 +6473,10 @@ impl RuntimeService {
 
                     match round_result {
                         Ok(round) => {
+                            self.keep_reported_count(
+                                prepared.accounting(),
+                                stream.latest_usage.as_ref().map(|usage| usage.input_tokens),
+                            )?;
                             self.publish_transient(AppEvent::ModelRequestAttempt {
                                 session_id: context.session_id,
                                 run_id: context.run_id,
@@ -11832,12 +11894,21 @@ fn model_system_prompt(base: &str, skill: Option<&SelectedSkill>) -> Result<Stri
 }
 
 /// Whether a request is near the history byte bound or the message bound.
-fn request_near_history_bounds(request: &ModelRequest) -> bool {
+/// Bytes of tool calls one run may keep whole in a window of `tokens`: a little
+/// under half of it, at the measured 3.6 bytes per token.
+fn own_exchange_room(tokens: u64) -> usize {
+    usize::try_from(tokens.saturating_mul(8) / 5).unwrap_or(usize::MAX)
+}
+
+fn request_near_history_bounds(
+    request: &ModelRequest,
+    bounds: argentum_domain::working_context::HistoryBounds,
+) -> bool {
     trim::near_byte_or_message_bound(
         model_request_projection_bytes(request),
-        argentum_domain::working_context::MAX_HISTORY_BYTES,
+        bounds.bytes,
         request.history.len() + request.tool_exchanges.len(),
-        argentum_domain::working_context::MAX_HISTORY_MESSAGES,
+        bounds.messages,
     )
 }
 
@@ -13937,9 +14008,11 @@ fn provider_probe_failure_detail(label: &str, error_value: &ProviderError) -> St
         ProviderError::LocalRuntimeFileRejected { .. }
         | ProviderError::LocalRuntimeStartFailed { .. } => format!("{label}: {error_value}"),
         ProviderError::LocalRuntimeLaunchFailed { .. }
-        | ProviderError::LocalRuntimeLifecycleFailed
-        | ProviderError::LocalRuntimeLeaseStale => {
-            format!("{label} local runtime is not active or could not start safely.")
+        | ProviderError::LocalRuntimeLifecycleFailed => {
+            format!("{label} local runtime could not start safely.")
+        }
+        ProviderError::LocalRuntimeLeaseStale => {
+            format!("The {label} model is not running. Start it in Settings, under Providers, Local models. In the terminal, use 'argentum local use' or /model.")
         }
         ProviderError::Api(_)
         | ProviderError::ApiHttpStatus { .. }
@@ -14571,6 +14644,7 @@ mod tests {
     mod approval_tests;
     mod compaction_accounting_tests;
     mod delegation_tests;
+    mod endless_session_tests;
     mod goal_composer_tests;
     mod goal_freshness_tests;
     mod grant_lookup_tests;
@@ -17174,6 +17248,10 @@ mod tests {
                 .unwrap(),
             None
         );
+        let provisional = runtime
+            .resolve_model_budget(&profile)
+            .expect("provisional budget");
+        assert_eq!(provisional.usable_context_tokens, 16_384);
         // The size a provider's list reports for this model (its `limit.context`,
         // see the providers crate's parser tests), as the catalog stores it.
         runtime
@@ -17209,6 +17287,7 @@ mod tests {
         let resolved = runtime
             .resolve_model_budget(&profile)
             .expect("listed size sets a default budget");
+        assert_ne!(resolved.revision, provisional.revision);
         assert_eq!(resolved.usable_context_tokens, 500_000);
         assert_eq!(resolved.model, profile.model);
 
@@ -17245,14 +17324,45 @@ mod tests {
             200_000
         );
 
-        // A model with neither a bundled nor a listed size still fails closed.
+        // An unlisted HTTPS model gets a provisional client-side budget.
+        let (_, session_budget, _) = runtime
+            .session_model_route(
+                argentum_domain::model_tiers::ModelStep::Planning,
+                &profile,
+                &resolved,
+                "deepseek-v4.1-flash-fast",
+            )
+            .expect("an explicit session model selection sizes its own requests");
+        assert_eq!(session_budget.usable_context_tokens, 16_384);
+        let mut legacy_auto = resolved.clone();
+        legacy_auto.revision = uuid::Uuid::new_v4();
+        assert!(runtime
+            .session_model_route(
+                argentum_domain::model_tiers::ModelStep::Planning,
+                &profile,
+                &legacy_auto,
+                "deepseek-v4.1-flash-fast"
+            )
+            .is_ok());
+        assert!(runtime
+            .session_model_route(
+                argentum_domain::model_tiers::ModelStep::Planning,
+                &profile,
+                &budget,
+                "deepseek-v4.1-flash-fast"
+            )
+            .is_err());
         let mut unknown = profile.clone();
-        unknown.model = "no-size-model".into();
+        unknown.model = "deepseek-v4.1-flash-fast".into();
         runtime.save_provider_profile(unknown.clone()).unwrap();
-        let error = runtime
+        let first = runtime
             .resolve_model_budget(&unknown)
-            .expect_err("no size known");
-        assert!(error.to_string().contains("unknown"), "{error}");
+            .expect("hosted fallback");
+        assert_eq!(
+            (first.usable_context_tokens, first.requested_output_tokens),
+            (16_384, 2_048)
+        );
+        assert_eq!(first, runtime.resolve_model_budget(&unknown).unwrap());
     }
 
     #[tokio::test]
@@ -19521,7 +19631,7 @@ mod tests {
             .collect::<Vec<_>>();
         let bounded = bounded_model_history(history);
         assert_eq!(bounded.len(), MAX_HISTORY_MESSAGES);
-        assert_eq!(bounded.last().expect("latest").content, "message-131");
+        assert_eq!(bounded.last().expect("latest").content, "message-515");
 
         let oversized_recent = bounded_model_history(vec![ModelMessage {
             role: ModelMessageRole::Assistant,
@@ -19706,7 +19816,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn context_budget_catalog_ceiling_is_exact_origin_bound_and_never_a_default_budget() {
+    async fn context_budget_catalog_ceiling_is_exact_origin_bound_and_does_not_cross_endpoints() {
         let (runtime, _events) = runtime_with_providers(ProviderRegistry::default());
         configure_selected_provider(&runtime, "budget-origin").await;
         let profile = runtime
@@ -19756,8 +19866,19 @@ mod tests {
             .store
             .save_provider_profile(runtime.project_id, &changed)
             .unwrap();
-        let unknown = runtime.context_preview(runtime.session_id()).unwrap();
-        assert!(unknown.accounting_error.unwrap().contains("unknown"));
+        let preview = runtime.context_preview(runtime.session_id()).unwrap();
+        let accounting = preview
+            .accounting
+            .expect("detached origin uses its own provisional cap");
+        assert_eq!(accounting.profile_catalog_context_limit, None);
+        assert_eq!(accounting.profile_catalog_source, None);
+        assert_eq!(
+            runtime
+                .resolve_model_budget(&changed)
+                .unwrap()
+                .usable_context_tokens,
+            16_384
+        );
         runtime
             .declare_model_budget(&changed.id, [2_000_000, 1_900_000, 8192, 4096, 1024])
             .unwrap();
@@ -20056,6 +20177,7 @@ mod tests {
         let budget = RunBudget {
             max_tokens: 200_000,
             max_seconds: 1_800,
+            compact_percent: 70,
         };
         assert!(runtime
             .dispatch(AppCommand::SaveLimits {
@@ -20143,6 +20265,7 @@ mod tests {
         let budget = RunBudget {
             max_tokens: 50_000,
             max_seconds: 600,
+            compact_percent: 90,
         };
         runtime
             .dispatch(AppCommand::SaveLimits {
@@ -20159,6 +20282,51 @@ mod tests {
                 ..
             } if *run_budget == budget
         )));
+    }
+
+    #[tokio::test]
+    async fn new_hosted_session_model_can_complete_a_short_turn_without_manual_context() {
+        let workspace = tempfile::tempdir().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "deepseek",
+                mode: ScriptedMode::Answers,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        runtime
+            .dispatch(AppCommand::SaveProviderProfile {
+                profile: ProviderProfile {
+                    id: "deepseek".into(),
+                    label: "DeepSeek".into(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: "https://api.deepseek.com/".into(),
+                    model: "deepseek-v4-pro".into(),
+                    selected: true,
+                },
+            })
+            .await
+            .unwrap();
+        runtime
+            .dispatch(AppCommand::SetSessionModel {
+                session_id: runtime.session_id(),
+                model: Some("deepseek-v4.1-flash-fast".into()),
+            })
+            .await
+            .expect("unlisted Fast model selectable on an automatic budget");
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("the first coding turn fits the provisional model budget");
+        assert!(requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.model == "deepseek-v4.1-flash-fast"));
     }
 
     #[tokio::test]
@@ -20345,6 +20513,7 @@ mod tests {
                 budget: argentum_domain::run_budget::RunBudget {
                     max_tokens: 1_000,
                     max_seconds: 3_600,
+                    ..Default::default()
                 },
             })
             .await

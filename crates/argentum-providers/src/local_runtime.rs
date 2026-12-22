@@ -1060,6 +1060,11 @@ impl std::fmt::Debug for LocalRuntimeModule {
 }
 
 impl LocalRuntimeModule {
+    /// The folder local models are read from.
+    pub fn models_dir(&self) -> &std::path::Path {
+        &self.config.models_dir
+    }
+
     /// Names only. Selection/activation still validates the held model artifact.
     pub fn installed_model_names(&self) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(&self.config.models_dir) else {

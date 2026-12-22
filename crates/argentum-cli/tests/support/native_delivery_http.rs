@@ -312,7 +312,9 @@ fn milestone_delayed_deepseek_terminal_compaction_recovery_edit_verification() {
                     &server,
                     &format!("retained-{n}"),
                     "read_text",
-                    if n < large_reads {
+                    // The newest reads are kept whole, so the large ones come
+                    // last and only a summary makes room.
+                    if n > 0 {
                         json!({"path":"history.txt","start_byte":0,"end_byte":27600})
                     } else {
                         json!({"path":"fixture.txt"})

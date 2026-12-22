@@ -878,6 +878,14 @@ fn wire_host_to_ui(
             runtime: runtime.handle().clone(),
         },
     );
+    // Settings > Providers > Local models, for starting a downloaded model.
+    crate::local_run::connect(
+        ui,
+        crate::local_run::Context {
+            local: host.local_handle(),
+            runtime: runtime.handle().clone(),
+        },
+    );
     // Settings > Providers > Model marketplace, for GGUF models from Hugging Face.
     crate::market::connect(
         ui,
@@ -932,6 +940,7 @@ fn wire_host_to_ui(
         .map_err(|error| host_failure("load-usage-settings", &error))?;
     // The model picker shows these only for the local runtime. Settings that
     // cannot be read leave the picker without presets; the app still starts.
+    let _ = runtime.block_on(host.client().dispatch(AppCommand::LoadLimits));
     let _ = runtime.block_on(host.client().dispatch(AppCommand::LoadLocalPresets));
     // Kept composer drafts. Without them the composer simply starts empty.
     let _ = runtime.block_on(host.client().dispatch(AppCommand::LoadDrafts));

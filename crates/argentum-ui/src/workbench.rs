@@ -1357,7 +1357,14 @@ where
                 window.set_first_run_error(problem.into());
                 return;
             }
-            let limits = match first_run_server_limits(context.as_str()) {
+            // A hosted (HTTPS) route can size itself. Argentum never guesses for
+            // the owner's own HTTP server, so that one needs the size here:
+            // saved without it, every later message would be refused.
+            let hosted = endpoint.trim().to_ascii_lowercase().starts_with("https://");
+            let limits = match (!(hosted && context.trim().is_empty()))
+                .then(|| first_run_server_limits(context.as_str()))
+                .transpose()
+            {
                 Ok(limits) => limits,
                 Err(error) => {
                     window.set_first_run_error(error.into());
@@ -1379,10 +1386,12 @@ where
                     selected: true,
                 },
             });
-            crate::defer_until_profile_saved(
-                profile_id.clone(),
-                AppCommand::SaveProviderBudget { profile_id, limits },
-            );
+            if let Some(limits) = limits {
+                crate::defer_until_profile_saved(
+                    profile_id.clone(),
+                    AppCommand::SaveProviderBudget { profile_id, limits },
+                );
+            }
             dispatch(AppCommand::ListHarnessState);
             window.set_first_run_stage("modules".into());
         });
@@ -2096,6 +2105,7 @@ const SETTINGS_PAGES: [&str; 11] = [
 struct PaletteContext {
     profiles: Vec<(String, String)>,
     current_profile: String,
+    advanced_context: bool,
     /// Modules the owner may turn on or off in this build.
     configurable_modules: Vec<String>,
     /// Modules that are on now.
@@ -2110,6 +2120,7 @@ fn palette_context(window: &MainWindow) -> PaletteContext {
             .map(|profile| (profile.id.to_string(), profile.label.to_string()))
             .collect(),
         current_profile: window.get_provider_id().to_string(),
+        advanced_context: window.global::<App>().get_advanced_context(),
         configurable_modules: {
             let surfaces = window.get_harness_surfaces();
             (0..surfaces.row_count())
@@ -2215,6 +2226,9 @@ fn parse_palette_command(
                     label: label.clone(),
                 })
                 .ok_or_else(|| format!("There is no provider profile called {id}.")),
+            ("context", [_]) if !context.advanced_context => {
+                Err("Enable Advanced context controls in provider settings first.".into())
+            }
             ("context", [tokens]) if !context.current_profile.is_empty() => {
                 first_run_server_limits(tokens).map(|limits| PaletteCommand::ProviderContext {
                     profile: context.current_profile.clone(),
@@ -2306,6 +2320,7 @@ mod palette_command_tests {
         PaletteContext {
             profiles: vec![("deepseek".into(), "DeepSeek".into())],
             current_profile: "deepseek".into(),
+            advanced_context: true,
             configurable_modules: vec!["sessions".into()],
             visible_modules: vec!["usage".into()],
         }

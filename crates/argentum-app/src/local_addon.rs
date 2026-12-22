@@ -174,9 +174,16 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
                     let _ = weak.upgrade_in_event_loop(move |window| {
                         show_status(&window, &view);
                         match result {
-                            Ok(()) => window
-                                .global::<App>()
-                                .set_addon_detail(installed_text(target).into()),
+                            Ok(()) => {
+                                let app = window.global::<App>();
+                                app.set_addon_detail(installed_text(target).into());
+                                app.invoke_local_run_refresh();
+                                if let Target::Model(model) = target {
+                                    if app.get_addon_runtime_installed() {
+                                        app.invoke_local_run_choose(model.id.into());
+                                    }
+                                }
+                            }
                             Err(error_value) => show_error(&window, &error_value),
                         }
                     });
@@ -227,6 +234,7 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
                 }
                 let _ = weak.upgrade_in_event_loop(move |window| {
                     show_status(&window, &view);
+                    window.global::<App>().invoke_local_run_refresh();
                     match (stopped, removed) {
                         (_, Ok(())) => window
                             .global::<App>()
@@ -250,12 +258,9 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
 
 fn installed_text(target: Target) -> String {
     match target {
-        Target::Runtime => {
-            "llama.cpp is installed. Pick a model below to download. Starting a local model asks for your approval."
-                .to_owned()
-        }
+        Target::Runtime => "llama.cpp is installed. Pick a model below to download.".to_owned(),
         Target::Model(model) => format!(
-            "Installed {}. Choose llama.cpp in Providers and pick this model. Starting it asks for your approval.",
+            "Installed {}. Press Use next to it to start it.",
             model.label
         ),
     }

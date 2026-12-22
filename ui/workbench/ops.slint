@@ -41,11 +41,13 @@ export component PageHead inherits VerticalLayout {
 export component Notice inherits HorizontalLayout {
     in property <string> text;
     in property <string> tone: "primary";
+    in property <bool> breaks: false;
     Label {
         text: root.text;
         tone: root.tone;
         horizontal-stretch: 1;
-        wrap: word-wrap;
+        // Narrow windows break long names and checksums, so none is cut off.
+        wrap: root.breaks && Theme.coarse ? char-wrap : word-wrap;
         overflow: clip;
         size: "sm";
     }
@@ -837,31 +839,32 @@ export component BudgetSection inherits VerticalLayout {
     spacing: Theme.sp6;
     SectionHead { title: "BUDGET AND CONTEXT"; busy: App.provider_budget_loading || App.provider_context_loading; }
     Label {
-        text: "Hosted presets and models Argentum knows have their limits filled in. For your own server, enter them here: for a 32K model, Total 32768, Input 28672, Max output 4096, Output 2048 and Uncertainty 2048.";
+        text: "Limits normally follow the model catalog. If a hosted model omits its limits, Argentum starts conservatively. Enable advanced controls to edit an override.";
         tone: "muted";
         size: "sm";
         wrap: word-wrap;
     }
-    HorizontalLayout {
+    Switch { label: "Advanced context controls"; on: App.advanced_context; toggled(value) => { App.advanced_context = value; } }
+    if App.advanced_context: HorizontalLayout {
         spacing: Theme.sp8;
         Field { numeric: true; label: "Input tokens"; value: App.provider_budget_input; edited(text) => { App.provider_budget_input = text; } }
         Field { numeric: true; label: "Output tokens"; value: App.provider_budget_requested_output; edited(text) => { App.provider_budget_requested_output = text; } }
     }
-    HorizontalLayout {
+    if App.advanced_context: HorizontalLayout {
         spacing: Theme.sp8;
         Field { numeric: true; label: "Max output"; value: App.provider_budget_max_output; edited(text) => { App.provider_budget_max_output = text; } }
         Field { numeric: true; label: "Total"; value: App.provider_budget_total; edited(text) => { App.provider_budget_total = text; } }
     }
-    Field { numeric: true; label: "Uncertainty"; value: App.provider_budget_uncertainty; edited(text) => { App.provider_budget_uncertainty = text; } }
+    if App.advanced_context: Field { numeric: true; label: "Uncertainty"; value: App.provider_budget_uncertainty; edited(text) => { App.provider_budget_uncertainty = text; } }
     if App.provider_budget_error != "": Notice { text: App.provider_budget_error; tone: "danger"; }
     if App.provider_budget_notice != "": Notice { text: App.provider_budget_notice; tone: "ok"; }
-    HorizontalLayout {
+    if App.advanced_context: HorizontalLayout {
         alignment: end;
         spacing: Theme.sp8;
         Btn { label: "Use defaults"; small: true; enabled: !App.provider_budget_pending; clicked => { App.reset_provider_budget(); } }
         Btn { label: "Save budget"; small: true; busy: App.provider_budget_pending; clicked => { App.save_provider_budget(); } }
     }
-    if App.provider_context_available: VerticalLayout {
+    if App.advanced_context && App.provider_context_available: VerticalLayout {
         spacing: Theme.sp2;
         SectionLabel { text: "CONTEXT SIZE"; height: 22px; }
         for choice in App.provider_context_choices: Row {
@@ -942,6 +945,63 @@ export component RuntimeOffer inherits VerticalLayout {
     }
 }
 
+// The downloaded models, with the review, start and stop of each. Starting is
+// the owner's approval of the exact launch shown above the button.
+component LocalRunSection inherits VerticalLayout {
+    spacing: Theme.sp6;
+    Label { text: "ON THIS COMPUTER"; size: "xs"; tone: "muted"; }
+    if App.local_run_models.length == 0: Label {
+        text: "No model is downloaded yet. Pick one below, or search Hugging Face.";
+        size: "sm";
+        tone: "muted";
+        wrap: word-wrap;
+    }
+    for model in App.local_run_models: VerticalLayout {
+        spacing: Theme.sp4;
+        HorizontalLayout {
+            spacing: Theme.sp8;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Label { text: model.name; }
+                Label { text: model.detail; size: "xs"; tone: "muted"; wrap: word-wrap; }
+            }
+            Badge {
+                y: 0px;
+                text: model.running ? "Running" : model.fit;
+                tint: model.running || model.fit_tone == "ok" ? Theme.ok : model.fit_tone == "danger" ? Theme.danger : Theme.text-2;
+            }
+            if !model.running: Btn {
+                label: App.local_run_active == model.name && App.local_run_state == "checking" ? "Checking"
+                    : App.local_run_active == model.name && App.local_run_state == "starting" ? "Starting" : "Use";
+                small: true;
+                spoken: "Use " + model.name;
+                busy: App.local_run_active == model.name && (App.local_run_state == "checking" || App.local_run_state == "starting");
+                enabled: App.local_run_state == "idle" && model.fit_tone != "danger";
+                clicked => { App.local_run_choose(model.name); }
+            }
+            if model.running: Btn {
+                label: "Stop";
+                small: true;
+                spoken: "Stop " + model.name;
+                busy: App.local_run_state == "stopping";
+                enabled: App.local_run_state == "idle";
+                clicked => { App.local_run_stop(); }
+            }
+        }
+        if App.local_run_active == model.name && App.local_run_text != "": Notice {
+            breaks: true;
+            text: App.local_run_text;
+            tone: App.local_run_error ? "danger" : "secondary";
+        }
+        if App.local_run_active == model.name && App.local_run_state != "idle" && App.local_run_state != "stopping": HorizontalLayout {
+            alignment: end;
+            spacing: Theme.sp8;
+            Btn { label: "Cancel"; small: true; clicked => { App.local_run_cancel(); } }
+            if App.local_run_state == "confirm": Btn { label: "Start model"; kind: "primary"; small: true; clicked => { App.local_run_start(); } }
+        }
+    }
+}
+
 export component LocalModelSection inherits VerticalLayout {
     spacing: Theme.sp6;
     if App.addon_supported: SectionLabel { text: "LOCAL MODELS"; height: 22px; }
@@ -957,7 +1017,7 @@ export component LocalModelSection inherits VerticalLayout {
             horizontal-stretch: 1;
             Label { text: "llama.cpp runtime"; }
             Label {
-                text: App.addon_runtime_installed ? "Installed. Models below run on it after you approve a start."
+                text: App.addon_runtime_installed ? "Installed. Downloaded models run on it after you approve a start."
                     : App.addon_runtime_available ? "Not installed. Use Install llama.cpp at the top of this page."
                     : App.addon_runtime_offer;
                 size: "sm";
@@ -967,7 +1027,8 @@ export component LocalModelSection inherits VerticalLayout {
         }
         if App.addon_runtime_installed: Badge { y: 0px; text: "Installed"; tint: Theme.ok; }
     }
-    if App.addon_supported: Label { text: "MODELS"; size: "xs"; tone: "muted"; }
+    if App.addon_supported: LocalRunSection { }
+    if App.addon_supported: Label { text: "SUGGESTED MODELS"; size: "xs"; tone: "muted"; }
     // Inset on the right so the text wraps before the dialog's close button.
     if App.addon_supported && App.addon_hardware != "": HorizontalLayout {
         padding-right: Theme.sp20 + Theme.sp8;

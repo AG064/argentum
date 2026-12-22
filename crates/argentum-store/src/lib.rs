@@ -93,7 +93,7 @@ pub use command_identity::{
 pub use context_summary::{ContextCommitToken, SummarySnapshot};
 pub use devices::PairedDeviceRecord;
 pub use recovery::{StartupRecovery, StoreHostOwner};
-pub use working_context::{ContextSource, ContextSourceWindow};
+pub use working_context::{ContextSource, ContextSourceWindow, CoveredSpan, UncoveredPick};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -170,8 +170,10 @@ pub const MAX_CONVERSATION_SNAPSHOT_MESSAGES: usize = 200;
 /// the prompt of its first run.
 pub const CONVERSATION_PAGE_MESSAGES: usize = 40;
 const CONVERSATION_PAGE_WIDENING: usize = 8;
-/// How many finished tool calls a conversation snapshot carries at most.
-const MAX_CONVERSATION_TOOL_TRACES: usize = 512;
+/// How many finished tool calls one page of a conversation aims for. A page
+/// ends before the run that would pass it, and the next page goes on there, so
+/// no call is ever missing. A single run is always whole.
+const CONVERSATION_PAGE_TOOL_TRACES: usize = 512;
 pub const MAX_CONVERSATION_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_GOAL_OBJECTIVE_BYTES: usize = 16 * 1024;
 pub const MAX_GOAL_NEXT_ACTION_BYTES: usize = 4 * 1024;
@@ -2169,6 +2171,12 @@ impl Store {
         let candidates = messages.len();
         let mut selected = Vec::<ConversationMessage>::new();
         let mut snapshot_bytes = 0usize;
+        let mut calls_of_run = connection.prepare(
+            "SELECT COUNT(*) FROM event_log
+             WHERE session_id = ?1 AND event_type = 'tool_finished' AND run_id = ?2",
+        )?;
+        let mut counted_runs = std::collections::HashSet::new();
+        let mut page_calls = 0usize;
         for message in messages.into_iter().rev() {
             let next_bytes = snapshot_bytes
                 .saturating_add(message.text.len())
@@ -2179,8 +2187,18 @@ impl Store {
                 && (before.is_none()
                     || selected.len() >= limit + CONVERSATION_PAGE_WIDENING
                     || selected.last().map(|last| last.run_id) != Some(message.run_id));
-            if full || next_bytes > MAX_CONVERSATION_SNAPSHOT_BYTES {
+            if full || (next_bytes > MAX_CONVERSATION_SNAPSHOT_BYTES && !selected.is_empty()) {
                 break;
+            }
+            if counted_runs.insert(message.run_id) {
+                let calls: usize = calls_of_run.query_row(
+                    params![session_id.to_string(), message.run_id.to_string()],
+                    |row| row.get(0),
+                )?;
+                if page_calls > 0 && page_calls + calls > CONVERSATION_PAGE_TOOL_TRACES {
+                    break;
+                }
+                page_calls += calls;
             }
             snapshot_bytes = next_bytes;
             selected.push(message);
@@ -2195,24 +2213,15 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT payload FROM event_log
              WHERE session_id = ?1 AND event_type = 'tool_finished'
-               AND (?3 IS NULL OR run_id IN (SELECT value FROM json_each(?3)))
-             ORDER BY id DESC LIMIT ?2",
+               AND run_id IN (SELECT value FROM json_each(?2))
+             ORDER BY id",
         )?;
         // A page takes the calls of its own runs, however long ago they ran.
-        let page_runs = match before {
-            None => None,
-            Some(_) => Some(serde_json::to_string(
-                &runs.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            )?),
-        };
-        let rows = statement.query_map(
-            params![
-                session_id.to_string(),
-                MAX_CONVERSATION_TOOL_TRACES as i64,
-                page_runs
-            ],
-            |row| row.get::<_, String>(0),
-        )?;
+        let page_runs =
+            serde_json::to_string(&runs.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+        let rows = statement.query_map(params![session_id.to_string(), page_runs], |row| {
+            row.get::<_, String>(0)
+        })?;
         for row in rows {
             // A trace this version cannot read is skipped, not fatal: it only
             // decorates the history.
@@ -2222,7 +2231,6 @@ impl Store {
                 }
             }
         }
-        tool_traces.reverse();
         let mut steering = Vec::new();
         let mut statement = connection.prepare(
             "SELECT g.payload FROM context_groups g
@@ -2278,6 +2286,52 @@ impl Store {
             usage_totals,
             has_older,
         })
+    }
+
+    /// The wire bytes of the newest request to `model` whose input tokens the
+    /// provider reported, and that report.
+    pub fn last_reported_request(
+        &self,
+        project_id: ProjectId,
+        profile_id: &str,
+        model: &str,
+    ) -> Result<Option<(u64, u64)>, StoreError> {
+        let connection = self.reader()?;
+        let found = connection
+            .query_row(
+                "SELECT a.payload, u.payload FROM event_log u
+                 JOIN event_log a ON a.id = (
+                     SELECT MAX(x.id) FROM event_log x
+                     WHERE x.session_id = u.session_id
+                       AND x.event_type = 'context_request_accounted'
+                       AND x.id < u.id AND x.run_id = u.run_id)
+                 WHERE u.event_type = 'model_usage_updated' AND u.project_id = ?1
+                   AND u.payload LIKE '%' || ?2 || '%'
+                 ORDER BY u.id DESC LIMIT 1",
+                params![
+                    project_id.to_string(),
+                    format!("\"profile_id\":{}", serde_json::to_string(profile_id)?)
+                ],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((accounted, used)) = found else {
+            return Ok(None);
+        };
+        Ok(
+            match (
+                serde_json::from_str::<AppEvent>(&accounted),
+                serde_json::from_str::<AppEvent>(&used),
+            ) {
+                (
+                    Ok(AppEvent::ContextRequestAccounted { accounting, .. }),
+                    Ok(AppEvent::ModelUsageUpdated { usage, .. }),
+                ) if accounting.model == model && accounting.profile_id == profile_id => accounting
+                    .wire_bytes()
+                    .map(|bytes| (bytes, usage.input_tokens)),
+                _ => None,
+            },
+        )
     }
 
     pub fn title_default_session_from_prompt(
@@ -4183,6 +4237,8 @@ impl Store {
                   ON project_setup(completed_at);
               CREATE UNIQUE INDEX IF NOT EXISTS idx_provider_profiles_one_selected
                  ON provider_profiles(project_id) WHERE selected = 1;
+             CREATE INDEX IF NOT EXISTS idx_event_log_session_type
+                 ON event_log(session_id, event_type, id);
              CREATE INDEX IF NOT EXISTS idx_conversation_messages_session
                  ON conversation_messages(project_id, session_id, created_at);
              CREATE INDEX IF NOT EXISTS idx_sessions_organization
@@ -6598,12 +6654,12 @@ mod tests {
             (tables, indexes, identity)
         };
         // The message search index is one FTS5 table with four shadow tables,
-        // file changes have an index by session, spend limits a table, and
+        // file changes and events have an index by session, spend limits a table, and
         // imported MCP server drafts, memory notes, agent module settings, owner
         // hooks, model tiers, run budgets, usage settings, composer drafts and message attachments a table each, with an index for the
         // notes. Local runtime settings, the owner's preset and sampler choices,
         // are one table, and listed model windows another.
-        assert_eq!((tables, indexes), (50, 31));
+        assert_eq!((tables, indexes), (50, 32));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

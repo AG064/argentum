@@ -121,6 +121,8 @@ export struct AttachmentView {
 }
 
 export struct ConversationMessageView {
+    // Stable across live and saved views of the same turn.
+    work_id: string,
     // The stored message, naming what the reader opened in its row.
     id: string,
     role: string,
@@ -390,6 +392,15 @@ export struct AddonModelView {
     fit_detail: string,
     fit_tone: string,
     installed: bool,
+}
+
+// One downloaded model that can run on this computer.
+export struct LocalRunView {
+    name: string,
+    detail: string,
+    fit: string,
+    fit_tone: string,
+    running: bool,
 }
 
 // One Hugging Face search result in the model marketplace.

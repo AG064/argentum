@@ -8,7 +8,9 @@
 //! nothing is sent. The runtime checks them again before saving. A limit only
 //! sizes work that policy has already allowed; nothing here grants anything.
 
-use argentum_domain::run_budget::{RunBudget, MAX_MAX_SECONDS, MIN_MAX_SECONDS};
+use argentum_domain::run_budget::{
+    RunBudget, MAX_COMPACT_PERCENT, MAX_MAX_SECONDS, MIN_COMPACT_PERCENT, MIN_MAX_SECONDS,
+};
 use argentum_domain::tool_limits::{ToolLimitError, ToolLimitOverrides, ToolLimits};
 use argentum_domain::AppCommand;
 use slint::{ComponentHandle, SharedString};
@@ -20,6 +22,7 @@ const WRITE_BYTES_TEXT: &str = "Bytes per write must be a whole number from 6553
 const SEARCH_FILES_TEXT: &str = "Files per search must be a whole number from 4096 to 65536.";
 const TOKENS_TEXT: &str = "Tokens per run must be a whole number from 1000 to 1000000000.";
 const MINUTES_TEXT: &str = "Minutes per run must be a whole number from 1 to 10080 (7 days).";
+const COMPACT_TEXT: &str = "Compact at must be a whole number from 20 to 95.";
 
 /// Reads the page's fields. An empty tool limit follows the model's context
 /// window; the run budget needs both values.
@@ -29,6 +32,7 @@ pub(crate) fn parse(
     search_files: &str,
     budget_tokens: &str,
     budget_minutes: &str,
+    compact_percent: &str,
 ) -> Result<(ToolLimitOverrides, RunBudget), &'static str> {
     let optional = |text: &str, message: &'static str| -> Result<Option<u64>, &'static str> {
         let text = text.trim();
@@ -63,9 +67,18 @@ pub(crate) fn parse(
         .ok()
         .and_then(|minutes| minutes.checked_mul(60))
         .ok_or(MINUTES_TEXT)?;
+    let compact_percent = compact_percent
+        .trim()
+        .trim_end_matches('%')
+        .trim_end()
+        .parse::<u8>()
+        .ok()
+        .filter(|percent| (MIN_COMPACT_PERCENT..=MAX_COMPACT_PERCENT).contains(percent))
+        .ok_or(COMPACT_TEXT)?;
     let budget = RunBudget {
         max_tokens,
         max_seconds,
+        compact_percent,
     };
     if budget.validate().is_err() {
         return Err(
@@ -110,6 +123,8 @@ fn command_line_text(command_line: ToolLimitOverrides) -> String {
 fn show_budget(app: &App, budget: RunBudget) {
     app.set_limits_budget_tokens(budget.max_tokens.to_string().into());
     app.set_limits_budget_minutes(budget.max_seconds.div_ceil(60).to_string().into());
+    app.set_limits_compact_percent(budget.compact_percent.to_string().into());
+    app.set_compact_percent(i32::from(budget.compact_percent));
 }
 
 pub(crate) fn loaded(
@@ -155,6 +170,7 @@ pub(crate) fn save(window: &MainWindow) {
         app.get_limits_search_files().as_str(),
         app.get_limits_budget_tokens().as_str(),
         app.get_limits_budget_minutes().as_str(),
+        app.get_limits_compact_percent().as_str(),
     ) {
         Ok((tool_limits, run_budget)) => {
             app.set_limits_error(SharedString::default());
@@ -203,10 +219,10 @@ mod tests {
 
     #[test]
     fn the_page_uses_the_same_ranges_as_the_command_line() {
-        let ok = parse("", "", "", "10000000", "120").expect("defaults");
+        let ok = parse("", "", "", "10000000", "120", "80").expect("defaults");
         assert_eq!(ok.0, ToolLimitOverrides::default());
         assert_eq!(ok.1, RunBudget::default());
-        let set = parse(" 1500 ", "131072", "8192", "200000", "30").expect("set");
+        let set = parse(" 1500 ", "131072", "8192", "200000", "30", " 65% ").expect("set");
         assert_eq!(
             set.0,
             ToolLimitOverrides {
@@ -216,6 +232,10 @@ mod tests {
             }
         );
         assert_eq!(set.1.max_seconds, 1_800);
+        assert_eq!(set.1.compact_percent, 65);
+        for percent in ["", "19", "96", "80.5", "300"] {
+            assert_eq!(parse("", "", "", "1000", "1", percent), Err(COMPACT_TEXT));
+        }
         for (fields, message) in [
             (
                 [&*(READ_LINES_MIN - 1).to_string(), "", "", "1000", "1"],
@@ -238,7 +258,7 @@ mod tests {
             (["", "", "", "1000", "1.5"], MINUTES_TEXT),
         ] {
             assert_eq!(
-                parse(fields[0], fields[1], fields[2], fields[3], fields[4]),
+                parse(fields[0], fields[1], fields[2], fields[3], fields[4], "80"),
                 Err(message)
             );
         }
@@ -249,6 +269,7 @@ mod tests {
             &SEARCH_FILES_MAX.to_string(),
             "1000000000",
             "10080",
+            "95",
         )
         .is_ok());
     }
