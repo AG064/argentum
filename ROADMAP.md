@@ -421,7 +421,6 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
   not changed while it is checked.
 - **Notifications:** a notice on the desktop and the phone when a run finishes
   or an approval waits.
-- **Voice:** talking to the agent and having replies read aloud (#111).
 - **Benchmarks:** published results against other coding agents on public task sets.
 
 More will be added as it is planned.
