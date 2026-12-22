@@ -42,6 +42,8 @@ const EXPECTED_TOOLS: &[&str] = &[
     "apply_patch",
     "cancel_process_job",
     "copy_file",
+    "argentum_inspect",
+    "argentum_update",
     "create_directory",
     "delete_file",
     "edit_text",

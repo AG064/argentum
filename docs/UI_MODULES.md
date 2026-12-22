@@ -141,6 +141,32 @@ Rules the agent cannot get around:
 - `ui_inspect` returns presentation facts only: no conversation text, paths,
   endpoints, or credentials.
 
+## How the agent operates Argentum
+
+Two more tools let the agent do what you would do in Settings, in the app and in the
+CLI. You can ask it to "turn on web search" or "use the smaller model in this
+session".
+
+| Tool | Approval | Purpose |
+| --- | --- | --- |
+| `argentum_inspect` | None. Listing sessions asks, because their titles go to the model | Capabilities and modules with their state, providers and models, token use, and what only you can do |
+| `argentum_update` | One per request, in every permission profile | Turn capabilities on or off, switch the provider or model, set the model of this session, and rename, pin or archive sessions |
+
+- The approval lists every change, what a capability gives access to, and any side
+  effect. Turning on a capability under Full Access ends Full Access, for example.
+- A longer approval does not cover a later request. Only you, at the computer or phone
+  Argentum runs on, can approve.
+- The permissions of a turn never change while it runs. Changes to capabilities, the
+  provider and the model take effect when the turn ends. They are dropped when you
+  stop the turn, close Argentum before it ends, or change the permissions yourself
+  in between.
+- The agent cannot add providers or keys, choose a permission profile, answer
+  approvals, change module settings or hooks, allow external extensions, or change the
+  workspace folder. It can tell you where to do that.
+- `argentum_inspect` returns no keys, addresses, paths or conversation text.
+- Both are capabilities you can turn off: **Argentum awareness** and **Argentum
+  changes**. Changes are off in Read Only.
+
 ## First run
 
 1. On a desktop with no saved project, choose the project folder first: open a
