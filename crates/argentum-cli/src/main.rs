@@ -3740,6 +3740,50 @@ fn connection_state_label(state: argentum_domain::OnboardingConnectionState) -> 
     }
 }
 
+fn print_module_cards(cards: &[argentum_domain::module_cards::ModuleCard]) {
+    use argentum_domain::module_cards::ModuleCardKind;
+    if cards.is_empty() {
+        println!("No module matches.");
+    }
+    for card in cards {
+        let state = if card.recovery_pending {
+            "needs recovery"
+        } else if !card.available {
+            "not available"
+        } else if !card.installed {
+            "not installed"
+        } else if card.enabled {
+            "on"
+        } else {
+            "off"
+        };
+        println!("{} [{state}]", card.label);
+        println!("  {}", card.summary);
+        if !card.available && !card.reason.is_empty() {
+            println!("  Not available: {}", card.reason);
+        }
+        println!("  Can reach: {}", card.access);
+        if !card.tools.is_empty() {
+            println!("  Gives the agent: {}", card.tools.join("; "));
+        }
+        println!("  Publisher: {}, version {}", card.publisher, card.version);
+        if card.available {
+            let next = if card.enabled { "disable" } else { "enable" };
+            match card.kind {
+                ModuleCardKind::Capability => {
+                    println!("  argentum harness capability {} {next}", card.id);
+                }
+                ModuleCardKind::Service if !card.installed => {
+                    println!("  argentum harness module {} install", card.id);
+                }
+                ModuleCardKind::Service => {
+                    println!("  argentum harness module {} {next}", card.id);
+                }
+            }
+        }
+    }
+}
+
 async fn run_harness_command(
     options: CommonOptions,
     action: HarnessAction,
@@ -3756,6 +3800,17 @@ async fn run_harness_command(
         Box::pin(async move {
             match action {
                 HarnessAction::Status => {}
+                HarnessAction::Modules { query } => {
+                    let mut cards =
+                        argentum_domain::module_cards::module_cards(&host.harness_snapshot()?);
+                    cards.retain(|card| card.matches(&query));
+                    if json {
+                        println!("{}", serde_json::json!({ "modules": cards }));
+                    } else {
+                        print_module_cards(&cards);
+                    }
+                    return Ok(());
+                }
                 HarnessAction::Hook(HookCliAction::List) => print_hooks(host, json).await?,
                 HarnessAction::Hook(HookCliAction::Add(hook)) => {
                     let command = AppCommand::AddAgentHook { hook };
@@ -7382,6 +7437,9 @@ enum HarnessAction {
         action: argentum_domain::ModuleAction,
     },
     Status,
+    Modules {
+        query: String,
+    },
     SelectProfile {
         profile_id: String,
     },
@@ -9378,6 +9436,13 @@ where
                 let enabled = match harness_target.as_deref() { Some("enable") => true, Some("disable") => false, _ => return Err("harness backend requires enable|disable".into()) };
                 Ok(Arguments::Harness { options, action: HarnessAction::SetBackend { enabled }, json })
             }
+            Some("modules") if harness_visibility.is_none() => Ok(Arguments::Harness {
+                options,
+                action: HarnessAction::Modules {
+                    query: harness_target.unwrap_or_default(),
+                },
+                json,
+            }),
             Some("module") => {
                 let module_id = harness_target.ok_or("harness module requires MODULE_ID")?;
                 let action = match harness_visibility.as_deref() {
@@ -9488,7 +9553,7 @@ where
                     json,
                 })
             }
-            _ => Err("harness requires 'status', 'profile PROFILE_ID', 'surface SURFACE show|hide', 'execution PROFILE_ID', 'capability CAPABILITY_ID enable|disable', 'backend enable|disable', 'module MODULE_ID install|enable|disable|remove', or 'trajectory [SESSION_ID]'".into()),
+            _ => Err("harness requires 'status', 'modules [SEARCH]', 'profile PROFILE_ID', 'surface SURFACE show|hide', 'execution PROFILE_ID', 'capability CAPABILITY_ID enable|disable', 'backend enable|disable', 'module MODULE_ID install|enable|disable|remove', or 'trajectory [SESSION_ID]'".into()),
         },
         "changes" if prompt.is_some() => Err("changes does not accept a prompt".into()),
         "changes" => {
@@ -10494,6 +10559,7 @@ argentum goal pause [OPTIONS]\n  \
 argentum goal resume [OPTIONS]\n  \
 argentum goal clear [OPTIONS]\n  \
 argentum harness status [OPTIONS]\n  \
+argentum harness modules [SEARCH] [OPTIONS]\n  \
 argentum harness profile PROFILE_ID [OPTIONS]\n  \
 argentum harness surface SURFACE show|hide [OPTIONS]\n  \
 argentum harness execution PROFILE_ID [OPTIONS]\n  \
@@ -12113,6 +12179,9 @@ mod tests {
             );
         }
         assert!(parse_args(["harness", "module", "first-party.activity"]).is_err());
+        assert!(
+            matches!(parse_args(["harness", "modules", "web"]).unwrap(), Arguments::Harness { action: HarnessAction::Modules { query }, .. } if query == "web")
+        );
         assert!(parse_args(["harness", "module", "first-party.activity", "show"]).is_err());
         assert!(matches!(
             parse_args(["harness", "status", "--json"]).expect("harness status"),

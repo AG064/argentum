@@ -368,6 +368,29 @@ export struct HarnessCapabilityView {
     configurable: bool,
 }
 
+// One card on the Modules page.
+export struct ModuleCardView {
+    id: string,
+    // capability: a switch in the saved policy. service: a part that can be removed.
+    kind: string,
+    label: string,
+    summary: string,
+    publisher: string,
+    version: string,
+    access: string,
+    tools: string,
+    settings: string,
+    // Why it cannot be turned on here.
+    reason: string,
+    installed: bool,
+    available: bool,
+    on: bool,
+    removable: bool,
+    recovery: bool,
+    // Fits the search.
+    shown: bool,
+}
+
 export struct HarnessModuleView {
     id: string,
     label: string,
