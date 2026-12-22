@@ -988,6 +988,11 @@ component WorkspacePage inherits VerticalLayout {
             running: App.workspace_all_files_supported;
             triggered => { App.refresh_workspace_access(); }
         }
+        Timer {
+            interval: 1s;
+            running: App.phone_use_supported;
+            triggered => { App.refresh_phone_use(); }
+        }
     }
     // Direct children of the page, so wrapped text is measured at the page's
     // width and the button below it is not drawn over the next row.
@@ -1012,6 +1017,29 @@ component WorkspacePage inherits VerticalLayout {
             label: App.workspace_all_files_granted ? "Android settings" : "Turn on in Android settings";
             small: true;
             clicked => { App.open_all_files_settings(); }
+        }
+    }
+    if App.phone_use_supported: SectionLabel { text: "PHONE USE"; height: 22px; }
+    if App.phone_use_supported: Text {
+        text: App.phone_use_on
+            ? "On in Android. The agent can use your applications when Phone use is also on in the capabilities."
+            : "Off in Android. The agent cannot see or use your other applications.";
+        color: App.phone_use_on ? Theme.ok : Theme.text-2;
+        font-size: Theme.fs-sm;
+        wrap: word-wrap;
+    }
+    if App.phone_use_supported: Text {
+        text: "Optional. Under Accessibility, turn on Argentum phone use. If Android calls it a restricted setting, open the app info of Argentum first and allow restricted settings in its menu. A red frame and a Stop button show while the agent uses the phone.";
+        color: Theme.text-3;
+        font-size: Theme.fs-xs + 0.5px;
+        wrap: word-wrap;
+    }
+    if App.phone_use_supported: HorizontalLayout {
+        alignment: start;
+        Btn {
+            label: App.phone_use_on ? "Android settings" : "Turn on in Android settings";
+            small: true;
+            clicked => { App.open_phone_use_settings(); }
         }
     }
     if App.workspace_picker_available: HorizontalLayout {

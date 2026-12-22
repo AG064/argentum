@@ -1100,20 +1100,33 @@ fn agent_module_capabilities() -> impl Iterator<Item = CapabilityRegistration> {
         })
 }
 
+/// The systems the agent can use applications on.
+const APPLICATIONS_CAN_BE_USED: bool = cfg!(any(windows, target_os = "android"));
+
 fn desktop_control_capability() -> CapabilityRegistration {
     #[cfg(feature = "desktop-control")]
     {
+        #[cfg(target_os = "android")]
+        let (label, summary) = (
+            "Phone use",
+            "Lets the agent read the applications on this phone and use their controls. Also turn on Argentum phone use under Accessibility in Android settings. The first use in a workspace always asks. After that, it looks without asking, and pressing or typing asks unless you use Full Access with approvals off. A sign with a Stop button shows while it is in use. No pictures of the screen, password fields, Android settings or password managers.",
+        );
+        #[cfg(not(target_os = "android"))]
+        let (label, summary) = (
+            "Windows desktop control",
+            "Lets the agent read windows and use controls in your Windows applications. The first use in a workspace always asks. After that, it looks without asking, and pressing, clicking or typing asks unless you use Full Access with approvals off. No focus stealing, clipboard or password fields.",
+        );
         let mut capability = disabled_configurable_capability(
             "desktop.control",
-            "Windows desktop control",
+            label,
             HarnessCapabilityKind::Tool,
-            "Lets the agent read windows and use controls in your Windows applications. The first use in a workspace always asks. After that, it looks without asking, and pressing, clicking or typing asks unless you use Full Access with approvals off. No focus stealing, clipboard or password fields.",
+            summary,
             vec!["approval.write"],
         );
-        capability.available = cfg!(windows);
-        if !cfg!(windows) {
+        capability.available = APPLICATIONS_CAN_BE_USED;
+        if !APPLICATIONS_CAN_BE_USED {
             capability.unavailable_reason =
-                "Desktop control is Windows-only; this build targets another OS.".into();
+                "Using applications works on Windows and Android only; this build targets another OS.".into();
         }
         capability
     }
@@ -2124,12 +2137,12 @@ mod tests {
 
     #[cfg(feature = "desktop-control")]
     #[test]
-    fn computer_use_starts_off_and_cannot_be_turned_on_outside_windows() {
+    fn computer_use_starts_off_and_cannot_be_turned_on_where_it_cannot_work() {
         let registry = HarnessRegistry::built_in().expect("registry");
         let mut policy = registry.reconcile_execution_policy(&HarnessExecutionPolicy::default());
         assert!(!registry.capability_is_enabled(&policy, "desktop.control"));
         let turned_on = registry.set_capability_enabled(&policy, "desktop.control", true);
-        assert_eq!(turned_on.is_ok(), cfg!(windows));
+        assert_eq!(turned_on.is_ok(), APPLICATIONS_CAN_BE_USED);
         // An entry written into the saved policy does not turn it on either.
         policy
             .capability_enabled
@@ -2137,7 +2150,7 @@ mod tests {
         let policy = registry.reconcile_execution_policy(&policy);
         assert_eq!(
             registry.capability_is_enabled(&policy, "desktop.control"),
-            cfg!(windows)
+            APPLICATIONS_CAN_BE_USED
         );
     }
 
@@ -2159,10 +2172,12 @@ mod tests {
 
         assert_eq!(policy.profile_id, CUSTOM_EXECUTION_PROFILE_ID);
         // Release builds list the Page reader as coming soon, so it is not
-        // configurable there. The last five are the Web fetch, Web search,
-        // Web request, Images and Hooks agent modules. A build with extensions, now the
+        // configurable there. The last eight are the Web fetch, Web search,
+        // Web request, Images, Hooks, Voice input, Read aloud and Learn from
+        // corrections agent modules, and the two that read and change Argentum
+        // itself are configurable too. A build with extensions, now the
         // default CLI build, also makes `extension.external` configurable.
-        let configurable = if PREVIEW_MODULES { 31 } else { 30 }
+        let configurable = if PREVIEW_MODULES { 34 } else { 33 }
             + usize::from(cfg!(feature = "extensions"))
             + usize::from(cfg!(feature = "desktop-control"));
         assert_eq!(policy.capability_enabled.len(), configurable);
