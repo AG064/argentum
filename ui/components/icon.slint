@@ -252,6 +252,11 @@ export component AgIcon inherits Rectangle {
         source: @image-url("../assets/icons/lucide/target.svg");
         colorize: root.tint; image-fit: contain;
     }
+    if root.name == "minus": Image {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        source: @image-url("../assets/icons/lucide/minus.svg");
+        colorize: root.tint; image-fit: contain;
+    }
     if root.name == "zoom-in": Image {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         source: @image-url("../assets/icons/lucide/zoom-in.svg");
