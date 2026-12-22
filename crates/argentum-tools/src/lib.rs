@@ -1219,6 +1219,7 @@ async fn execute_builtin(
             .await;
     }
     let run_id = request.run_id;
+    let call_id = request.call_id;
     let owner_session = context
         .process_job_owner
         .as_ref()
@@ -1599,6 +1600,7 @@ async fn execute_builtin(
         } => {
             let cwd = resolve_cwd(&context.workspace, context.policy.sandbox_scope, cwd)?;
             let timeout = Duration::from_millis(timeout_ms);
+            let shown = format!("{program} {}", args.join(" "));
             let spec = ProcessSpec::argv(program, args, cwd)?
                 .with_timeout(timeout)?
                 .with_environment(environment)?;
@@ -1639,12 +1641,20 @@ async fn execute_builtin(
                 });
             }
             let result = ProcessRunner.run(spec, context.cancellation).await?;
+            let result = process_tool_result("Executed argument vector", result);
+            outputs.keep_call(
+                owner_session,
+                call_id,
+                "execution.argv",
+                Some(&shown),
+                &result.output,
+            );
             Ok(keep_long_output(
                 &outputs,
                 owner_session,
                 run_id,
                 OutputRetention::TurnOnly,
-                process_tool_result("Executed argument vector", result),
+                result,
             ))
         }
         ToolInput::ExecuteShell {
@@ -1656,6 +1666,7 @@ async fn execute_builtin(
         } => {
             let cwd = resolve_cwd(&context.workspace, context.policy.sandbox_scope, cwd)?;
             let timeout = Duration::from_millis(timeout_ms);
+            let shown = command.clone();
             let spec = ProcessSpec::shell(command, cwd)?
                 .with_timeout(timeout)?
                 .with_environment(environment)?;
@@ -1696,24 +1707,39 @@ async fn execute_builtin(
                 });
             }
             let result = ProcessRunner.run(spec, context.cancellation).await?;
+            let result = process_tool_result("Executed explicit shell", result);
+            outputs.keep_call(
+                owner_session,
+                call_id,
+                "execution.shell",
+                Some(&shown),
+                &result.output,
+            );
             Ok(keep_long_output(
                 &outputs,
                 owner_session,
                 run_id,
                 OutputRetention::TurnOnly,
-                process_tool_result("Executed explicit shell", result),
+                result,
             ))
         }
         ToolInput::Git { operation } => {
+            let git_capability = if operation.risk() == ToolRisk::GitRead {
+                "git.read"
+            } else {
+                "git.write"
+            };
             let result = GitExecutor::default()
                 .execute(&operation, context.workspace.root(), context.cancellation)
                 .await?;
+            let result = process_tool_result("Executed Git operation", result);
+            outputs.keep_call(owner_session, call_id, git_capability, None, &result.output);
             Ok(keep_long_output(
                 &outputs,
                 owner_session,
                 run_id,
                 OutputRetention::TurnOnly,
-                process_tool_result("Executed Git operation", result),
+                result,
             ))
         }
         ToolInput::Verify { runners } => {
@@ -1967,14 +1993,19 @@ async fn execute_builtin(
             offset,
             length,
         } => {
+            let length = usize::try_from(length).unwrap_or(usize::MAX);
+            // A command from an earlier turn is read under today's permissions.
+            let allowed = |capability: &str| {
+                context
+                    .policy
+                    .capability_enabled
+                    .get(capability)
+                    .copied()
+                    .unwrap_or(false)
+            };
             let page = outputs
-                .read(
-                    &handle,
-                    run_id,
-                    owner_session,
-                    offset,
-                    usize::try_from(length).unwrap_or(usize::MAX),
-                )
+                .read_call(&handle, owner_session, allowed, offset, length)
+                .unwrap_or_else(|| outputs.read(&handle, run_id, owner_session, offset, length))
                 .map_err(|error_value| match error_value {
                     LongOutputError::InvalidHandle | LongOutputError::InvalidOffset => {
                         ToolError::InvalidInput(error_value.to_string())

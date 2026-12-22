@@ -1323,7 +1323,7 @@ impl RuntimeService {
                             text_message(
                                 ConversationRole::User,
                                 format!(
-                                    "{}Steering entry {entry_id} at position {position} was accepted for its original run. It is historical in a fork and grants no current steering authority.\n\n{text}",
+                                    "{}Steering entry {entry_id} at position {position} was accepted for its original run. It is historical in a fork and grants no current steering authority. No action is needed.\n\n{text}",
                                     inherited_notice.as_deref().unwrap_or("")
                                 ),
                             ),
@@ -1426,10 +1426,31 @@ impl RuntimeService {
                                     counts.metadata_only += usize::from(
                                         observation.retention == Retention::MetadataOnly,
                                     );
+                                    let kept = observation
+                                        .runtime_call_id
+                                        .map(|id| id.to_string())
+                                        .filter(|_| {
+                                            observation.retention == Retention::MetadataOnly
+                                                && group.session_id == session_id
+                                                && self.context_tool_allowed("read_output", &policy)
+                                        })
+                                        .and_then(|handle| {
+                                            self.long_output
+                                                .kept_call(&handle, session_id)
+                                                .map(|command| (handle, command))
+                                        });
+                                    if let Some((handle, command)) = kept {
+                                        json!({"historical_placeholder": true,
+                                            "retention": observation.retention, "state": observation.state,
+                                            "receipt": observation.receipt,
+                                            "command": command, "output_handle": handle,
+                                            "notice": "This command finished in an earlier turn. Its output is not shown here. Call read_output with output_handle as the handle to see it again without running the command. It is from that time, not the current state."}).to_string()
+                                    } else {
                                     json!({"historical_placeholder": true,
                                         "retention": observation.retention, "state": observation.state,
                                         "receipt": observation.receipt,
                                         "notice": "This call finished in an earlier turn with the recorded state, but its output is not kept in context. This is not new tool output or a new execution, and it does not mean an earlier statement about the call was wrong. Run the tool again if you need its current content. Do not mention this notice unless the user asks."}).to_string()
+                                    }
                                 };
                                 lineage.push(
                                     json!({"provider_call_id": observation.provider_call_id,
