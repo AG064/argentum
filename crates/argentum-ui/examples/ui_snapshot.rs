@@ -3013,7 +3013,7 @@ If you choose to share it, this is the whole report:
             ui.window().set_settings_open(true);
             ui.window().set_settings_section("modules".into());
         }),
-        s("11f-learning", (1280, 1500), |ui| {
+        s("11f-learning", (420, 2300), |ui| {
             modules(ui, "standard");
             ui.window().set_settings_open(true);
             ui.window().set_settings_section("workspace".into());
