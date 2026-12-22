@@ -869,7 +869,7 @@ impl BuiltinTool {
                 "desktop_run",
                 "desktop.control",
                 "Use an application",
-                "Carry out up to 32 steps in one application and get back what changed, so no look is needed after it. Send every step you can foresee in one call, also for dialogs and menus that only open on the way: each step waits up to 4 seconds for its control. The run stops at the first step that cannot be done. No pointer and no password fields.",
+                "Carry out up to 32 steps in one application and get back what changed, so no look is needed after it. Send every step you can foresee in one call, also for dialogs and menus that only open on the way: each step waits up to 4 seconds for its control. The run stops at the first step that cannot be done. Text an application draws itself is shown as `drawn` and can be pressed too. No password fields.",
                 vec![Capability::ControlDesktop],
                 ToolRisk::Mutation,
             ),

@@ -14,8 +14,10 @@
 //!   step of a dialog at once. Each step waits for its control and no longer.
 //! * The result carries what changed on screen, so no separate look is needed.
 //!
-//! The limits of [`crate::desktop`] hold: no pointer, no focus stealing, no
-//! clipboard, no password fields, and no elevated, hidden or secure windows.
+//! Text that an application draws itself is read by [`crate::desktop_drawn`],
+//! and is named and pressed like a control.
+//!
+//! The limits of [`crate::desktop`] hold: no focus stealing, no clipboard, no password fields, and no elevated, hidden or secure windows.
 //! Every step reads the live window again before it acts, stays inside the
 //! windows of one application, and the run stops at the first surprise.
 
@@ -29,7 +31,7 @@ use std::time::{Duration, Instant};
 use argentum_domain::desktop::{validate_run, DesktopStep, DesktopStepKind};
 use tokio_util::sync::CancellationToken;
 use windows::core::{Interface, BOOL, BSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -38,10 +40,13 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_RETURN, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumWindows, GetWindow, IsIconic, IsWindow, IsWindowVisible, PeekMessageW,
-    EVENT_OBJECT_VALUECHANGE, EVENT_SYSTEM_MENUSTART, GW_OWNER, MSG, PM_REMOVE,
+    DispatchMessageW, EnumWindows, GetWindow, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
+    PeekMessageW, EVENT_OBJECT_VALUECHANGE, EVENT_SYSTEM_MENUSTART, GW_OWNER, MSG, PM_REMOVE,
     WINEVENT_OUTOFCONTEXT,
 };
 
@@ -51,6 +56,7 @@ use crate::desktop::{
     unicode_events, window_class, window_is_cloaked, window_is_responding, window_process,
     window_text, DesktopError,
 };
+use crate::desktop_drawn::{self, Reader};
 
 /// Controls read from one application, and lines sent to the model.
 const MAX_NODES: usize = 2_000;
@@ -197,6 +203,12 @@ fn on_worker<T: Send + 'static>(
                         .name("desktop-run".into())
                         .spawn(move || {
                             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                            // Places are counted in the pixels of the screen.
+                            unsafe {
+                                SetThreadDpiAwarenessContext(
+                                    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                                )
+                            };
                             let mut engine = Engine::new().ok();
                             for job in jobs {
                                 job(engine.as_mut());
@@ -330,7 +342,12 @@ struct Engine {
     kept: HashMap<(String, isize), Vec<Node>>,
     /// Windows too large to read in one request.
     large: HashSet<isize>,
+    /// Reads drawn text. Made when it is first needed.
+    reader: Option<Option<Reader>>,
 }
+
+/// The role of text that was read from a picture.
+const DRAWN: &str = "drawn";
 
 /// One control, as read in one look.
 struct Node {
@@ -350,6 +367,10 @@ struct Node {
     password: bool,
     can: Can,
     depth: usize,
+    /// Where it is on the screen.
+    place: RECT,
+    /// For drawn text, the middle of it counted from the window's corner.
+    at: Option<(i32, i32)>,
     /// Its number among controls with the same role and name, when there are
     /// more than one.
     number: usize,
@@ -366,7 +387,8 @@ struct Can {
     scroll_to: bool,
 }
 
-const PROPERTIES: [UIA_PROPERTY_ID; 22] = [
+const PROPERTIES: [UIA_PROPERTY_ID; 23] = [
+    UIA_BoundingRectanglePropertyId,
     UIA_NamePropertyId,
     UIA_AutomationIdPropertyId,
     UIA_ControlTypePropertyId,
@@ -429,6 +451,7 @@ impl Engine {
             uia,
             kept: HashMap::new(),
             large: HashSet::new(),
+            reader: None,
         })
     }
 
@@ -533,7 +556,9 @@ impl Engine {
             if cancel.is_cancelled() {
                 return Err(DesktopError::Cancelled);
             }
+            let start = nodes.len();
             self.read(hwnd, process, &mut nodes)?;
+            self.read_drawn(hwnd, start, &mut nodes);
         }
         number(&mut nodes);
         Ok(nodes)
@@ -576,6 +601,56 @@ impl Engine {
             unsafe { element.GetCachedChildren() }.ok()
         });
         Ok(())
+    }
+
+    /// Adds the text of a window that is mostly one blank area to Windows. Such
+    /// a window draws its contents itself.
+    fn read_drawn(&mut self, hwnd: HWND, start: usize, nodes: &mut Vec<Node>) {
+        // A window that asks for a password is never captured.
+        if nodes[start..].iter().any(|node| node.password) || !mostly_drawn(&nodes[start..]) {
+            return;
+        }
+        let Some(reader) = self.reader.get_or_insert_with(Reader::new) else {
+            return;
+        };
+        let Some((element, process)) = nodes
+            .get(start)
+            .map(|root| (root.element.clone(), root.process))
+        else {
+            return;
+        };
+        for drawn in reader.read(hwnd).unwrap_or_default() {
+            let name = one_line(&drawn.text, MAX_NAME);
+            let known = plain(&name);
+            if known.is_empty()
+                || nodes[start..]
+                    .iter()
+                    .any(|node| node.at.is_none() && plain(&node.name).contains(&known))
+            {
+                continue;
+            }
+            nodes.push(Node {
+                element: element.clone(),
+                process,
+                top: hwnd,
+                role: DRAWN,
+                name,
+                id: String::new(),
+                value: None,
+                toggle: None,
+                expanded: None,
+                selected: false,
+                enabled: true,
+                focused: false,
+                offscreen: false,
+                password: false,
+                can: Can::default(),
+                depth: 1,
+                place: RECT::default(),
+                at: Some(drawn.at),
+                number: 0,
+            });
+        }
     }
 
     /// The view once it has stopped changing. Windows says when controls
@@ -633,6 +708,12 @@ impl Engine {
             watch.mark();
             return keyboard(&self.uia, root, step, cancel);
         };
+        if step.kind == DesktopStepKind::Click {
+            if let Some(at) = argentum_domain::desktop::click_point(target) {
+                check_live(root, process)?;
+                return click(root, at, watch);
+            }
+        }
         let target = Target::parse(target);
         let mut looked = false;
         loop {
@@ -654,6 +735,9 @@ impl Engine {
                     match ready(node) {
                         Ok(()) if step.kind == DesktopStepKind::Wait => {
                             return Ok(());
+                        }
+                        Ok(()) if node.at.is_some() || step.kind == DesktopStepKind::Click => {
+                            return self.click_node(node, step, watch);
                         }
                         Ok(()) => {
                             watch.mark();
@@ -686,6 +770,10 @@ impl Engine {
     /// Whether a control from an earlier look is still the same live control in
     /// the same state. Only this one is read.
     fn same(&self, old: &Node) -> bool {
+        if old.at.is_some() {
+            // Drawn text can only be checked by reading the picture again.
+            return false;
+        }
         unsafe { old.element.BuildUpdatedCache(&self.one) }
             .ok()
             .and_then(|element| node(&element, old.top, old.process, old.depth))
@@ -710,6 +798,39 @@ impl Engine {
             })
             && unsafe { IsWindowVisible(old.top) }.as_bool()
             && window_process(old.top) == old.process
+    }
+
+    fn click_node(&self, node: &Node, step: &DesktopStep, watch: &Watch) -> Result<(), Stop> {
+        if !matches!(step.kind, DesktopStepKind::Click | DesktopStepKind::Press) {
+            return Err(Stop::Reason(
+                "this is drawn text. It can only be pressed or clicked".into(),
+            ));
+        }
+        if let Some(at) = node.at {
+            return click(node.top, at, watch);
+        }
+        if node.offscreen {
+            sent(unsafe {
+                pattern::<IUIAutomationScrollItemPattern>(&node.element, UIA_ScrollItemPatternId)?
+                    .ScrollIntoView()
+            })?;
+        }
+        let place = unsafe { node.element.CurrentBoundingRectangle() }
+            .map_err(|_| DesktopError::ElementChanged)?;
+        if place.right <= place.left || place.bottom <= place.top {
+            return Err(DesktopError::ElementOffscreen.into());
+        }
+        let mut frame = RECT::default();
+        unsafe { GetWindowRect(node.top, &mut frame) }
+            .map_err(|_| DesktopError::TargetUnavailable)?;
+        click(
+            node.top,
+            (
+                (place.left + place.right) / 2 - frame.left,
+                (place.top + place.bottom) / 2 - frame.top,
+            ),
+            watch,
+        )
     }
 
     fn act(&self, node: &Node, step: &DesktopStep, cancel: &CancellationToken) -> Result<(), Stop> {
@@ -793,6 +914,62 @@ impl Engine {
             _ => Err(DesktopError::PatternUnsupported.into()),
         }
     }
+}
+
+/// A window whose largest part has nothing inside it, as Windows sees it.
+fn mostly_drawn(nodes: &[Node]) -> bool {
+    let area = |place: &RECT| {
+        i64::from((place.right - place.left).max(0)) * i64::from((place.bottom - place.top).max(0))
+    };
+    let Some(whole) = nodes.first().map(|root| area(&root.place)) else {
+        return false;
+    };
+    whole > 0
+        && nodes.iter().enumerate().any(|(index, node)| {
+            let empty = nodes
+                .get(index + 1)
+                .is_none_or(|next| next.depth <= node.depth)
+                || (index == 0 && only_a_frame(nodes));
+            empty
+                && !node.offscreen
+                && !node.password
+                && !node.acts()
+                && node.value.as_deref().unwrap_or("").is_empty()
+                && matches!(
+                    node.role,
+                    "window" | "pane" | "group" | "custom" | "image" | "document" | "control"
+                )
+                && area(&node.place) * 5 > whole * 2
+        })
+}
+
+/// Whether nothing is inside the window but its title bar.
+fn only_a_frame(nodes: &[Node]) -> bool {
+    let mut bar = None;
+    nodes[1..].iter().all(|node| {
+        if bar.is_some_and(|depth| node.depth > depth) {
+            return true;
+        }
+        bar = (node.role == "titlebar").then_some(node.depth);
+        bar.is_some() || !node.shown()
+    })
+}
+
+fn click(top: HWND, at: (i32, i32), watch: &Watch) -> Result<(), Stop> {
+    if !secure_desktop_ok() {
+        return Err(DesktopError::SecureDesktop.into());
+    }
+    // A window behind an open dialog takes no input.
+    if !unsafe { IsWindowEnabled(top) }.as_bool() {
+        return Err(DesktopError::ElementDisabled.into());
+    }
+    watch.mark();
+    let process = window_process(top);
+    desktop_drawn::click(top, at, |taker| {
+        let owner = window_process(taker);
+        owner == process || content_allowed(owner)
+    })
+    .map_err(Stop::from)
 }
 
 enum Stop {
@@ -1024,6 +1201,8 @@ fn node(element: &IUIAutomationElement, top: HWND, process: u32, depth: usize) -
         password,
         can,
         depth,
+        place: unsafe { element.CachedBoundingRectangle() }.unwrap_or_default(),
+        at: None,
         number: 0,
         element: element.clone(),
     })
@@ -1074,7 +1253,8 @@ fn role(control_type: i32) -> &'static str {
     }
 }
 
-const ROLES: [&str; 40] = [
+const ROLES: [&str; 41] = [
+    DRAWN,
     "button",
     "calendar",
     "checkbox",
@@ -1152,7 +1332,7 @@ impl Node {
 
     fn acts(&self) -> bool {
         let can = self.can;
-        can.invoke || can.toggle || can.select || can.expand || can.set
+        self.at.is_some() || can.invoke || can.toggle || can.select || can.expand || can.set
     }
 
     /// Frames and decoration tell the model nothing.
@@ -1172,6 +1352,10 @@ impl Node {
     fn line(&self) -> String {
         use std::fmt::Write as _;
         let mut line = self.label();
+        if let Some((x, y)) = self.at {
+            let _ = write!(line, " at {x},{y}");
+            return line;
+        }
         if self.password {
             line.push_str(" password, not usable");
             return line;

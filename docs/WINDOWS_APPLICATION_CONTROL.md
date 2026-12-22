@@ -11,7 +11,8 @@ Automation, the accessibility interface Windows provides. It works in three ways
   extension.
 
 Computer use is not a sandbox. It works through the controls applications
-expose, not through the mouse or screen coordinates.
+expose wherever there are any, because that is fastest and most exact. Only for
+what an application draws itself does it read a picture and click a place.
 
 ## Where it is available
 
@@ -35,6 +36,7 @@ controls that window shows, one line each, such as `button "Save"` or
 | Step | What it does |
 | --- | --- |
 | `press` | Activates a control, as a click does |
+| `click` | Clicks a control, drawn text or a point such as `120,340`, counted from the corner of the window |
 | `set` | Replaces the text of a field |
 | `check` | Turns a check box or switch `on` or `off` |
 | `expand`, `collapse` | Opens or closes a menu, list or tree branch |
@@ -55,6 +57,27 @@ needs fewer answers from the model.
 
 Each step checks the live control again before it acts, and stays inside the
 windows of that one application.
+
+### Applications that draw their own contents
+
+Games, canvases and some toolkits tell Windows about no controls. When most of a
+window is such a blank area, Argentum takes a picture of the window, also when it is
+behind others, and reads the text with the recognizer that is part of Windows. The
+view then has lines such as `drawn "New game" at 397,251`. `press` and `click` work on
+them by name. This needs no model that can see pictures, and it takes about a fifth of
+a second.
+
+- The picture is read on your computer. It is not saved and not sent. The text is.
+- A window with a password field is not captured.
+- Only text is found, not icons or shapes. A click on a point can reach those.
+- It needs a Windows language pack with text recognition for your language, which
+  most installations have.
+
+A click is sent to the window as a message, so your pointer does not move and the
+window can stay behind others. When the window is already in front, it is a real
+click, because some programs take nothing else. The pointer then goes back to where
+it was. Some programs ignore clicks sent to them while they are behind other
+windows, and the result then says that nothing changed.
 
 ## Direct commands
 
@@ -146,7 +169,7 @@ answer, and approvals from versions before 0.1.9 do not count as an answer.
 
 After that:
 
-| | Looking at windows | Pressing and typing |
+| | Looking at windows | Pressing, clicking and typing |
 | --- | --- | --- |
 | Read only | Not available | Not available |
 | Profiles that ask | Allowed | Asks, as a command does |
@@ -170,6 +193,7 @@ The reviewed application tools ask as extensions do.
 | Text per command | 1,024 characters |
 | Key chords per command | 8, each up to 32 characters |
 | Screenshot | 8 megapixels in, 32 KiB PNG out |
+| Picture for drawn text | 8 megapixels, at most 300 pieces of text |
 | Text per `replace_selection` action | 256 characters |
 | Model tool actions per campaign | 1 to 1,536, set in the configuration |
 
@@ -185,8 +209,9 @@ navigation and editing keys, and F1 to F12. These are rejected:
 
 ## Not supported
 
-- **Pointer input.** Argentum does not click or move the mouse. A click at a
-  point can land on a window that moved or appeared since you looked.
+- **Dragging, right clicks and double clicks.** A step clicks once with the left
+  button. The window under the point is checked right before the click, and a click
+  never goes to another application.
 - **Focus stealing.** Key input goes only to a window that is already in the
   foreground, and Argentum never brings a window forward.
 - **Password fields.** They are rejected for actions and screenshots, and
@@ -211,7 +236,7 @@ system sandbox.
 Window titles, control names, document text and screenshots can contain private
 information. What the agent reads, and screenshots of a reviewed application, are
 sent to your model provider. Do not share or commit them. Image input works only on the
-ChatGPT route.
+ChatGPT route. Pictures taken to read drawn text are not sent.
 
 ## Limitations
 
