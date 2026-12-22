@@ -150,8 +150,8 @@ fn summary<'a>(
 
 pub(crate) fn private_action(tool: &str) -> Option<&'static str> {
     match tool {
-        "desktop_action" | "desktop_type_text" | "desktop_type" | "desktop_keys"
-        | "desktop_key" => Some("Desktop input (content hidden)"),
+        "desktop_run" | "desktop_action" | "desktop_type_text" | "desktop_type"
+        | "desktop_keys" | "desktop_key" => Some("Desktop input (content hidden)"),
         _ => None,
     }
 }

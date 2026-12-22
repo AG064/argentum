@@ -1077,7 +1077,7 @@ fn desktop_control_capability() -> CapabilityRegistration {
             "desktop.control",
             "Windows desktop control",
             HarnessCapabilityKind::Tool,
-            "Optional first-party Windows UI Automation control: bounded window enumeration, tree inspection, semantic invoke, bounded text and key input, and PrintWindow capture. Every call needs a current owner grant. No pointer input, focus stealing, process launch, clipboard, filesystem or network access.",
+            "Lets the agent read windows and use controls in your Windows applications. The first use in a workspace always asks. After that, it looks without asking, and pressing or typing asks unless you use Full Access with approvals off. No pointer, focus stealing, clipboard or password fields.",
             vec!["approval.write"],
         );
         capability.available = cfg!(windows);
@@ -2110,8 +2110,9 @@ mod tests {
         // configurable there. The last five are the Web fetch, Web search,
         // Web request, Images and Hooks agent modules. A build with extensions, now the
         // default CLI build, also makes `extension.external` configurable.
-        let configurable =
-            if PREVIEW_MODULES { 29 } else { 28 } + usize::from(cfg!(feature = "extensions"));
+        let configurable = if PREVIEW_MODULES { 29 } else { 28 }
+            + usize::from(cfg!(feature = "extensions"))
+            + usize::from(cfg!(all(windows, feature = "desktop-control")));
         assert_eq!(policy.capability_enabled.len(), configurable);
         assert_eq!(
             policy

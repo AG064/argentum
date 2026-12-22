@@ -99,3 +99,140 @@ pub enum DesktopTextMode {
     /// Send bounded Unicode keyboard input to the already focused element.
     Keys,
 }
+
+pub const MAX_DESKTOP_STEPS: usize = 32;
+pub const MAX_DESKTOP_TARGET_CHARS: usize = 300;
+
+/// What one step of a desktop run does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopStepKind {
+    /// Activate a control the way a click does, without the pointer.
+    Press,
+    /// Replace the text of a field.
+    Set,
+    /// Turn a check box or switch `on` or `off`.
+    Check,
+    /// Open a menu, list or tree branch.
+    Expand,
+    Collapse,
+    /// Scroll a control `up`, `down`, `left` or `right` by one page.
+    Scroll,
+    /// Press key chords, such as `Ctrl+S`, in the foreground window.
+    Keys,
+    /// Type text as keys in the foreground window.
+    Type,
+    /// Wait until a control is there.
+    Wait,
+}
+
+/// One step. `on` names a control the way a look at the window shows it, and
+/// may name one that only appears after an earlier step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopStep {
+    #[serde(rename = "do")]
+    pub kind: DesktopStepKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Checks a whole run before anyone is asked to approve it.
+pub fn validate_run(window: &str, steps: &[DesktopStep]) -> Result<(), &'static str> {
+    if window.trim().is_empty()
+        || window.chars().count() > MAX_DESKTOP_NAME_CHARS
+        || window.chars().any(char::is_control)
+    {
+        return Err("name one window by its handle or a part of its title");
+    }
+    if steps.len() > MAX_DESKTOP_STEPS {
+        return Err("a run has at most 32 steps");
+    }
+    steps.iter().try_for_each(DesktopStep::validate)
+}
+
+impl DesktopStep {
+    /// Checks the shape of a step before anyone is asked to approve it.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        use DesktopStepKind as K;
+        let on = self.on.as_deref().map(str::trim).unwrap_or("");
+        let text = self.text.as_deref().unwrap_or("");
+        if on.chars().count() > MAX_DESKTOP_TARGET_CHARS || on.chars().any(char::is_control) {
+            return Err("a step names its control in one line of at most 300 characters");
+        }
+        if on.is_empty() && !matches!(self.kind, K::Keys | K::Type) {
+            return Err("this step needs `on`, the name of a control");
+        }
+        if text.encode_utf16().count() > MAX_DESKTOP_TEXT_UTF16 {
+            return Err("the text of a step is at most 1024 characters");
+        }
+        if text
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+        {
+            return Err("the text of a step contains unsupported control characters");
+        }
+        match self.kind {
+            K::Set if self.text.is_none() => Err("set needs `text`"),
+            K::Check if !matches!(text, "on" | "off") => Err("check needs `text`: on or off"),
+            K::Scroll if !matches!(text, "up" | "down" | "left" | "right") => {
+                Err("scroll needs `text`: up, down, left or right")
+            }
+            K::Keys | K::Type if text.is_empty() => Err("keys and type need `text`"),
+            K::Press | K::Expand | K::Collapse | K::Wait if self.text.is_some() => {
+                Err("this step takes no `text`")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The step in one line, for approvals and results.
+    pub fn describe(&self) -> String {
+        let name = serde_json::to_value(self.kind)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let mut line = name;
+        if let Some(on) = &self.on {
+            line.push(' ');
+            line.extend(on.trim().chars().map(|character| {
+                if character.is_control() {
+                    ' '
+                } else {
+                    character
+                }
+            }));
+        }
+        if let Some(text) = &self.text {
+            let length = text.chars().count();
+            if length > 200 {
+                let start = text.chars().take(200).collect::<String>();
+                line.push_str(&format!(": {start:?} and more, {length} characters"));
+            } else {
+                line.push_str(&format!(": {text:?}"));
+            }
+        }
+        line
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_cannot_look_like_two_in_an_approval() {
+        let step: DesktopStep =
+            serde_json::from_str(r#"{"do":"press","on":"OK\nwait Nothing"}"#).unwrap();
+        assert!(step.validate().is_err());
+        assert_eq!(step.describe(), "press OK wait Nothing");
+        let step: DesktopStep =
+            serde_json::from_str(r#"{"do":"set","on":"Name","text":"a\nb"}"#).unwrap();
+        assert!(validate_run("Notepad", std::slice::from_ref(&step)).is_ok());
+        assert_eq!(step.describe(), r#"set Name: "a\nb""#);
+        assert!(validate_run("", std::slice::from_ref(&step)).is_err());
+        assert!(validate_run("Notepad", &vec![step; 33]).is_err());
+    }
+}

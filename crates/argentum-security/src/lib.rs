@@ -96,6 +96,8 @@ pub struct AuthorizationRequest {
     pub session_id: SessionId,
     pub project_id: ProjectId,
     pub at: OffsetDateTime,
+    /// The owner approved the first use of the desktop in this workspace.
+    pub desktop_started: bool,
 }
 
 pub struct ExecutionAuthorizer;
@@ -106,6 +108,12 @@ impl ExecutionAuthorizer {
         grants: &[ApprovalGrantRecord],
     ) -> Result<AuthorizationDecision, SecurityError> {
         validate_sandbox(request)?;
+
+        // The first use of the desktop in a workspace always asks, with a
+        // notice of what it can do. No profile and no older grant skips it.
+        if request.capability == Capability::ControlDesktop && !request.desktop_started {
+            return Ok(AuthorizationDecision::Prompt);
+        }
 
         let mut grant_ids = grants
             .iter()
@@ -118,10 +126,15 @@ impl ExecutionAuthorizer {
             return Ok(AuthorizationDecision::AllowedByGrants(grant_ids));
         }
 
-        // Desktop control is never policy-ambient. Even read-only enumeration
-        // can disclose window titles, so every desktop call needs a current
-        // owner grant; approval_mode and the selected profile cannot replace it.
-        if request.capability == Capability::ControlDesktop {
+        // Looking is a read, which every approval mode below allows. Pressing and typing in other
+        // applications can start programs and reach the network through them,
+        // so it needs what a shell command needs: an answer each time, except
+        // under Full Access with approvals off.
+        if request.capability == Capability::ControlDesktop
+            && request.risk.requires_risk_approval()
+            && (request.policy.sandbox_scope != SandboxScope::Unrestricted
+                || request.policy.approval_mode != ApprovalMode::Never)
+        {
             return Ok(AuthorizationDecision::Prompt);
         }
 
@@ -988,6 +1001,7 @@ mod tests {
             session_id: uuid::Uuid::new_v4(),
             project_id: uuid::Uuid::new_v4(),
             at: OffsetDateTime::now_utc(),
+            desktop_started: true,
         }
     }
 
@@ -1003,6 +1017,74 @@ mod tests {
             approval_mode,
             capability_enabled: Default::default(),
         }
+    }
+
+    #[test]
+    fn computer_use_follows_the_approval_setting_after_a_first_yes() {
+        use ApprovalMode::{Always, Never, OnFailure, OnRisk};
+        let ask = |profile: &str, scope, mode, risk, started| {
+            let mut request = phase4_request(
+                phase4_policy(profile, scope, mode),
+                Capability::ControlDesktop,
+                risk,
+            );
+            request.desktop_started = started;
+            ExecutionAuthorizer::authorize(&request, &[]).expect("decision")
+        };
+        let (look, act) = (ToolRisk::ReadOnly, ToolRisk::Mutation);
+        let write = SandboxScope::WorkspaceWrite;
+        let full = SandboxScope::Unrestricted;
+        for mode in [Always, OnRisk, OnFailure, Never] {
+            // The first use asks under every setting, also for a look.
+            for risk in [look, act] {
+                for (profile, scope) in [("workspace-write", write), ("full-access", full)] {
+                    let first = ask(profile, scope, mode, risk, false);
+                    assert_eq!(first, AuthorizationDecision::Prompt);
+                }
+            }
+            let later = ask("workspace-write", write, mode, look, true);
+            assert_eq!(later, AuthorizationDecision::AllowedByPolicy);
+            // Acting asks wherever a command would.
+            let act_in_workspace = ask("workspace-write", write, mode, act, true);
+            assert_eq!(act_in_workspace, AuthorizationDecision::Prompt);
+            let expected = if mode == Never {
+                AuthorizationDecision::AllowedByPolicy
+            } else {
+                AuthorizationDecision::Prompt
+            };
+            assert_eq!(ask("full-access", full, mode, act, true), expected);
+        }
+
+        // A grant from before the notice does not replace it.
+        let mut request = phase4_request(
+            phase4_policy("full-access", full, Never),
+            Capability::ControlDesktop,
+            act,
+        );
+        let grant = ApprovalGrantRecord {
+            id: uuid::Uuid::new_v4(),
+            audit_id: uuid::Uuid::new_v4(),
+            capability: Capability::ControlDesktop,
+            scope: argentum_domain::GrantScope::Session,
+            subject: GrantSubject::Session {
+                session_id: request.session_id,
+            },
+            created_at: request.at,
+            expires_at: None,
+            issuer: argentum_domain::GrantIssuer::User,
+            reason: "User approved an older desktop tool".into(),
+            revoked_at: None,
+        };
+        request.desktop_started = false;
+        assert_eq!(
+            ExecutionAuthorizer::authorize(&request, std::slice::from_ref(&grant)).unwrap(),
+            AuthorizationDecision::Prompt
+        );
+        request.desktop_started = true;
+        assert!(matches!(
+            ExecutionAuthorizer::authorize(&request, &[grant]),
+            Ok(AuthorizationDecision::AllowedByGrants(_))
+        ));
     }
 
     #[test]

@@ -221,6 +221,8 @@ fn file_paths(input: &ToolInput) -> (Vec<(&str, bool)>, bool) {
         | DesktopTypeText { .. }
         | DesktopPressKeys { .. }
         | DesktopScreenshot { .. }
+        | DesktopLook { .. }
+        | DesktopRun { .. }
         | InspectUi
         | UpdateUi { .. }
         | Module { .. } => (vec![], false),

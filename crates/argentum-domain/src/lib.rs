@@ -494,6 +494,16 @@ pub enum ToolInput {
     DesktopScreenshot {
         window: Box<desktop::DesktopWindowIdentity>,
     },
+    /// The windows that can be used, or what one window shows.
+    DesktopLook {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
+    },
+    /// Several steps in one application, and what changed.
+    DesktopRun {
+        window: String,
+        steps: Vec<desktop::DesktopStep>,
+    },
     InspectUi,
     UpdateUi {
         patch: Box<UiPatch>,

@@ -660,6 +660,20 @@ pub const COMMANDS: &[CommandEntry] = &[
         true,
     ),
     cmd(
+        "desktop",
+        &["desktop", "look"],
+        "List usable windows, or read one window quickly",
+        Gate::DesktopControl,
+        false,
+    ),
+    cmd(
+        "desktop",
+        &["desktop", "run"],
+        "Carry out several steps in one application",
+        Gate::DesktopControl,
+        true,
+    ),
+    cmd(
         "permissions",
         &["permissions", "list"],
         "Inspect permission profiles",

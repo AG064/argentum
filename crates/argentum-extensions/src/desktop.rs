@@ -100,6 +100,7 @@ pub enum DesktopError {
     TargetUnavailable,
     TargetChanged,
     TargetNotForeground,
+    ProgramRefused,
     TargetMinimized,
     TargetCloaked,
     TargetNotResponding,
@@ -130,6 +131,7 @@ impl std::fmt::Display for DesktopError {
             Self::TargetUnavailable => "the target process or window cannot be inspected",
             Self::TargetChanged => "the target window identity changed",
             Self::TargetNotForeground => "the target window is not the foreground window",
+            Self::ProgramRefused => "this program is never controlled: Argentum itself, terminals, password managers and system settings",
             Self::TargetMinimized => "the target window is minimized",
             Self::TargetCloaked => "the target window is cloaked",
             Self::TargetNotResponding => "the target window is not responding",
@@ -1042,6 +1044,9 @@ fn validate_window(
     if window_process(hwnd) != identity.process_id {
         return Err(DesktopError::TargetChanged);
     }
+    if crate::desktop_run::refused_process(identity.process_id) {
+        return Err(DesktopError::ProgramRefused);
+    }
     let current = window_identity(hwnd)?;
     if current.title != identity.title
         || current.class_name != identity.class_name
@@ -1130,7 +1135,7 @@ fn window_identity(hwnd: HWND) -> Result<DesktopWindowIdentity, DesktopError> {
     })
 }
 
-fn window_text(hwnd: HWND) -> Result<String, DesktopError> {
+pub(crate) fn window_text(hwnd: HWND) -> Result<String, DesktopError> {
     let length = unsafe { GetWindowTextLengthW(hwnd) };
     if length < 0 {
         return Err(DesktopError::TargetUnavailable);
@@ -1147,7 +1152,7 @@ fn window_text(hwnd: HWND) -> Result<String, DesktopError> {
     Ok(String::from_utf16_lossy(&buffer[..written]))
 }
 
-fn window_class(hwnd: HWND) -> Result<String, DesktopError> {
+pub(crate) fn window_class(hwnd: HWND) -> Result<String, DesktopError> {
     let mut buffer = vec![0u16; MAX_DESKTOP_NAME_CHARS.saturating_add(1)];
     let written = unsafe { GetClassNameW(hwnd, &mut buffer) };
     let written = usize::try_from(written.max(0))
@@ -1167,13 +1172,13 @@ fn window_rect(hwnd: HWND) -> Result<DesktopRect, DesktopError> {
     })
 }
 
-fn window_process(hwnd: HWND) -> u32 {
+pub(crate) fn window_process(hwnd: HWND) -> u32 {
     let mut process_id = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process_id)) };
     process_id
 }
 
-fn window_is_cloaked(hwnd: HWND) -> bool {
+pub(crate) fn window_is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     let result = unsafe {
         DwmGetWindowAttribute(
@@ -1186,7 +1191,7 @@ fn window_is_cloaked(hwnd: HWND) -> bool {
     result.is_err() || cloaked != 0
 }
 
-fn window_is_responding(hwnd: HWND) -> bool {
+pub(crate) fn window_is_responding(hwnd: HWND) -> bool {
     let result = unsafe {
         SendMessageTimeoutW(
             hwnd,
@@ -1201,7 +1206,7 @@ fn window_is_responding(hwnd: HWND) -> bool {
     result.0 != 0
 }
 
-fn is_foreground(hwnd: HWND) -> bool {
+pub(crate) fn is_foreground(hwnd: HWND) -> bool {
     let foreground = unsafe { GetForegroundWindow() };
     if foreground == hwnd {
         return true;
@@ -1209,7 +1214,7 @@ fn is_foreground(hwnd: HWND) -> bool {
     !foreground.is_invalid() && unsafe { GetAncestor(foreground, GA_ROOT) } == hwnd
 }
 
-fn secure_desktop_ok() -> bool {
+pub(crate) fn secure_desktop_ok() -> bool {
     let Ok(desktop) =
         (unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) })
     else {
@@ -1237,7 +1242,7 @@ fn secure_desktop_ok() -> bool {
     String::from_utf16_lossy(&buffer[..length]).eq_ignore_ascii_case("Default")
 }
 
-fn same_session(process_id: u32) -> bool {
+pub(crate) fn same_session(process_id: u32) -> bool {
     let mut target = 0u32;
     let mut current = 0u32;
     let target_ok = unsafe { ProcessIdToSessionId(process_id, &mut target) }.is_ok();
@@ -1245,7 +1250,7 @@ fn same_session(process_id: u32) -> bool {
     target_ok && current_ok && target == current
 }
 
-fn process_elevation(process_id: u32) -> Result<bool, DesktopError> {
+pub(crate) fn process_elevation(process_id: u32) -> Result<bool, DesktopError> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) }
         .map_err(|_| DesktopError::TargetUnavailable)?;
     let result = token_elevation(process);
@@ -1253,7 +1258,7 @@ fn process_elevation(process_id: u32) -> Result<bool, DesktopError> {
     result
 }
 
-fn current_process_elevated() -> Result<bool, DesktopError> {
+pub(crate) fn current_process_elevated() -> Result<bool, DesktopError> {
     token_elevation(unsafe { GetCurrentProcess() }).map_err(|_| DesktopError::Unavailable)
 }
 
@@ -1601,7 +1606,7 @@ fn truncate(value: &str, maximum: usize) -> String {
     value.chars().take(maximum).collect()
 }
 
-fn control_type_name(control_type: i32) -> &'static str {
+pub(crate) fn control_type_name(control_type: i32) -> &'static str {
     match control_type {
         50000 => "ControlType.Button",
         50001 => "ControlType.Calendar",
@@ -1646,14 +1651,14 @@ fn control_type_name(control_type: i32) -> &'static str {
     }
 }
 
-fn press_key_events(key: VIRTUAL_KEY) -> Vec<INPUT> {
+pub(crate) fn press_key_events(key: VIRTUAL_KEY) -> Vec<INPUT> {
     vec![
         keyboard_event(key, KEYBD_EVENT_FLAGS(0)),
         keyboard_event(key, KEYEVENTF_KEYUP),
     ]
 }
 
-fn unicode_events(unit: u16) -> Vec<INPUT> {
+pub(crate) fn unicode_events(unit: u16) -> Vec<INPUT> {
     vec![
         INPUT {
             r#type: INPUT_KEYBOARD,
@@ -1682,7 +1687,7 @@ fn unicode_events(unit: u16) -> Vec<INPUT> {
     ]
 }
 
-fn chord_events(chord: &KeyChord) -> Vec<INPUT> {
+pub(crate) fn chord_events(chord: &KeyChord) -> Vec<INPUT> {
     let mut events = Vec::with_capacity(8);
     if chord.control {
         events.push(keyboard_event(VK_CONTROL, KEYBD_EVENT_FLAGS(0)));
@@ -1722,7 +1727,7 @@ fn keyboard_event(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-fn send_events(events: &[INPUT]) -> Result<u32, DesktopError> {
+pub(crate) fn send_events(events: &[INPUT]) -> Result<u32, DesktopError> {
     let inserted = unsafe { SendInput(events, size_of::<INPUT>() as i32) };
     if usize::try_from(inserted).unwrap_or(0) != events.len() {
         return Err(DesktopError::InputRejected);
