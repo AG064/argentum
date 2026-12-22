@@ -8675,7 +8675,12 @@ where
             "--non-interactive" => options.non_interactive = true,
             "--isolated" => {}
             "--jsonl" if command == "serve" => {}
-            unknown if unknown.starts_with('-') && command != "desktop" => {
+            // `voice set speed -3` has a number there, not an option.
+            unknown
+                if unknown.starts_with('-')
+                    && command != "desktop"
+                    && !(command == "voice" && unknown.parse::<i32>().is_ok()) =>
+            {
                 return Err(format!("unknown option '{unknown}'"));
             }
             value if command == "run" && prompt.is_none() => prompt = Some(value.to_owned()),
@@ -8921,6 +8926,7 @@ where
                                 | "module-setting"
                                 | "trajectory"
                                 | "module"
+                                | "modules"
                                 | "backend"
                         )
                     )
