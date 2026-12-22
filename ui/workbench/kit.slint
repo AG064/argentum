@@ -386,8 +386,8 @@ export component Chip inherits Rectangle {
     in property <color> tint: Theme.text-2;
     // Shows the icon alone, where there is no room. Screen readers still get the label.
     in property <bool> icon-only: false;
-    // An icon alone is as wide as a finger needs.
-    property <length> side: root.icon-only && App.touch_device ? (Theme.touch-target - Theme.icon-sm) / 2 : Theme.sp8;
+    // An icon alone is square, so it is as wide as a finger needs on a phone.
+    property <length> side: root.icon-only ? max(Theme.sp8, (Theme.chip - Theme.icon-sm) / 2) : Theme.sp8;
     callback clicked();
     height: Theme.chip;
     min-width: lay.min-width;
