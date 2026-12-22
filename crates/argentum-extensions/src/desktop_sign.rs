@@ -39,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindow, IsWindowVisible, IsZoomed, PeekMessageW, RegisterClassW, SetWindowPos,
     ShowWindow, UpdateLayeredWindow, GWL_EXSTYLE, GW_HWNDPREV, HWND_TOP, HWND_TOPMOST, MSG,
     PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -694,16 +694,14 @@ impl Layer {
 
     fn put(&self, at: POINT) -> bool {
         unsafe {
-            UpdateLayeredWindow(
+            SetWindowPos(
                 self.window,
                 None,
-                Some(&at),
-                None,
-                None,
-                None,
-                COLORREF(0),
-                None,
-                ULW_ALPHA,
+                at.x,
+                at.y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING,
             )
         }
         .is_ok()
