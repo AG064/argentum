@@ -517,6 +517,19 @@ export global App {
     in-out property <[AttachmentView]> live_attachments: [];
     // Why a file was not attached, or empty.
     in-out property <string> attachment_notice: "";
+    // The notice is about pictures being off, so it offers the Modules page.
+    in-out property <bool> attachment_needs_images: false;
+    // Speaking a message and hearing a reply, each only while its module is on.
+    in-out property <bool> voice_input_on: false;
+    in-out property <bool> read_aloud_on: false;
+    in-out property <string> voice_state: "idle"; // idle | listening | working
+    in-out property <int> voice_seconds: 0;
+    in-out property <string> voice_notice: "";
+    in-out property <string> reading_id: ""; // the reply being read aloud
+    // Starts listening, or stops and adds the words to the message.
+    callback toggle_voice();
+    // Reads a reply (its id and text) aloud, or stops it.
+    callback read_aloud(string, string);
     // Shows the file picker. The host adds the files it reads.
     callback attach_files();
     // Reads files from the clipboard. True when it held files or a picture,

@@ -1071,18 +1071,31 @@ fn agent_module_capabilities() -> impl Iterator<Item = CapabilityRegistration> {
                 .map(|permission| permission.label())
                 .collect::<Vec<_>>()
                 .join(", ");
-            let needs = if permissions.is_empty() {
+            let needs = if let Some(access) = module.access {
+                format!("Reaches: {access}.")
+            } else if permissions.is_empty() {
                 "Needs no permission beyond the model provider you chose.".to_owned()
             } else {
                 format!("Needs: {permissions}.")
             };
-            disabled_configurable_capability(
+            let mut capability = disabled_configurable_capability(
                 module.capability_id,
                 module.label,
                 HarnessCapabilityKind::Integration,
                 &format!("{} {needs}", module.summary),
                 vec!["approval.write"],
-            )
+            );
+            if [
+                argentum_domain::modules::VOICE_INPUT_CAPABILITY,
+                argentum_domain::modules::READ_ALOUD_CAPABILITY,
+            ]
+            .contains(&module.capability_id)
+                && !cfg!(windows)
+            {
+                capability.available = false;
+                capability.unavailable_reason = "Available on Windows only for now.".into();
+            }
+            capability
         })
 }
 

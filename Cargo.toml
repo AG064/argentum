@@ -25,6 +25,7 @@ members = [
     "crates/argentum-tools",
     "crates/argentum-ui",
     "crates/argentum-security",
+    "crates/argentum-speech",
     "crates/argentum-store",
     "crates/argentum-workspaces",
     "crates/argentum-platform",
@@ -58,6 +59,7 @@ argentum-changes = { path = "crates/argentum-changes" }
 argentum-devices = { path = "crates/argentum-devices" }
 argentum-platform = { path = "crates/argentum-platform" }
 argentum-providers = { path = "crates/argentum-providers" }
+argentum-speech = { path = "crates/argentum-speech" }
 argentum-browser = { path = "crates/argentum-browser" }
 argentum-gitview = { path = "crates/argentum-gitview" }
 argentum-update = { path = "crates/argentum-update" }

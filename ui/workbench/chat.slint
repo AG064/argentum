@@ -474,6 +474,13 @@ component AssistantMessage inherits Rectangle {
             opacity: App.touch_device || hover.has-hover ? 1 : 0;
             animate opacity { duration: Theme.quick; }
             CopyBtn { text: message.text; tip: "Copy response"; }
+            if App.read_aloud_on: IconBtn {
+                size: parent.height;
+                glyph: Theme.icon-sm;
+                icon: App.reading_id == message.id ? "stop" : "play";
+                tip: App.reading_id == message.id ? "Stop reading" : "Read aloud";
+                clicked => { App.read_aloud(message.id, message.text); }
+            }
             if message.meta != "": Label {
                 text: message.meta;
                 tone: "muted";
@@ -1073,7 +1080,16 @@ export component Composer inherits Rectangle {
             opened(index) => { App.open_attachment("", index); }
             removed(index) => { App.remove_attachment(index); }
         }
-        if App.attachment_notice != "": Label { text: App.attachment_notice; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        if App.attachment_notice != "": HorizontalLayout {
+            spacing: Theme.sp8;
+            Label { horizontal-stretch: 1; text: App.attachment_notice; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+            if App.attachment_needs_images && !App.images_module_on: Btn {
+                small: true;
+                label: "Open Modules";
+                clicked => { App.modules_tab = "browse"; App.search_modules("pictures"); App.settings_section = "modules"; App.open_settings(); }
+            }
+        }
+        if App.voice_notice != "" && App.voice_state == "idle": Label { text: App.voice_notice; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
         Rectangle {
             height: root.shown-height;
             clip: true;
@@ -1175,6 +1191,17 @@ export component Composer inherits Rectangle {
                 trailing-chevron: false;
                 max-label: 120px;
                 clicked => { App.attach_files(); }
+            }
+            // The label says it is listening, so the state is never only color.
+            if App.voice_input_on: Chip {
+                y: (parent.height - self.height) / 2;
+                icon: App.voice_state == "listening" ? "stop" : "radio";
+                label: App.voice_state == "listening" ? "Listening, \{App.voice_seconds} s. Stop" : App.voice_state == "working" ? "Finishing" : "Speak";
+                tint: App.voice_state == "listening" ? Theme.danger : Theme.text-2;
+                enabled: App.voice_state != "working";
+                trailing-chevron: false;
+                max-label: 170px;
+                clicked => { if App.voice_state != "working" { App.toggle_voice(); } }
             }
             Rectangle { horizontal-stretch: 1; }
             // While a run works, Enter queues the text and Steer adds it to the run.

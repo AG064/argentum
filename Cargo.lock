@@ -410,6 +410,7 @@ dependencies = [
  "argentum-providers",
  "argentum-runtime",
  "argentum-security",
+ "argentum-speech",
  "argentum-store",
  "argentum-tools",
  "argentum-update",
@@ -696,6 +697,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "argentum-speech"
+version = "0.1.8"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows",
+]
+
+[[package]]
 name = "argentum-store"
 version = "0.1.8"
 dependencies = [
@@ -742,6 +752,7 @@ version = "0.1.8"
 dependencies = [
  "argentum-domain",
  "argentum-harness",
+ "argentum-speech",
  "base64 0.23.1",
  "image",
  "jiff",

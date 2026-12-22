@@ -24,6 +24,8 @@ use crate::{App, AttachmentView, MainWindow};
 pub type AttachmentLoader =
     Arc<dyn Fn(SessionId, MessageId, u32) -> Option<AttachmentContent> + Send + Sync>;
 
+/// Why a picture was left out. The composer adds a button to the Modules page.
+const PICTURES_OFF: &str = "Pictures need Images in messages, which is off.";
 /// Pixels of a card thumbnail: twice its size, so it stays sharp on dense screens.
 const THUMB_PIXELS: u32 = 80;
 /// Longest side of the picture in the larger preview.
@@ -305,6 +307,7 @@ pub fn add_pending_files(window: &MainWindow, files: Vec<FileAttachment>) {
             Err(reason) => notice = reason,
         }
     }
+    app.set_attachment_needs_images(notice == PICTURES_OFF);
     app.set_attachment_notice(notice.into());
     publish_pending(window);
 }
@@ -320,9 +323,7 @@ fn build_pending(file: FileAttachment, images_on: bool) -> Result<Pending, Strin
     };
     let meta = att::describe(&file.name, &bytes, file.pdf_text.as_deref(), file.pdf_pages);
     if meta.kind == AttachmentKind::Image && !images_on {
-        return Err(
-            "Pictures need Images in messages. Turn it on in Settings > Modules.".to_owned(),
-        );
+        return Err(PICTURES_OFF.to_owned());
     }
     let mut sizes = PENDING.with(|pending| {
         pending

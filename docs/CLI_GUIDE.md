@@ -620,6 +620,9 @@ few suggest. Shell completion is not included.
 | `harness backend` | harness | Enable or disable a local backend |  |
 | `harness module` | harness | Install, enable, disable or remove a module |  |
 | `harness trajectory` | harness | Inspect a session trajectory |  |
+| `voice listen` | voice | Speak and print the words, recognized on this computer |  |
+| `voice file` | voice | Print the words of a WAV recording |  |
+| `voice say` | voice | Read text aloud |  |
 | `desktop status` | desktop | Show desktop-control build and capability status | `desktop-control` build |
 | `desktop list` | desktop | List bounded top-level windows | `desktop-control` build |
 | `desktop inspect` | desktop | Inspect a bounded UIA element tree | `desktop-control` build |
@@ -687,6 +690,24 @@ few suggest. Shell completion is not included.
 | `self` | reserved | Reserved self-management command | Reserved |
 | `update` | reserved | Reserved self-update command | Reserved |
 
+## Voice
+
+Speaking a message and hearing a reply are two modules, Voice input and Read replies
+aloud. Both start off. They use the speech recognition and voices Windows already
+has, so nothing is downloaded, and no audio is saved or sent.
+
+```powershell
+argentum harness capability module.voice-input enable
+argentum voice listen
+argentum voice file C:\path\to\speech.wav
+argentum harness capability module.read-aloud enable
+argentum voice say "The tests passed"
+```
+
+`voice listen` records until you press Enter, for two minutes at most, and prints the
+words. It needs a person at an interactive terminal, so a script or the agent cannot
+open the microphone. Linux, macOS and Android have no voice support yet.
+
 ## Windows voice draft companion
 
 In the Windows CLI package, open `argentum-voice.exe`. Confirm to listen for
@@ -697,5 +718,5 @@ and press Send yourself. Clipboard history or sync, if enabled in Windows, may
 retain copied text. No audio is saved or sent by the companion. For a recording,
 use `argentum-voice.exe --wave C:\path\to\speech.wav` instead. To emit the
 transcript to standard output rather than the clipboard, explicitly add
-`--transcript-only` to that file command. This is a separate Windows utility,
-not an in-app microphone or a cross-platform transcription service.
+`--transcript-only` to that file command. This is a separate Windows utility
+for other programs. The app and `argentum voice` do not need it.
