@@ -8636,6 +8636,7 @@ The reply stream broke. Retrying (attempt {} of {}).
     }
 
     fn clear_run_state(&self, run_id: RunId, session_id: SessionId) {
+        argentum_tools::desktop_use_finished(run_id);
         if let Ok(mut goals) = self.goal_runs.lock() {
             goals.remove(&run_id);
         }

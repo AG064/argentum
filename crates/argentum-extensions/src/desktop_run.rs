@@ -57,6 +57,7 @@ use crate::desktop::{
     window_text, DesktopError,
 };
 use crate::desktop_drawn::{self, Reader};
+use crate::desktop_sign;
 
 /// Controls read from one application, and lines sent to the model.
 const MAX_NODES: usize = 2_000;
@@ -465,6 +466,7 @@ impl Engine {
         let clock = Instant::now();
         let root = find_window(window)?;
         let process = check_window(root)?;
+        desktop_sign::using(&viewer, root);
         let watch = Watch::start(process);
         let key = (viewer, root.0 as isize);
         // The view the last run ended with is where this one starts. Each step
@@ -711,6 +713,7 @@ impl Engine {
         if step.kind == DesktopStepKind::Click {
             if let Some(at) = argentum_domain::desktop::click_point(target) {
                 check_live(root, process)?;
+                desktop_sign::touching(root, root, around(root, at));
                 return click(root, at, watch);
             }
         }
@@ -732,14 +735,20 @@ impl Engine {
                         looked = true;
                         continue;
                     }
+                    let shown = || {
+                        let place = node.at.map_or(node.place, |at| around(node.top, at));
+                        desktop_sign::touching(root, node.top, place);
+                    };
                     match ready(node) {
                         Ok(()) if step.kind == DesktopStepKind::Wait => {
                             return Ok(());
                         }
                         Ok(()) if node.at.is_some() || step.kind == DesktopStepKind::Click => {
+                            shown();
                             return self.click_node(node, step, watch);
                         }
                         Ok(()) => {
+                            shown();
                             watch.mark();
                             return self.act(node, step, cancel);
                         }
@@ -953,6 +962,21 @@ fn only_a_frame(nodes: &[Node]) -> bool {
         bar = (node.role == "titlebar").then_some(node.depth);
         bar.is_some() || !node.shown()
     })
+}
+
+/// A small square around a point counted from the window's corner.
+fn around(top: HWND, at: (i32, i32)) -> RECT {
+    const HALF: i32 = 12;
+    let mut frame = RECT::default();
+    if unsafe { GetWindowRect(top, &mut frame) }.is_err() {
+        return RECT::default();
+    }
+    RECT {
+        left: frame.left + at.0 - HALF,
+        top: frame.top + at.1 - HALF,
+        right: frame.left + at.0 + HALF,
+        bottom: frame.top + at.1 + HALF,
+    }
 }
 
 fn click(top: HWND, at: (i32, i32), watch: &Watch) -> Result<(), Stop> {

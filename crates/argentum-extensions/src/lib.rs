@@ -11,6 +11,8 @@ pub mod desktop;
 mod desktop_drawn;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub mod desktop_run;
+#[cfg(all(windows, feature = "desktop-control"))]
+pub mod desktop_sign;
 pub mod http;
 pub mod lifecycle;
 pub mod package;
