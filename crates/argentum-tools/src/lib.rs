@@ -2296,7 +2296,7 @@ async fn execute_builtin(
 }
 
 /// Takes the sign off the windows a run used, when the run is over.
-pub fn desktop_use_finished(run_id: RunId) {
+pub fn desktop_use_finished(run_id: argentum_domain::RunId) {
     #[cfg(all(windows, feature = "desktop-control"))]
     argentum_extensions::desktop_sign::finished(&run_id.to_string());
     #[cfg(not(all(windows, feature = "desktop-control")))]
