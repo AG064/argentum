@@ -38,35 +38,28 @@ pub(super) struct PendingAppChange {
 pub(super) fn app_inspect_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
-        "properties": {
-            "sessions": { "type": "boolean", "description": "Also list this project's sessions. Their titles go to the model provider, so this asks the user." }
-        },
+        "properties": { "sessions": { "type": "boolean", "description": "Also list sessions. Asks the user." } },
         "additionalProperties": false
     })
 }
 
+/// Short, because it goes with every request. `AppPatch::validate` has the limits
+/// and answers a wrong call with the reason.
 pub(super) fn app_update_schema() -> serde_json::Value {
-    use argentum_domain::app_control::{MAX_APP_CHANGES, MAX_APP_SESSION_TITLE_CHARS};
     serde_json::json!({
         "type": "object",
         "properties": {
-            "capabilities": {
-                "type": "object",
-                "description": "Capability ids from argentum_inspect mapped to on or off.",
-                "maxProperties": MAX_APP_CHANGES,
-                "additionalProperties": { "type": "boolean" }
-            },
-            "session_model": { "type": "string", "maxLength": 256, "description": "A model of the selected provider, for this session only. `default` goes back to the selected model." },
-            "provider": { "type": "string", "maxLength": 256, "description": "The id of a provider that is already set up." },
-            "model": { "type": "string", "maxLength": 256, "description": "The model to select for every session." },
+            "capabilities": { "type": "object", "description": "Ids mapped to on or off.", "additionalProperties": { "type": "boolean" } },
+            "session_model": { "type": "string", "description": "For this session only, or `default`." },
+            "provider": { "type": "string" },
+            "model": { "type": "string", "description": "For every session." },
             "sessions": {
                 "type": "array",
-                "maxItems": MAX_APP_CHANGES,
                 "items": {
                     "type": "object",
                     "properties": {
-                        "id": { "type": "string", "description": "Leave out for this session." },
-                        "title": { "type": "string", "maxLength": MAX_APP_SESSION_TITLE_CHARS },
+                        "id": { "type": "string", "description": "This session if left out." },
+                        "title": { "type": "string" },
                         "pinned": { "type": "boolean" },
                         "archived": { "type": "boolean" }
                     },

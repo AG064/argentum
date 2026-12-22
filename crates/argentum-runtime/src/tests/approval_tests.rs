@@ -679,7 +679,7 @@ async fn f05_observe_guidance_and_context_access_follow_effective_policy() {
         // tools, and Git only in a repository.
         assert_eq!(
             requests[0].tools.len(),
-            12 - super::hidden_by_workspace(fixture.directory.path(), &["git_read"])
+            13 - super::hidden_by_workspace(fixture.directory.path(), &["git_read"])
         );
         assert!(requests[0]
             .system

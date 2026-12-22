@@ -40,10 +40,10 @@ mod working_context_http;
 const FILE_CONTENT: &str = "F01 real disposable file content 7b920a\n";
 const EXPECTED_TOOLS: &[&str] = &[
     "apply_patch",
-    "cancel_process_job",
-    "copy_file",
     "argentum_inspect",
     "argentum_update",
+    "cancel_process_job",
+    "copy_file",
     "create_directory",
     "delete_file",
     "edit_text",

@@ -16646,9 +16646,12 @@ mod tests {
         // Includes the plan, question and memory tools.
         assert_eq!(
             definitions.len(),
-            12 - hidden_by_workspace(runtime.workspace.root(), &["git_read"])
+            13 - hidden_by_workspace(runtime.workspace.root(), &["git_read"])
         );
         assert!(definitions.iter().any(|tool| tool.name == "ui_inspect"));
+        assert!(!definitions
+            .iter()
+            .any(|tool| tool.name == "argentum_update"));
         assert!(!definitions.iter().any(|tool| tool.name == "ui_update"));
         assert!(definitions.iter().any(|tool| tool.name == "read_text"));
         assert!(!definitions.iter().any(|tool| tool.name == "write_text"));
@@ -18669,8 +18672,8 @@ mod tests {
         );
         assert_eq!(
             runtime.tool_count(),
-            // 26 built-in tools and the three Web module tools.
-            29 + usize::from(cfg!(feature = "extensions"))
+            // 28 built-in tools and the three Web module tools.
+            31 + usize::from(cfg!(feature = "extensions"))
                 + 8 * usize::from(cfg!(feature = "desktop-control"))
         );
         assert!(runtime
