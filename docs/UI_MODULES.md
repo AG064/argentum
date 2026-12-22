@@ -60,14 +60,19 @@ shows a notice instead of opening.
 
 Module sets (`module_profile`) switch several at once: `focused` (shown as
 Minimal), `standard`, `review`, `trace`, and `full` (shown as Everything). The
-Modules page shows what the chosen set includes.
+Interface tab of the Modules page shows what the chosen set includes.
 
-Activity and Trajectory are filled by services of the same names under Settings >
-Capabilities > Harness services. Turning either module on, by itself or with a set,
+The Modules page has three tabs. Browse lists every module with its access and a
+search field. Installed holds the ones on this computer, with their switches and
+Remove for the parts that can be removed. Interface holds the sets and the panels
+in the table above. Installing never turns a module on, and turning one on always
+shows what it can reach first. The llama.cpp runtime is on the same page.
+
+Activity and Trajectory are filled by services of the same names under Settings > Modules. Turning either module on, by itself or with a set,
 starts its service too. Both only read the session's own records.
 
 Agent modules, which add tools for the agent such as Web fetch, are separate.
-They are switched in Settings > Capabilities and described in
+They are switched in Settings > Modules and described in
 `docs/AGENT_MODULES.md`.
 
 ### Choose defaults for what the agent can do

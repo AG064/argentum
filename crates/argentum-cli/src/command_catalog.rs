@@ -549,6 +549,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "harness",
+        &["harness", "modules"],
+        "List modules with what each can reach",
+        Gate::None,
+        false,
+    ),
+    cmd(
+        "harness",
         &["harness", "profile"],
         "Select a harness profile",
         Gate::None,

@@ -4823,7 +4823,7 @@ impl RuntimeService {
             harness.capability_is_enabled(&policy, argentum_domain::modules::IMAGES_CAPABILITY)
         }) {
             return Err(self.refuse_images(
-                "Turn on Images in messages in Settings > Capabilities to attach pictures.",
+                "Turn on Images in messages in Settings > Modules to attach pictures.",
             ));
         }
         if images.len() > argentum_providers::MAX_ATTACHED_IMAGES {

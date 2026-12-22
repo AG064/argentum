@@ -29,6 +29,7 @@ pub mod hooks;
 pub mod imports;
 pub mod memory;
 pub mod model_tiers;
+pub mod module_cards;
 pub mod modules;
 pub mod process_job_contract;
 pub mod recovery;

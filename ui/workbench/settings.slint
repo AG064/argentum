@@ -7,7 +7,8 @@ import { App, Mods } from "state.slint";
 import { Badge, Btn, Divider, VDivider, Field, Focus, Icon, IconBtn, Label, Meter, Row, Scroller, SectionLabel, Sheet, Spinner, Switch } from "kit.slint";
 import { BrandMark } from "../components/brand.slint";
 import { RichBlocks } from "rich.slint";
-import { BudgetSection, CapabilitiesPage, CredentialSection, DiagnosticsPage, GrantsSection, LocalModelSection, MemorySection, Notice, RuntimeOffer, PresetChips, ProviderCatalog, ToolsPage, VerificationPage } from "ops.slint";
+import { ModuleCardView } from "../view-models.slint";
+import { AddonProgress, BudgetSection, CapabilitiesPage, CredentialSection, DiagnosticsPage, Fact, GrantsSection, LocalModelSection, MemorySection, Notice, RuntimeOffer, PresetChips, ProviderCatalog, ToolsPage, VerificationPage } from "ops.slint";
 
 component Heading inherits VerticalLayout {
     in property <string> title;
@@ -403,32 +404,153 @@ component DevicesPage inherits VerticalLayout {
     if App.device_pair_state == "error": Label { text: App.device_pair_detail; tone: "danger"; size: "sm"; wrap: word-wrap; overflow: clip; }
 }
 
+// What a module does, who made it and what it can reach. Access is shown before it
+// can be turned on.
+component ModuleCard inherits Rectangle {
+    in property <ModuleCardView> card;
+    // Installed shows the controls right away; Browse shows them once it is open.
+    in property <bool> manage: false;
+    private property <bool> open: false;
+    private property <bool> review: false;
+    private property <bool> can-change: !App.running && App.harness_pending == "";
+    function change(on: bool) {
+        root.review = false;
+        if card.kind == "service" {
+            App.set_harness_module(card.id, on ? "enable" : "disable");
+        } else {
+            App.set_harness_capability_enabled(card.id, on);
+        }
+    }
+    height: lay.preferred-height;
+    border-radius: Theme.r-md;
+    border-width: Theme.hair;
+    border-color: Theme.border;
+    lay := VerticalLayout {
+        padding: Theme.sp12;
+        spacing: Theme.sp8;
+        HorizontalLayout {
+            spacing: Theme.sp8;
+            Text { horizontal-stretch: 1; text: card.label; color: Theme.text; font-size: Theme.fs-md; font-weight: Theme.w-medium; vertical-alignment: center; wrap: word-wrap; }
+            Badge {
+                y: (parent.height - self.height) / 2;
+                text: card.recovery ? "Needs recovery" : !card.available ? "Not available" : !card.installed ? "Not installed" : card.on ? "On" : "Off";
+                tint: card.recovery ? Theme.danger : card.on && card.available ? Theme.ok : Theme.text-2;
+            }
+        }
+        Label { text: card.summary; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        if !card.available && card.reason != "": Label { text: card.reason; tone: "muted"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        if root.open || root.review || root.manage: VerticalLayout {
+            spacing: Theme.sp2;
+            Fact { name: "Can reach"; value: card.access; }
+            if card.tools != "" && (root.open || root.review): Fact { name: "Gives the agent"; value: card.tools; }
+            if card.settings != "" && root.open: Fact { name: "Settings"; value: card.settings; }
+            if root.open: Fact { name: "Publisher"; value: card.publisher; }
+            if root.open: Fact { name: "Version"; value: card.version + (card.removable ? "" : ", comes and updates with Argentum"); }
+        }
+        if root.review: Label { text: "Turn on " + card.label + " with this access? Your approval settings still apply to each action."; size: "sm"; wrap: word-wrap; overflow: clip; }
+        HorizontalLayout {
+            spacing: Theme.sp8;
+            alignment: start;
+            if root.review: Btn { label: "Turn on"; spoken: "Turn on " + card.label; kind: "primary"; small: true; enabled: root.can-change; clicked => { root.change(true); } }
+            if root.review: Btn { label: "Cancel"; small: true; clicked => { root.review = false; } }
+            if !root.review && card.recovery: Btn { label: "Recover"; spoken: "Recover " + card.label; small: true; enabled: root.can-change; clicked => { root.change(false); } }
+            if !root.review && !card.recovery && !card.installed: Btn { label: "Install"; spoken: "Install " + card.label; small: true; enabled: root.can-change; clicked => { App.set_harness_module(card.id, "install"); } }
+            if !root.review && !card.recovery && card.installed && card.available && !card.on: Btn { label: "Turn on"; spoken: "Review the access of " + card.label; small: true; enabled: root.can-change; clicked => { root.review = true; } }
+            if !root.review && !card.recovery && card.installed && card.on: Btn { label: "Turn off"; spoken: "Turn off " + card.label; small: true; enabled: root.can-change; clicked => { root.change(false); } }
+            if !root.review && root.manage && card.removable && card.installed && !card.on && !card.recovery: Btn { label: "Remove"; spoken: "Remove " + card.label; small: true; enabled: root.can-change; clicked => { App.set_harness_module(card.id, "remove"); } }
+            if !root.review: Btn { label: root.open ? "Less" : "Details"; spoken: (root.open ? "Hide details of " : "Details of ") + card.label; small: true; clicked => { root.open = !root.open; } }
+        }
+    }
+}
+
+// The llama.cpp runtime, the one module with files of its own to download.
+component RuntimeCard inherits Rectangle {
+    height: lay.preferred-height;
+    border-radius: Theme.r-md;
+    border-width: Theme.hair;
+    border-color: Theme.border;
+    lay := VerticalLayout {
+        padding: Theme.sp12;
+        spacing: Theme.sp8;
+        HorizontalLayout {
+            spacing: Theme.sp8;
+            Text { horizontal-stretch: 1; text: "Local models (llama.cpp)"; color: Theme.text; font-size: Theme.fs-md; font-weight: Theme.w-medium; vertical-alignment: center; wrap: word-wrap; }
+            Badge { y: (parent.height - self.height) / 2; text: App.addon_runtime_installed ? "Installed" : "Not installed"; tint: App.addon_runtime_installed ? Theme.ok : Theme.text-2; }
+        }
+        Label { text: "Runs models on this computer. Installing downloads the program and starts nothing. Each model asks before it starts."; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        Fact { name: "Can reach"; value: "Its own folder and this computer only, once you start a model"; }
+        Fact { name: "Publisher"; value: "ggml-org"; }
+        if !App.addon_runtime_installed && App.addon_runtime_offer != "": Label { text: App.addon_runtime_offer; tone: "muted"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        if App.addon_detail != "" && App.addon_state != "confirm": Label { text: App.addon_detail; tone: App.addon_error ? "danger" : "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        if App.addon_active_id == "runtime" && (App.addon_state == "confirm" || App.addon_state == "installing"): AddonProgress { }
+        if App.addon_state == "idle": HorizontalLayout {
+            alignment: start;
+            spacing: Theme.sp8;
+            if !App.addon_runtime_installed && App.addon_runtime_available: Btn { label: "Install"; spoken: "Install llama.cpp"; small: true; clicked => { App.addon_choose("runtime"); } }
+            if App.addon_runtime_installed: Btn { label: "Models and removal"; small: true; clicked => { App.settings_section = "providers"; } }
+        }
+    }
+}
+
 component ModulesPage inherits VerticalLayout {
     spacing: Theme.sp14;
     Heading {
         title: "Modules";
-        detail: "Everything besides the chat and the provider chooser is optional. Modules change what you see, never what the agent may do.";
+        detail: "Optional parts of Argentum. Installing one never turns it on, and you see what it can reach before you do.";
     }
-    PresetChips { }
+    HorizontalLayout {
+        alignment: start;
+        Segmented {
+            options: ["Browse", "Installed", "Interface"];
+            selected: App.modules_tab == "installed" ? "Installed" : App.modules_tab == "interface" ? "Interface" : "Browse";
+            chose(option) => { App.modules_tab = option == "Installed" ? "installed" : option == "Interface" ? "interface" : "browse"; }
+        }
+    }
     if App.harness_error != "": Label { text: App.harness_error; tone: "danger"; size: "sm"; wrap: word-wrap; overflow: clip; }
-    VerticalLayout {
+    if App.modules_tab != "interface" && App.running: Label { text: "Modules can be changed when the agent has finished."; tone: "muted"; size: "sm"; wrap: word-wrap; overflow: clip; }
+    if App.modules_tab == "browse": Field {
+        label: "Search";
+        placeholder: "Web, pictures, computer...";
+        value: App.module_query;
+        edited(text) => { App.search_modules(text); }
+    }
+    if App.modules_tab == "browse" && App.module_matches == 0: Label { text: "No module matches."; tone: "muted"; size: "sm"; }
+    if App.modules_tab != "interface": VerticalLayout {
         spacing: Theme.sp0;
-        for surface in App.harness_surfaces: VerticalLayout {
-            SettingRow {
-                title: surface.label;
-                detail: surface.detail;
-                icon: surface.icon;
-                if surface.configurable: Switch {
-                    y: (parent.height - self.height) / 2;
-                    label: surface.label;
-                    on: surface.visible;
-                    enabled: App.harness_pending == "";
-                    toggled(v) => { App.set_harness_surface_visibility(surface.id, v); }
+        if App.addon_supported && (App.modules_tab == "installed" ? App.addon_runtime_installed : App.module_query == ""): VerticalLayout {
+            padding-bottom: Theme.sp10;
+            RuntimeCard { }
+        }
+        for item in App.module_cards: Rectangle {
+            property <bool> listed: App.modules_tab == "installed" ? item.installed && item.available : item.shown;
+            visible: self.listed;
+            height: self.listed ? one.preferred-height + Theme.sp10 : 0px;
+            one := ModuleCard { y: 0px; card: item; manage: App.modules_tab == "installed"; }
+        }
+    }
+    if App.modules_tab == "interface": VerticalLayout {
+        spacing: Theme.sp14;
+        Label { text: "What you see besides the chat. These switches never change what the agent may do."; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        PresetChips { }
+        VerticalLayout {
+            spacing: Theme.sp0;
+            for surface in App.harness_surfaces: VerticalLayout {
+                SettingRow {
+                    title: surface.label;
+                    detail: surface.detail;
+                    icon: surface.icon;
+                    if surface.configurable: Switch {
+                        y: (parent.height - self.height) / 2;
+                        label: surface.label;
+                        on: surface.visible;
+                        enabled: App.harness_pending == "";
+                        toggled(v) => { App.set_harness_surface_visibility(surface.id, v); }
+                    }
+                    if !surface.configurable && surface.state != "unavailable": Badge { y: (parent.height - self.height) / 2; text: surface.id == "approvals" ? "When needed" : "Always on"; }
+                    if surface.state == "unavailable": Badge { y: (parent.height - self.height) / 2; text: "Coming soon"; }
                 }
-                if !surface.configurable && surface.state != "unavailable": Badge { y: (parent.height - self.height) / 2; text: surface.id == "approvals" ? "When needed" : "Always on"; }
-                if surface.state == "unavailable": Badge { y: (parent.height - self.height) / 2; text: "Coming soon"; }
+                Divider { }
             }
-            Divider { }
         }
     }
 }
