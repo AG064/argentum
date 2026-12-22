@@ -1689,6 +1689,11 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         Arguments::Tools { options, json } => {
             run_tool_list_command(options, json).await?;
         }
+        Arguments::Learn {
+            options,
+            command,
+            json,
+        } => run_learn_command(options, command, json).await?,
         Arguments::Voice {
             options,
             action,
@@ -3743,6 +3748,159 @@ fn connection_state_label(state: argentum_domain::OnboardingConnectionState) -> 
         argentum_domain::OnboardingConnectionState::Reachable => "reachable",
         argentum_domain::OnboardingConnectionState::Failed => "failed",
     }
+}
+
+fn learn_command(words: &[&str]) -> Result<AppCommand, String> {
+    let id = |text: &str| {
+        text.parse::<i64>()
+            .map_err(|_| "that is not an id from 'learn list'".to_owned())
+    };
+    Ok(match words {
+        [] | ["list"] => AppCommand::LoadLearning,
+        ["add", correction, expected @ ..] if !expected.is_empty() => AppCommand::AddCorrection {
+            correction: (*correction).into(),
+            expected: expected.iter().map(|line| (*line).into()).collect(),
+        },
+        ["remove", case] => AppCommand::RemoveCorrection { case_id: id(case)? },
+        ["propose"] => AppCommand::DraftWorkflow { text: None },
+        ["propose", text] => AppCommand::DraftWorkflow {
+            text: Some((*text).into()),
+        },
+        ["compare", version] => AppCommand::CompareWorkflow {
+            revision_id: id(version)?,
+        },
+        ["approve", version] => AppCommand::ApproveWorkflow {
+            revision_id: id(version)?,
+            accept_regressions: false,
+        },
+        ["approve", version, "anyway"] => AppCommand::ApproveWorkflow {
+            revision_id: id(version)?,
+            accept_regressions: true,
+        },
+        ["rollback"] => AppCommand::RollBackWorkflow,
+        _ => {
+            return Err("learn requires 'list', 'add CORRECTION COMMAND...', 'remove CASE_ID', 'propose [TEXT]', 'compare VERSION', 'approve VERSION [anyway]' or 'rollback'".into())
+        }
+    })
+}
+
+async fn run_learn_command(
+    options: CommonOptions,
+    command: AppCommand,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let at_terminal = direct_local_user_interaction(
+        options.non_interactive,
+        json,
+        io::stdin().is_terminal(),
+        io::stdout().is_terminal(),
+    );
+    let config = options.host_config()?;
+    with_one_shot_host(config, move |host| {
+        Box::pin(async move {
+            let mut events = host.client().subscribe();
+            if at_terminal {
+                host.local_handle().dispatch(command).await?;
+            } else {
+                host.client().dispatch(command).await?;
+            }
+            let mut last = None;
+            while let Ok(event) = events.try_recv() {
+                if let argentum_domain::AppEvent::LearningSnapshot {
+                    state,
+                    most_requests,
+                    notice,
+                    refused,
+                    ..
+                } = event
+                {
+                    last = Some((state, most_requests, notice, refused));
+                }
+            }
+            let (state, most_requests, notice, refused) =
+                last.ok_or("the command ended without a result")?;
+            if refused {
+                return Err(notice.unwrap_or_default().into());
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"learning": state, "most_requests": most_requests, "notice": notice})
+                );
+            } else {
+                print_learning(&state, most_requests);
+                if let Some(notice) = notice {
+                    println!("{notice}");
+                }
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
+fn print_learning(state: &argentum_domain::learning::LearningState, most_requests: u64) {
+    println!("Corrections:");
+    for case in &state.cases {
+        println!(
+            "  {} [{}] {} -> {}",
+            case.id,
+            case.repository,
+            case.correction,
+            case.expected.join("; ")
+        );
+    }
+    println!("Versions:");
+    println!(
+        "  built in{}",
+        if state.current.is_none() {
+            " [in use]"
+        } else {
+            ""
+        }
+    );
+    for revision in &state.revisions {
+        let used = if state.current == Some(revision.id) {
+            " [in use]"
+        } else {
+            ""
+        };
+        println!(
+            "  {}{used} {}",
+            revision.id,
+            revision.text.replace('\n', "\n    ")
+        );
+        let Some(comparison) = &revision.comparison else {
+            continue;
+        };
+        println!(
+            "    Compared with {}: {} improved, {} got worse",
+            comparison.model,
+            comparison.improved(),
+            comparison.regressed()
+        );
+        for result in &comparison.results {
+            let word = |passed| if passed { "right" } else { "wrong" };
+            println!(
+                "      [{}{}] {}: {} before, {} now",
+                result.repository,
+                if result.unseen { ", new to it" } else { "" },
+                result.correction,
+                word(result.before),
+                word(result.after)
+            );
+        }
+        for (name, cost) in [
+            ("before", comparison.before_cost),
+            ("now", comparison.after_cost),
+        ] {
+            println!(
+                "    Cost {name}: {} requests, {} tokens in, {} out",
+                cost.requests, cost.input_tokens, cost.output_tokens
+            );
+        }
+    }
+    println!("A comparison takes at most {most_requests} model requests.");
 }
 
 /// Speech on this computer. Each half needs its module on, and the microphone opens
@@ -7230,6 +7388,11 @@ enum Arguments {
         options: CommonOptions,
         json: bool,
     },
+    Learn {
+        options: CommonOptions,
+        command: AppCommand,
+        json: bool,
+    },
     Voice {
         options: CommonOptions,
         action: VoiceAction,
@@ -8017,7 +8180,8 @@ where
     let mut harness_target = None;
     let mut harness_visibility = None;
     let mut desktop_action = None;
-    let mut voice_words = Vec::new();
+    // The words after `voice` or `learn`.
+    let mut words = Vec::new();
     let mut desktop_window = None;
     let mut desktop_steps = None::<String>;
     let mut desktop_hwnd = None;
@@ -8595,7 +8759,7 @@ where
             unknown if command == "desktop" && unknown.starts_with('-') => {
                 return Err(format!("unknown desktop option '{unknown}'"));
             }
-            value if command == "voice" => voice_words.push(value.to_owned()),
+            value if matches!(command, "voice" | "learn") => words.push(value.to_owned()),
             value if command == "desktop" && desktop_action.is_none() => {
                 desktop_action = Some(value.to_owned())
             }
@@ -8753,6 +8917,7 @@ where
                     | "tool"
                     | "desktop"
                     | "voice"
+                    | "learn"
                     | "doctor"
                     | "instructions"
                     | "context"
@@ -8866,8 +9031,16 @@ where
             Ok(Arguments::Tools { options, json })
         }
         "tool" => Err("tool requires 'list'".into()),
+        "learn" => {
+            let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+            Ok(Arguments::Learn {
+                options,
+                command: learn_command(&words)?,
+                json,
+            })
+        }
         "voice" => {
-            let words = voice_words.iter().map(String::as_str).collect::<Vec<_>>();
+            let words = words.iter().map(String::as_str).collect::<Vec<_>>();
             let action = match words[..] {
                 ["listen"] => VoiceAction::Listen,
                 ["file", path] => VoiceAction::File(path.into()),
@@ -10676,6 +10849,7 @@ argentum harness backend enable|disable [OPTIONS]\n  \
 argentum harness module MODULE_ID install|enable|disable|remove [OPTIONS]\n  \
 argentum harness trajectory [SESSION_ID] [OPTIONS]\n  \
 argentum tool list [OPTIONS]\n  \
+argentum learn list|add|remove|propose|compare|approve|rollback [OPTIONS]\n  \
 argentum voice listen|file WAV_FILE|say TEXT [OPTIONS]\n  \
 argentum desktop status [OPTIONS]\n  \
 argentum desktop list [--json] [OPTIONS]\n  \
@@ -12776,6 +12950,22 @@ mod tests {
             Arguments::Voice { action: VoiceAction::Say(text), .. } if text == "hello there"
         ));
         assert!(parse_args(["voice", "listen", "now"]).is_err());
+        assert!(matches!(
+            parse_args(["learn", "add", "Check CI", "cargo test --locked"]).unwrap(),
+            Arguments::Learn { command: AppCommand::AddCorrection { expected, .. }, .. } if expected == ["cargo test --locked"]
+        ));
+        assert!(matches!(
+            parse_args(["learn", "approve", "3", "anyway"]).unwrap(),
+            Arguments::Learn {
+                command: AppCommand::ApproveWorkflow {
+                    revision_id: 3,
+                    accept_regressions: true
+                },
+                ..
+            }
+        ));
+        assert!(parse_args(["learn", "add", "Check CI"]).is_err());
+        assert!(parse_args(["learn", "approve", "x"]).is_err());
         assert!(parse_args(["voice"]).is_err());
     }
 

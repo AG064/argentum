@@ -49,6 +49,7 @@ mod extensions;
 mod grant_lookup;
 mod history;
 mod imports;
+mod learning;
 mod memory;
 mod message_attachments;
 pub use grant_lookup::MAX_AUTHORIZATION_GRANTS;
@@ -4410,6 +4411,7 @@ impl Store {
         message_attachments::migrate(&connection)?;
         imports::migrate(&connection)?;
         memory::migrate(&connection)?;
+        learning::migrate(&connection)?;
         model_tiers::migrate(&connection)?;
         model_windows::migrate(&connection)?;
         // The legacy bounded-counter rebuild needs foreign keys disabled before
@@ -6658,8 +6660,8 @@ mod tests {
         // imported MCP server drafts, memory notes, agent module settings, owner
         // hooks, model tiers, run budgets, usage settings, composer drafts and message attachments a table each, with an index for the
         // notes. Local runtime settings, the owner's preset and sampler choices,
-        // are one table, and listed model windows another.
-        assert_eq!((tables, indexes), (50, 32));
+        // are one table, listed model windows another, and the owner's corrections one.
+        assert_eq!((tables, indexes), (51, 32));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection
