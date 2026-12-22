@@ -11,7 +11,7 @@ license.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Speech", "Win32_System_Com"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Speech", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 tempfile.workspace = true
