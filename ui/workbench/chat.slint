@@ -1198,6 +1198,7 @@ export component Composer inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 icon: App.voice_state == "listening" ? "stop" : "mic";
                 icon-only: root.narrow && App.voice_state == "idle";
+                whole-label: true;
                 label: App.voice_state == "listening" ? (root.narrow ? "Stop, \{App.voice_seconds} s" : "Listening, \{App.voice_seconds} s. Stop") : App.voice_state == "working" ? "Finishing" : "Speak";
                 tint: App.voice_state == "listening" ? Theme.danger : Theme.text-2;
                 enabled: App.voice_state != "working";
@@ -1209,6 +1210,7 @@ export component Composer inherits Rectangle {
             if App.voice_input_on && (App.voice_state == "idle" || App.voice_state == "live"): Chip {
                 y: (parent.height - self.height) / 2;
                 icon: App.voice_state == "live" ? "stop" : "activity";
+                whole-label: true;
                 label: App.voice_state != "live" ? "Live" : root.narrow ? "Live. Stop" : App.reading_id != "" ? "Live, speaking. Stop" : "Live, listening. Stop";
                 tint: App.voice_state == "live" ? Theme.danger : Theme.text-2;
                 trailing-chevron: false;
