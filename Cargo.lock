@@ -292,6 +292,7 @@ dependencies = [
  "argentum-app",
  "argentum-cli",
  "argentum-domain",
+ "argentum-extensions",
  "argentum-platform",
  "argentum-providers",
  "argentum-security",

@@ -124,10 +124,17 @@ impl RuntimeService {
         }
         let approval = pending.approval.clone();
         let run_id = approval.run_id;
+        let uses_applications = matches!(
+            pending.request.input,
+            ToolInput::DesktopLook { .. } | ToolInput::DesktopRun { .. }
+        );
         entries.insert(approval.id, pending);
         // Publication precedes any close/approve taking this continuation. This
         // keeps Requested/Waiting before Resolved/terminal events in close races.
         self.emit(AppEvent::ApprovalRequested(approval))?;
+        if uses_applications {
+            argentum_tools::desktop_approval_waits();
+        }
         if model {
             self.emit(AppEvent::RunStatusChanged {
                 run_id,
