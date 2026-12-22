@@ -37,6 +37,12 @@ const OPEN_WAIT: Duration = Duration::from_secs(8);
 const RUN_WAIT: Duration = Duration::from_secs(60);
 /// The screen is still once it has not changed for this long.
 const QUIET: Duration = Duration::from_millis(150);
+/// The same between two steps, once the last one has shown an effect.
+const QUIET_BETWEEN: Duration = Duration::from_millis(60);
+/// How long an application that just opened may show nothing with words on it.
+const START_WAIT: Duration = Duration::from_secs(3);
+/// Between two windows, for example while a menu closes, none is in front.
+const NO_WINDOW_WAIT: Duration = Duration::from_secs(1);
 const SETTLE_WAIT: Duration = Duration::from_millis(1_500);
 const POLL: Duration = Duration::from_millis(25);
 const LOOK_AGAIN: Duration = Duration::from_millis(300);
@@ -593,8 +599,7 @@ impl Engine {
             }
         }
         if !steps.is_empty() {
-            self.settle(viewer, cancel)?;
-            screen = self.look()?;
+            screen = self.look_when_quiet(viewer, cancel)?;
         }
         let view = if screen.app == app.package {
             let now = lines(&controls(&screen.nodes));
@@ -647,8 +652,18 @@ impl Engine {
             self.check(viewer, cancel)?;
             std::thread::sleep(POLL * 4);
             if self.look().is_ok_and(|screen| screen.app == app.package) {
-                self.settle(viewer, cancel)?;
-                let screen = self.look()?;
+                let mut screen = self.look_when_quiet(viewer, cancel)?;
+                // Many applications show an empty page or a picture first.
+                let started = Instant::now();
+                while screen.app == app.package
+                    && !controls(&screen.nodes)
+                        .iter()
+                        .any(|node| !node.control.name.trim().is_empty())
+                    && started.elapsed() < START_WAIT
+                {
+                    self.wait_for_change(screen.changes)?;
+                    screen = self.look_when_quiet(viewer, cancel)?;
+                }
                 if screen.app == app.package {
                     return Ok(screen);
                 }
@@ -657,12 +672,64 @@ impl Engine {
         Err(PhoneError::NotOpened)
     }
 
-    /// Waits until Android has said nothing new for a moment.
-    fn settle(&self, viewer: &str, cancel: &CancellationToken) -> Result<(), PhoneError> {
+    /// The screen once Android has said nothing new for a moment.
+    fn look_when_quiet(
+        &self,
+        viewer: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Screen, PhoneError> {
+        self.settle(None, viewer, cancel)?;
+        self.look_between_windows(viewer, cancel)
+    }
+
+    /// The screen after a step that began on `before`.
+    fn look_after(
+        &self,
+        before: &Screen,
+        viewer: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Screen, PhoneError> {
+        self.settle(Some(before.changes), viewer, cancel)?;
+        self.look_between_windows(viewer, cancel)
+    }
+
+    fn look_between_windows(
+        &self,
+        viewer: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Screen, PhoneError> {
+        let deadline = Instant::now() + NO_WINDOW_WAIT;
+        loop {
+            match self.look() {
+                Err(PhoneError::Input(_)) if Instant::now() < deadline => {
+                    self.check(viewer, cancel)?;
+                    std::thread::sleep(POLL);
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// Waits until Android has said nothing new for a moment. With the count from
+    /// before a step, a shorter moment is enough once the step has shown an effect.
+    fn settle(
+        &self,
+        before: Option<u64>,
+        viewer: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), PhoneError> {
         let deadline = Instant::now() + SETTLE_WAIT;
         let mut last = self.count()?;
         let mut since = Instant::now();
-        while since.elapsed() < QUIET && Instant::now() < deadline {
+        loop {
+            let quiet = if before.is_some_and(|before| before != last) {
+                QUIET_BETWEEN
+            } else {
+                QUIET
+            };
+            if since.elapsed() >= quiet || Instant::now() >= deadline {
+                break;
+            }
             self.check(viewer, cancel)?;
             std::thread::sleep(POLL);
             let now = self.count()?;
@@ -698,17 +765,15 @@ impl Engine {
             for key in keys(step)? {
                 self.check(viewer, cancel)?;
                 self.ask(&json!({"op": "key", "app": app.package, "key": key}))?;
-                self.settle(viewer, cancel)?;
+                *screen = self.look_after(screen, viewer, cancel)?;
             }
-            *screen = self.look()?;
             return Ok(());
         }
         if step.kind == K::Click {
             if let Some((x, y)) = click_point(on) {
                 self.check(viewer, cancel)?;
                 self.ask(&json!({"op": "tap", "app": app.package, "at": [x, y]}))?;
-                self.settle(viewer, cancel)?;
-                *screen = self.look()?;
+                *screen = self.look_after(screen, viewer, cancel)?;
                 return Ok(());
             }
         }
@@ -746,8 +811,7 @@ impl Engine {
                             }
                             Err(error) => return Err(error.into()),
                             Ok(()) => {
-                                self.settle(viewer, cancel)?;
-                                *screen = self.look()?;
+                                *screen = self.look_after(screen, viewer, cancel)?;
                                 return Ok(());
                             }
                         },
@@ -760,8 +824,7 @@ impl Engine {
                             // Further down on the same page. Bring it on the screen.
                             brought = true;
                             let _ = self.tell(app, screen, node, "show", "");
-                            self.settle(viewer, cancel)?;
-                            *screen = self.look()?;
+                            *screen = self.look_after(screen, viewer, cancel)?;
                             continue;
                         }
                         Err(reason) => reason.to_owned(),
@@ -778,7 +841,7 @@ impl Engine {
                 return Err(Stop::Reason(reason));
             }
             self.wait_for_change(screen.changes)?;
-            *screen = self.look()?;
+            *screen = self.look_between_windows(viewer, cancel)?;
         }
     }
 
@@ -945,6 +1008,10 @@ mod tests {
         locked: bool,
         /// Pressing Save brings up a permission question.
         gone_after_press: bool,
+        /// How often the screen is still empty after the application opened.
+        empty: usize,
+        /// How often no window is in front after a press.
+        between: usize,
     }
 
     impl Default for State {
@@ -960,6 +1027,8 @@ mod tests {
                 service: true,
                 locked: false,
                 gone_after_press: false,
+                empty: 0,
+                between: 0,
             }
         }
     }
@@ -1026,6 +1095,17 @@ mod tests {
                     {"name": "Settings", "package": "com.android.settings"},
                     {"name": "Argentum", "package": "com.argentum"},
                 ]}),
+                "look" if state.between > 0 && state.on => {
+                    state.between -= 1;
+                    json!({"error": "nothing"})
+                }
+                "look" if state.empty > 0 && state.front == "com.clock" => {
+                    state.empty -= 1;
+                    json!({"app": state.front, "name": "", "serial": 0, "changes": 0, "nodes": [
+                        {"depth": 0, "class": "FrameLayout", "text": "", "about": "", "hint": "",
+                         "id": "", "flags": SCROLL | ENABLED | VISIBLE, "place": [0, 0, 9, 9]}
+                    ]})
+                }
                 "look" => {
                     let serial = self.serial.fetch_add(1, Ordering::SeqCst) + 1;
                     let nodes = state
@@ -1196,6 +1276,20 @@ mod tests {
             engine.run("c", "Clock", &press, &cancel),
             Err(PhoneError::Cancelled)
         );
+    }
+
+    #[test]
+    fn a_run_waits_for_a_starting_application_and_for_a_window_in_front() {
+        let (phone, engine) = phone();
+        let cancel = CancellationToken::new();
+        phone.state.lock().unwrap().empty = 3;
+        let look = engine.run("a", "Clock", &[], &cancel).unwrap();
+        assert!(look.text.contains("Save"), "{}", look.text);
+        phone.state.lock().unwrap().between = 3;
+        let press = step(DesktopStepKind::Check, "07:00", Some("on"));
+        let report = engine.run("a", "Clock", &[press], &cancel).unwrap();
+        assert_eq!(report.stopped, None, "{}", report.text);
+        assert_eq!(phone.state.lock().unwrap().between, 0);
     }
 
     #[test]
