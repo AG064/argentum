@@ -58,6 +58,14 @@ needs fewer answers from the model.
 Each step checks the live control again before it acts, and stays inside the
 windows of that one application.
 
+### What you see while it works
+
+The window in use has a red outline with the label "Argentum is using this window",
+and a ring shows for a moment on the control in use. The outline lies around the
+window, not over it. Clicks go through all of it, it never takes the focus, and it
+stays right above its window, so other windows cover it as usual. It goes when the run
+ends, or 30 seconds after the last use.
+
 ### Applications that draw their own contents
 
 Games, canvases and some toolkits tell Windows about no controls. When most of a
