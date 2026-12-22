@@ -1735,7 +1735,11 @@ pub(crate) fn send_events(events: &[INPUT]) -> Result<u32, DesktopError> {
     Ok(inserted)
 }
 
-fn print_window(hwnd: HWND, width: u32, height: u32) -> Result<(Vec<u8>, u32, u32), DesktopError> {
+pub(crate) fn print_window(
+    hwnd: HWND,
+    width: u32,
+    height: u32,
+) -> Result<(Vec<u8>, u32, u32), DesktopError> {
     let screen: HDC = unsafe { GetDC(None) };
     if screen.is_invalid() {
         return Err(DesktopError::CaptureFailed);

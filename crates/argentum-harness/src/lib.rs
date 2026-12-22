@@ -1077,7 +1077,7 @@ fn desktop_control_capability() -> CapabilityRegistration {
             "desktop.control",
             "Windows desktop control",
             HarnessCapabilityKind::Tool,
-            "Lets the agent read windows and use controls in your Windows applications. The first use in a workspace always asks. After that, it looks without asking, and pressing or typing asks unless you use Full Access with approvals off. No pointer, focus stealing, clipboard or password fields.",
+            "Lets the agent read windows and use controls in your Windows applications. The first use in a workspace always asks. After that, it looks without asking, and pressing, clicking or typing asks unless you use Full Access with approvals off. No focus stealing, clipboard or password fields.",
             vec!["approval.write"],
         );
         capability.available = cfg!(windows);

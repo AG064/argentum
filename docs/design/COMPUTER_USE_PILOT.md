@@ -17,7 +17,9 @@ says how it works now:
   Full Access with approvals off also covers computer use. This proposal kept an
   approval for every action.
 
-Pointer input, tiers for each application and the virtual machine are not built.
+- **Clicks.** A step can click a control, a point, or text that was read from a
+  picture of the window on this computer. Drag, tiers for each application, the
+  overlay and the virtual machine are not built.
 
 Read first: [AGENTS.md](../../AGENTS.md), [SECURITY.md](../../SECURITY.md),
 [WINDOWS_APPLICATION_CONTROL.md](../WINDOWS_APPLICATION_CONTROL.md),

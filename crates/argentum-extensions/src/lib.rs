@@ -8,6 +8,8 @@ pub mod connection;
 #[cfg(all(windows, feature = "desktop-control"))]
 pub mod desktop;
 #[cfg(all(windows, feature = "desktop-control"))]
+mod desktop_drawn;
+#[cfg(all(windows, feature = "desktop-control"))]
 pub mod desktop_run;
 pub mod http;
 pub mod lifecycle;
