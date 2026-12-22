@@ -639,30 +639,6 @@ export component CapabilitiesPage inherits VerticalLayout {
             }
         }
     }
-    if App.harness_modules.length > 0: VerticalLayout {
-        spacing: Theme.sp2;
-        SectionLabel { text: "HARNESS SERVICES"; height: 22px; }
-        for module in App.harness_modules: VerticalLayout {
-            padding-top: Theme.sp6;
-            padding-bottom: Theme.sp6;
-            spacing: Theme.sp2;
-            HorizontalLayout {
-                spacing: Theme.sp8;
-                Label { text: module.label; horizontal-stretch: 1; y: (parent.height - self.height) / 2; }
-                Btn {
-                    small: true;
-                    label: module.recovery_pending ? "Recover" : !module.installed ? "Install" : module.enabled ? "Disable" : "Enable";
-                    clicked => { App.set_harness_module(module.id, module.recovery_pending ? "disable" : !module.installed ? "install" : module.enabled ? "disable" : "enable"); }
-                }
-                if module.installed && !module.enabled: Btn {
-                    small: true;
-                    label: "Remove";
-                    clicked => { App.set_harness_module(module.id, "remove"); }
-                }
-            }
-            Notice { text: module.detail; tone: "muted"; }
-        }
-    }
 }
 
 export component GrantsSection inherits VerticalLayout {

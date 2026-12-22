@@ -610,6 +610,7 @@ few suggest. Shell completion is not included.
 | `goal resume` | goal | Resume a paused goal |  |
 | `goal clear` | goal | Clear the active goal |  |
 | `harness status` | harness | Show harness composition and readiness |  |
+| `harness modules` | harness | List modules with what each can reach |  |
 | `harness profile` | harness | Select a harness profile |  |
 | `harness surface` | harness | Show or hide a harness surface |  |
 | `harness execution` | harness | Select an execution policy profile |  |

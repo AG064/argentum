@@ -24,8 +24,9 @@ implementation in the `argentum-modules` crate. The manifest declares:
 | `surfaces` | Interface pieces it fills, as `SurfaceId` values, if any |
 
 The harness turns every manifest into a configurable capability that starts
-disabled. Settings > Capabilities lists it with its summary and permissions, and
+disabled. Settings > Modules lists it with its summary and permissions, and
 `argentum harness capability <capability_id> enable` turns it on from the CLI.
+`argentum harness modules [SEARCH]` lists the same cards there.
 
 All module tools share one tool input, `ToolInput::Module { tool, arguments }`.
 The implementation of each tool provides four things:
@@ -135,7 +136,7 @@ to a message, from the composer's Attach button on Windows or with
 `argentum run --image FILE`. It adds no tool and needs no permission beyond the
 model provider already chosen. The module is off by default. While it is off, the
 Attach button still shows and explains that Images in messages must be turned on
-in Settings > Capabilities.
+in Settings > Modules.
 
 - At most four pictures per message, each at most 5 MiB and 8192 pixels a side.
   The format and size are checked from the file header before anything is sent.

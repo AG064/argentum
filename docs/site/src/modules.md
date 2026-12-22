@@ -6,7 +6,9 @@ Everything else is a module you turn on when you want it.
 ## Turn modules on
 
 1. Open Settings > Modules.
-2. Pick a set, or switch modules one by one.
+2. In Browse, open a module to see what it does and what it can reach, then turn
+   it on. Installed lists the ones you have.
+3. In Interface, pick a set of panels, or switch them one by one.
 
 ![The Modules page in Settings](images/settings-modules.png)
 
@@ -18,7 +20,7 @@ Everything else is a module you turn on when you want it.
 | Trace | Standard plus the saved trajectory and each model request |
 | Everything | Every module this build includes |
 
-The Modules page shows exactly what each set includes.
+The Interface tab shows exactly what each set includes.
 
 ## The modules
 

@@ -321,7 +321,7 @@ fn build_pending(file: FileAttachment, images_on: bool) -> Result<Pending, Strin
     let meta = att::describe(&file.name, &bytes, file.pdf_text.as_deref(), file.pdf_pages);
     if meta.kind == AttachmentKind::Image && !images_on {
         return Err(
-            "Pictures need Images in messages. Turn it on in Settings > Capabilities.".to_owned(),
+            "Pictures need Images in messages. Turn it on in Settings > Modules.".to_owned(),
         );
     }
     let mut sizes = PENDING.with(|pending| {

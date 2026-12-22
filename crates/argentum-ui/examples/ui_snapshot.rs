@@ -2941,6 +2941,22 @@ If you choose to share it, this is the whole report:
             ui.window().set_settings_open(true);
             ui.window().set_settings_section("modules".into());
         }),
+        s("11c-settings-modules-installed", (1280, 1500), |ui| {
+            modules(ui, "standard");
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("modules".into());
+            ui.window()
+                .global::<argentum_ui::App>()
+                .set_modules_tab("installed".into());
+        }),
+        s("11d-settings-modules-interface", D, |ui| {
+            modules(ui, "standard");
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("modules".into());
+            ui.window()
+                .global::<argentum_ui::App>()
+                .set_modules_tab("interface".into());
+        }),
         s("11b-settings-modules-tall", (1280, 1500), |ui| {
             modules(ui, "standard");
             ui.window().set_settings_open(true);

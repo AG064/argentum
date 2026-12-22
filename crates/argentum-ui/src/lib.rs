@@ -36,6 +36,7 @@ pub use attachments::{
 mod drafts;
 mod limits;
 mod markdown;
+mod module_cards;
 mod paged;
 mod refresh;
 mod requests;
@@ -3540,6 +3541,7 @@ impl UiHandle {
         self.window
             .set_harness_capabilities(harness_capability_model(&snapshot.capabilities));
         workbench::apply_harness_modules(&self.window, snapshot);
+        module_cards::apply(&self.window, snapshot);
         self.window.set_harness_loading(false);
         self.window.set_harness_pending(SharedString::default());
         self.window.set_harness_error(SharedString::default());

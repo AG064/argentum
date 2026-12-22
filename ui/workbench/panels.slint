@@ -63,7 +63,7 @@ export component ActivityPanel inherits Rectangle {
     if App.activity_items.length == 0: EmptyState {
         icon: "activity";
         title: App.activity_module_enabled ? "No activity yet" : "Activity is off";
-        detail: App.activity_module_enabled ? "Tool calls and run changes appear here." : "Turn on Activity in Settings > Capabilities > Harness services to collect it.";
+        detail: App.activity_module_enabled ? "Tool calls and run changes appear here." : "Turn on Activity in Settings > Modules to collect it.";
     }
     if App.activity_items.length > 0: Scroller {
         follow-tail: true;
@@ -109,7 +109,7 @@ export component TrajectoryPanel inherits Rectangle {
             vertical-stretch: 1;
             icon: "trajectory";
             title: App.trajectory_module_enabled ? "No saved records yet" : "Trajectory is off";
-            detail: App.trajectory_module_enabled ? "Saved run facts for this session appear here." : "Turn on Session trajectory in Settings > Capabilities > Harness services to view it.";
+            detail: App.trajectory_module_enabled ? "Saved run facts for this session appear here." : "Turn on Session trajectory in Settings > Modules to view it.";
         }
         if App.trajectory_items.length > 0: Scroller {
             vertical-stretch: 1;
