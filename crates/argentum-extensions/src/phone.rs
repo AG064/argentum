@@ -1025,6 +1025,7 @@ mod tests {
                             state.dialog = false;
                             state.saved = true;
                         }
+                        ("down", 1) => {}
                         ("set", 9) => state.note = text,
                         ("add", 9) => state.note.push_str(&text),
                         other => panic!("{other:?}"),
@@ -1081,12 +1082,13 @@ mod tests {
             step(K::Check, "07:00", Some("on")),
             step(K::Set, "Label", Some("Wake")),
             step(K::Type, "", Some(" up")),
+            step(K::Scroll, "list", Some("down")),
             step(K::Press, "Save", None),
             step(K::Press, "OK", None),
             step(K::Wait, "Saved", None),
         ];
         let run = engine.run("a", "Clock", &steps, &cancel).unwrap();
-        assert_eq!((run.done, &run.stopped), (7, &None), "{}", run.text);
+        assert_eq!((run.done, &run.stopped), (8, &None), "{}", run.text);
         assert!(run.text.contains("+ checkbox \"07:00, Every day\" on"));
         assert!(run.text.contains("+ edit \"Label\" = \"Wake up\" focused"));
         assert!(!run.text.contains("08:30"), "only changes: {}", run.text);
@@ -1115,10 +1117,7 @@ mod tests {
 
         // A permission question comes up: nothing of it is read or pressed.
         phone.state.lock().unwrap().gone_after_press = true;
-        let steps = [
-            step(K::Press, "Save", None),
-            step(K::Press, "Card number 4111", None),
-        ];
+        let steps = [step(K::Press, "Save", None), step(K::Press, "Allow", None)];
         let run = engine.run("a", "Clock", &steps, &cancel).unwrap();
         assert_eq!(run.done, 1);
         assert!(run.stopped.unwrap().contains("The owner has to answer"));

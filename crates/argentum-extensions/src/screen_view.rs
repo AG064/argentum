@@ -157,6 +157,8 @@ impl Control {
         }
         self.password
             || self.acts()
+            // Without it, nobody could tell that there is something to scroll.
+            || (self.role == "list" && self.can.scroll)
             || self.value.as_deref().is_some_and(|value| !value.is_empty())
             || (!self.name.is_empty() && !matches!(self.role, "pane" | "group" | "image"))
     }
@@ -348,6 +350,15 @@ impl Target {
                 .copied()
                 .find(|index| shown[*index].number == self.number)
                 .map_or(Found::None, Found::One);
+        }
+        if matches.is_empty() && self.role.is_none() && ROLES.contains(&self.name.as_str()) {
+            // A control without a name is shown as its role alone.
+            matches = shown
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| node.role == self.name)
+                .map(|(index, _)| index)
+                .collect();
         }
         if matches.is_empty() && self.id.is_none() && self.name.chars().count() >= 3 {
             // A part of a name is enough when only one control has it.
