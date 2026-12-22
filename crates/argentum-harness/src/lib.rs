@@ -1090,10 +1090,11 @@ fn agent_module_capabilities() -> impl Iterator<Item = CapabilityRegistration> {
                 argentum_domain::modules::READ_ALOUD_CAPABILITY,
             ]
             .contains(&module.capability_id)
-                && !cfg!(windows)
+                && !cfg!(any(windows, target_os = "android"))
             {
                 capability.available = false;
-                capability.unavailable_reason = "Available on Windows only for now.".into();
+                capability.unavailable_reason =
+                    "Available on Windows and Android only for now.".into();
             }
             capability
         })

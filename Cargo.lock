@@ -295,6 +295,7 @@ dependencies = [
  "argentum-platform",
  "argentum-providers",
  "argentum-security",
+ "argentum-speech",
  "argentum-store",
  "argentum-ui",
  "cc",

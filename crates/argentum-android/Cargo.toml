@@ -39,6 +39,7 @@ argentum-domain.workspace = true
 argentum-platform.workspace = true
 argentum-providers = { workspace = true, optional = true }
 argentum-security = { workspace = true, optional = true }
+argentum-speech.workspace = true
 argentum-store.workspace = true
 argentum-ui.workspace = true
 jni.workspace = true

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! Speech in and out with the engine Windows already has. Everything runs on this
-//! computer: no audio is saved, logged or sent, and there is nothing to download.
+//! Speech in and out with the engine Windows or Android already has. Everything runs
+//! on this device: no audio is saved, logged or sent, and there is nothing to download.
 //!
 //! Every call blocks, so callers use a thread of their own. Nothing here listens
 //! until the owner starts it, and listening ends at the limit even if nobody stops it.
@@ -15,6 +15,8 @@ use std::time::Duration;
 
 #[cfg(windows)]
 mod engine;
+#[cfg(any(not(windows), test))]
+pub mod phone;
 
 /// The longest one recording can be.
 pub const LISTEN_LIMIT: Duration = Duration::from_secs(120);
@@ -23,7 +25,7 @@ const MAX_SPOKEN_CHARS: usize = 20_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SpeechError {
-    #[error("Voice is available on Windows only for now")]
+    #[error("Voice is available on Windows and Android only for now")]
     Unsupported,
     #[error("Windows has no speech recognition installed. Add a speech language in Windows Settings > Time and language > Speech")]
     NoRecognizer,
@@ -37,6 +39,9 @@ pub enum SpeechError {
     BadRecording,
     #[error("Windows speech stopped working. Try again")]
     Engine,
+    /// What went wrong on an Android phone.
+    #[error("{0}")]
+    Phone(&'static str),
 }
 
 /// How Argentum sounds. The default is the voice Windows is set to.
@@ -55,7 +60,7 @@ pub fn voices() -> Result<Vec<String>, SpeechError> {
     #[cfg(windows)]
     return engine::voices();
     #[cfg(not(windows))]
-    Err(SpeechError::Unsupported)
+    phone::voices(phone::device()?)
 }
 
 /// Ends listening or reading aloud from another thread.
@@ -123,15 +128,12 @@ pub fn listen_live(live: &Live, phrase: &mut dyn FnMut(String)) -> Result<(), Sp
     #[cfg(windows)]
     return engine::listen_live(live, LIVE_QUIET_LIMIT, phrase);
     #[cfg(not(windows))]
-    {
-        let _ = (live, phrase);
-        Err(SpeechError::Unsupported)
-    }
+    phone::listen_live(phone::device()?, live, LIVE_QUIET_LIMIT, phrase)
 }
 
 /// Whether this build can listen and read aloud at all.
 pub const fn supported() -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "android"))
 }
 
 /// Listens to the default microphone until `stop` or the limit, then returns the words.
@@ -139,10 +141,7 @@ pub fn listen(stop: &Stop, limit: Duration) -> Result<String, SpeechError> {
     #[cfg(windows)]
     return engine::listen(stop, limit.min(LISTEN_LIMIT));
     #[cfg(not(windows))]
-    {
-        let _ = (stop, limit);
-        Err(SpeechError::Unsupported)
-    }
+    phone::listen(phone::device()?, stop, limit.min(LISTEN_LIMIT))
 }
 
 /// The words in a WAV recording the owner chose.
@@ -165,10 +164,7 @@ pub fn speak(markdown: &str, manner: &Manner, stop: &Stop) -> Result<(), SpeechE
     #[cfg(windows)]
     return engine::speak(&text, manner, stop);
     #[cfg(not(windows))]
-    {
-        let _ = (manner, stop);
-        Err(SpeechError::Unsupported)
-    }
+    phone::speak(phone::device()?, &text, manner, stop)
 }
 
 /// What is worth hearing of a reply: its words, without markup, code or addresses.
