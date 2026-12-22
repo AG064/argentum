@@ -2089,6 +2089,25 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "desktop-control")]
+    #[test]
+    fn computer_use_starts_off_and_cannot_be_turned_on_outside_windows() {
+        let registry = HarnessRegistry::built_in().expect("registry");
+        let mut policy = registry.reconcile_execution_policy(&HarnessExecutionPolicy::default());
+        assert!(!registry.capability_is_enabled(&policy, "desktop.control"));
+        let turned_on = registry.set_capability_enabled(&policy, "desktop.control", true);
+        assert_eq!(turned_on.is_ok(), cfg!(windows));
+        // An entry written into the saved policy does not turn it on either.
+        policy
+            .capability_enabled
+            .insert("desktop.control".into(), true);
+        let policy = registry.reconcile_execution_policy(&policy);
+        assert_eq!(
+            registry.capability_is_enabled(&policy, "desktop.control"),
+            cfg!(windows)
+        );
+    }
+
     #[test]
     fn malformed_execution_policy_is_bounded_to_registered_configurable_capabilities() {
         let registry = HarnessRegistry::built_in().expect("registry");
@@ -2112,7 +2131,7 @@ mod tests {
         // default CLI build, also makes `extension.external` configurable.
         let configurable = if PREVIEW_MODULES { 29 } else { 28 }
             + usize::from(cfg!(feature = "extensions"))
-            + usize::from(cfg!(all(windows, feature = "desktop-control")));
+            + usize::from(cfg!(feature = "desktop-control"));
         assert_eq!(policy.capability_enabled.len(), configurable);
         assert_eq!(
             policy
