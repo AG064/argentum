@@ -10,9 +10,11 @@ pub struct RunOutcome {
     pub run_id: RunId,
     pub state: FinalRunState,
     /// Set only when the run did not complete. A `complete` run has no reason or code.
-    pub reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// A stable failure code from `argentum_domain::final_result::run_failure`.
     /// Set only when the run did not complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     pub recorded_file_changes: u64,
 }
@@ -81,10 +83,8 @@ impl Store {
                         .unwrap_or_else(|| run_failure::RUNTIME_FAILURE.to_owned()),
                 ),
             };
-            let reason = if code.is_none() {
-                None
-            } else {
-                recorded.map(|(message, _)| {
+            let reason = code.as_ref().map(|code| {
+                let known = recorded.map(|(message, _)| {
                     if message.contains("repeated_tool_rejection") {
                         "repeated_tool_rejection"
                     } else if message.contains("tool loop exceeded") {
@@ -108,10 +108,16 @@ impl Store {
                     {
                         "access_denied"
                     } else {
-                        "runtime_failure"
+                        run_failure::RUNTIME_FAILURE
                     }
-                })
-            };
+                });
+                // The failure code says more than "something failed", and a
+                // cancelled run records no error at all.
+                match known {
+                    Some(reason) if reason != run_failure::RUNTIME_FAILURE => reason.to_owned(),
+                    _ => code.clone(),
+                }
+            });
             let recorded_file_changes=db.query_row("SELECT COUNT(*) FROM file_changes WHERE project_id=?1 AND session_id=?2 AND run_id=?3",params![project.to_string(),session.to_string(),run.to_string()],|r|r.get(0))?;
             outcomes.push(RunOutcome {
                 run_id: run,

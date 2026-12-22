@@ -333,6 +333,29 @@ fn summary_message_source(
         .get_mut("tool_exchange")
         .and_then(|value| value.as_object_mut())
     {
+        // A summary is saved. The command of an earlier turn and the handle of its
+        // output live in memory only, so they stay out of it.
+        for result in exchange
+            .get_mut("results")
+            .and_then(|value| value.as_array_mut())
+            .into_iter()
+            .flatten()
+        {
+            let Some(mut content) = result["content"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .filter(|content| content["historical_placeholder"] == true)
+            else {
+                continue;
+            };
+            if let Some(object) = content.as_object_mut() {
+                if object.remove("output_handle").is_some() {
+                    object.remove("command");
+                    object.remove("notice");
+                    result["content"] = content.to_string().into();
+                }
+            }
+        }
         for field in ["calls", "results"] {
             if let Some(items) = exchange
                 .get_mut(field)
@@ -3067,6 +3090,37 @@ mod tests {
         wrong_order[0]["historical_message"]["content"]["model_generated_narrative"]
             ["source_references"] = json!([coverage[1].identity, coverage[0].identity]);
         assert!(intern_summary_sources(&wrong_order, &coverage, &aliases).is_err());
+    }
+
+    #[test]
+    fn a_kept_command_and_its_handle_stay_out_of_a_saved_summary() {
+        let placeholder = json!({
+            "historical_placeholder": true, "retention": "metadata_only",
+            "state": "result_available", "receipt": null,
+            "command": "echo COMMAND_CANARY", "output_handle": "HANDLE_CANARY",
+            "notice": "NOTICE_CANARY",
+        });
+        let source = argentum_providers::ModelMessage {
+            role: argentum_providers::ModelMessageRole::Assistant,
+            content: String::new(),
+            tool_exchange: Some(argentum_providers::ModelToolExchange {
+                chatgpt_continuation: None,
+                assistant_continuation: None,
+                assistant_content: String::new(),
+                assistant_reasoning: String::new(),
+                calls: Vec::new(),
+                results: vec![argentum_providers::ModelToolResult {
+                    images: Default::default(),
+                    call_id: "once".into(),
+                    content: placeholder.to_string(),
+                }],
+            }),
+        };
+        let shown = summary_message_source(&source, false, false)
+            .unwrap()
+            .to_string();
+        assert!(shown.contains("metadata_only"));
+        assert!(!shown.contains("CANARY"));
     }
 
     #[test]

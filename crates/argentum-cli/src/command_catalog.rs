@@ -256,7 +256,7 @@ pub const COMMANDS: &[CommandEntry] = &[
     cmd(
         "core",
         &["workspace", "set"],
-        "Set the persisted workspace selection",
+        "Set the persisted workspace selection, or the one kept beside a --database",
         Gate::None,
         true,
     ),
