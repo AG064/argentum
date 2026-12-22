@@ -62,6 +62,7 @@ public final class ArgentumPhoneUse extends AccessibilityService {
     private static final int PASSWORD = 1 << 9;
     private static final int EXPAND = 1 << 10;
     private static final int COLLAPSE = 1 << 11;
+    private static final int SHOW = 1 << 12;
 
     private static volatile ArgentumPhoneUse running;
 
@@ -352,7 +353,8 @@ public final class ArgentumPhoneUse extends AccessibilityService {
                 | (node.isVisibleToUser() ? VISIBLE : 0)
                 | (password ? PASSWORD : 0)
                 | (can(node, AccessibilityAction.ACTION_EXPAND) ? EXPAND : 0)
-                | (can(node, AccessibilityAction.ACTION_COLLAPSE) ? COLLAPSE : 0);
+                | (can(node, AccessibilityAction.ACTION_COLLAPSE) ? COLLAPSE : 0)
+                | (can(node, AccessibilityAction.ACTION_SHOW_ON_SCREEN) ? SHOW : 0);
         Rect place = new Rect();
         node.getBoundsInScreen(place);
         return new JSONObject()
@@ -454,6 +456,9 @@ public final class ArgentumPhoneUse extends AccessibilityService {
                 return done(write(node, wanted));
             case "add":
                 return done(write(node, ownWhole(node) + wanted));
+            case "show":
+                return done(node.performAction(
+                        AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId()));
             case "expand":
                 return done(node.performAction(AccessibilityAction.ACTION_EXPAND.getId()));
             case "collapse":

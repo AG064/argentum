@@ -213,6 +213,7 @@ const VISIBLE: u32 = 1 << 8;
 const PASSWORD: u32 = 1 << 9;
 const EXPAND: u32 = 1 << 10;
 const COLLAPSE: u32 = 1 << 11;
+const SHOW: u32 = 1 << 12;
 
 impl Raw {
     fn is(&self, flag: u32) -> bool {
@@ -374,7 +375,7 @@ fn controls(raw: &[Raw]) -> Vec<Node> {
                     expand: one.is(EXPAND) || one.is(COLLAPSE),
                     set: one.is(EDIT) && !password,
                     scroll: one.is(SCROLL),
-                    scroll_to: false,
+                    scroll_to: one.is(SHOW),
                 },
                 depth: one.depth,
                 at: None,
@@ -707,6 +708,7 @@ impl Engine {
             }
         }
         let target = Target::parse(on);
+        let mut brought = false;
         loop {
             self.check(viewer, cancel)?;
             if screen.app != app.package {
@@ -744,6 +746,19 @@ impl Engine {
                                 return Ok(());
                             }
                         },
+                        Err(_)
+                            if !brought
+                                && node.control.enabled
+                                && node.control.offscreen
+                                && node.control.can.scroll_to =>
+                        {
+                            // Further down on the same page. Bring it on the screen.
+                            brought = true;
+                            let _ = self.tell(app, screen, node, "show", "");
+                            self.settle(viewer, cancel)?;
+                            *screen = self.look()?;
+                            continue;
+                        }
                         Err(reason) => reason.to_owned(),
                     }
                 }
@@ -807,6 +822,17 @@ impl Engine {
             K::Scroll if control.can.scroll => text,
             _ => return unable(),
         };
+        self.tell(app, screen, node, action, text)
+    }
+
+    fn tell(
+        &self,
+        app: &App,
+        screen: &Screen,
+        node: &Node,
+        action: &str,
+        text: &str,
+    ) -> Result<(), PhoneError> {
         self.ask(&json!({
             "op": "act",
             "app": app.package,
@@ -908,6 +934,7 @@ mod tests {
         note: String,
         dialog: bool,
         saved: bool,
+        shown: bool,
         log: Vec<String>,
         service: bool,
         locked: bool,
@@ -923,6 +950,7 @@ mod tests {
                 note: String::new(),
                 dialog: false,
                 saved: false,
+                shown: false,
                 log: Vec::new(),
                 service: true,
                 locked: false,
@@ -961,6 +989,9 @@ mod tests {
             nodes[8].about = "Delete".into();
             nodes[9].hint = "Label".into();
             nodes[10].hint = "PIN".into();
+            if !self.shown {
+                nodes[11].flags = CLICK | ENABLED | SHOW;
+            }
             if self.saved {
                 nodes.push(raw(1, "TextView", "Saved", 0));
             }
@@ -1026,6 +1057,8 @@ mod tests {
                             state.saved = true;
                         }
                         ("down", 1) => {}
+                        ("show", 11) => state.shown = true,
+                        ("press", 11) if !state.shown => panic!("pressed out of sight"),
                         ("set", 9) => state.note = text,
                         ("add", 9) => state.note.push_str(&text),
                         other => panic!("{other:?}"),
@@ -1066,7 +1099,7 @@ mod tests {
             look.text,
             "group\nlist\ncheckbox \"07:00, Every day\" off\nbutton \"08:30\"\n\
              button \"Delete\"\nedit \"Label\" = \"\" focused\nedit \"PIN\" password, not usable\n\
-             button \"Save\"\n"
+             (1 more controls are scrolled out of view)\n"
         );
         assert!(!look.text.contains("hunter2"));
     }
