@@ -4009,7 +4009,7 @@ async fn run_voice_command(
         }
     };
     let config = options.host_config()?;
-    let on = with_one_shot_host(config, move |host| {
+    let on = with_one_shot_host(config.clone(), move |host| {
         Box::pin(async move {
             Ok(host
                 .harness_snapshot()?
@@ -4029,7 +4029,7 @@ async fn run_voice_command(
     let stop = argentum_speech::Stop::default();
     let words = match action {
         VoiceAction::Say(text) => {
-            let choice = saved_voice(options.host_config()?).await?;
+            let choice = saved_voice(config).await?;
             tokio::task::spawn_blocking(move || {
                 argentum_speech::speak(&text, &argentum_cli::manner(choice), &stop)
             })
