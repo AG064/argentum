@@ -203,6 +203,9 @@ impl RuntimeService {
                 text.push_str(argentum_domain::environment::execution_environment());
                 text.push('\n');
             }
+            if let Some(workflow) = self.workflow_context()? {
+                text.push_str(&workflow);
+            }
             // Memory notes are data like the repository instructions, and go
             // just before them.
             if let Some(memory) = self.memory_context()? {

@@ -620,6 +620,13 @@ few suggest. Shell completion is not included.
 | `harness backend` | harness | Enable or disable a local backend |  |
 | `harness module` | harness | Install, enable, disable or remove a module |  |
 | `harness trajectory` | harness | Inspect a session trajectory |  |
+| `learn list` | learn | Show corrections, workflow versions and comparisons |  |
+| `learn add` | learn | Keep a correction and the command that was right |  |
+| `learn remove` | learn | Remove a correction |  |
+| `learn propose` | learn | Add a workflow version, yours or one the model writes |  |
+| `learn compare` | learn | Try a version against the one in use |  |
+| `learn approve` | learn | Use a compared version |  |
+| `learn rollback` | learn | Go back to the version used before |  |
 | `voice listen` | voice | Speak and print the words, recognized on this computer |  |
 | `voice file` | voice | Print the words of a WAV recording |  |
 | `voice say` | voice | Read text aloud |  |

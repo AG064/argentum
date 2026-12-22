@@ -28,6 +28,7 @@ pub mod drafts;
 pub mod goal_supervision;
 pub mod hooks;
 pub mod imports;
+pub mod learning;
 pub mod memory;
 pub mod model_tiers;
 pub mod module_cards;
@@ -3220,6 +3221,28 @@ pub enum AppCommand {
     },
     /// Lists the project's memory notes.
     ListMemory,
+    /// Learning from corrections. The owner's alone, and local.
+    LoadLearning,
+    AddCorrection {
+        correction: String,
+        /// The commands that were right.
+        expected: Vec<String>,
+    },
+    RemoveCorrection {
+        case_id: i64,
+    },
+    /// A new version of the workflow. Without text the model proposes one.
+    DraftWorkflow {
+        text: Option<String>,
+    },
+    CompareWorkflow {
+        revision_id: i64,
+    },
+    ApproveWorkflow {
+        revision_id: i64,
+        accept_regressions: bool,
+    },
+    RollBackWorkflow,
     /// The owner adds, edits or deletes a memory note. A note that looks like
     /// it holds a secret is refused.
     AddMemoryNote {
@@ -3483,6 +3506,15 @@ pub enum AppEvent {
     },
     SkillInspectionSnapshot {
         inspection: SkillInspectionView,
+    },
+    LearningSnapshot {
+        state: Box<learning::LearningState>,
+        /// Model requests the next comparison can take at most.
+        most_requests: u64,
+        notice: Option<String>,
+        refused: bool,
+        /// The model operation still running. Cancelling this run stops it.
+        operation: Option<RunId>,
     },
     MemorySnapshot {
         notes: Vec<memory::MemoryNote>,
@@ -3864,6 +3896,7 @@ impl AppEvent {
             Self::SkillCatalogSnapshot { .. } => "skill_catalog_snapshot",
             Self::ImportScanSnapshot { .. } => "import_scan_snapshot",
             Self::MemorySnapshot { .. } => "memory_snapshot",
+            Self::LearningSnapshot { .. } => "learning_snapshot",
             Self::SkillInspectionSnapshot { .. } => "skill_inspection_snapshot",
             Self::AccountingSnapshot { .. } => "accounting_snapshot",
             Self::RunDiagnosticsSnapshot { .. } => "run_diagnostics_snapshot",

@@ -326,6 +326,84 @@ export component MemorySection inherits VerticalLayout {
     }
 }
 
+// Corrections as test cases, and the instructions tried against them.
+export component LearningSection inherits VerticalLayout {
+    private property <string> correction;
+    private property <string> expected;
+    private property <string> words;
+    private property <int> asking: 0; // the version whose comparison is being confirmed
+    private property <bool> ready: !App.learning_busy && !App.running;
+    spacing: Theme.sp8;
+    init => { App.learning_refresh(); }
+    SectionLabel { text: "LEARN FROM CORRECTIONS"; height: 22px; }
+    Label {
+        text: "When the agent picks the wrong check before a pull request, keep the correction here. New instructions are tried against every correction, and on example projects they were not written from, before you decide to use them. Only instructions change, never tools or permissions.";
+        tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip;
+    }
+    if App.learning_notice != "": HorizontalLayout {
+        spacing: Theme.sp6;
+        if App.learning_busy: Spinner { size: 13px; y: (parent.height - self.height) / 2; }
+        Label { horizontal-stretch: 1; text: App.learning_notice; tone: App.learning_refused ? "danger" : "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+        if App.learning_operation != "": Btn { small: true; label: "Stop"; spoken: "Stop comparing"; clicked => { App.learning_stop(App.learning_operation); } }
+    }
+    for item in App.learning_cases: HorizontalLayout {
+        spacing: Theme.sp8;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Theme.sp2;
+            Label { text: item.correction; wrap: word-wrap; overflow: clip; }
+            Label { text: item.detail; tone: "muted"; size: "xs"; wrap: word-wrap; overflow: clip; }
+        }
+        Btn { small: true; label: "Remove"; enabled: root.ready; clicked => { App.learning_remove(item.id); } }
+    }
+    Field { label: "What should it have done?"; placeholder: "Such as: check the CI configuration before guessing which tests to run"; value <=> root.correction; }
+    Field { label: "The right command in this project"; placeholder: "cargo test --workspace --locked"; mono: true; value <=> root.expected; }
+    HorizontalLayout {
+        alignment: start;
+        Btn { small: true; label: "Keep correction"; enabled: root.ready && root.correction != "" && root.expected != ""; clicked => { App.learning_add(root.correction, root.expected); root.correction = ""; root.expected = ""; } }
+    }
+    SectionLabel { text: "INSTRUCTIONS"; height: 22px; }
+    HorizontalLayout {
+        spacing: Theme.sp8;
+        Label { horizontal-stretch: 1; text: "Built in"; y: (parent.height - self.height) / 2; }
+        if App.learning_built_in: Badge { y: (parent.height - self.height) / 2; text: "In use"; tint: Theme.ok; }
+        if App.learning_can_roll_back: Btn { small: true; label: "Go back to the version before"; enabled: root.ready; clicked => { App.learning_roll_back(); } }
+    }
+    for item in App.learning_versions: Rectangle {
+        height: version.preferred-height;
+        border-radius: Theme.r-md;
+        border-width: Theme.hair;
+        border-color: Theme.border;
+        version := VerticalLayout {
+            padding: Theme.sp12;
+            spacing: Theme.sp6;
+            HorizontalLayout {
+                Label { horizontal-stretch: 1; text: "Version " + item.id; }
+                if item.in-use: Badge { y: (parent.height - self.height) / 2; text: "In use"; tint: Theme.ok; }
+            }
+            Label { text: item.text; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+            if item.compared: Label { text: item.summary; size: "sm"; tone: item.regressed ? "danger" : "primary"; wrap: word-wrap; overflow: clip; }
+            if item.compared: Label { text: item.results; size: "xs"; tone: "secondary"; wrap: word-wrap; overflow: clip; }
+            if item.compared: Label { text: item.cost; size: "xs"; tone: "muted"; wrap: word-wrap; overflow: clip; }
+            if root.asking == item.id: Label { text: "This sends every correction, its project file copies and three example projects to the selected model, in at most " + App.learning_most_requests + " requests."; size: "sm"; wrap: word-wrap; overflow: clip; }
+            if !item.in-use: HorizontalLayout {
+                alignment: start;
+                spacing: Theme.sp8;
+                if root.asking != item.id: Btn { small: true; label: item.compared ? "Compare again" : "Compare"; spoken: "Compare version " + item.id; enabled: root.ready; clicked => { root.asking = item.id; } }
+                if root.asking == item.id: Btn { small: true; kind: "primary"; label: "Send and compare"; enabled: root.ready; clicked => { root.asking = 0; App.learning_compare(item.id); } }
+                if root.asking == item.id: Btn { small: true; label: "Cancel"; clicked => { root.asking = 0; } }
+                if root.asking != item.id && item.compared && item.current: Btn { small: true; label: item.regressed ? "Use it anyway" : "Use this version"; spoken: "Use version " + item.id; enabled: root.ready; clicked => { App.learning_approve(item.id, item.regressed); } }
+            }
+        }
+    }
+    Field { label: "New instructions"; placeholder: "Write your own, or leave empty and ask the model"; value <=> root.words; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: Theme.sp8;
+        Btn { small: true; label: root.words == "" ? "Ask the model to propose" : "Add version"; enabled: root.ready && (root.words != "" || App.learning_cases.length > 0); clicked => { App.learning_draft(root.words); root.words = ""; } }
+    }
+}
+
 export component ToolsPage inherits VerticalLayout {
     spacing: Theme.sp16;
     init => {

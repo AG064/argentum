@@ -113,6 +113,11 @@ pub enum LocalAuthorityAction {
     ChangeAgentHook {
         digest: Sha256Digest,
     },
+    /// Put one tested workflow version into use, or go back to the one before.
+    /// `digest` is the SHA-256 of the exact choice.
+    ChangeWorkflow {
+        digest: Sha256Digest,
+    },
 }
 
 impl LocalAuthorityAction {
@@ -128,6 +133,7 @@ impl LocalAuthorityAction {
             Self::ActivateExtension { .. } => "activate_extension",
             Self::ChangeModuleSetting { .. } => "change_module_setting",
             Self::ChangeAgentHook { .. } => "change_agent_hook",
+            Self::ChangeWorkflow { .. } => "change_workflow",
         }
     }
 
@@ -161,7 +167,9 @@ impl LocalAuthorityAction {
             Self::ActivatePlatformTier { probe, .. } => validate_digest(probe),
             Self::ResolveGoalAccounting { binding } => validate_digest(binding),
             Self::ActivateExtension { binding } => validate_digest(binding),
-            Self::ChangeAgentHook { digest } => validate_digest(digest),
+            Self::ChangeAgentHook { digest } | Self::ChangeWorkflow { digest } => {
+                validate_digest(digest)
+            }
             Self::ChangeModuleSetting {
                 module_id,
                 key,

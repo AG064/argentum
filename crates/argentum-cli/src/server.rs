@@ -901,6 +901,15 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         // skills, only when the owner asks in the app or the local CLI.
         | AppCommand::ScanImports
         | AppCommand::ImportItems { .. }
+        // Corrections and workflow versions are the owner's, changed only on
+        // the owner's computer.
+        | AppCommand::LoadLearning
+        | AppCommand::AddCorrection { .. }
+        | AppCommand::RemoveCorrection { .. }
+        | AppCommand::DraftWorkflow { .. }
+        | AppCommand::CompareWorkflow { .. }
+        | AppCommand::ApproveWorkflow { .. }
+        | AppCommand::RollBackWorkflow
         // Memory notes are the owner's, read and changed in the app or chat.
         | AppCommand::ListMemory
         | AppCommand::AddMemoryNote { .. }
