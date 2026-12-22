@@ -173,8 +173,7 @@ pub struct ToolContext {
     pub long_output: Arc<long_output::LongOutputStore>,
 }
 
-/// Owner settings of agent modules, by module id and then key.
-pub type ModuleSettings = BTreeMap<String, BTreeMap<String, String>>;
+pub use argentum_domain::modules::ModuleSettings;
 
 impl ToolContext {
     pub fn new(

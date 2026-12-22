@@ -3239,8 +3239,9 @@ impl RuntimeService {
                 self.authorize_exact_local_action(Some(&action), authority)?;
                 self.store
                     .save_module_setting(self.project_id, &module_id, &key, &value)?;
-                Ok(())
+                self.publish_module_settings()
             }
+            AppCommand::LoadModuleSettings => self.publish_module_settings(),
             AppCommand::ListApprovalGrants => {
                 let (grants, coverage) = self
                     .store
@@ -4779,6 +4780,13 @@ impl RuntimeService {
             .get(&run_id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn publish_module_settings(&self) -> Result<(), RuntimeError> {
+        self.publish_transient(AppEvent::ModuleSettingsSnapshot {
+            settings: self.store.load_module_settings(self.project_id)?,
+        });
+        Ok(())
     }
 
     /// Whether the selected model reads images: its provider's model list says
@@ -14557,6 +14565,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::ImportScanSnapshot { .. }
         | AppEvent::MemorySnapshot { .. }
         | AppEvent::LearningSnapshot { .. }
+        | AppEvent::ModuleSettingsSnapshot { .. }
         | AppEvent::AccountingSnapshot { .. }
         | AppEvent::RunDiagnosticsSnapshot { .. }
         | AppEvent::RunResultSnapshot { .. }
@@ -14731,6 +14740,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ImportScanSnapshot { .. }
         | AppEvent::MemorySnapshot { .. }
         | AppEvent::LearningSnapshot { .. }
+        | AppEvent::ModuleSettingsSnapshot { .. }
         | AppEvent::AccountingSnapshot { .. }
         | AppEvent::RunDiagnosticsSnapshot { .. }
         | AppEvent::RunResultSnapshot { .. }

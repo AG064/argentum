@@ -128,6 +128,13 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/live",
+        "Talk to Argentum: each phrase is sent as you finish it, also during a run. /live again turns it off",
+        "conversation",
+        None,
+        true
+    ),
+    cmd!(
         "/attach",
         "Attach files to the next message: /attach PATH... (Ctrl+V or Alt+V pastes copied files and pictures)",
         "conversation",

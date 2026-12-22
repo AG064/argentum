@@ -3043,6 +3043,15 @@ impl InProcessClient {
     }
 }
 
+/// How speech sounds with the saved choices.
+pub fn manner(choice: argentum_domain::modules::VoiceChoice) -> argentum_speech::Manner {
+    argentum_speech::Manner {
+        voice: choice.voice,
+        speed: choice.speed,
+        pitch: choice.pitch,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};

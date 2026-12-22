@@ -688,6 +688,20 @@ pub const COMMANDS: &[CommandEntry] = &[
         false,
     ),
     cmd(
+        "voice",
+        &["voice", "list"],
+        "List the installed voices and the one in use",
+        Gate::None,
+        false,
+    ),
+    cmd(
+        "voice",
+        &["voice", "set"],
+        "Choose the voice, speed, pitch and reading every reply",
+        Gate::None,
+        false,
+    ),
+    cmd(
         "desktop",
         &["desktop", "status"],
         "Show desktop-control build and capability status",

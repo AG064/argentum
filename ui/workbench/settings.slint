@@ -42,13 +42,14 @@ component SettingRow inherits Rectangle {
 
 component Stepper inherits HorizontalLayout {
     in property <string> value;
+    in property <bool> enabled: true;
     in property <string> label;
     callback step(int);
     spacing: Theme.sp2;
     alignment: end;
-    IconBtn { y: (parent.height - self.height) / 2; size: 26px; icon: "zoom-out"; glyph: 14px; tip: "Decrease " + label; clicked => { root.step(-5); } }
+    IconBtn { y: (parent.height - self.height) / 2; size: 26px; icon: "zoom-out"; glyph: 14px; tip: "Decrease " + label; enabled: root.enabled; clicked => { root.step(-5); } }
     Text { width: 44px; text: value; color: Theme.text-2; font-size: Theme.fs-sm; horizontal-alignment: center; vertical-alignment: center; font-family: Theme.font-mono; }
-    IconBtn { y: (parent.height - self.height) / 2; size: 26px; icon: "zoom-in"; glyph: 14px; tip: "Increase " + label; clicked => { root.step(5); } }
+    IconBtn { y: (parent.height - self.height) / 2; size: 26px; icon: "zoom-in"; glyph: 14px; tip: "Increase " + label; enabled: root.enabled; clicked => { root.step(5); } }
 }
 
 component Segmented inherits Rectangle {
@@ -404,6 +405,78 @@ component DevicesPage inherits VerticalLayout {
     if App.device_pair_state == "error": Label { text: App.device_pair_detail; tone: "danger"; size: "sm"; wrap: word-wrap; overflow: clip; }
 }
 
+// Which voice reads for Argentum, and how it sounds.
+component VoiceChoices inherits VerticalLayout {
+    in property <bool> can-change;
+    function signed(step: int) -> string { return step > 0 ? "+" + step : step; }
+    init => { App.voice_choosing = false; App.voice_list(); }
+    Divider { }
+    SettingRow {
+        title: "Voice";
+        detail: App.voice_name == "" ? "The voice Windows is set to" : App.voice_name;
+        Btn {
+            y: (parent.height - self.height) / 2;
+            label: App.voice_choosing ? "Close" : "Change";
+            spoken: App.voice_choosing ? "Close the list of voices" : "Change the voice";
+            small: true;
+            enabled: root.can-change;
+            clicked => { App.voice_choosing = !App.voice_choosing; }
+        }
+    }
+    if App.voice_choosing: VerticalLayout {
+        spacing: Theme.sp1;
+        padding-bottom: Theme.sp8;
+        Row {
+            title: "Windows voice";
+            selected: App.voice_name == "";
+            enabled: root.can-change;
+            clicked => { App.voice_set("voice", ""); App.voice_choosing = false; }
+        }
+        for name in App.voice_names: Row {
+            title: name;
+            selected: App.voice_name == name;
+            enabled: root.can-change;
+            clicked => { App.voice_set("voice", name); App.voice_choosing = false; }
+        }
+        Label { text: "Add more in Windows Settings > Time and language > Speech."; tone: "muted"; size: "xs"; wrap: word-wrap; overflow: clip; }
+    }
+    Divider { }
+    SettingRow {
+        title: "Speed";
+        Stepper { label: "speed"; value: root.signed(App.voice_speed); enabled: root.can-change; step(d) => { App.voice_set("speed", clamp(App.voice_speed + d / 5, -10, 10)); } }
+    }
+    Divider { }
+    SettingRow {
+        title: "Pitch";
+        detail: "Some voices ignore it";
+        Stepper { label: "pitch"; value: root.signed(App.voice_pitch); enabled: root.can-change; step(d) => { App.voice_set("pitch", clamp(App.voice_pitch + d / 5, -10, 10)); } }
+    }
+    Divider { }
+    SettingRow {
+        title: "Read every reply";
+        detail: "Reads each finished reply of the open session. Off, a reply is read when you press its button.";
+        Switch {
+            y: (parent.height - self.height) / 2;
+            label: "Read every reply";
+            on: App.voice_every_reply;
+            enabled: root.can-change;
+            toggled(v) => { App.voice_set("every-reply", v ? "true" : "false"); }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        padding-top: Theme.sp4;
+        Btn {
+            label: App.reading_id == "sample" ? "Stop" : "Hear it";
+            spoken: App.reading_id == "sample" ? "Stop the sample" : "Hear how Argentum sounds";
+            icon: App.reading_id == "sample" ? "stop" : "play";
+            small: true;
+            clicked => { App.voice_sample(); }
+        }
+    }
+    if App.voice_notice != "": Label { text: App.voice_notice; tone: "secondary"; size: "sm"; wrap: word-wrap; overflow: clip; }
+}
+
 // What a module does, who made it and what it can reach. Access is shown before it
 // can be turned on.
 component ModuleCard inherits Rectangle {
@@ -413,6 +486,7 @@ component ModuleCard inherits Rectangle {
     private property <bool> open: false;
     private property <bool> review: false;
     private property <bool> can-change: !App.running && App.harness_pending == "";
+    private property <bool> voice-shown: card.id == "module.read-aloud" && card.on && card.available && (root.open || root.manage);
     function change(on: bool) {
         root.review = false;
         if card.kind == "service" {
@@ -443,10 +517,11 @@ component ModuleCard inherits Rectangle {
             spacing: Theme.sp2;
             Fact { name: "Can reach"; value: card.access; }
             if card.tools != "" && (root.open || root.review): Fact { name: "Gives the agent"; value: card.tools; }
-            if card.settings != "" && root.open: Fact { name: "Settings"; value: card.settings; }
+            if card.settings != "" && root.open && !root.voice-shown: Fact { name: "Settings"; value: card.settings; }
             if root.open: Fact { name: "Publisher"; value: card.publisher; }
             if root.open: Fact { name: "Version"; value: card.version + (card.removable ? "" : ", comes and updates with Argentum"); }
         }
+        if root.voice-shown: VoiceChoices { can-change: root.can-change; }
         if root.review: Label { text: "Turn on " + card.label + " with this access? Your approval settings still apply to each action."; size: "sm"; wrap: word-wrap; overflow: clip; }
         HorizontalLayout {
             spacing: Theme.sp8;

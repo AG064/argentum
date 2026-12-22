@@ -137,11 +137,21 @@ accepted: a skill cannot widen what a tool may do.
 tool for the agent, and run on Windows only for now, with the speech engine Windows
 already has.
 
-- The microphone is open only between pressing Speak and Stop, for two minutes at
-  most. The button says it is listening for that whole time.
-- Spoken words are added to the message box. They are never sent, and they cannot
-  approve anything or change a setting.
+- With Speak, the microphone is open only until you press Stop, for two minutes at
+  most, and the words are added to the message box. Speak never sends them.
+- With Live, each phrase is sent as you finish it: as a new message, or as a note to
+  the run at work, so you can talk to Argentum while it uses your computer. Live is on
+  only after you press it, and it ends when you press it again or after five minutes
+  without a word. Phrases the engine is unsure of are dropped. Saying only "stop" ends
+  the run. While a reply is read aloud the microphone is closed.
+- The button says that it is listening for the whole time the microphone is open.
+- Spoken words are never an answer to an approval and change no setting. A run started
+  by voice has the same limits and asks the same approvals as a typed one.
 - Audio stays on this computer. It is not saved, logged or sent.
+- The owner chooses which installed voice reads, its speed and pitch, and whether every
+  finished reply of the open session is read. The choices are in Settings > Modules on
+  the Read replies aloud card, and in `argentum voice set`. Changing one needs the
+  owner, like any module setting.
 - The agent cannot start either one. Turning a module off stops it at once.
 - Windows desktop recognition is less accurate than a current cloud service. Check
   the words before you send them. No cloud service is offered yet.
@@ -170,8 +180,9 @@ in Settings > Workspace, next to project memory, and in `argentum learn`.
 Only the owner at this computer can put a version into use. A version is text added to
 the agent's instructions. It cannot change a tool, a permission or an approval. With
 the module off, the built-in workflow is used and your cases are kept. Everything is
-stored on this computer. Cases go to the selected model provider only when you compare
-or ask for a proposal, and count toward its monthly limit.
+stored on this computer. When you compare, every case goes to the selected model
+provider, including the file copies from your other projects. A proposal sends only this
+project's corrections. Both count toward the provider's monthly limit.
 
 A comparison is a small sample, and models vary between runs. One case that changed is
 a hint, not proof.

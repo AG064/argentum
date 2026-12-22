@@ -1193,7 +1193,7 @@ export component Composer inherits Rectangle {
                 clicked => { App.attach_files(); }
             }
             // The label says it is listening, so the state is never only color.
-            if App.voice_input_on: Chip {
+            if App.voice_input_on && App.voice_state != "live": Chip {
                 y: (parent.height - self.height) / 2;
                 icon: App.voice_state == "listening" ? "stop" : "radio";
                 label: App.voice_state == "listening" ? "Listening, \{App.voice_seconds} s. Stop" : App.voice_state == "working" ? "Finishing" : "Speak";
@@ -1202,6 +1202,16 @@ export component Composer inherits Rectangle {
                 trailing-chevron: false;
                 max-label: 170px;
                 clicked => { if App.voice_state != "working" { App.toggle_voice(); } }
+            }
+            // Live sends every phrase as it ends, so its label says that it is on.
+            if App.voice_input_on && (App.voice_state == "idle" || App.voice_state == "live"): Chip {
+                y: (parent.height - self.height) / 2;
+                icon: App.voice_state == "live" ? "stop" : "activity";
+                label: App.voice_state != "live" ? "Live" : App.reading_id != "" ? "Live, speaking. Stop" : "Live, listening. Stop";
+                tint: App.voice_state == "live" ? Theme.danger : Theme.text-2;
+                trailing-chevron: false;
+                max-label: 180px;
+                clicked => { App.toggle_live(); }
             }
             Rectangle { horizontal-stretch: 1; }
             // While a run works, Enter queues the text and Steer adds it to the run.

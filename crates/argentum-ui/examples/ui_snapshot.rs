@@ -328,6 +328,35 @@ fn learning() -> argentum_domain::learning::LearningState {
     state
 }
 
+/// The Installed tab with replies read aloud and the list of voices open.
+fn voice_choices(ui: &UiHandle) {
+    let registry = HarnessRegistry::built_in().expect("registry");
+    let mut snapshot = registry.snapshot(
+        &argentum_domain::LayoutProfile::default(),
+        &HarnessExecutionPolicy::default(),
+        &HarnessFacts::default(),
+    );
+    for capability in &mut snapshot.capabilities {
+        capability.enabled |= capability.id == argentum_domain::modules::READ_ALOUD_CAPABILITY;
+    }
+    ui.apply_event(&argentum_domain::AppEvent::HarnessSnapshotLoaded(snapshot));
+    ui.window().set_settings_open(true);
+    ui.window().set_settings_section("modules".into());
+    let app = ui.window().global::<App>();
+    app.set_modules_tab("installed".into());
+    let names = [
+        "Microsoft David - English (United States)",
+        "Microsoft Hazel - English (Great Britain)",
+        "Microsoft Zira - English (United States)",
+    ];
+    app.set_voice_names(slint::ModelRc::new(slint::VecModel::from_iter(
+        names.map(slint::SharedString::from),
+    )));
+    app.set_voice_name(names[2].into());
+    app.set_voice_speed(2);
+    app.set_voice_every_reply(true);
+}
+
 fn modules(ui: &UiHandle, profile: &str) {
     let registry = HarnessRegistry::built_in().expect("registry");
     let layout = registry
@@ -3026,6 +3055,12 @@ If you choose to share it, this is the whole report:
                 operation: None,
             });
         }),
+        s("11h-voice-choices", (1280, 2000), voice_choices),
+        s("11i-voice-choices-light", (1280, 2000), |ui| {
+            voice_choices(ui);
+            silver(ui);
+        }),
+        s("11j-voice-choices-phone", (360, 2600), voice_choices),
         s("11g-voice", D, |ui| {
             modules(ui, "standard");
             let app = ui.window().global::<App>();
@@ -3655,6 +3690,11 @@ fn main() {
         // Let bindings settle, layout resolve, and timers fire before capturing.
         for _ in 0..4 {
             slint::platform::update_timers_and_animations();
+            let _ = ui.window().window().take_snapshot();
+        }
+        // The card closes the list when it is built, so it opens after that.
+        if scene.name.contains("voice-choices") {
+            ui.window().global::<App>().set_voice_choosing(true);
             let _ = ui.window().window().take_snapshot();
         }
         // Models by task is below the provider form: it loads once it is up,

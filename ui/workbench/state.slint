@@ -522,12 +522,27 @@ export global App {
     // Speaking a message and hearing a reply, each only while its module is on.
     in-out property <bool> voice_input_on: false;
     in-out property <bool> read_aloud_on: false;
-    in-out property <string> voice_state: "idle"; // idle | listening | working
+    in-out property <string> voice_state: "idle"; // idle | listening | working | live
     in-out property <int> voice_seconds: 0;
     in-out property <string> voice_notice: "";
-    in-out property <string> reading_id: ""; // the reply being read aloud
+    in-out property <string> reading_id: ""; // the reply being read aloud, or "sample"
+    // How Argentum sounds. An empty name is the voice Windows is set to.
+    in-out property <[string]> voice_names: [];
+    in-out property <bool> voice_choosing: false; // the list of voices is open
+    in-out property <string> voice_name: "";
+    in-out property <int> voice_speed: 0;
+    in-out property <int> voice_pitch: 0;
+    in-out property <bool> voice_every_reply: false;
+    // Reads the names of the installed voices.
+    callback voice_list();
+    // Saves one choice (its key and value).
+    callback voice_set(string, string);
+    // Says a sentence with the choices above, or stops it.
+    callback voice_sample();
     // Starts listening, or stops and adds the words to the message.
     callback toggle_voice();
+    // Starts sending each spoken phrase as it ends, or stops that.
+    callback toggle_live();
     // Reads a reply (its id and text) aloud, or stops it.
     callback read_aloud(string, string);
     // Shows the file picker. The host adds the files it reads.

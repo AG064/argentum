@@ -983,6 +983,7 @@ impl UiHandle {
                 add_stored_steps(&mut self.projection().run_steps, &snapshot.tool_traces);
                 {
                     self.show_conversation(snapshot);
+                    voice::read_due(&self.window, &self.projection().history);
                     let app = self.window.global::<App>();
                     if let Some(live) = app
                         .get_live_steers()
@@ -1130,6 +1131,9 @@ impl UiHandle {
                     operation: *operation,
                 },
             ),
+            AppEvent::ModuleSettingsSnapshot { settings } => {
+                voice::apply_settings(&self.window, settings);
+            }
             AppEvent::MemorySnapshot {
                 notes,
                 notice,
@@ -1511,6 +1515,12 @@ impl UiHandle {
                 self.window.set_running(is_active_lifecycle(*lifecycle));
                 if lifecycle.is_terminal() {
                     self.finish_stage_projection(*lifecycle);
+                    voice::run_ended(
+                        &self.window,
+                        *run_id,
+                        *lifecycle,
+                        &self.projection().history,
+                    );
                     self.continue_queue(*lifecycle);
                     // Rate limits come from the run's last reply.
                     if self.window.global::<App>().get_status_limits() {
@@ -3691,6 +3701,7 @@ impl UiHandle {
         close_limit_stop(&app);
         app.set_run_notice(SharedString::default());
         clear_live_steers(&app);
+        voice::forget_due();
         // A table from the previous session no longer holds any part of the screen.
         app.set_scrolled_table_top(0.0);
         app.set_scrolled_table_bottom(0.0);
@@ -7124,7 +7135,8 @@ where
     {
         let workbench_dispatch = dispatch.clone();
         workbench::connect(window, move |command| workbench_dispatch(command));
-        voice::connect(window);
+        let voice_dispatch = dispatch.clone();
+        voice::connect(window, move |command| voice_dispatch(command));
     }
 
     let submit_dispatch = dispatch.clone();
