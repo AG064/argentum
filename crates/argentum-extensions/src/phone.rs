@@ -42,11 +42,16 @@ const POLL: Duration = Duration::from_millis(25);
 const LOOK_AGAIN: Duration = Duration::from_millis(300);
 
 /// Applications a run never reads or presses, besides Argentum itself: they could
-/// widen what Argentum may do, or they hold secrets.
-const REFUSED: [&str; 17] = [
+/// widen what Argentum may do, install programs, or they hold secrets.
+const REFUSED: [&str; 22] = [
     "com.android.systemui",
     "com.android.vpndialogs",
     "com.google.android.gms",
+    "com.android.vending",
+    "com.sec.android.app.samsungapps",
+    "com.xiaomi.mipicks",
+    "com.huawei.appmarket",
+    "org.fdroid.fdroid",
     "com.miui.securitycenter",
     "com.termux",
     "com.x8bit.bitwarden",
@@ -102,7 +107,7 @@ pub enum PhoneError {
     Locked,
     #[error("the owner pressed Stop on the screen. Do not use the phone again in this run")]
     StoppedByOwner,
-    #[error("this application is never used by a run, because it could change what Argentum may do or it holds secrets")]
+    #[error("this application is never used by a run, because it could change what Argentum may do, install programs, or it holds secrets")]
     Refused,
     #[error("{0}")]
     Input(String),
@@ -1216,6 +1221,7 @@ mod tests {
             "com.google.android.packageinstaller",
             "com.android.permissioncontroller",
             "com.termux.api",
+            "com.android.vending",
             "com.x8bit.bitwarden",
             "",
         ] {

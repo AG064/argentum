@@ -181,8 +181,8 @@ steps in one application: `press`, `click`, `set`, `type`, `check`, `expand`,
 - When a step needs your approval, Argentum comes to the front and asks. After you
   allow it, the application comes back.
 - A run stays in one application and stops when another one comes to the front.
-- Argentum itself, Android settings, permission questions, installers, the status bar,
-  terminals and known password managers are never read or pressed, and neither are
+- Argentum itself, Android settings, permission questions, known application stores and
+  installers, the status bar, terminals and known password managers are never read or pressed, and neither are
   password fields.
 - Before it presses something, it checks that the control still says what it said when
   it was read.
