@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-android-inference"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-security",
  "hex",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-browser"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
  "flate2",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-changes"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
  "hex",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-cli"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "arboard",
  "argentum-android-inference",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-devices"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-platform",
  "argentum-security",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-domain"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-execution"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
  "argentum-security",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-extensions"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
  "argentum-execution",
@@ -252,14 +252,14 @@ dependencies = [
 
 [[package]]
 name = "argentum-gitview"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
 ]
 
 [[package]]
 name = "argentum-harness"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
  "argentum-lifecycle",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-import"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
  "argentum-security",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-lifecycle"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-modules"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-browser",
  "argentum-domain",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-platform"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "android-activity",
  "argentum-domain",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-providers"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-android-inference",
  "argentum-domain",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-runtime"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-browser",
  "argentum-changes",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-security"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
  "cap-std",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-speech"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "thiserror 2.0.21",
  "windows",
@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-store"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
  "directories",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-tools"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
  "argentum-execution",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-update"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.23.1",
  "libc",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "argentum-workspaces"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "argentum-domain",
  "argentum-security",
