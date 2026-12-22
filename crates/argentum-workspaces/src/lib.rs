@@ -1722,25 +1722,85 @@ fn truncate_utf8(value: &str, limit: usize) -> String {
 }
 
 fn wildcard_matches(pattern: &str, value: &str) -> bool {
-    let pattern = pattern.chars().collect::<Vec<_>>();
-    let value = value.chars().collect::<Vec<_>>();
-    let mut previous = vec![false; value.len().saturating_add(1)];
-    previous[0] = true;
-    for token in pattern {
-        let mut current = vec![false; value.len().saturating_add(1)];
-        if token == '*' {
-            current[0] = previous[0];
+    let (mut pattern_at, mut value_at) = (0, 0);
+    // After the last `*`: where the pattern goes on, and how far the star reaches.
+    let mut star = None;
+    while let Some(wanted) = value[value_at..].chars().next() {
+        match pattern[pattern_at..].chars().next() {
+            Some('*') => {
+                pattern_at += 1;
+                star = Some((pattern_at, value_at));
+            }
+            Some(token) if token == '?' || token == wanted => {
+                pattern_at += token.len_utf8();
+                value_at += wanted.len_utf8();
+            }
+            _ => {
+                let Some((after_star, reached)) = star else {
+                    return false;
+                };
+                let step = value[reached..].chars().next().map_or(1, char::len_utf8);
+                star = Some((after_star, reached + step));
+                pattern_at = after_star;
+                value_at = reached + step;
+            }
         }
-        for index in 1..current.len() {
-            current[index] = if token == '*' {
-                previous[index] || current[index - 1]
-            } else {
-                previous[index - 1] && (token == '?' || token == value[index - 1])
-            };
-        }
-        previous = current;
     }
-    previous[value.len()]
+    pattern[pattern_at..].chars().all(|token| token == '*')
+}
+
+#[cfg(test)]
+mod wildcard_tests {
+    use super::wildcard_matches;
+
+    /// The rule written out plainly, to compare with.
+    fn plain(pattern: &[char], value: &[char]) -> bool {
+        match (pattern.first(), value.first()) {
+            (None, _) => value.is_empty(),
+            (Some('*'), _) => {
+                plain(&pattern[1..], value) || (!value.is_empty() && plain(pattern, &value[1..]))
+            }
+            (Some(token), Some(character)) => {
+                (*token == '?' || token == character) && plain(&pattern[1..], &value[1..])
+            }
+            (Some(_), None) => false,
+        }
+    }
+
+    #[test]
+    fn every_short_pattern_matches_what_the_plain_rule_matches() {
+        let words = |letters: &[char]| {
+            let mut all = vec![Vec::new()];
+            let mut last = all.clone();
+            for _ in 0..4 {
+                last = last
+                    .iter()
+                    .flat_map(|word: &Vec<char>| {
+                        letters.iter().map(|letter| {
+                            let mut word = word.clone();
+                            word.push(*letter);
+                            word
+                        })
+                    })
+                    .collect();
+                all.extend(last.iter().cloned());
+            }
+            all
+        };
+        let values = words(&['a', '\u{17c}', '*']);
+        for pattern in words(&['a', '\u{17c}', '*', '?']) {
+            for value in &values {
+                assert_eq!(
+                    wildcard_matches(
+                        &pattern.iter().collect::<String>(),
+                        &value.iter().collect::<String>()
+                    ),
+                    plain(&pattern, value),
+                    "{pattern:?} {value:?}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

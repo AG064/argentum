@@ -375,6 +375,7 @@ name = "argentum-browser"
 version = "0.1.8"
 dependencies = [
  "argentum-domain",
+ "flate2",
  "reqwest",
  "serde_json",
  "tokio",

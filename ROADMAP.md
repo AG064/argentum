@@ -78,8 +78,9 @@ separate 0.1.1 or 0.1.2 release.
   the poll and cancel job tools apply to it.
 - **Parallel reads:** when one model turn asks for several read-only calls (file
   reads, searches, listings and kept-output pages), they run at the same time,
-  up to four at once, and their results go back in call order. Writes, commands,
-  network calls and anything that needs approval still run one at a time, in
+  up to four at once, and their results go back in call order. Since 0.1.9 pages
+  and web searches join them once their host is approved. Writes, commands, other
+  web requests and anything that needs approval still run one at a time, in
   order, and every policy check runs before a read is queued. A cancelled run
   does not start the reads that are still waiting.
 - **Tool limits from a file and the command line:** `tool-limits.json` in the
@@ -350,8 +351,15 @@ What 0.1.5 started on model use and speed, and what is left of it.
 - **Checks on the phone:** a way for the agent to run and verify its work on
   Android, as it can on Windows.
 - **Undo for tools:** step back an action the agent took, beyond restoring files.
-- **Interface redesign:** a refreshed interface for desktop and phone, including
-  two-handle text selection on Android.
+- **Interface redesign without Slint:** a new interface for desktop and phone that no
+  longer uses Slint, including two-handle text selection on Android. The runtime,
+  tools and CLI stay as they are. The replacement is not chosen yet.
+- **Fully customizable themes and interface:** your own colors, fonts, spacing and
+  layout, beyond the five built-in themes.
+- **The phone as an assistant:** the Android app has the same or similar functions as the
+  PC app, and builds on phone use and simple voice toward an assistant you can talk to
+  while it works in your apps.
+- **New video:** a new product video made with the 0.2.0 interface.
 - **Anthropic extended thinking:** thinking levels for Claude models, which need
   the signed thinking blocks sent back with tool calls. Until then the picker
   shows no thinking levels for Anthropic.
@@ -380,11 +388,7 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 
 ## Planned for future builds
 
-- **Computer use:** the agent works in desktop applications, with each action
-  shown and approved. Open-source implementations will be reviewed first, and it
-  has to work on Windows as well as other systems.
-- **The agent runs Argentum:** the agent can change settings, models, modules and
-  sessions in the app, after approval (#110).
+- **Computer use on Linux and macOS:** Windows and Android have it from 0.1.9.
 - **More folders:** add more than one folder to a project or session.
 - **A local model for Argentum:** a small local model trained for working in
   Argentum. Any training data comes only from use the owner chooses to share,
@@ -394,7 +398,6 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
   Browser module is listed as coming soon.
 - **Browser use:** the agent opens and works in web pages, with the same
   approvals as other tools.
-- **Customizable themes:** create your own themes, beyond the five built in.
 - **Longer sessions:** sessions that keep working well over many more turns
   before they need compaction.
 - **Saved setups:** presets of model, thinking level, permission profile and
