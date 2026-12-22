@@ -240,10 +240,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Advisory revision readback failed' }
             [ordered]@{ database=$_.Name; revision=$revision }
           })
-          [ordered]@{ source=$env:GITHUB_SHA; retrieved_at=[DateTime]::UtcNow.ToString('o'); databases=$revisions; policy_sha256=(Get-FileHash deny.toml).Hash.ToLowerInvariant(); lock_sha256=(Get-FileHash Cargo.lock).Hash.ToLowerInvariant() } |
+          # Isolated Cargo workspaces have a separate advisory graph.
+          $fuzzLockHash = (Get-FileHash fuzz/Cargo.lock).Hash.ToLowerInvariant()
+          [ordered]@{ source=$env:GITHUB_SHA; retrieved_at=[DateTime]::UtcNow.ToString('o'); databases=$revisions; policy_sha256=(Get-FileHash deny.toml).Hash.ToLowerInvariant(); lock_sha256=(Get-FileHash Cargo.lock).Hash.ToLowerInvariant(); fuzz_lock_sha256=$fuzzLockHash } |
             ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$env:RUNNER_TEMP/dependency-policy-inputs.json" -Encoding utf8NoBOM
           cargo deny --locked --offline check
           if ($LASTEXITCODE -ne 0) { throw 'Locked dependency policy failed' }
+          cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked --offline check advisories
+          if ($LASTEXITCODE -ne 0) { throw 'Locked fuzz dependency advisories failed' }
       - name: Retain dependency-policy input identity
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

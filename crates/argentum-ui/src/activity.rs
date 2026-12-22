@@ -42,6 +42,9 @@ struct Call {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RunActivity {
+    // A description arrives before ToolStarted identifies its type. Do not
+    // display it until we know whether its arguments must be withheld.
+    awaiting_start: BTreeMap<ToolCallId, String>,
     described: BTreeMap<ToolCallId, String>,
     calls: Vec<Call>,
     pub files: BTreeMap<String, ChangedFile>,
@@ -155,6 +158,17 @@ pub(crate) fn private_action(tool: &str) -> Option<&'static str> {
 }
 
 impl RunActivity {
+    pub fn queue_description(&mut self, call: ToolCallId, text: &str) {
+        self.awaiting_start.insert(call, text.to_owned());
+    }
+
+    pub fn start(&mut self, trace: &ToolTrace) {
+        let pending = self.awaiting_start.remove(&trace.id);
+        if let Some(text) = private_action(&trace.tool_id).or(pending.as_deref()) {
+            self.describe(trace.id, text);
+        }
+    }
+
     pub fn describe(&mut self, call: ToolCallId, text: &str) {
         self.described.insert(call, text.to_owned());
     }
@@ -164,6 +178,7 @@ impl RunActivity {
             return;
         }
         let described = self.described.remove(&trace.id);
+        self.awaiting_start.remove(&trace.id);
         // Persisted command targets can contain tokens, credential flags, or
         // typed text. Replay the receipt, never its raw arguments.
         let text = if let Some(label) = private_action(&trace.tool_id) {
@@ -340,6 +355,17 @@ mod tests {
             activity.details(),
             "Command (arguments hidden)\nRead file (failed)"
         );
+    }
+
+    #[test]
+    fn pending_command_never_exposes_unclassified_arguments() {
+        let mut activity = RunActivity::default();
+        let cmd = trace("execute_argv", ToolResultState::Running);
+        let id = cmd.id.to_string();
+        activity.queue_description(cmd.id, "run --token=secret");
+        assert!(activity.group(&[&id]).details.is_empty());
+        activity.start(&cmd);
+        assert_eq!(activity.group(&[&id]).details, "Command (arguments hidden)");
     }
 
     #[test]

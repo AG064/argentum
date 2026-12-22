@@ -2026,13 +2026,11 @@ impl UiHandle {
                     .set_run_state(TaskLifecycle::Running.label().into());
                 self.window.set_running(true);
                 self.schedule_live_redraw();
-                if let Some(label) = activity::private_action(&trace.tool_id) {
-                    self.projection()
-                        .run_steps
-                        .entry(trace.run_id)
-                        .or_default()
-                        .describe(trace.id, label);
-                }
+                self.projection()
+                    .run_steps
+                    .entry(trace.run_id)
+                    .or_default()
+                    .start(trace);
                 self.set_live_status(tool_status(&trace.tool_id));
                 self.push_activity(
                     format!("{} started", tool_label(&trace.tool_id)),
@@ -2176,7 +2174,7 @@ impl UiHandle {
                     .run_steps
                     .entry(*run_id)
                     .or_default()
-                    .describe(*tool_call_id, text);
+                    .queue_description(*tool_call_id, text);
             }
             AppEvent::FileChangeRecorded(record) => {
                 if self.active_session_id() != Some(record.session_id) {

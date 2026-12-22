@@ -19742,7 +19742,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn context_budget_catalog_ceiling_is_exact_origin_bound_and_never_a_default_budget() {
+    async fn context_budget_catalog_ceiling_is_exact_origin_bound_and_does_not_cross_endpoints() {
         let (runtime, _events) = runtime_with_providers(ProviderRegistry::default());
         configure_selected_provider(&runtime, "budget-origin").await;
         let profile = runtime
@@ -19792,8 +19792,19 @@ mod tests {
             .store
             .save_provider_profile(runtime.project_id, &changed)
             .unwrap();
-        let unknown = runtime.context_preview(runtime.session_id()).unwrap();
-        assert!(unknown.accounting_error.unwrap().contains("unknown"));
+        let preview = runtime.context_preview(runtime.session_id()).unwrap();
+        let accounting = preview
+            .accounting
+            .expect("detached origin uses its own provisional cap");
+        assert_eq!(accounting.profile_catalog_context_limit, None);
+        assert_eq!(accounting.profile_catalog_source, None);
+        assert_eq!(
+            runtime
+                .resolve_model_budget(&changed)
+                .unwrap()
+                .usable_context_tokens,
+            16_384
+        );
         runtime
             .declare_model_budget(&changed.id, [2_000_000, 1_900_000, 8192, 4096, 1024])
             .unwrap();
