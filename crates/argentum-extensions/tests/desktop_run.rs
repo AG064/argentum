@@ -10,10 +10,14 @@ use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
 use argentum_domain::desktop::{DesktopStep, DesktopStepKind as K};
-use argentum_extensions::{desktop, desktop_run};
+use argentum_extensions::{desktop, desktop_run, desktop_sign};
 use tokio_util::sync::CancellationToken;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -32,6 +36,10 @@ impl Drop for Fixture {
 }
 
 fn fixture() -> Fixture {
+    window("controls")
+}
+
+fn window(kind: &str) -> Fixture {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--ignored",
@@ -39,7 +47,7 @@ fn fixture() -> Fixture {
             "the_window_the_tests_use",
             "--nocapture",
         ])
-        .env(CHILD, "1")
+        .env(CHILD, kind)
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -86,6 +94,144 @@ fn a_whole_dialog_is_one_run() {
     assert!(run.text.contains("+ checkbox \"Remember\" on"));
     assert!(run.text.contains("+ text \"Saved Ada\""));
     assert!(!run.text.contains("Filler"), "only changes are sent");
+}
+
+fn signs() -> Vec<HWND> {
+    unsafe extern "system" fn add(hwnd: HWND, list: LPARAM) -> windows::core::BOOL {
+        let mut class = [0; 64];
+        let length = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+        if class[..length] == *unsafe { desktop_sign::CLASS.as_wide() }
+            && unsafe { IsWindowVisible(hwnd) }.as_bool()
+        {
+            unsafe { &mut *(list.0 as *mut Vec<HWND>) }.push(hwnd);
+        }
+        true.into()
+    }
+    let mut list: Vec<HWND> = Vec::new();
+    unsafe { EnumWindows(Some(add), LPARAM(&raw mut list as isize)) }.unwrap();
+    list
+}
+
+/// Waits a moment for what the sign's own thread does.
+fn soon(done: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed().as_secs() < 5 {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
+#[test]
+fn a_window_in_use_is_marked_and_the_mark_is_never_in_the_way() {
+    // Real pixels, or a screen at 125% rounds the places this test compares.
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let fixture = fixture();
+    let target = HWND(isize::from_str_radix(&fixture.hwnd[2..], 16).unwrap() as *mut _);
+    let on_target = || {
+        signs()
+            .into_iter()
+            .filter(|sign| {
+                // Other tests of this file use windows at the same time.
+                let mut below = *sign;
+                for _ in 0..3 {
+                    below = unsafe { GetWindow(below, GW_HWNDNEXT) }.unwrap_or_default();
+                    if below == target {
+                        return true;
+                    }
+                }
+                false
+            })
+            .collect::<Vec<_>>()
+    };
+    let cancel = CancellationToken::new();
+    let steps = [step(K::Check, "Remember", Some("on"))];
+    let run = desktop_run::run("sign", &fixture.hwnd, &steps, &cancel).unwrap();
+    assert_eq!(run.done, 1, "{}", run.text);
+    // The outline and the ring on the check box.
+    assert!(soon(|| on_target().len() == 2), "{:?}", on_target());
+    for sign in on_target() {
+        let style = WINDOW_EX_STYLE(unsafe { GetWindowLongW(sign, GWL_EXSTYLE) } as u32);
+        assert!(style.contains(WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE));
+        assert!(!style.contains(WS_EX_TOPMOST));
+        assert_ne!(unsafe { GetForegroundWindow() }, sign);
+    }
+    // The ring goes by itself, and the outline follows the window.
+    assert!(soon(|| on_target().len() == 1));
+    let place = |window: HWND| {
+        let mut place = RECT::default();
+        unsafe { GetWindowRect(window, &mut place) }.unwrap();
+        place
+    };
+    let before = place(on_target()[0]);
+    let start = place(target);
+    unsafe {
+        SetWindowPos(
+            target,
+            None,
+            start.left + 50,
+            start.top + 25,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .unwrap();
+    assert!(soon(|| on_target().first().is_some_and(|sign| place(
+        *sign
+    )
+    .left
+        == before.left + 50)));
+    // The sign is not one of the windows an agent can use.
+    assert!(!desktop_run::windows(&cancel)
+        .unwrap()
+        .contains("ArgentumComputerUseSign"));
+    desktop_sign::finished("someone else");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(on_target().len(), 1);
+    desktop_sign::finished("sign");
+    assert!(soon(|| on_target().is_empty()));
+}
+
+/// The window behind this test has no controls. It paints its words itself.
+#[test]
+fn drawn_text_is_read_and_clicked_behind_other_windows() {
+    let fixture = window("canvas");
+    let cancel = CancellationToken::new();
+    let clock = Instant::now();
+    let look = desktop_run::run("test", &fixture.hwnd, &[], &cancel).unwrap();
+    println!("{:?}\n{}", clock.elapsed(), look.text);
+    let line = look
+        .text
+        .lines()
+        .find(|line| line.starts_with("drawn \"New game\" at "))
+        .expect("drawn text");
+    let point = line.rsplit(' ').next().unwrap().to_owned();
+
+    let steps = [
+        step(K::Press, "New game", None),
+        step(K::Wait, "Level one", None),
+    ];
+    let run = desktop_run::run("test", &fixture.hwnd, &steps, &cancel).unwrap();
+    println!("{}", run.text);
+    assert_eq!((run.done, &run.stopped), (2, &None));
+    assert!(run.text.contains("+ drawn \"Level one\""));
+
+    // The same place again, by its point.
+    let steps = [
+        step(K::Click, &point, None),
+        step(K::Wait, "New game", None),
+    ];
+    let run = desktop_run::run("test", &fixture.hwnd, &steps, &cancel).unwrap();
+    assert_eq!((run.done, &run.stopped), (2, &None), "{}", run.text);
+    let outside = [step(K::Click, "9999,5", None)];
+    let run = desktop_run::run("test", &fixture.hwnd, &outside, &cancel).unwrap();
+    assert!(run.stopped.unwrap().contains("outside"));
+    let set = [step(K::Set, "New game", Some("x"))];
+    let run = desktop_run::run("test", &fixture.hwnd, &set, &cancel).unwrap();
+    assert!(run.stopped.unwrap().contains("drawn text"));
 }
 
 #[test]
@@ -187,13 +333,14 @@ fn compare_with_one_call_for_each_control() {
 #[test]
 #[ignore = "the window, started by the tests"]
 fn the_window_the_tests_use() {
-    if std::env::var_os(CHILD).is_none() {
+    let Some(kind) = std::env::var_os(CHILD) else {
         return;
-    }
+    };
+    let canvas = kind == "canvas";
     unsafe {
         let class = w!("ArgentumDesktopRunFixture");
         RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(procedure),
+            lpfnWndProc: Some(if canvas { painted } else { procedure }),
             lpszClassName: class,
             ..Default::default()
         });
@@ -212,23 +359,25 @@ fn the_window_the_tests_use() {
             None,
         )
         .unwrap();
-        control(window, w!("STATIC"), w!("Name"), 0, 10, 10, 100);
-        control(window, w!("EDIT"), w!(""), 1, 120, 10, 200);
-        control(window, w!("STATIC"), w!("Secret"), 0, 10, 40, 100);
-        control(window, w!("EDIT"), w!("hunter2"), 2, 120, 40, 200);
-        control(window, w!("BUTTON"), w!("Remember"), 3, 10, 70, 200);
-        control(window, w!("BUTTON"), w!("&Save..."), 4, 10, 100, 100);
-        control(window, w!("STATIC"), w!("Not saved"), 5, 10, 130, 300);
-        for index in 0..100 {
-            control(
-                window,
-                w!("BUTTON"),
-                w!("Filler"),
-                100,
-                10 + index % 8 * 80,
-                160 + index / 8 * 30,
-                75,
-            );
+        if !canvas {
+            control(window, w!("STATIC"), w!("Name"), 0, 10, 10, 100);
+            control(window, w!("EDIT"), w!(""), 1, 120, 10, 200);
+            control(window, w!("STATIC"), w!("Secret"), 0, 10, 40, 100);
+            control(window, w!("EDIT"), w!("hunter2"), 2, 120, 40, 200);
+            control(window, w!("BUTTON"), w!("Remember"), 3, 10, 70, 200);
+            control(window, w!("BUTTON"), w!("&Save..."), 4, 10, 100, 100);
+            control(window, w!("STATIC"), w!("Not saved"), 5, 10, 130, 300);
+            for index in 0..100 {
+                control(
+                    window,
+                    w!("BUTTON"),
+                    w!("Filler"),
+                    100,
+                    10 + index % 8 * 80,
+                    160 + index / 8 * 30,
+                    75,
+                );
+            }
         }
         let _ = SetWindowPos(
             window,
@@ -279,6 +428,66 @@ unsafe fn control(
             None,
         )
         .unwrap();
+    }
+}
+
+/// Words that change with every click on them.
+unsafe extern "system" fn painted(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PLAYING: AtomicBool = AtomicBool::new(false);
+    let mut words = RECT {
+        left: 200,
+        top: 150,
+        right: 420,
+        bottom: 200,
+    };
+    unsafe {
+        match message {
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                let screen = BeginPaint(window, &mut paint);
+                let mut all = RECT::default();
+                let _ = GetClientRect(window, &mut all);
+                FillRect(screen, &all, HBRUSH(GetStockObject(WHITE_BRUSH).0));
+                let font = CreateFontW(
+                    32,
+                    0,
+                    0,
+                    0,
+                    400,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET,
+                    OUT_DEFAULT_PRECIS,
+                    CLIP_DEFAULT_PRECIS,
+                    CLEARTYPE_QUALITY,
+                    0,
+                    w!("Segoe UI"),
+                );
+                let before = SelectObject(screen, HGDIOBJ(font.0));
+                let text = if PLAYING.load(Ordering::Relaxed) {
+                    "Level one"
+                } else {
+                    "New game"
+                };
+                let mut text = text.encode_utf16().collect::<Vec<_>>();
+                DrawTextW(screen, &mut text, &mut words, DT_CENTER);
+                SelectObject(screen, before);
+                let _ = DeleteObject(HGDIOBJ(font.0));
+                let _ = EndPaint(window, &paint);
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = ((l.0 & 0xffff) as i32, ((l.0 >> 16) & 0xffff) as i32);
+                if x > words.left && x < words.right && y > words.top && y < words.bottom {
+                    PLAYING.fetch_xor(true, Ordering::Relaxed);
+                    let _ = InvalidateRect(Some(window), None, true);
+                }
+            }
+            WM_DESTROY => PostQuitMessage(0),
+            _ => return DefWindowProcW(window, message, w, l),
+        }
+        LRESULT(0)
     }
 }
 

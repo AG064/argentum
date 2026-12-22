@@ -5,4 +5,9 @@
     <string name="app_name">Argentum</string>
     <string name="host_channel_name">Argentum local inference</string>
     <string name="inference_active">Local model operation is active</string>
+    <string name="phone_use_name">Argentum phone use</string>
+    <string name="phone_use_summary">Lets the agent use your applications when you ask it to</string>
+    <string name="phone_use_description">When you ask Argentum to do something in another application, it reads the text and controls on the screen and presses them for you. What it reads goes to the model you chose. It takes no pictures of the screen, and it does not use password fields, Android settings, permission questions, terminals, password managers or itself. While it uses the phone, a red frame and a Stop button show. It does nothing until phone use is also on in Argentum and you approved it there.</string>
+    <string name="phone_use_stop">Argentum: Stop</string>
+    <string name="phone_use_stop_about">Argentum is using this phone. Stop</string>
 </resources>

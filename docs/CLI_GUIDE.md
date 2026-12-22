@@ -508,6 +508,7 @@ These are available on Windows.
 & $exe desktop status --json
 & $exe desktop look --window 'Untitled - Notepad'
 & $exe desktop run --window 0x1234 --steps '[{"do":"press","on":"Save"}]' --confirm 0x1234
+& $exe desktop run --window 0x1234 --steps '[{"do":"click","on":"120,340"}]' --confirm 0x1234
 & $exe desktop list --json
 & $exe desktop inspect --hwnd 0x1234 --depth 4 --json
 & $exe desktop screenshot --hwnd 0x1234 --output C:\absolute\shot.png --json

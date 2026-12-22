@@ -14,8 +14,10 @@
 //!   step of a dialog at once. Each step waits for its control and no longer.
 //! * The result carries what changed on screen, so no separate look is needed.
 //!
-//! The limits of [`crate::desktop`] hold: no pointer, no focus stealing, no
-//! clipboard, no password fields, and no elevated, hidden or secure windows.
+//! Text that an application draws itself is read by [`crate::desktop_drawn`],
+//! and is named and pressed like a control.
+//!
+//! The limits of [`crate::desktop`] hold: no focus stealing, no clipboard, no password fields, and no elevated, hidden or secure windows.
 //! Every step reads the live window again before it acts, stays inside the
 //! windows of one application, and the run stops at the first surprise.
 
@@ -29,7 +31,7 @@ use std::time::{Duration, Instant};
 use argentum_domain::desktop::{validate_run, DesktopStep, DesktopStepKind};
 use tokio_util::sync::CancellationToken;
 use windows::core::{Interface, BOOL, BSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -38,10 +40,13 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_RETURN, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumWindows, GetWindow, IsIconic, IsWindow, IsWindowVisible, PeekMessageW,
-    EVENT_OBJECT_VALUECHANGE, EVENT_SYSTEM_MENUSTART, GW_OWNER, MSG, PM_REMOVE,
+    DispatchMessageW, EnumWindows, GetWindow, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
+    PeekMessageW, EVENT_OBJECT_VALUECHANGE, EVENT_SYSTEM_MENUSTART, GW_OWNER, MSG, PM_REMOVE,
     WINEVENT_OUTOFCONTEXT,
 };
 
@@ -51,13 +56,15 @@ use crate::desktop::{
     unicode_events, window_class, window_is_cloaked, window_is_responding, window_process,
     window_text, DesktopError,
 };
+use crate::desktop_drawn::{self, Reader};
+use crate::desktop_sign;
+use crate::screen_view::{
+    changes, clip, lines, number, one_line, plain, whole_view, Can, Control, Found, Target, DRAWN,
+    MAX_NAME, MAX_VALUE,
+};
 
-/// Controls read from one application, and lines sent to the model.
+/// Controls read from one application.
 const MAX_NODES: usize = 2_000;
-const MAX_LINES: usize = 300;
-const MAX_VIEW_BYTES: usize = 24 * 1024;
-const MAX_NAME: usize = 160;
-const MAX_VALUE: usize = 200;
 /// How long a step waits for its control, and a whole run for everything.
 const STEP_WAIT: Duration = Duration::from_secs(4);
 const RUN_WAIT: Duration = Duration::from_secs(30);
@@ -197,6 +204,12 @@ fn on_worker<T: Send + 'static>(
                         .name("desktop-run".into())
                         .spawn(move || {
                             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                            // Places are counted in the pixels of the screen.
+                            unsafe {
+                                SetThreadDpiAwarenessContext(
+                                    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                                )
+                            };
                             let mut engine = Engine::new().ok();
                             for job in jobs {
                                 job(engine.as_mut());
@@ -330,6 +343,8 @@ struct Engine {
     kept: HashMap<(String, isize), Vec<Node>>,
     /// Windows too large to read in one request.
     large: HashSet<isize>,
+    /// Reads drawn text. Made when it is first needed.
+    reader: Option<Option<Reader>>,
 }
 
 /// One control, as read in one look.
@@ -337,36 +352,32 @@ struct Node {
     element: IUIAutomationElement,
     process: u32,
     top: HWND,
-    role: &'static str,
-    name: String,
-    id: String,
-    value: Option<String>,
-    toggle: Option<bool>,
-    expanded: Option<bool>,
-    selected: bool,
-    enabled: bool,
-    focused: bool,
-    offscreen: bool,
-    password: bool,
-    can: Can,
-    depth: usize,
-    /// Its number among controls with the same role and name, when there are
-    /// more than one.
-    number: usize,
+    /// Where it is on the screen.
+    place: RECT,
+    control: Control,
 }
 
-#[derive(Default, Clone, Copy)]
-struct Can {
-    invoke: bool,
-    toggle: bool,
-    select: bool,
-    expand: bool,
-    set: bool,
-    scroll: bool,
-    scroll_to: bool,
+impl std::ops::Deref for Node {
+    type Target = Control;
+    fn deref(&self) -> &Control {
+        &self.control
+    }
 }
 
-const PROPERTIES: [UIA_PROPERTY_ID; 22] = [
+impl AsRef<Control> for Node {
+    fn as_ref(&self) -> &Control {
+        &self.control
+    }
+}
+
+impl AsMut<Control> for Node {
+    fn as_mut(&mut self) -> &mut Control {
+        &mut self.control
+    }
+}
+
+const PROPERTIES: [UIA_PROPERTY_ID; 23] = [
+    UIA_BoundingRectanglePropertyId,
     UIA_NamePropertyId,
     UIA_AutomationIdPropertyId,
     UIA_ControlTypePropertyId,
@@ -390,12 +401,6 @@ const PROPERTIES: [UIA_PROPERTY_ID; 22] = [
     UIA_ExpandCollapseExpandCollapseStatePropertyId,
     UIA_SelectionItemIsSelectedPropertyId,
 ];
-
-enum Found {
-    One(usize),
-    None,
-    Many(Vec<String>),
-}
 
 impl Engine {
     fn new() -> windows::core::Result<Self> {
@@ -429,6 +434,7 @@ impl Engine {
             uia,
             kept: HashMap::new(),
             large: HashSet::new(),
+            reader: None,
         })
     }
 
@@ -442,6 +448,7 @@ impl Engine {
         let clock = Instant::now();
         let root = find_window(window)?;
         let process = check_window(root)?;
+        desktop_sign::using(&viewer, root);
         let watch = Watch::start(process);
         let key = (viewer, root.0 as isize);
         // The view the last run ended with is where this one starts. Each step
@@ -533,7 +540,9 @@ impl Engine {
             if cancel.is_cancelled() {
                 return Err(DesktopError::Cancelled);
             }
+            let start = nodes.len();
             self.read(hwnd, process, &mut nodes)?;
+            self.read_drawn(hwnd, start, &mut nodes);
         }
         number(&mut nodes);
         Ok(nodes)
@@ -576,6 +585,49 @@ impl Engine {
             unsafe { element.GetCachedChildren() }.ok()
         });
         Ok(())
+    }
+
+    /// Adds the text of a window that is mostly one blank area to Windows. Such
+    /// a window draws its contents itself.
+    fn read_drawn(&mut self, hwnd: HWND, start: usize, nodes: &mut Vec<Node>) {
+        // A window that asks for a password is never captured.
+        if nodes[start..].iter().any(|node| node.password) || !mostly_drawn(&nodes[start..]) {
+            return;
+        }
+        let Some(reader) = self.reader.get_or_insert_with(Reader::new) else {
+            return;
+        };
+        let Some((element, process)) = nodes
+            .get(start)
+            .map(|root| (root.element.clone(), root.process))
+        else {
+            return;
+        };
+        for drawn in reader.read(hwnd).unwrap_or_default() {
+            let name = one_line(&drawn.text, MAX_NAME);
+            let known = plain(&name);
+            if known.is_empty()
+                || nodes[start..]
+                    .iter()
+                    .any(|node| node.at.is_none() && plain(&node.name).contains(&known))
+            {
+                continue;
+            }
+            nodes.push(Node {
+                element: element.clone(),
+                process,
+                top: hwnd,
+                place: RECT::default(),
+                control: Control {
+                    role: DRAWN,
+                    name,
+                    enabled: true,
+                    depth: 1,
+                    at: Some(drawn.at),
+                    ..Control::default()
+                },
+            });
+        }
     }
 
     /// The view once it has stopped changing. Windows says when controls
@@ -633,6 +685,13 @@ impl Engine {
             watch.mark();
             return keyboard(&self.uia, root, step, cancel);
         };
+        if step.kind == DesktopStepKind::Click {
+            if let Some(at) = argentum_domain::desktop::click_point(target) {
+                check_live(root, process)?;
+                desktop_sign::touching(root, root, around(root, at));
+                return click(root, at, watch);
+            }
+        }
         let target = Target::parse(target);
         let mut looked = false;
         loop {
@@ -644,18 +703,27 @@ impl Engine {
             if looked {
                 *nodes = self.look(root, process, cancel)?;
             }
-            let reason = match target.find(nodes, step.kind) {
+            let reason = match target.find(nodes, step.kind, &|node| ready(node).is_ok()) {
                 Found::One(index) => {
                     let node = &nodes[index];
                     if !looked && !self.same(node) {
                         looked = true;
                         continue;
                     }
+                    let shown = || {
+                        let place = node.at.map_or(node.place, |at| around(node.top, at));
+                        desktop_sign::touching(root, node.top, place);
+                    };
                     match ready(node) {
                         Ok(()) if step.kind == DesktopStepKind::Wait => {
                             return Ok(());
                         }
+                        Ok(()) if node.at.is_some() || step.kind == DesktopStepKind::Click => {
+                            shown();
+                            return self.click_node(node, step, watch);
+                        }
                         Ok(()) => {
+                            shown();
                             watch.mark();
                             return self.act(node, step, cancel);
                         }
@@ -686,6 +754,10 @@ impl Engine {
     /// Whether a control from an earlier look is still the same live control in
     /// the same state. Only this one is read.
     fn same(&self, old: &Node) -> bool {
+        if old.at.is_some() {
+            // Drawn text can only be checked by reading the picture again.
+            return false;
+        }
         unsafe { old.element.BuildUpdatedCache(&self.one) }
             .ok()
             .and_then(|element| node(&element, old.top, old.process, old.depth))
@@ -710,6 +782,39 @@ impl Engine {
             })
             && unsafe { IsWindowVisible(old.top) }.as_bool()
             && window_process(old.top) == old.process
+    }
+
+    fn click_node(&self, node: &Node, step: &DesktopStep, watch: &Watch) -> Result<(), Stop> {
+        if !matches!(step.kind, DesktopStepKind::Click | DesktopStepKind::Press) {
+            return Err(Stop::Reason(
+                "this is drawn text. It can only be pressed or clicked".into(),
+            ));
+        }
+        if let Some(at) = node.at {
+            return click(node.top, at, watch);
+        }
+        if node.offscreen {
+            sent(unsafe {
+                pattern::<IUIAutomationScrollItemPattern>(&node.element, UIA_ScrollItemPatternId)?
+                    .ScrollIntoView()
+            })?;
+        }
+        let place = unsafe { node.element.CurrentBoundingRectangle() }
+            .map_err(|_| DesktopError::ElementChanged)?;
+        if place.right <= place.left || place.bottom <= place.top {
+            return Err(DesktopError::ElementOffscreen.into());
+        }
+        let mut frame = RECT::default();
+        unsafe { GetWindowRect(node.top, &mut frame) }
+            .map_err(|_| DesktopError::TargetUnavailable)?;
+        click(
+            node.top,
+            (
+                (place.left + place.right) / 2 - frame.left,
+                (place.top + place.bottom) / 2 - frame.top,
+            ),
+            watch,
+        )
     }
 
     fn act(&self, node: &Node, step: &DesktopStep, cancel: &CancellationToken) -> Result<(), Stop> {
@@ -793,6 +898,77 @@ impl Engine {
             _ => Err(DesktopError::PatternUnsupported.into()),
         }
     }
+}
+
+/// A window whose largest part has nothing inside it, as Windows sees it.
+fn mostly_drawn(nodes: &[Node]) -> bool {
+    let area = |place: &RECT| {
+        i64::from((place.right - place.left).max(0)) * i64::from((place.bottom - place.top).max(0))
+    };
+    let Some(whole) = nodes.first().map(|root| area(&root.place)) else {
+        return false;
+    };
+    whole > 0
+        && nodes.iter().enumerate().any(|(index, node)| {
+            let empty = nodes
+                .get(index + 1)
+                .is_none_or(|next| next.depth <= node.depth)
+                || (index == 0 && only_a_frame(nodes));
+            empty
+                && !node.offscreen
+                && !node.password
+                && !node.acts()
+                && node.value.as_deref().unwrap_or("").is_empty()
+                && matches!(
+                    node.role,
+                    "window" | "pane" | "group" | "custom" | "image" | "document" | "control"
+                )
+                && area(&node.place) * 5 > whole * 2
+        })
+}
+
+/// Whether nothing is inside the window but its title bar.
+fn only_a_frame(nodes: &[Node]) -> bool {
+    let mut bar = None;
+    nodes[1..].iter().all(|node| {
+        if bar.is_some_and(|depth| node.depth > depth) {
+            return true;
+        }
+        bar = (node.role == "titlebar").then_some(node.depth);
+        bar.is_some() || !node.shown()
+    })
+}
+
+/// A small square around a point counted from the window's corner.
+fn around(top: HWND, at: (i32, i32)) -> RECT {
+    const HALF: i32 = 12;
+    let mut frame = RECT::default();
+    if unsafe { GetWindowRect(top, &mut frame) }.is_err() {
+        return RECT::default();
+    }
+    RECT {
+        left: frame.left + at.0 - HALF,
+        top: frame.top + at.1 - HALF,
+        right: frame.left + at.0 + HALF,
+        bottom: frame.top + at.1 + HALF,
+    }
+}
+
+fn click(top: HWND, at: (i32, i32), watch: &Watch) -> Result<(), Stop> {
+    if !secure_desktop_ok() {
+        return Err(DesktopError::SecureDesktop.into());
+    }
+    // A window behind an open dialog takes no input.
+    if !unsafe { IsWindowEnabled(top) }.as_bool() {
+        return Err(DesktopError::ElementDisabled.into());
+    }
+    watch.mark();
+    let process = window_process(top);
+    desktop_drawn::click(top, at, |taker| {
+        let owner = window_process(taker);
+        owner == process || content_allowed(owner)
+    })
+    .map_err(Stop::from)
 }
 
 enum Stop {
@@ -1004,28 +1180,32 @@ fn node(element: &IUIAutomationElement, top: HWND, process: u32, depth: usize) -
     Some(Node {
         process,
         top,
-        role: role(number(UIA_ControlTypePropertyId).unwrap_or(0)),
-        name: one_line(&string(UIA_NamePropertyId), MAX_NAME),
-        id: one_line(&string(UIA_AutomationIdPropertyId), 64),
-        value: value.map(|value| one_line(&value, MAX_VALUE)),
-        toggle: can
-            .toggle
-            .then(|| number(UIA_ToggleToggleStatePropertyId) == Some(ToggleState_On.0)),
-        expanded: can
-            .expand
-            .then(|| number(UIA_ExpandCollapseExpandCollapseStatePropertyId))
-            .flatten()
-            .filter(|state| *state != ExpandCollapseState_LeafNode.0)
-            .map(|state| state != ExpandCollapseState_Collapsed.0),
-        selected: can.select && flag(UIA_SelectionItemIsSelectedPropertyId, false),
-        enabled: flag(UIA_IsEnabledPropertyId, false),
-        focused: flag(UIA_HasKeyboardFocusPropertyId, false),
-        offscreen: flag(UIA_IsOffscreenPropertyId, true),
-        password,
-        can,
-        depth,
-        number: 0,
+        place: unsafe { element.CachedBoundingRectangle() }.unwrap_or_default(),
         element: element.clone(),
+        control: Control {
+            role: role(number(UIA_ControlTypePropertyId).unwrap_or(0)),
+            name: one_line(&string(UIA_NamePropertyId), MAX_NAME),
+            id: one_line(&string(UIA_AutomationIdPropertyId), 64),
+            value: value.map(|value| one_line(&value, MAX_VALUE)),
+            toggle: can
+                .toggle
+                .then(|| number(UIA_ToggleToggleStatePropertyId) == Some(ToggleState_On.0)),
+            expanded: can
+                .expand
+                .then(|| number(UIA_ExpandCollapseExpandCollapseStatePropertyId))
+                .flatten()
+                .filter(|state| *state != ExpandCollapseState_LeafNode.0)
+                .map(|state| state != ExpandCollapseState_Collapsed.0),
+            selected: can.select && flag(UIA_SelectionItemIsSelectedPropertyId, false),
+            enabled: flag(UIA_IsEnabledPropertyId, false),
+            focused: flag(UIA_HasKeyboardFocusPropertyId, false),
+            offscreen: flag(UIA_IsOffscreenPropertyId, true),
+            password,
+            can,
+            depth,
+            at: None,
+            number: 0,
+        },
     })
 }
 
@@ -1072,356 +1252,6 @@ fn role(control_type: i32) -> &'static str {
             _ => "control",
         },
     }
-}
-
-const ROLES: [&str; 40] = [
-    "button",
-    "calendar",
-    "checkbox",
-    "combobox",
-    "edit",
-    "link",
-    "image",
-    "item",
-    "list",
-    "menu",
-    "menubar",
-    "menuitem",
-    "progress",
-    "radio",
-    "scrollbar",
-    "slider",
-    "spinner",
-    "statusbar",
-    "tabs",
-    "tab",
-    "text",
-    "toolbar",
-    "tree",
-    "treeitem",
-    "group",
-    "thumb",
-    "grid",
-    "row",
-    "document",
-    "splitbutton",
-    "window",
-    "pane",
-    "header",
-    "column",
-    "table",
-    "titlebar",
-    "separator",
-    "control",
-    "tooltip",
-    "custom",
-];
-
-/// Two controls with the same role and name are told apart by their order.
-fn number(nodes: &mut [Node]) {
-    let mut seen: HashMap<(&'static str, String), Vec<usize>> = HashMap::new();
-    for (index, node) in nodes.iter().enumerate() {
-        let name = if node.name.is_empty() {
-            format!("id:{}", node.id)
-        } else {
-            plain(&node.name)
-        };
-        seen.entry((node.role, name)).or_default().push(index);
-    }
-    for same in seen.into_values().filter(|same| same.len() > 1) {
-        for (position, index) in same.into_iter().enumerate() {
-            nodes[index].number = position + 1;
-        }
-    }
-}
-
-impl Node {
-    /// How the model names this control.
-    fn label(&self) -> String {
-        let mut label = self.role.to_owned();
-        if !self.name.is_empty() {
-            label.push_str(&format!(" \"{}\"", self.name));
-        } else if !self.id.is_empty() {
-            label.push_str(&format!(" id:{}", self.id));
-        }
-        if self.number > 0 {
-            label.push_str(&format!(" #{}", self.number));
-        }
-        label
-    }
-
-    fn acts(&self) -> bool {
-        let can = self.can;
-        can.invoke || can.toggle || can.select || can.expand || can.set
-    }
-
-    /// Frames and decoration tell the model nothing.
-    fn shown(&self) -> bool {
-        if self.depth == 0 {
-            return true;
-        }
-        if self.offscreen || matches!(self.role, "scrollbar" | "thumb" | "titlebar" | "separator") {
-            return false;
-        }
-        self.password
-            || self.acts()
-            || self.value.as_deref().is_some_and(|value| !value.is_empty())
-            || (!self.name.is_empty() && !matches!(self.role, "pane" | "group" | "image"))
-    }
-
-    fn line(&self) -> String {
-        use std::fmt::Write as _;
-        let mut line = self.label();
-        if self.password {
-            line.push_str(" password, not usable");
-            return line;
-        }
-        if let Some(value) = self.value.as_deref().filter(|value| *value != self.name) {
-            let _ = write!(line, " = \"{value}\"");
-        }
-        match self.toggle {
-            Some(true) => line.push_str(" on"),
-            Some(false) => line.push_str(" off"),
-            None => {}
-        }
-        match self.expanded {
-            Some(true) => line.push_str(" open"),
-            Some(false) => line.push_str(" closed"),
-            None => {}
-        }
-        if self.selected {
-            line.push_str(" selected");
-        }
-        if !self.enabled {
-            line.push_str(" disabled");
-        }
-        if self.focused {
-            line.push_str(" focused");
-        }
-        line
-    }
-}
-
-fn lines(nodes: &[Node]) -> Vec<String> {
-    let mut lines = nodes
-        .iter()
-        .filter(|node| node.shown())
-        .map(Node::line)
-        .collect::<Vec<_>>();
-    let hidden = nodes
-        .iter()
-        .filter(|node| node.offscreen && node.acts())
-        .count();
-    if hidden > 0 {
-        lines.push(format!("({hidden} more controls are scrolled out of view)"));
-    }
-    lines
-}
-
-fn whole_view(lines: &[String]) -> String {
-    let mut text = String::new();
-    for (index, line) in lines.iter().enumerate() {
-        if index >= MAX_LINES || text.len() + line.len() > MAX_VIEW_BYTES {
-            text.push_str(&format!("({} more lines left out)\n", lines.len() - index));
-            break;
-        }
-        text.push_str(line);
-        text.push('\n');
-    }
-    text
-}
-
-/// Lines that went and lines that came, or `None` when most of it changed and
-/// the whole view is shorter.
-fn changes(before: &[String], after: &[String]) -> Option<String> {
-    let count = |lines: &[String]| {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for line in lines {
-            *counts.entry(line.clone()).or_default() += 1;
-        }
-        counts
-    };
-    let left_out = |from: &[String], mut other: HashMap<String, usize>| {
-        from.iter()
-            .filter(|line| match other.get_mut(*line) {
-                Some(count) if *count > 0 => {
-                    *count -= 1;
-                    false
-                }
-                _ => true,
-            })
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let gone = left_out(before, count(after));
-    let new = left_out(after, count(before));
-    if gone.is_empty() && new.is_empty() {
-        return Some("Nothing visible changed.\n".into());
-    }
-    if gone.len() + new.len() > after.len() {
-        return None;
-    }
-    let mut text = String::from("Changed:\n");
-    for line in &gone {
-        text.push_str(&format!("- {line}\n"));
-    }
-    for line in &new {
-        text.push_str(&format!("+ {line}\n"));
-    }
-    (text.len() <= MAX_VIEW_BYTES).then_some(text)
-}
-
-/// A control as a step names it: a role, a name or `id:`, and a number, each
-/// optional.
-struct Target {
-    role: Option<String>,
-    name: String,
-    id: Option<String>,
-    number: usize,
-}
-
-impl Target {
-    fn parse(text: &str) -> Self {
-        let mut rest = text.trim();
-        let mut number = 0;
-        if let Some((head, tail)) = rest.rsplit_once('#') {
-            if let Ok(value) = tail.trim().parse::<usize>() {
-                if head.is_empty() || head.ends_with(char::is_whitespace) {
-                    number = value;
-                    rest = head.trim_end();
-                }
-            }
-        }
-        let first = rest.split_whitespace().next().unwrap_or("");
-        let word = first.to_ascii_lowercase();
-        let after = rest[first.len()..].trim_start();
-        // "Menu" alone is a name. A role is followed by a name, or numbered.
-        let mut role = None;
-        if ROLES.contains(&word.as_str())
-            && (after.starts_with('"')
-                || after.starts_with("id:")
-                || (after.is_empty() && number > 0))
-        {
-            role = Some(word);
-            rest = after;
-        }
-        if let Some(id) = rest.strip_prefix("id:") {
-            return Self {
-                role,
-                name: String::new(),
-                id: Some(id.trim().to_owned()),
-                number,
-            };
-        }
-        let name = rest
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix('"'))
-            .unwrap_or(rest);
-        Self {
-            role,
-            name: plain(name),
-            id: None,
-            number,
-        }
-    }
-
-    fn find(&self, nodes: &[Node], kind: DesktopStepKind) -> Found {
-        let role = |node: &Node| self.role.as_deref().is_none_or(|role| role == node.role);
-        let mut matches = nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| role(node))
-            .filter(|(_, node)| match &self.id {
-                Some(id) => node.id == *id,
-                None => plain(&node.name) == self.name,
-            })
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        if self.number > 0 {
-            return matches
-                .iter()
-                .copied()
-                .find(|index| nodes[*index].number == self.number)
-                .map_or(Found::None, Found::One);
-        }
-        if matches.is_empty() && self.id.is_none() && self.name.chars().count() >= 3 {
-            // A part of a name is enough when only one control has it.
-            matches = nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, node)| role(node) && plain(&node.name).contains(&self.name))
-                .map(|(index, _)| index)
-                .collect();
-        }
-        // A label and its button often share a name. Take the one that can do
-        // what the step asks.
-        let able = |node: &Node| match kind {
-            DesktopStepKind::Press => node.acts(),
-            DesktopStepKind::Set => node.can.set || node.password,
-            DesktopStepKind::Check => node.can.toggle,
-            DesktopStepKind::Expand | DesktopStepKind::Collapse => node.can.expand,
-            DesktopStepKind::Scroll => node.can.scroll,
-            _ => true,
-        };
-        let mut narrow = |keep: &dyn Fn(&Node) -> bool| {
-            if matches.len() > 1 {
-                let kept = matches
-                    .iter()
-                    .copied()
-                    .filter(|index| keep(&nodes[*index]))
-                    .collect::<Vec<_>>();
-                if !kept.is_empty() {
-                    matches = kept;
-                }
-            }
-        };
-        narrow(&able);
-        narrow(&|node| ready(node).is_ok());
-        narrow(&|node| node.acts());
-        match matches.as_slice() {
-            [] => Found::None,
-            [one] => Found::One(*one),
-            // Waiting for a name is over when any control has it.
-            [first, ..] if kind == DesktopStepKind::Wait => Found::One(*first),
-            many => Found::Many(many.iter().take(6).map(|i| nodes[*i].label()).collect()),
-        }
-    }
-}
-
-/// Names without the marks that differ between what is shown and what a
-/// person writes: access keys, trailing dots and colons, case.
-fn plain(name: &str) -> String {
-    name.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('&', "")
-        .trim_end_matches(['.', '\u{2026}', ':'])
-        .to_lowercase()
-}
-
-fn one_line(text: &str, limit: usize) -> String {
-    let text = text
-        .chars()
-        .take(limit * 4)
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect::<String>();
-    clip(
-        &text.split_whitespace().collect::<Vec<_>>().join(" "),
-        limit,
-    )
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_owned();
-    }
-    text.chars().take(limit).chain("...".chars()).collect()
 }
 
 fn top_level_windows() -> Vec<HWND> {
@@ -1624,42 +1454,6 @@ fn check_live(hwnd: HWND, process: u32) -> Result<(), DesktopError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn text(lines: &[&str]) -> Vec<String> {
-        lines.iter().map(|line| (*line).to_owned()).collect()
-    }
-
-    #[test]
-    fn targets_are_read_the_way_a_view_shows_them() {
-        let target = Target::parse("button \"Save &As...\" #2");
-        assert_eq!(target.role.as_deref(), Some("button"));
-        assert_eq!((target.name.as_str(), target.number), ("save as", 2));
-        let target = Target::parse("Menu");
-        assert_eq!((target.role, target.name.as_str()), (None, "menu"));
-        let target = Target::parse("edit #3");
-        assert_eq!(target.role.as_deref(), Some("edit"));
-        assert_eq!((target.name.as_str(), target.number), ("", 3));
-        let target = Target::parse("edit id:first name");
-        assert_eq!(target.id.as_deref(), Some("first name"));
-        // A name with a number sign in it stays a name.
-        assert_eq!(Target::parse("Issue#12").name, "issue#12");
-    }
-
-    #[test]
-    fn only_what_changed_is_sent() {
-        let before = text(&["window \"A\"", "edit \"Name\"", "button \"Save\" disabled"]);
-        let after = text(&[
-            "window \"A\"",
-            "edit \"Name\" = \"x\"",
-            "button \"Save\" disabled",
-        ]);
-        assert_eq!(
-            changes(&before, &after).unwrap(),
-            "Changed:\n- edit \"Name\"\n+ edit \"Name\" = \"x\"\n"
-        );
-        assert!(changes(&before, &before).unwrap().contains("Nothing"));
-        assert!(changes(&before, &text(&["window \"B\""])).is_none());
-    }
 
     #[test]
     fn programs_that_could_widen_a_run_are_refused() {

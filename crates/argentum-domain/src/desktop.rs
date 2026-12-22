@@ -109,6 +109,9 @@ pub const MAX_DESKTOP_TARGET_CHARS: usize = 300;
 pub enum DesktopStepKind {
     /// Activate a control the way a click does, without the pointer.
     Press,
+    /// Click a control, drawn text, or a point such as `120,340` counted from
+    /// the window's corner. For what cannot be pressed.
+    Click,
     /// Replace the text of a field.
     Set,
     /// Turn a check box or switch `on` or `off`.
@@ -137,6 +140,19 @@ pub struct DesktopStep {
     pub on: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+}
+
+/// The point a click names, such as `120,340` or `at 120,340`.
+pub fn click_point(on: &str) -> Option<(i32, i32)> {
+    let on = on.trim();
+    let (x, y) = on.strip_prefix("at ").unwrap_or(on).split_once(',')?;
+    let number = |text: &str| {
+        let text = text.trim();
+        (!text.is_empty() && text.len() <= 5 && text.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| text.parse().ok())
+            .flatten()
+    };
+    Some((number(x)?, number(y)?))
 }
 
 /// Checks a whole run before anyone is asked to approve it.
@@ -181,7 +197,7 @@ impl DesktopStep {
                 Err("scroll needs `text`: up, down, left or right")
             }
             K::Keys | K::Type if text.is_empty() => Err("keys and type need `text`"),
-            K::Press | K::Expand | K::Collapse | K::Wait if self.text.is_some() => {
+            K::Press | K::Click | K::Expand | K::Collapse | K::Wait if self.text.is_some() => {
                 Err("this step takes no `text`")
             }
             _ => Ok(()),
@@ -232,6 +248,10 @@ mod step_tests {
             serde_json::from_str(r#"{"do":"set","on":"Name","text":"a\nb"}"#).unwrap();
         assert!(validate_run("Notepad", std::slice::from_ref(&step)).is_ok());
         assert_eq!(step.describe(), r#"set Name: "a\nb""#);
+        assert_eq!(click_point("at 120, 340"), Some((120, 340)));
+        for name in ["Save, 3", "-1,4", "1,2,3", "100000,1", ","] {
+            assert_eq!(click_point(name), None, "{name}");
+        }
         assert!(validate_run("", std::slice::from_ref(&step)).is_err());
         assert!(validate_run("Notepad", &vec![step; 33]).is_err());
     }
