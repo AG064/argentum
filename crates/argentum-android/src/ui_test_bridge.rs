@@ -40,7 +40,7 @@ pub(crate) fn start(ui: &UiHandle, files_dir: Option<PathBuf>) -> Option<UiTestB
         let Some(window) = window.upgrade() else {
             return;
         };
-        handled = run_new_commands(&window, &directory.join("commands"), handled);
+        handled = run_new_commands(&window, &directory, handled);
         let state = state_json(&window);
         if state != last_state && write_atomically(&directory, &state).is_ok() {
             last_state = state;
@@ -142,15 +142,15 @@ fn write_atomically(directory: &Path, state: &str) -> std::io::Result<()> {
 }
 
 /// Runs the commands after the first `handled` lines and returns the new count.
-fn run_new_commands(window: &argentum_ui::MainWindow, path: &Path, handled: usize) -> usize {
-    let Ok(text) = fs::read_to_string(path) else {
+fn run_new_commands(window: &argentum_ui::MainWindow, directory: &Path, handled: usize) -> usize {
+    let Ok(text) = fs::read_to_string(directory.join("commands")) else {
         return handled;
     };
     // Only whole lines count, so a command is never read half written.
     let complete = text.rfind('\n').map_or("", |end| &text[..end]);
     let lines = complete.lines().collect::<Vec<_>>();
     for line in lines.iter().skip(handled) {
-        match run_command(window, line) {
+        match run_command(window, directory, line) {
             Ok(()) => eprintln!("argentum: UI test command done: {}", command_name(line)),
             Err(reason) => eprintln!("argentum: UI test command refused: {reason}"),
         }
@@ -162,7 +162,11 @@ fn command_name(line: &str) -> &str {
     line.split('\t').next().unwrap_or("")
 }
 
-fn run_command(window: &argentum_ui::MainWindow, line: &str) -> Result<(), &'static str> {
+fn run_command(
+    window: &argentum_ui::MainWindow,
+    directory: &Path,
+    line: &str,
+) -> Result<(), &'static str> {
     if line.len() > MAX_COMMAND_BYTES {
         return Err("command too long");
     }
@@ -198,6 +202,38 @@ fn run_command(window: &argentum_ui::MainWindow, line: &str) -> Result<(), &'sta
             app.invoke_submit_task((*text).into());
             Ok(())
         }
+        // What the tools of phone use do, without a model. The answer goes to
+        // `phone.txt`.
+        ["phone_apps"] => {
+            phone(directory, argentum_extensions::phone::apps);
+            Ok(())
+        }
+        ["phone", app, steps] => {
+            let steps = serde_json::from_str::<Vec<argentum_domain::desktop::DesktopStep>>(steps)
+                .map_err(|_| "steps cannot be read")?;
+            let app = (*app).to_owned();
+            phone(directory, move || {
+                argentum_extensions::phone::run("ui-test", &app, &steps, &Default::default())
+                    .map(|report| report.text)
+            });
+            Ok(())
+        }
+        ["phone_finished"] => {
+            argentum_extensions::phone::finished("ui-test");
+            Ok(())
+        }
         _ => Err("unknown command"),
     }
+}
+
+fn phone(
+    directory: &Path,
+    work: impl FnOnce() -> Result<String, argentum_extensions::phone::PhoneError> + Send + 'static,
+) {
+    let path = directory.join("phone.txt");
+    std::thread::spawn(move || {
+        let answer = work().unwrap_or_else(|error| format!("error: {error}"));
+        let partial = path.with_extension("partial");
+        let _ = fs::write(&partial, answer).and_then(|()| fs::rename(partial, path));
+    });
 }

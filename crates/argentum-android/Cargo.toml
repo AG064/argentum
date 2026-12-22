@@ -43,6 +43,7 @@ argentum-speech.workspace = true
 argentum-store.workspace = true
 argentum-ui.workspace = true
 jni.workspace = true
+serde_json.workspace = true
 slint = { workspace = true, features = ["backend-android-activity-06"] }
 tokio = { workspace = true, optional = true }
 tracing.workspace = true
