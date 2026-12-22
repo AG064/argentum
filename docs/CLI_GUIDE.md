@@ -96,7 +96,8 @@ to one profile, model and endpoint. If you change the model, set the budget agai
 `argentum context --json` shows how full the next request is against each bound: the token
 budget (`context_tokens`), the request history in bytes (`history_bytes`) and the number of
 messages (`history_messages`), in `limits`. `closest_limit` names the one nearest its bound.
-Compaction and the shortening of old tool output start at 85 percent of a bound.
+Compaction and the shortening of old tool output start at 85 percent of a bound. The byte and
+message bounds grow with the model's window above 262,144 input tokens.
 
 `status` checks local configuration only. It does not contact the provider.
 

@@ -52,8 +52,9 @@ its token limit. Long sessions full of tool output reach the byte bound before t
 token limit, and the bound would otherwise stop the run. At 85 percent of a bound,
 Argentum first shortens old tool output, which needs no model call, and then compacts
 if the request is still near the bound. The bounds are 512 KiB of history and required
-context, 768 KiB for the whole request, and 128 messages. They do not scale with the
-context size. Only tool output from earlier turns is shortened; the tool results of the
+context, 768 KiB for the whole request, and 128 messages. For a model that accepts more
+than 262,144 input tokens they grow with the window, up to 2 MiB, 3 MiB and 512 messages
+from about one million tokens. Only tool output from earlier turns is shortened; the tool results of the
 run in progress stay whole, so a single run that outgrows a bound still stops with
 `context_capacity_exceeded`. `argentum context --json` shows how close each bound is, in
 `limits`, and the closest one in `closest_limit`.

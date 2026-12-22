@@ -1357,10 +1357,13 @@ where
                 window.set_first_run_error(problem.into());
                 return;
             }
-            let limits = match (window.global::<App>().get_advanced_context()
-                && !context.is_empty())
-            .then(|| first_run_server_limits(context.as_str()))
-            .transpose()
+            // A hosted (HTTPS) route can size itself. Argentum never guesses for
+            // the owner's own HTTP server, so that one needs the size here:
+            // saved without it, every later message would be refused.
+            let hosted = endpoint.trim().to_ascii_lowercase().starts_with("https://");
+            let limits = match (!(hosted && context.trim().is_empty()))
+                .then(|| first_run_server_limits(context.as_str()))
+                .transpose()
             {
                 Ok(limits) => limits,
                 Err(error) => {

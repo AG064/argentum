@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-use argentum_domain::working_context::{
-    ContextGroup, GroupBody, MAX_GROUP_BYTES, MAX_SOURCE_GROUPS,
-};
+use argentum_domain::working_context::{ContextGroup, GroupBody, HistoryBounds, MAX_GROUP_BYTES};
 use argentum_domain::{ConversationRole, ProjectId, RunId, SessionForkSource, SessionId};
 use rusqlite::{params, OptionalExtension};
 
@@ -768,7 +766,7 @@ impl Store {
         project_id: ProjectId,
         session_id: SessionId,
     ) -> Result<ContextSourceWindow, StoreError> {
-        self.context_sources_before_run(project_id, session_id, None)
+        self.context_sources_before_run(project_id, session_id, None, HistoryBounds::default())
     }
 
     pub fn context_sources_before_run(
@@ -776,14 +774,19 @@ impl Store {
         project_id: ProjectId,
         session_id: SessionId,
         exclude_run: Option<RunId>,
+        bounds: HistoryBounds,
     ) -> Result<ContextSourceWindow, StoreError> {
         if let Some(fork) = self.session_fork_snapshot(project_id, session_id)? {
             let inherited = self.context_sources_for_fork(&fork)?;
-            let child =
-                self.context_sources_direct_before_run(project_id, session_id, exclude_run)?;
+            let child = self.context_sources_direct_before_run(
+                project_id,
+                session_id,
+                exclude_run,
+                bounds,
+            )?;
             let mut sources = inherited.sources;
             sources.extend(child.sources);
-            let excess = sources.len().saturating_sub(MAX_SOURCE_GROUPS);
+            let excess = sources.len().saturating_sub(bounds.sources);
             if excess > 0 {
                 sources.drain(0..excess);
             }
@@ -805,7 +808,7 @@ impl Store {
                 sources,
             });
         }
-        self.context_sources_direct_before_run(project_id, session_id, exclude_run)
+        self.context_sources_direct_before_run(project_id, session_id, exclude_run, bounds)
     }
 
     fn context_sources_direct_before_run(
@@ -813,6 +816,7 @@ impl Store {
         project_id: ProjectId,
         session_id: SessionId,
         exclude_run: Option<RunId>,
+        bounds: HistoryBounds,
     ) -> Result<ContextSourceWindow, StoreError> {
         let connection = self
             .connection
@@ -883,7 +887,7 @@ impl Store {
                 project_id.to_string(),
                 session_id.to_string(),
                 exclude_run.map(|id| id.to_string()),
-                MAX_SOURCE_GROUPS as i64
+                bounds.sources as i64
             ],
             |row| {
                 Ok((
@@ -914,14 +918,14 @@ impl Store {
                 connection.query_row(
                     "SELECT length(CAST(payload AS BLOB)), CASE WHEN length(CAST(payload AS BLOB)) <= ?3 THEN payload END
                      FROM context_groups WHERE run_id = ?1 AND ordinal = ?2",
-                    params![run, ordinal, MAX_GROUP_BYTES.saturating_sub(bytes) as i64],
+                    params![run, ordinal, bounds.bytes.saturating_sub(bytes) as i64],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?
             } else {
                 connection.query_row(
                     "SELECT length(CAST(text AS BLOB)), CASE WHEN length(CAST(text AS BLOB)) <= ?4 THEN text END
                      FROM conversation_messages WHERE id = ?1 AND project_id = ?2 AND session_id = ?3",
-                    params![source_id, project_id.to_string(), session_id.to_string(), MAX_GROUP_BYTES.saturating_sub(bytes) as i64],
+                    params![source_id, project_id.to_string(), session_id.to_string(), bounds.bytes.saturating_sub(bytes) as i64],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?
             };

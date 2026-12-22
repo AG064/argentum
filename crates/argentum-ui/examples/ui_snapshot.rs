@@ -61,6 +61,41 @@ fn conversation_full(ui: &UiHandle, reply: &str, reasoning: &str) {
 }
 
 /// A finished reply whose tool calls ran with these ids, tools and lines.
+/// A turn that is still running: a finished step, then one the agent thinks in.
+fn live_turn(ui: &UiHandle, answering: bool) {
+    use argentum_ui::{markdown_blocks_for_tools as paragraph, ReplyStepView};
+    conversation(ui);
+    let window = ui.window();
+    window.set_active_run_id("run-1".into());
+    window.set_running(true);
+    window.set_run_state("Running".into());
+    window.set_user_prompt("Now run the tests and fix what fails.".into());
+    let app = window.global::<App>();
+    app.set_live_status(if answering { "Writing" } else { "Thinking" }.into());
+    app.set_live_additions(12);
+    app.set_live_removals(3);
+    app.set_live_segments(ModelRc::new(VecModel::from(vec![
+        ReplyStepView {
+            reasoning: "The import tests cover the batch path. Run those first.".into(),
+            title: "Thought for 4s".into(),
+            blocks: paragraph("I will run the store tests first."),
+            tools: "Ran `cargo test -p argentum-store --token=***`\nRead src/import.rs".into(),
+            tools_title: "Read a file, ran a command".into(),
+            tools_running: false,
+        },
+        ReplyStepView {
+            reasoning: "One test still expects a transaction per row. The new batch size makes it write 500 rows at a time, so the count in the test is out of date and not the code.".into(),
+            title: if answering { "Thought for 6s" } else { "Thinking" }.into(),
+            ..Default::default()
+        },
+    ])));
+    if answering {
+        app.set_live_final(paragraph(
+            "All store tests pass now. The one failure was a test that counted transactions.",
+        ));
+    }
+}
+
 fn conversation_with_tools(
     ui: &UiHandle,
     reply: &str,
@@ -1981,6 +2016,11 @@ Each file's SHA-256 is pinned in Argentum, and a file that does not match is del
             modules(ui, "focused");
             ui.window().set_first_run_open(true);
         }),
+        s("01b-first-run-server", D, |ui| {
+            modules(ui, "focused");
+            ui.window().set_first_run_open(true);
+            ui.window().set_first_run_stage("server".into());
+        }),
         s("02-first-run-modules", D, |ui| {
             modules(ui, "focused");
             ui.window().set_first_run_open(true);
@@ -2674,6 +2714,38 @@ and list the files touched, with a line each for the reason"),
             ui.window()
                 .set_conversation_messages(ModelRc::new(VecModel::from(rows)));
         }),
+        s("60-live-turn-thinking", D, |ui| {
+            modules(ui, "standard");
+            live_turn(ui, false);
+        }),
+        s("60b-live-turn-answering", D, |ui| {
+            modules(ui, "standard");
+            live_turn(ui, true);
+        }),
+        s("60c-live-turn-closed", D, |ui| {
+            modules(ui, "standard");
+            live_turn(ui, false);
+            ui.window()
+                .global::<App>()
+                .invoke_set_row_open("run-1/work-closed".into(), true);
+        }),
+        s("60f-live-turn-command", D, |ui| {
+            modules(ui, "standard");
+            live_turn(ui, true);
+            ui.window()
+                .global::<App>()
+                .invoke_set_row_open("run-1/w0/t".into(), true);
+        }),
+        s("60d-phone-live-turn", (360, 760), |ui| {
+            ui.window().set_touch_device(true);
+            modules(ui, "standard");
+            live_turn(ui, false);
+        }),
+        s("60e-live-turn-light", D, |ui| {
+            modules(ui, "standard");
+            live_turn(ui, false);
+            silver(ui);
+        }),
         s("49-phone-running", (360, 760), |ui| {
             modules(ui, "standard");
             conversation(ui);
@@ -2749,11 +2821,7 @@ and list the files touched, with a line each for the reason"),
                 &[
                     (ids[0], "read_text", "Read `store/import.rs`"),
                     (ids[1], "read_text", "Read `store/session.rs`"),
-                    (
-                        ids[2],
-                        "execute_shell",
-                        "Ran `argentum import big.json --trace`",
-                    ),
+                    (ids[2], "execute_shell", "argentum import big.json --trace"),
                 ],
             );
         }),

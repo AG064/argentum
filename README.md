@@ -57,8 +57,8 @@ on or off, and the same agent runs natively on your phone.
     <td><code>cargo run -p argentum-cli --bin argentum</code></td>
   </tr>
   <tr>
-    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.7">0.1.7</a> for Windows x64, Linux x64, macOS and Android arm64</td>
-    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.7">0.1.7</a> for Windows x64, Linux x64 and macOS</td>
+    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.8">0.1.8</a> for Windows x64, Linux x64, macOS and Android arm64</td>
+    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.8">0.1.8</a> for Windows x64, Linux x64 and macOS</td>
   </tr>
 </table>
 
@@ -91,23 +91,23 @@ tasks with `argentum device connect`; see
 
 ## Download
 
-Get [Argentum 0.1.7](https://github.com/AG064/argentum/releases/tag/v0.1.7) from the releases page. Nothing else needs installing.
+Get [Argentum 0.1.8](https://github.com/AG064/argentum/releases/tag/v0.1.8) from the releases page. Nothing else needs installing.
 What each system needs, and what has been tested, is in
 [systems, requirements and support](docs/SUPPORT_MATRIX.md).
 
 | File | What it is |
 | --- | --- |
-| `Argentum-0.1.7-windows-x64.msi` | The Windows installer. Start here on Windows |
-| `Argentum-0.1.7-windows-x64.zip` | The Windows app without installing |
-| `argentum_0.1.7_amd64.deb` | The desktop app and the command-line agent for Debian and Ubuntu |
-| `Argentum-0.1.7-linux-x64.tar.gz` | The Linux desktop app without installing |
-| `Argentum-0.1.7-macos-arm64.tar.gz` | The macOS app for Apple silicon |
-| `Argentum-0.1.7-macos-x64.tar.gz` | The macOS app for Intel Macs |
-| `Argentum-0.1.7-android-arm64.apk` | The Android app, for 64-bit ARM phones with Android 9 or later |
-| `argentum-genesis-0.1.7-windows-x64.zip` | Argentum Genesis, the command-line agent, for Windows |
-| `argentum-genesis-0.1.7-linux-x64.tar.gz` | Argentum Genesis for Linux |
-| `argentum-genesis-0.1.7-macos-arm64.tar.gz`, `argentum-genesis-0.1.7-macos-x64.tar.gz` | Argentum Genesis for macOS |
-| `argentum-genesis-desktop-control-0.1.7-windows-x64.zip` | Argentum Genesis with Windows desktop control, extensions, and MCP |
+| `Argentum-0.1.8-windows-x64.msi` | The Windows installer. Start here on Windows |
+| `Argentum-0.1.8-windows-x64.zip` | The Windows app without installing |
+| `argentum_0.1.8_amd64.deb` | The desktop app and the command-line agent for Debian and Ubuntu |
+| `Argentum-0.1.8-linux-x64.tar.gz` | The Linux desktop app without installing |
+| `Argentum-0.1.8-macos-arm64.tar.gz` | The macOS app for Apple silicon |
+| `Argentum-0.1.8-macos-x64.tar.gz` | The macOS app for Intel Macs |
+| `Argentum-0.1.8-android-arm64.apk` | The Android app, for 64-bit ARM phones with Android 9 or later |
+| `argentum-genesis-0.1.8-windows-x64.zip` | Argentum Genesis, the command-line agent, for Windows |
+| `argentum-genesis-0.1.8-linux-x64.tar.gz` | Argentum Genesis for Linux |
+| `argentum-genesis-0.1.8-macos-arm64.tar.gz`, `argentum-genesis-0.1.8-macos-x64.tar.gz` | Argentum Genesis for macOS |
+| `argentum-genesis-desktop-control-0.1.8-windows-x64.zip` | Argentum Genesis with Windows desktop control, extensions, and MCP |
 | `SHA256SUMS.txt` | Checksums for every file |
 
 The files are not code signed, and the macOS app is not notarized. Windows SmartScreen may
@@ -338,7 +338,7 @@ For the terminal product, and for setup details, see
 
 ## Project status
 
-0.1.7 is the current release, for Windows x64, Linux x64, macOS (Apple silicon and Intel)
+0.1.8 is the current release, for Windows x64, Linux x64, macOS (Apple silicon and Intel)
 and Android arm64. iOS is a later target.
 
 | Read this | For |

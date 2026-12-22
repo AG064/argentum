@@ -550,6 +550,8 @@ const MAX_TRACKED_RUN_TOOL_LIMITS: usize = 64;
 const MAX_MODEL_TOOL_RESULT_BYTES: usize = argentum_domain::text_contract::MAX_TEXT_RESULT_BYTES;
 const MAX_MODEL_CONTEXT_CACHE_ENTRIES: usize = 16_384;
 const MAX_SKILL_SYSTEM_BYTES: usize = 128 * 1024;
+/// The whole request of a delegated worker, which keeps the base bounds. A
+/// session's own requests use `HistoryBounds::request_bytes`.
 const MAX_MODEL_CONTEXT_PROJECTION_BYTES: usize = 768 * 1024;
 const MAX_CACHED_PROVIDER_CATALOGS: usize = 256;
 type ModelContextKey = (String, String, String);
@@ -5707,6 +5709,7 @@ impl RuntimeService {
         let mut stream = ModelStreamState::default();
         let mut exchanges = Vec::new();
         let mut model_seen_exchanges = 0_usize;
+        let mut bounds_compaction_failed = false;
         let mut promoted_run_history = Vec::new();
         let mut current_prompt = format!(
             "{}{}",
@@ -5841,10 +5844,17 @@ impl RuntimeService {
                         .map_err(|_| RuntimeError::ContextCapacity)?
                         .len()
                 };
+                // Scaled to the window of the model this run uses.
+                let bounds = self.history_bounds(
+                    context.session_id,
+                    &context.profile,
+                    context.budget_snapshot.as_ref().and_then(Option::as_ref),
+                );
                 let history_budget = working_context::history_budget(
                     &system,
                     &current_prompt,
                     &exchanges,
+                    bounds,
                 )?
                 .checked_sub(promoted_bytes)
                 .ok_or(RuntimeError::ContextCapacity)?;
@@ -5853,16 +5863,16 @@ impl RuntimeService {
                     Some(context.run_id),
                     history_budget,
                     !context.tools.is_empty(),
+                    bounds,
                 )?;
-                if promoted_run_history.len() > argentum_domain::working_context::MAX_HISTORY_MESSAGES
-                {
+                if promoted_run_history.len() > bounds.messages {
                     return Err(RuntimeError::ContextCapacity);
                 }
                 let excess = history
                     .messages
                     .len()
                     .saturating_add(promoted_run_history.len())
-                    .saturating_sub(argentum_domain::working_context::MAX_HISTORY_MESSAGES);
+                    .saturating_sub(bounds.messages);
                 if excess > 0 {
                     history.messages.drain(..excess.min(history.messages.len()));
                 }
@@ -5975,9 +5985,9 @@ impl RuntimeService {
                     },
                     tool_exchanges: exchanges.clone(),
                 };
-                if model_request_projection_bytes(&request) > MAX_MODEL_CONTEXT_PROJECTION_BYTES {
+                if model_request_projection_bytes(&request) > bounds.request_bytes {
                     return Err(RuntimeError::ModelContextTooLarge {
-                        limit_bytes: MAX_MODEL_CONTEXT_PROJECTION_BYTES,
+                        limit_bytes: bounds.request_bytes,
                     });
                 }
                 if let Some(guidance) = self.goal_guidance(context.run_id, context.session_id)? {
@@ -6036,8 +6046,8 @@ impl RuntimeService {
                         feedback.require_tool_call = false;
                         feedback.tools.clear();
                         feedback.prompt.push_str(NATIVE_HANDOFF_FEEDBACK);
-                        if model_request_projection_bytes(&feedback) > MAX_MODEL_CONTEXT_PROJECTION_BYTES {
-                            return Err(RuntimeError::ModelContextTooLarge {limit_bytes:MAX_MODEL_CONTEXT_PROJECTION_BYTES});
+                        if model_request_projection_bytes(&feedback) > bounds.request_bytes {
+                            return Err(RuntimeError::ModelContextTooLarge {limit_bytes:bounds.request_bytes});
                         }
                         prepared = self.prepare_context_request(provider.as_ref(), &profile, &budget, feedback)?;
                         accounting = prepared.accounting().clone();
@@ -6051,7 +6061,7 @@ impl RuntimeService {
                 // model call. A request that no longer fits keeps the model
                 // summary below, unchanged.
                 if accounting.fits
-                    && (trim::near_full(&accounting) || request_near_history_bounds(prepared.request()))
+                    && (trim::near_full(&accounting) || request_near_history_bounds(prepared.request(), bounds))
                 {
                     if let Some((shorter, shortened)) =
                         trim::trim_old_tool_output(prepared.request())
@@ -6087,8 +6097,14 @@ impl RuntimeService {
                 // which token accounting cannot see. When only that bound is near,
                 // a compaction that cannot help keeps the request as it is.
                 let bounds_only = accounting.fits;
-                if !accounting.fits || request_near_history_bounds(prepared.request()) {
+                if !accounting.fits
+                    || (!bounds_compaction_failed
+                        && request_near_history_bounds(prepared.request(), bounds))
+                {
                   'compaction: {
+                    // Earlier turns do not change during a run, so a compaction
+                    // that could not help near a bound is not paid for again.
+                    bounds_compaction_failed = bounds_only;
                     let mut required = prepared.request().clone();
                     required.history = promoted_run_history.clone();
                     if let Some(guidance) = self.goal_guidance(context.run_id, context.session_id)? {
@@ -6162,6 +6178,7 @@ impl RuntimeService {
                         }
                         return Err(RuntimeError::ContextTokenCapacity);
                     }
+                    bounds_compaction_failed = false;
                     self.publish_transient(AppEvent::ContextCompactionProgress {
                         session_id: context.session_id,
                         operation_id: context.run_id,
@@ -6226,6 +6243,7 @@ impl RuntimeService {
                         request.system.as_deref().unwrap_or(""),
                         &request.prompt,
                         &request.tool_exchanges,
+                        bounds,
                     )?
                     .checked_sub(promoted_bytes)
                     .ok_or(RuntimeError::ContextCapacity)?;
@@ -6235,23 +6253,23 @@ impl RuntimeService {
                             Some(context.run_id),
                             byte_budget,
                             !context.tools.is_empty(),
+                            bounds,
                         )?
                         .messages;
                     let excess = request
                         .history
                         .len()
                         .saturating_add(promoted_run_history.len())
-                        .saturating_sub(argentum_domain::working_context::MAX_HISTORY_MESSAGES);
+                        .saturating_sub(bounds.messages);
                     if excess > 0 {
                         request
                             .history
                             .drain(..excess.min(request.history.len()));
                     }
                     request.history.extend(promoted_run_history.clone());
-                    if model_request_projection_bytes(&request) > MAX_MODEL_CONTEXT_PROJECTION_BYTES
-                    {
+                    if model_request_projection_bytes(&request) > bounds.request_bytes {
                         return Err(RuntimeError::ModelContextTooLarge {
-                            limit_bytes: MAX_MODEL_CONTEXT_PROJECTION_BYTES,
+                            limit_bytes: bounds.request_bytes,
                         });
                     }
                     if let Some(guidance) = self.goal_guidance(context.run_id, context.session_id)? {
@@ -11832,12 +11850,15 @@ fn model_system_prompt(base: &str, skill: Option<&SelectedSkill>) -> Result<Stri
 }
 
 /// Whether a request is near the history byte bound or the message bound.
-fn request_near_history_bounds(request: &ModelRequest) -> bool {
+fn request_near_history_bounds(
+    request: &ModelRequest,
+    bounds: argentum_domain::working_context::HistoryBounds,
+) -> bool {
     trim::near_byte_or_message_bound(
         model_request_projection_bytes(request),
-        argentum_domain::working_context::MAX_HISTORY_BYTES,
+        bounds.bytes,
         request.history.len() + request.tool_exchanges.len(),
-        argentum_domain::working_context::MAX_HISTORY_MESSAGES,
+        bounds.messages,
     )
 }
 

@@ -2274,7 +2274,7 @@ impl TuiState {
                 Some((verb, rest)) => format!("{verb}: {rest}"),
                 None => text.clone(),
             },
-            None => format!("{}: {}", trace.tool_id, trace.summary),
+            None => format!("{}: {}", trace.tool_id, trace.shown_summary()),
         }
     }
 

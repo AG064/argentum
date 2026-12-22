@@ -343,30 +343,40 @@ component ChangedFiles inherits VerticalLayout {
 component ReplyStep inherits VerticalLayout {
     in property <ReplyStepView> step;
     in property <string> key;
+    // In the running turn, where a step fades in.
+    in property <bool> enter: false;
+    // The step the agent is thinking in now, whose thinking stays in view.
+    in property <bool> thinking: false;
     spacing: Theme.sp7;
-    if Mods.reasoning && step.reasoning != "": ReasoningDisclosure { text: step.reasoning; title: step.title; key: root.key + "/r"; }
+    if Mods.reasoning && step.reasoning != "": ReasoningDisclosure { text: step.reasoning; title: step.title; live: root.thinking; enter: root.enter; key: root.key + "/r"; }
     if step.blocks.length > 0: RichBlocks {
         blocks: step.blocks;
         link(url) => { App.open_link(url); }
     }
-    if Mods.reasoning && step.tools-title != "": ReasoningDisclosure { text: step.tools; title: step.tools-title; key: root.key + "/t"; }
+    if Mods.reasoning && step.tools-title != "": ReasoningDisclosure { text: step.tools; title: step.tools-title; enter: root.enter; key: root.key + "/t"; }
 }
 
-// Everything a finished run did before its final answer, folded under one
-// line that says how long it worked: thinking, answers along the way, tool
-// calls and the files it changed, in the order they happened.
+// Everything a run did before its final answer: thinking, answers along the
+// way, tool calls and the files it changed, in the order they happened. Open
+// while the run works, so the work can be followed, then folded under one line
+// that says how long it took.
 component WorkBlock inherits VerticalLayout {
     in property <ConversationMessageView> message;
     in property <bool> live-mode: false;
     private property <string> identity: root.live-mode ? App.active_run_id : root.message.work_id;
     private property <string> heading: root.live-mode ? "Working" : root.message.work-title;
     private property <bool> open: false;
-    private property <string> key: root.identity + "/work";
-    init => { root.open = App.row_open(root.key); }
-    changed key => { root.open = App.row_open(root.key); }
+    private property <int> additions: root.live-mode ? App.live_additions : root.message.additions;
+    private property <int> removals: root.live-mode ? App.live_removals : root.message.removals;
+    // A running turn starts open and remembers being closed; a finished one
+    // starts closed and remembers being opened.
+    private property <string> key: root.identity + (root.live-mode ? "/work-closed" : "/work");
+    function restore() { root.open = App.row_open(root.key) != root.live-mode; }
+    init => { root.restore(); }
+    changed key => { root.restore(); }
     function toggle() {
         root.open = !root.open;
-        App.set_row_open(root.key, root.open);
+        App.set_row_open(root.key, root.open != root.live-mode);
     }
     spacing: Theme.sp7;
     HorizontalLayout {
@@ -395,15 +405,15 @@ component WorkBlock inherits VerticalLayout {
                     animate transform-rotation { duration: Theme.calm; easing: ease-out; }
                 }
                 Label { text: root.heading; tone: "muted"; size: "sm"; }
-                if root.message.additions > 0: Text {
-                    text: "+" + root.message.additions;
+                if root.additions > 0: Text {
+                    text: "+" + root.additions;
                     color: Theme.diff-add-text;
                     font-size: Theme.fs-sm;
                     font-family: Theme.font-mono;
                     vertical-alignment: center;
                 }
-                if root.message.removals > 0: Text {
-                    text: "-" + root.message.removals;
+                if root.removals > 0: Text {
+                    text: "-" + root.removals;
                     color: Theme.diff-del-text;
                     font-size: Theme.fs-sm;
                     font-family: Theme.font-mono;
@@ -428,7 +438,13 @@ component WorkBlock inherits VerticalLayout {
             title: root.live-mode ? (App.live_steps_title != "" ? App.live_steps_title : "Steps") : message.steps-title != "" ? message.steps-title : "Steps";
             key: root.identity + "/steps";
         }
-        for step[index] in (root.live-mode ? App.live_segments : message.work): ReplyStep { step: step; key: root.identity + "/w" + index; }
+        for step[index] in (root.live-mode ? App.live_segments : message.work): ReplyStep {
+            step: step;
+            key: root.identity + "/w" + index;
+            enter: root.live-mode;
+            thinking: root.live-mode && App.running && App.live_final.length == 0
+                && index == App.live_segments.length - 1 && step.tools-title == "";
+        }
         if (root.live-mode ? App.live_changes : message.changes).length > 0: ChangedFiles { changes: root.live-mode ? App.live_changes : message.changes; }
         if !root.live-mode && (message.state == "Interrupted" || message.state == "Failed"): Label {
             text: message.state == "Failed" ? "This response failed before it finished." : "This response was interrupted.";

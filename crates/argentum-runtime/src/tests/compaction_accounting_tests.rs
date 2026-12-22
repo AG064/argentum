@@ -321,7 +321,11 @@ async fn real_search_capture_projects_and_compacts_without_losing_its_paired_rea
     assert_eq!(calls[0]["id"], results[0]["call_id"]);
     assert_eq!(calls[1]["id"], results[1]["call_id"]);
     assert_eq!(calls[0]["arguments"], json!({"path":"source.rs"}));
-    assert_eq!(results[0]["content"].as_object().unwrap().len(), 6);
+    let content = results[0]["content"].as_object().unwrap();
+    assert_eq!(content.len(), 7);
+    let kept = content["matches"].as_array().unwrap();
+    assert!(!kept.is_empty());
+    assert!(kept.iter().all(|item| item["path"] == "source.rs"));
     drop(requests);
     assert_eq!(
         fixture
@@ -422,11 +426,12 @@ async fn real_filename_search_capture_projects_and_compacts_without_a_gap() {
     assert_eq!(calls[1]["name"], "read_text");
     assert_eq!(calls[0]["id"], results[0]["call_id"]);
     assert_eq!(calls[1]["id"], results[1]["call_id"]);
-    // Arguments are normalized to the resolved path only; the raw query/pattern
-    // and match bodies are never retained.
+    // Arguments are normalized to the resolved path only; the raw query or
+    // pattern is never retained. A file name search keeps only the paths.
     assert_eq!(calls[0]["arguments"], json!({"path": matched}));
     let metadata = results[0]["content"].as_object().unwrap();
-    assert_eq!(metadata.len(), 6);
+    assert_eq!(metadata.len(), 7);
+    assert_eq!(metadata["matches"], json!([{"path": matched}]));
     assert_eq!(
         metadata
             .keys()
@@ -439,6 +444,7 @@ async fn real_filename_search_capture_projects_and_compacts_without_a_gap() {
             "matches_observed",
             "matches_returned",
             "stop_reason",
+            "matches",
         ]
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>()

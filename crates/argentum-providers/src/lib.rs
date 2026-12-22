@@ -2060,6 +2060,10 @@ const MAX_PROVIDER_ERROR_CODE_BYTES: usize = 64;
 const MAX_PROVIDER_ERROR_MESSAGE_BYTES: usize = 512;
 const MAX_PROVIDER_ERROR_REQUEST_ID_BYTES: usize = 128;
 const MAX_TOOL_EXCHANGES: usize = argentum_domain::working_context::MAX_RUN_GROUPS as usize - 1;
+/// The most history any window is given. The runtime applies the smaller share
+/// that belongs to the model in use.
+const MAX_HISTORY_MESSAGES: usize = argentum_domain::working_context::MAX_HISTORY_MESSAGES
+    * argentum_domain::working_context::MAX_HISTORY_SCALE;
 const MAX_TOOL_CALLS_PER_RESPONSE: usize = 8;
 const MAX_TOOL_CALL_ID_BYTES: usize = 256;
 const MAX_TOOL_NAME_BYTES: usize = 64;
@@ -5617,7 +5621,7 @@ fn validate_model_tool_payload(request: &ModelRequest) -> Result<(), ProviderErr
     if request.tool_exchanges.len() > MAX_TOOL_EXCHANGES {
         return Err(invalid_tool_request("too many tool exchanges"));
     }
-    if request.history.len() > 128 {
+    if request.history.len() > MAX_HISTORY_MESSAGES {
         return Err(invalid_tool_request("too many historical messages"));
     }
     for message in &request.history {

@@ -508,7 +508,13 @@ async fn child_has_fresh_context_real_read_references_and_accounted_requests() {
     )));
 
     let historical = runtime
-        .project_working_context(runtime.session_id(), None, 512 * 1024, true)
+        .project_working_context(
+            runtime.session_id(),
+            None,
+            512 * 1024,
+            true,
+            Default::default(),
+        )
         .unwrap();
     let rendered = serde_json::to_string(&historical.messages).unwrap();
     assert!(rendered.contains(super::super::delegation::TOOL_ID));
@@ -522,7 +528,13 @@ async fn child_has_fresh_context_real_read_references_and_accounted_requests() {
         .await
         .unwrap();
     let filtered = runtime
-        .project_working_context(runtime.session_id(), None, 512 * 1024, true)
+        .project_working_context(
+            runtime.session_id(),
+            None,
+            512 * 1024,
+            true,
+            Default::default(),
+        )
         .unwrap();
     let filtered = serde_json::to_string(&filtered.messages).unwrap();
     assert!(!filtered.contains("The canary is in canary.txt"));

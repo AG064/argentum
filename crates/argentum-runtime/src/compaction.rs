@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use argentum_domain::context_budget::ModelBudget;
 use argentum_domain::context_summary::{
-    CompactionResult, CompactionStatus, SummaryCheckpoint, SummaryNarrative, MAX_COVERAGE,
-    MAX_NARRATIVE_ITEMS, MAX_NARRATIVE_TEXT_BYTES, MAX_SUMMARY_BYTES,
+    CompactionResult, CompactionStatus, SourceCoverage, SummaryCheckpoint, SummaryNarrative,
+    BASE_COVERAGE, MAX_CHECKPOINT_BYTES, MAX_COVERAGE, MAX_NARRATIVE_ITEMS,
+    MAX_NARRATIVE_TEXT_BYTES, MAX_SUMMARY_BYTES,
 };
 use argentum_domain::goal_accounting::ObservedUsage as ModelUsage;
 use argentum_domain::{AppEvent, HarnessExecutionPolicy, ProviderProfile, RunId, SessionId};
@@ -22,7 +23,6 @@ use tokio_util::sync::CancellationToken;
 use super::{instructions, working_context, RuntimeError, RuntimeService};
 
 const KEEP_RECENT_GROUPS: usize = 3;
-const MAX_SUMMARIZER_PROMPT_BYTES: usize = 128 * 1024;
 /// How long one summary request may run. Local models and long sessions need
 /// well over ten seconds just to read the prompt, so every compaction path gets
 /// the same two minutes.
@@ -151,6 +151,65 @@ fn summary_source_aliases(
     Ok((0..coverage.len())
         .map(|index| format!("r{}_{}", &digest[..16], index))
         .collect())
+}
+
+/// The references the model must echo. A large coverage gets one reference for
+/// the whole ordered set, because naming every source would leave no room for
+/// the summary itself; the host fills in the canonical names afterwards.
+fn summary_references(
+    project: argentum_domain::ProjectId,
+    session: SessionId,
+    revision: uuid::Uuid,
+    coverage: &[SourceCoverage],
+    native: bool,
+) -> Result<Vec<String>, RuntimeError> {
+    if coverage.len() <= BASE_COVERAGE && !native {
+        return Ok(coverage
+            .iter()
+            .map(|source| source.identity.clone())
+            .collect());
+    }
+    let mut aliases = summary_source_aliases(project, session, revision, coverage)?;
+    if coverage.len() > BASE_COVERAGE {
+        aliases = vec![format!("{}_all", aliases[0])];
+    }
+    Ok(aliases)
+}
+
+/// The newest anchors that fit in a stored checkpoint beside its coverage and
+/// the largest summary. The older ones stay in the session's own records.
+fn newest_anchors(
+    coverage: &[SourceCoverage],
+    anchors: &[serde_json::Value],
+) -> Result<Vec<serde_json::Value>, RuntimeError> {
+    // Room for the checkpoint's own fields and punctuation.
+    const ENVELOPE_BYTES: usize = 1024;
+    let size = |value: serde_json::Result<Vec<u8>>| {
+        value
+            .map(|bytes| bytes.len())
+            .map_err(|_| RuntimeError::ContextCompaction("anchor serialization failed"))
+    };
+    let mut room = MAX_CHECKPOINT_BYTES
+        .saturating_sub(ENVELOPE_BYTES + MAX_SUMMARY_BYTES)
+        .saturating_sub(size(serde_json::to_vec(coverage))?);
+    if coverage.len() > BASE_COVERAGE {
+        // The names of a large coverage come on top of the summary's bound.
+        let names = coverage
+            .iter()
+            .map(|source| &source.identity)
+            .collect::<Vec<_>>();
+        room = room.saturating_sub(size(serde_json::to_vec(&names))?);
+    }
+    let mut start = anchors.len();
+    for anchor in anchors.iter().rev() {
+        let bytes = size(serde_json::to_vec(anchor))? + 1;
+        if bytes > room {
+            break;
+        }
+        room -= bytes;
+        start -= 1;
+    }
+    Ok(anchors[start..].to_vec())
 }
 
 fn summary_source(
@@ -373,10 +432,22 @@ fn summary_prompt(
     native: bool,
     omitted_older_sources: u64,
 ) -> Result<String, RuntimeError> {
-    let canonical = coverage.iter().map(|s| &s.identity).collect::<Vec<_>>();
+    // One reference stands for a large coverage, and the host adds the names.
+    let whole = coverage.len() > BASE_COVERAGE;
+    let native = native || whole;
+    let canonical = if whole {
+        references.iter().collect::<Vec<_>>()
+    } else {
+        coverage.iter().map(|s| &s.identity).collect::<Vec<_>>()
+    };
     let skeleton_bytes=json!({"objective":"","decisions_constraints":[],"observed_changes_verification":[],"unresolved_work":[],"source_references":canonical}).to_string().len();
     let (sources, table) = if native {
-        intern_summary_sources(prefix, coverage, references)?
+        let one_each = if whole {
+            coverage.iter().map(|s| s.identity.clone()).collect()
+        } else {
+            references.to_vec()
+        };
+        intern_summary_sources(prefix, coverage, &one_each)?
     } else {
         (prefix.to_vec(), serde_json::Value::Null)
     };
@@ -389,6 +460,9 @@ fn summary_prompt(
     if native {
         prompt["source_reference_map_fields"] = json!(["identity", "projection_sha256"]);
         prompt["notice"] = json!("Only the supplied prefix is covered. Other historical ranges are not summarized. The complete source_references and source_reference_map correspond one-to-one in order. A table binding is a lossless view into source_reference_map: range is start-inclusive and end-exclusive; coverage expands to identity/projection_sha256 objects; identities expands to identity strings. In historical_anchor_keys_v1, recursively expand object keys #N to keys[N]; ## begins an escaped literal # key. Arrays and scalar values are unchanged. This is a lossless encoding, not omitted evidence. Echo the complete source_references, not the table.");
+        if whole {
+            prompt["notice"] = json!("Only the supplied prefix is covered. Other historical ranges are not summarized. source_references holds one reference that stands for the whole ordered source_reference_map: copy that one-element array exactly and do not list the sources. A table binding is a lossless view into source_reference_map: range is start-inclusive and end-exclusive; coverage expands to identity/projection_sha256 objects; identities expands to identity strings. In historical_anchor_keys_v1, recursively expand object keys #N to keys[N]; ## begins an escaped literal # key. Arrays and scalar values are unchanged. This is a lossless encoding, not omitted evidence.");
+        }
     }
     Ok(prompt.to_string())
 }
@@ -849,18 +923,25 @@ impl RuntimeService {
             return Err(RuntimeError::ContextCompaction("cancelled"));
         }
         let snapshot = self.store.summary_snapshot(self.project_id, session)?;
+        let bounds = argentum_domain::working_context::HistoryBounds::for_budget(budget);
         let byte_budget = working_context::history_budget(
             base.system.as_deref().unwrap_or(""),
             &base.prompt,
             &base.tool_exchanges,
+            bounds,
         )?;
         let admitted_capabilities = self.providers.resolve_capabilities(profile)?;
         admitted_capabilities.require_coding()?;
         let admitted_runtime_evidence = provider.capability_runtime_evidence().await?;
         let supports_exchanges = admitted_capabilities.capabilities.structured_tools
             == argentum_providers::CapabilitySupport::Supported;
-        let projected =
-            self.project_working_context(session, exclude_run, byte_budget, supports_exchanges)?;
+        let projected = self.project_working_context(
+            session,
+            exclude_run,
+            byte_budget,
+            supports_exchanges,
+            bounds,
+        )?;
         if projected.groups.len() <= KEEP_RECENT_GROUPS
             || !projected.preview.omitted_source_ids.is_empty()
         {
@@ -882,31 +963,45 @@ impl RuntimeService {
         // True when the summary request uses the side model (a tier).
         let mut summary_side = false;
         let alias_references = self.native_summary_owned(operation, profile)?;
-        for group in projected
+        // A summary made with a larger window can already cover more than this
+        // window's share. It must still be able to grow.
+        let coverage_limit = projected
             .groups
-            .iter()
-            .take(projected.groups.len() - KEEP_RECENT_GROUPS)
-        {
-            if !group.eligible || coverage.len() + group.coverage.len() > MAX_COVERAGE {
+            .first()
+            .map(|group| group.coverage.len())
+            .filter(|covered| *covered > bounds.coverage)
+            .map_or(bounds.coverage, |covered| {
+                (covered + BASE_COVERAGE).min(MAX_COVERAGE)
+            });
+        let mut eligible = 0;
+        let mut covered = 0;
+        for group in &projected.groups[..projected.groups.len() - KEEP_RECENT_GROUPS] {
+            covered += group.coverage.len();
+            if !group.eligible || covered > coverage_limit {
                 break;
             }
-            let source_item = summary_source(group)?;
-            prefix.push(source_item);
-            let mut proposed_coverage = coverage.clone();
+            eligible += 1;
+        }
+        // Each step rebuilds the whole summary request. At the base bounds
+        // every source is tried in turn; a larger history grows by several
+        // sources at a time, so the work stays close to linear.
+        let stride = (bounds.coverage / BASE_COVERAGE).pow(2).max(1);
+        let mut proposed_coverage = Vec::new();
+        let mut proposed_anchors = Vec::new();
+        for (index, group) in projected.groups[..eligible].iter().enumerate() {
+            prefix.push(summary_source(group)?);
             proposed_coverage.extend(group.coverage.clone());
-            let aliases = if alias_references {
-                summary_source_aliases(
-                    self.project_id,
-                    session,
-                    budget.revision,
-                    &proposed_coverage,
-                )?
-            } else {
-                proposed_coverage
-                    .iter()
-                    .map(|source| source.identity.clone())
-                    .collect()
-            };
+            proposed_anchors.extend(group.anchors.clone());
+            if (index + 1) % stride != 0 && index + 1 != eligible {
+                continue;
+            }
+            let aliases = summary_references(
+                self.project_id,
+                session,
+                budget.revision,
+                &proposed_coverage,
+                alias_references,
+            )?;
             let prompt = summary_prompt(
                 &prefix,
                 &proposed_coverage,
@@ -914,7 +1009,7 @@ impl RuntimeService {
                 alias_references,
                 projected.preview.omitted_older_sources,
             )?;
-            if prompt.len() > MAX_SUMMARIZER_PROMPT_BYTES {
+            if prompt.len() > bounds.summary_prompt_bytes {
                 break;
             }
             let (summary_profile, step_budget, summary_choice) = if use_side {
@@ -957,6 +1052,7 @@ impl RuntimeService {
                 request.system.as_deref().unwrap_or(""),
                 &request.prompt,
                 &[],
+                bounds,
             )?;
             let prepared = self.prepare_context_request(
                 provider.as_ref(),
@@ -971,10 +1067,11 @@ impl RuntimeService {
             if !accounting.fits {
                 break;
             }
-            coverage = proposed_coverage;
-            anchors.extend(group.anchors.clone());
+            coverage.clone_from(&proposed_coverage);
+            anchors.clone_from(&proposed_anchors);
             summary_prepared = Some(Arc::new(prepared));
         }
+        let anchors = newest_anchors(&coverage, &anchors)?;
         let prepared = summary_prepared.ok_or(RuntimeError::ContextCompaction(
             "no eligible source prefix fits the summarizer budget",
         ))?;
@@ -1342,8 +1439,14 @@ impl RuntimeService {
             let validated = async {
             let mut narrative: SummaryNarrative = serde_json::from_str(&text)
                 .map_err(|_| RuntimeError::ContextCompaction("invalid summary JSON"))?;
-            if alias_references {
-                let aliases=summary_source_aliases(self.project_id,session,budget.revision,&coverage)?;
+            if alias_references || coverage.len() > BASE_COVERAGE {
+                let aliases = summary_references(
+                    self.project_id,
+                    session,
+                    budget.revision,
+                    &coverage,
+                    alias_references,
+                )?;
                 if narrative.source_references==aliases {
                     narrative.source_references=coverage.iter().map(|source|source.identity.clone()).collect();
                 }
@@ -1425,6 +1528,7 @@ impl RuntimeService {
                 byte_budget,
                 supports_exchanges,
                 working_context::SummarySelection::Candidate(&candidate),
+                bounds,
             )?;
             if rebuilt.preview.summary_checkpoint_id != Some(candidate.id)
                 || rebuilt
@@ -2031,6 +2135,86 @@ pub(super) async fn collect_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn many_sources(count: usize) -> Vec<SourceCoverage> {
+        (0..count)
+            .map(|index| SourceCoverage {
+                identity: format!("{}:{}:assistant", uuid::Uuid::new_v4(), index % 121),
+                projection_sha256: "a".repeat(64),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_large_coverage_is_named_by_one_reference_and_still_fits_a_checkpoint() {
+        let (project, session, revision) = (
+            uuid::Uuid::new_v4(),
+            SessionId::new_v4(),
+            uuid::Uuid::new_v4(),
+        );
+        let references = |coverage: &[SourceCoverage], native| {
+            summary_references(project, session, revision, coverage, native).unwrap()
+        };
+        let small = many_sources(BASE_COVERAGE);
+        assert_eq!(references(&small, false)[1], small[1].identity);
+        assert_eq!(references(&small, true).len(), BASE_COVERAGE);
+
+        let coverage = many_sources(MAX_COVERAGE);
+        let one = references(&coverage, false);
+        assert_eq!(one.len(), 1);
+        assert_ne!(
+            one,
+            references(&coverage[1..], false),
+            "bound to its sources"
+        );
+        let prefix = coverage
+            .iter()
+            .map(|source| json!({"sources": [source], "historical_message": {"content": "x"}}))
+            .collect::<Vec<_>>();
+        let prompt: serde_json::Value =
+            serde_json::from_str(&summary_prompt(&prefix, &coverage, &one, false, 0).unwrap())
+                .unwrap();
+        assert_eq!(prompt["source_references"], json!(one));
+        assert_eq!(
+            prompt["source_reference_map"].as_array().unwrap().len(),
+            MAX_COVERAGE
+        );
+
+        // The largest coverage, the longest summary and all the anchors that fit.
+        let anchors = (0..MAX_COVERAGE)
+            .map(|index| json!({"index": index, "text": "x".repeat(900)}))
+            .collect::<Vec<_>>();
+        let kept = newest_anchors(&coverage, &anchors).unwrap();
+        assert!(kept.len() < anchors.len());
+        assert_eq!(kept, anchors[anchors.len() - kept.len()..]);
+        let mut checkpoint = SummaryCheckpoint {
+            version: 1,
+            id: uuid::Uuid::new_v4(),
+            project_id: project,
+            session_id: session,
+            budget_revision: revision,
+            input_binding_sha256: "a".repeat(64),
+            sources: coverage.clone(),
+            narrative: SummaryNarrative {
+                objective: "x".repeat(2000),
+                decisions_constraints: vec!["y".repeat(1950); 3],
+                observed_changes_verification: Vec::new(),
+                unresolved_work: Vec::new(),
+                source_references: coverage.iter().map(|s| s.identity.clone()).collect(),
+            },
+            evidence_anchors: kept,
+        };
+        checkpoint.validate().unwrap();
+        checkpoint.narrative.unresolved_work = vec!["z".repeat(1000)];
+        assert!(
+            checkpoint.validate().is_err(),
+            "the summary text stays bounded"
+        );
+
+        // At the base coverage every anchor that fits is kept.
+        let few = &anchors[..60];
+        assert_eq!(newest_anchors(&small, few).unwrap(), few);
+    }
     use argentum_domain::ProviderKind;
     use uuid::Uuid;
 
@@ -2108,6 +2292,7 @@ mod tests {
                 exclude,
                 argentum_domain::working_context::MAX_HISTORY_BYTES - 8192,
                 true,
+                Default::default(),
             )
             .unwrap();
         assert!(projection.preview.omitted_source_ids.is_empty());
@@ -2188,6 +2373,7 @@ mod tests {
                     argentum_domain::working_context::MAX_HISTORY_BYTES - 8192,
                     true,
                     working_context::SummarySelection::Candidate(&candidate),
+                    Default::default(),
                 )
                 .unwrap();
             assert_eq!(rebuilt.preview.summary_checkpoint_id, Some(candidate.id));
@@ -2196,7 +2382,7 @@ mod tests {
             let after = runtime
                 .account_context_request(&profile, &budget, &target)
                 .unwrap();
-            metadata.push(json!({"index":index,"host_summary":group.host_summary,"coverage":coverage.len(),"source_bytes":serde_json::to_vec(sources.last().unwrap()).unwrap().len(),"anchor_bytes":serde_json::to_vec(&anchors).unwrap().len(),"prompt_lower_bound_bytes":prompt_bytes,"within_prompt_limit":prompt_bytes<=MAX_SUMMARIZER_PROMPT_BYTES,"interned_prompt_lower_bound_bytes":interned_bytes,"interned_within_prompt_limit":interned_bytes<=MAX_SUMMARIZER_PROMPT_BYTES,"minimum_after_accounted_input":after.accounted_input,"possible_reduction":before.accounted_input.saturating_sub(after.accounted_input)}));
+            metadata.push(json!({"index":index,"host_summary":group.host_summary,"coverage":coverage.len(),"source_bytes":serde_json::to_vec(sources.last().unwrap()).unwrap().len(),"anchor_bytes":serde_json::to_vec(&anchors).unwrap().len(),"prompt_lower_bound_bytes":prompt_bytes,"within_prompt_limit":prompt_bytes<=128*1024,"interned_prompt_lower_bound_bytes":interned_bytes,"interned_within_prompt_limit":interned_bytes<=128*1024,"minimum_after_accounted_input":after.accounted_input,"possible_reduction":before.accounted_input.saturating_sub(after.accounted_input)}));
         }
         println!(
             "{}",

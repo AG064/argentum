@@ -50,11 +50,13 @@ limit. When visible text was cut short, the reason stays the plain output-limit 
 
 ## Request bounds
 
-Besides the token budget, a request has two fixed byte bounds, not scaled to the context
-size: 512 KiB for the history and the context a run must send, and 768 KiB for the whole
-request. They also count the message count, which is 128. They protect the local store
-and the request body. No provider has been measured with multi-megabyte bodies, so the
-bounds are not raised for a large window. Instead, compaction and the shortening of old
+Besides the token budget, a request has bounds on its size: 512 KiB for the history and
+the context a run must send, 768 KiB for the whole request, and 128 messages. They protect
+the local store and the request body. A model whose input limit is above 262,144 tokens
+gets larger ones, in step with its window, up to four times as much: 2 MiB of history,
+3 MiB for the whole request and 512 messages, from about one million tokens. No provider
+has been measured with larger bodies, so a larger window gets no more than that.
+Compaction and the shortening of old
 tool output start when a request reaches 85 percent of a byte or message bound, before
 the bound is reached. Only earlier turns' tool output is shortened. A run's own tool
 results stay whole, so one run whose own results alone exceed the bound still stops with

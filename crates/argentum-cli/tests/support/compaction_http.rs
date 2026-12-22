@@ -306,22 +306,32 @@ fn retained_search_prefix_automatically_compacts_at_unchanged_declared_limits() 
 
 #[test]
 fn history_near_the_byte_bound_shortens_old_tool_output_and_the_run_continues() {
+    // Up to 262,144 tokens the byte bound stays at 512 KiB, and the seven reads
+    // reach 85 percent of it well before 85 percent of the tokens.
+    bulk_history_request("262144,258048,4096,4096,1024", true);
+}
+
+#[test]
+fn a_million_token_window_keeps_the_same_history_whole() {
+    bulk_history_request("1000000,995904,4096,4096,1024", false);
+}
+
+fn bulk_history_request(limits: &str, shortened: bool) {
     let server = Server::start();
     let fixture = CliFixture::new(&server.endpoint);
-    // Tokens never bind here, so only the 512 KiB history bound can stop the run.
     assert!(fixture
         .run(&[
             "provider",
             "budget",
             "f01-fixture",
             "--limits",
-            "1000000,995904,4096,4096,1024",
+            limits,
             "--json"
         ])
         .status
         .success());
-    // Seven reads of about 64 KB. Six of them stay under 85 percent of the
-    // bound, so no run is interrupted while they are seeded. Seven reach it.
+    // Seven reads of about 64 KB. Six of them stay under 85 percent of 512 KiB,
+    // so no run is interrupted while they are seeded. Seven reach it.
     let line = "bulk tool output kept in the history for the byte bound
 ";
     for index in 0..7 {
@@ -348,12 +358,15 @@ fn history_near_the_byte_bound_shortens_old_tool_output_and_the_run_continues() 
                 "--json",
             ])
         });
-        // The first request of the run is already the shortened one: older tool
-        // output is cut before the bound is reached, with no model summary.
+        // Near its bound, the first request of the run is already the shortened
+        // one: older tool output is cut, with no model summary.
         let first = server.request();
-        assert!(first
-            .to_string()
-            .contains("Earlier tool output, shortened to keep the context small"));
+        assert_eq!(
+            first
+                .to_string()
+                .contains("Earlier tool output, shortened to keep the context small"),
+            shortened
+        );
         assert!(!first.to_string().contains("historical_lossy_summary"));
         server.complete();
         process.join().unwrap()

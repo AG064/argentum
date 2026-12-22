@@ -359,11 +359,9 @@ export component FirstRun inherits Rectangle {
                     App.provider_model_error = App.validate_provider_model(text);
                 }
             }
-            Switch { label: "Advanced context controls"; on: App.advanced_context; toggled(value) => { App.advanced_context = value; } }
             server-context := Field {
-                visible: App.advanced_context;
                 label: "Context size, in tokens";
-                hint: "The server's context setting, such as --ctx-size for llama-server. You can change it later in Settings.";
+                hint: "The server's context setting, such as --ctx-size for llama-server. Leave it empty for a hosted https endpoint to use the model's own limits.";
                 mono: true;
                 value: App.provider_draft_context;
                 edited(text) => { App.provider_draft_context = text; }
@@ -387,7 +385,7 @@ export component FirstRun inherits Rectangle {
                     enabled: server-endpoint.value != "" && server-model.value != "";
                     clicked => {
                         App.first_run_save_server(server-endpoint.value, server-model.value,
-                            App.advanced_context ? server-context.value : "");
+                            server-context.value);
                     }
                 }
             }

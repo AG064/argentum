@@ -150,7 +150,6 @@ fn summary<'a>(
 
 pub(crate) fn private_action(tool: &str) -> Option<&'static str> {
     match tool {
-        "execute_shell" | "execute_argv" => Some("Command (arguments hidden)"),
         "desktop_action" | "desktop_type_text" | "desktop_type" | "desktop_keys"
         | "desktop_key" => Some("Desktop input (content hidden)"),
         _ => None,
@@ -179,10 +178,13 @@ impl RunActivity {
         }
         let described = self.described.remove(&trace.id);
         self.awaiting_start.remove(&trace.id);
-        // Persisted command targets can contain tokens, credential flags, or
-        // typed text. Replay the receipt, never its raw arguments.
+        // Typed text and keys are never shown. A command is, with the values
+        // that look like secrets hidden, also when it is read back from the
+        // stored record.
         let text = if let Some(label) = private_action(&trace.tool_id) {
             label.to_owned()
+        } else if let Some(command) = trace.command_activity() {
+            described.unwrap_or(command)
         } else if matches!(
             trace.tool_id.as_str(),
             "write_text"
@@ -351,38 +353,44 @@ mod tests {
         activity.describe(done.id, "Ran `cargo test`");
         activity.finish(&done, "fallback");
         activity.finish(&trace("read_text", ToolResultState::Failed), "Read file");
+        assert_eq!(activity.details(), "Ran `cargo test`\nRead file (failed)");
+    }
+
+    #[test]
+    fn a_pending_call_shows_its_command_but_never_typed_text() {
+        let mut activity = RunActivity::default();
+        let cmd = trace("execute_argv", ToolResultState::Running);
+        let id = cmd.id.to_string();
+        activity.queue_description(cmd.id, "Ran `cargo test`");
+        assert!(activity.group(&[&id]).details.is_empty());
+        activity.start(&cmd);
+        assert_eq!(activity.group(&[&id]).details, "Ran `cargo test`");
+        let typed = trace("desktop_type_text", ToolResultState::Running);
+        let id = typed.id.to_string();
+        activity.queue_description(typed.id, "typed private text");
+        activity.start(&typed);
         assert_eq!(
-            activity.details(),
-            "Command (arguments hidden)\nRead file (failed)"
+            activity.group(&[&id]).details,
+            "Desktop input (content hidden)"
         );
     }
 
     #[test]
-    fn pending_command_never_exposes_unclassified_arguments() {
-        let mut activity = RunActivity::default();
-        let cmd = trace("execute_argv", ToolResultState::Running);
-        let id = cmd.id.to_string();
-        activity.queue_description(cmd.id, "run --token=secret");
-        assert!(activity.group(&[&id]).details.is_empty());
-        activity.start(&cmd);
-        assert_eq!(activity.group(&[&id]).details, "Command (arguments hidden)");
-    }
-
-    #[test]
-    fn replay_uses_committed_file_order_and_redacts_failed_commands() {
+    fn replay_uses_committed_file_order_and_hides_secrets_in_commands() {
         let mut activity = RunActivity::default();
         let mut edit = trace("apply_patch", ToolResultState::Succeeded);
         edit.summary = "Modified z.rs\nCreated a.rs".into();
-        let cmd = trace("execute_argv", ToolResultState::Failed);
+        let mut cmd = trace("execute_argv", ToolResultState::Failed);
+        cmd.summary =
+            "app --token=secret go\ncwd workspace root; timeout 1000 ms; environment none".into();
         activity.describe(edit.id, "Plan: edit files");
         activity.finish(&edit, "fallback");
-        activity.describe(cmd.id, "command --token=secret");
-        activity.finish(&cmd, "command --token=secret");
+        activity.finish(&cmd, "app --token=secret go");
         assert_eq!(
             activity
                 .group(&[&edit.id.to_string(), &cmd.id.to_string()])
                 .details,
-            "Modified z.rs\nCreated a.rs\nCommand (arguments hidden) (failed)"
+            "Modified z.rs\nCreated a.rs\nRan `app --token=*** go` (failed)"
         );
     }
 

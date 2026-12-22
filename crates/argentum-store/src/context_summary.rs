@@ -219,7 +219,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use argentum_domain::context_summary::{SourceCoverage, SummaryNarrative};
+    use argentum_domain::context_summary::{SourceCoverage, SummaryNarrative, MAX_COVERAGE};
     use uuid::Uuid;
 
     fn candidate(project: ProjectId, session: SessionId) -> SummaryCheckpoint {
@@ -410,7 +410,11 @@ mod tests {
             .unwrap();
         for duplicate in [false, true] {
             let mut invalid = candidate(project, session);
-            invalid.sources = (0..if duplicate { 2 } else { 97 })
+            invalid.sources = (0..if duplicate {
+                2
+            } else {
+                MAX_COVERAGE as u128 + 1
+            })
                 .map(|index| SourceCoverage {
                     identity: if duplicate {
                         first.sources[0].identity.clone()

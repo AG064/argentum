@@ -2034,7 +2034,7 @@ impl UiHandle {
                 self.set_live_status(tool_status(&trace.tool_id));
                 self.push_activity(
                     format!("{} started", tool_label(&trace.tool_id)),
-                    trace.summary.clone(),
+                    trace.shown_summary(),
                     "active",
                 );
             }
@@ -2057,7 +2057,7 @@ impl UiHandle {
                 self.apply_live_activity(&current);
                 self.schedule_live_redraw();
                 self.set_live_status("Thinking");
-                self.push_activity(title, trace.summary.clone(), state);
+                self.push_activity(title, trace.shown_summary(), state);
             }
             AppEvent::ApprovalRequested(request) => {
                 self.remember_approval_session(request.id, request.run_id);
@@ -4921,6 +4921,11 @@ const fn trajectory_state_id(state: TrajectoryState) -> &'static str {
         TrajectoryState::Error => "error",
         TrajectoryState::Cancelled => "cancelled",
     }
+}
+
+/// The blocks of a Markdown text, for the visual QA example.
+pub fn markdown_blocks_for_tools(source: &str) -> ModelRc<RichBlockView> {
+    markdown::model(source)
 }
 
 /// Exposed for the visual QA example, which renders real message models.
@@ -9990,8 +9995,6 @@ mod tests {
         );
         assert!(take().is_empty());
         // The server step validates its fields and the context size.
-        let previous_advanced_context = app.get_advanced_context();
-        app.set_advanced_context(true);
         app.invoke_first_run_save_server("not a url".into(), "model".into(), "32768".into());
         assert!(!ui.window().get_first_run_error().is_empty());
         app.invoke_first_run_save_server(
@@ -10021,7 +10024,24 @@ mod tests {
         assert!(!ui.window().get_first_run_open());
         assert_eq!(patch(&take()[0]).first_run_complete, Some(true));
 
-        app.set_advanced_context(previous_advanced_context);
+        // A local server is never sized by a guess; a hosted one can be.
+        app.invoke_first_run_save_server(
+            "http://127.0.0.1:8080/v1".into(),
+            "local".into(),
+            "".into(),
+        );
+        assert!(ui.window().get_first_run_error().contains("context size"));
+        assert!(take().is_empty());
+        app.invoke_first_run_save_server(
+            "https://models.example/v1".into(),
+            "hosted".into(),
+            "".into(),
+        );
+        assert!(ui.window().get_first_run_error().is_empty());
+        assert!(matches!(
+            &take()[0],
+            AppCommand::SaveProviderProfile { profile } if profile.model == "hosted"
+        ));
 
         // Panel, layout, Git and usage.
         app.invoke_set_panel_visible(false);

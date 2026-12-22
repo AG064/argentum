@@ -279,6 +279,10 @@ fn assert_observation(request: &Value, id: &str, expected: &Value) {
 }
 
 fn preview(fixture: &CliFixture) -> Value {
+    preview_with_window(fixture, 2_000_000)
+}
+
+fn preview_with_window(fixture: &CliFixture, window: u64) -> Value {
     let output = fixture.run(&["context", "--json"]);
     assert!(
         output.status.success(),
@@ -290,7 +294,7 @@ fn preview(fixture: &CliFixture) -> Value {
     assert_eq!(value["projection_version"], 1);
     assert_eq!(value["schema_version"], 16);
     if value["instruction_error"].is_null() {
-        assert_eq!(value["token_capacity"], 2_000_000);
+        assert_eq!(value["token_capacity"], window);
         assert_eq!(
             value["accounting"]["capacity_source"],
             "trusted_owner_supplied_not_provider_verified"
@@ -876,6 +880,43 @@ fn f06a_explicit_instruction_read_is_historical_and_does_not_widen_f05() {
     assert!(server.requests.try_recv().is_err());
 }
 
+#[test]
+fn a_large_window_sends_more_than_the_base_message_bound_without_a_summary() {
+    let server = Server::start();
+    let fixture = CliFixture::new(&server.endpoint);
+    let mut cli = ServeProcess::start(&fixture);
+    let mut replies = Vec::new();
+    for index in 0..68 {
+        replies.clear();
+        let id = format!("turn-{index}");
+        cli.send(
+            &id,
+            AppCommand::SubmitTask {
+                prompt: "One more short turn".into(),
+            },
+        );
+        // A summary request has no tools, and `request` checks for them.
+        let request = server.request();
+        if index == 67 {
+            let turns = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| {
+                    message["role"] == "user" && message["content"] == "One more short turn"
+                })
+                .count();
+            assert_eq!(turns, 68, "every earlier turn is still sent");
+        }
+        server.complete();
+        cli.collect_until(&mut replies, |items| completed(items, &id));
+    }
+    let metadata = preview(&fixture);
+    assert!(metadata["selected_messages"].as_u64().unwrap() > 128);
+    assert_eq!(metadata["omitted_older_sources"], 0);
+    cli.finish(&mut replies);
+}
+
 // Near the message bound a run first compacts its history. A summary request
 // carries no tools: answer it, then return the task request that follows.
 fn task_request_after_compaction(server: &Server) -> Value {
@@ -900,6 +941,16 @@ fn task_request_after_compaction(server: &Server) -> Value {
 fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() {
     let server = Server::start();
     let fixture = CliFixture::new(&server.endpoint);
+    // The largest window that still has the base history bounds.
+    let limited = fixture.run(&[
+        "provider",
+        "budget",
+        "f01-fixture",
+        "--limits",
+        "262144,258048,4096,4096,1024",
+        "--json",
+    ]);
+    assert!(limited.status.success());
     let mut cli = ServeProcess::start(&fixture);
     let mut replies = Vec::new();
     cli.send(
@@ -943,7 +994,7 @@ fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() 
         server.complete();
         cli.collect_until(&mut replies, |items| completed(items, &id));
     }
-    let metadata = preview(&fixture);
+    let metadata = preview_with_window(&fixture, 262_144);
     assert!(metadata["omitted_older_sources"].as_u64().unwrap() > 0);
     assert!(metadata["selected_messages"].as_u64().unwrap() <= 128);
     assert_ne!(metadata["first_source"], metadata["first_durable_source"]);
@@ -986,7 +1037,7 @@ fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() 
         server.requests.try_recv().is_err(),
         "oversized required context reached provider"
     );
-    let metadata = preview(&fixture);
+    let metadata = preview_with_window(&fixture, 262_144);
     assert!(
         metadata["runs_without_completed_assistant"]
             .as_u64()
