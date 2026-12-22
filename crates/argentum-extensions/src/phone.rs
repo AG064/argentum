@@ -1048,6 +1048,7 @@ mod tests {
                     let text = request["text"].as_str().unwrap().to_owned();
                     match (request["action"].as_str().unwrap(), index) {
                         ("press", 2) => state.on = !state.on,
+                        ("press", 11) if !state.shown => panic!("pressed out of sight"),
                         ("press", 11) if state.gone_after_press => {
                             state.front = "com.google.android.permissioncontroller".into();
                         }
@@ -1058,7 +1059,6 @@ mod tests {
                         }
                         ("down", 1) => {}
                         ("show", 11) => state.shown = true,
-                        ("press", 11) if !state.shown => panic!("pressed out of sight"),
                         ("set", 9) => state.note = text,
                         ("add", 9) => state.note.push_str(&text),
                         other => panic!("{other:?}"),
