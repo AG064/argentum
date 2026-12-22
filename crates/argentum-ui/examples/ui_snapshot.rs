@@ -52,7 +52,7 @@ fn computer_use_approval(ui: &UiHandle) {
         target.push_str(&format!("\nset edit \"Field {index}\": \"Value {index}\""));
     }
     ui.window().set_approval_target(target.into());
-    ui.window().set_approval_reason("Computer use starts here for the first time. Argentum can read the text in your open windows, and what it reads goes to the model you chose. It can also press controls and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window. After this, it looks at windows without asking. Pressing or typing still asks, unless you use Full Access with approvals off. You can turn computer use off in the capabilities at any time.\n\nArgentum requested permission to use an application. The window is \"Untitled - Notepad\" (Notepad.exe).".into());
+    ui.window().set_approval_reason("Computer use starts here for the first time. Argentum can read the text in your open windows, and what it reads goes to the model you chose. Where an application draws its text itself, a picture of that window is read on this computer and not sent. Argentum can also press controls, click and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window. After this, it looks at windows without asking. Pressing, clicking or typing still asks, unless you use Full Access with approvals off. You can turn computer use off in the capabilities at any time.\n\nArgentum requested permission to use an application. The window is \"Untitled - Notepad\" (Notepad.exe).".into());
 }
 
 fn conversation(ui: &UiHandle) {

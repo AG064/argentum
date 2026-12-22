@@ -12177,7 +12177,7 @@ const SINGLE_DESKTOP_TOOLS: [&str; 6] = [
 ];
 
 /// Shown with the first desktop approval in a workspace.
-const DESKTOP_NOTICE: &str = "Computer use starts here for the first time. Argentum can read the text in your open windows, and what it reads goes to the model you chose. It can also press controls and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window. After this, it looks at windows without asking. Pressing or typing still asks, unless you use Full Access with approvals off. You can turn computer use off in the capabilities at any time.";
+const DESKTOP_NOTICE: &str = "Computer use starts here for the first time. Argentum can read the text in your open windows, and what it reads goes to the model you chose. Where an application draws its text itself, a picture of that window is read on this computer and not sent. Argentum can also press controls, click and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window. After this, it looks at windows without asking. Pressing, clicking or typing still asks, unless you use Full Access with approvals off. You can turn computer use off in the capabilities at any time.";
 /// The record of the owner's yes to that notice.
 const DESKTOP_START_GRANT: &str = "Owner approved the first use of the desktop";
 
@@ -12295,10 +12295,10 @@ fn model_tool_definition(descriptor: &ToolDescriptor) -> Option<ModelToolDefinit
                         "properties": {
                             "do": {
                                 "type": "string",
-                                "enum": ["press", "set", "check", "expand", "collapse", "scroll", "wait", "keys", "type"],
-                                "description": "press: click a control. set: replace a field's text. check: on or off. scroll: up, down, left or right. wait: until a control is there. keys: chords such as Ctrl+S, separated by spaces. type: text as keys. keys and type work only while the window is in front; use press and set when you can."
+                                "enum": ["press", "click", "set", "check", "expand", "collapse", "scroll", "wait", "keys", "type"],
+                                "description": "press: activate a control or drawn text. click: a mouse click, only for what press cannot do; `on` may also be a point such as `120,340`, counted from the window's corner. set: replace a field's text. check: on or off. scroll: up, down, left or right. wait: until a control is there. keys: chords such as Ctrl+S, separated by spaces. type: text as keys. keys and type work only while the window is in front; use press and set when you can."
                             },
-                            "on": { "type": "string", "maxLength": argentum_domain::desktop::MAX_DESKTOP_TARGET_CHARS, "description": "The control as desktop_look shows it, such as `button \"Save\"`, `edit id:name` or `button \"Edit\" #2`. Its name alone is enough when only one control has it." },
+                            "on": { "type": "string", "maxLength": argentum_domain::desktop::MAX_DESKTOP_TARGET_CHARS, "description": "The control as desktop_look shows it, such as `button \"Save\"`, `edit id:name` or `button \"Edit\" #2`. Its name alone is enough when only one control has it. Text the application draws itself is shown as `drawn \"Play\" at 120,340`." },
                             "text": { "type": "string", "maxLength": 1024, "description": "For set, check, scroll, keys and type." }
                         },
                         "required": ["do"],
