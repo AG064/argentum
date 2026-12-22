@@ -3221,6 +3221,8 @@ pub enum AppCommand {
     },
     /// Lists the project's memory notes.
     ListMemory,
+    /// The saved settings of every module. The owner's alone.
+    LoadModuleSettings,
     /// Learning from corrections. The owner's alone, and local.
     LoadLearning,
     AddCorrection {
@@ -3506,6 +3508,9 @@ pub enum AppEvent {
     },
     SkillInspectionSnapshot {
         inspection: SkillInspectionView,
+    },
+    ModuleSettingsSnapshot {
+        settings: modules::ModuleSettings,
     },
     LearningSnapshot {
         state: Box<learning::LearningState>,
@@ -3897,6 +3902,7 @@ impl AppEvent {
             Self::ImportScanSnapshot { .. } => "import_scan_snapshot",
             Self::MemorySnapshot { .. } => "memory_snapshot",
             Self::LearningSnapshot { .. } => "learning_snapshot",
+            Self::ModuleSettingsSnapshot { .. } => "module_settings_snapshot",
             Self::SkillInspectionSnapshot { .. } => "skill_inspection_snapshot",
             Self::AccountingSnapshot { .. } => "accounting_snapshot",
             Self::RunDiagnosticsSnapshot { .. } => "run_diagnostics_snapshot",

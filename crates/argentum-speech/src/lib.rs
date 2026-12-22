@@ -39,6 +39,25 @@ pub enum SpeechError {
     Engine,
 }
 
+/// How Argentum sounds. The default is the voice Windows is set to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Manner {
+    /// A name from [`voices`]. One that is gone falls back to the Windows voice.
+    pub voice: String,
+    /// -10 to 10, 0 is normal.
+    pub speed: i32,
+    /// -10 to 10, 0 is normal.
+    pub pitch: i32,
+}
+
+/// The names of the voices installed on this computer.
+pub fn voices() -> Result<Vec<String>, SpeechError> {
+    #[cfg(windows)]
+    return engine::voices();
+    #[cfg(not(windows))]
+    Err(SpeechError::Unsupported)
+}
+
 /// Ends listening or reading aloud from another thread.
 #[derive(Debug, Clone, Default)]
 pub struct Stop(Arc<AtomicBool>);
@@ -50,6 +69,63 @@ impl Stop {
 
     pub fn is_stopped(&self) -> bool {
         self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Live listening stops by itself after this long without a word.
+pub const LIVE_QUIET_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// Steers live listening from another thread.
+#[derive(Debug, Clone, Default)]
+pub struct Live {
+    pub stop: Stop,
+    held: Arc<AtomicBool>,
+}
+
+impl Live {
+    /// Closes the microphone for a while, so Argentum does not hear itself speak.
+    pub fn hold(&self, held: bool) {
+        self.held.store(held, Ordering::Release);
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+}
+
+/// What a phrase heard live asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveWish {
+    /// End the run at work.
+    StopRun,
+    /// Words for the agent: a note for the run at work, or a new message.
+    Say(String),
+}
+
+/// A phrase heard live. "Stop" on its own ends a run. Nothing else is a command,
+/// so no phrase approves or changes anything.
+pub fn live_wish(phrase: &str, running: bool) -> Option<LiveWish> {
+    let words = phrase.trim();
+    let plain = words
+        .to_lowercase()
+        .replace(|c: char| !c.is_alphanumeric() && c != ' ', "");
+    match plain.trim() {
+        "" => None,
+        "stop" | "stop it" | "stop now" | "cancel" if running => Some(LiveWish::StopRun),
+        "stop" | "stop it" | "stop now" | "cancel" => None,
+        _ => Some(LiveWish::Say(words.to_owned())),
+    }
+}
+
+/// Listens to the default microphone and hands over each phrase as it ends, until
+/// `live` is stopped or nobody speaks for [`LIVE_QUIET_LIMIT`].
+pub fn listen_live(live: &Live, phrase: &mut dyn FnMut(String)) -> Result<(), SpeechError> {
+    #[cfg(windows)]
+    return engine::listen_live(live, LIVE_QUIET_LIMIT, phrase);
+    #[cfg(not(windows))]
+    {
+        let _ = (live, phrase);
+        Err(SpeechError::Unsupported)
     }
 }
 
@@ -81,16 +157,16 @@ pub fn transcribe_wave(path: &std::path::Path) -> Result<String, SpeechError> {
 }
 
 /// Reads a reply aloud on the default speakers until it ends or `stop`.
-pub fn speak(markdown: &str, stop: &Stop) -> Result<(), SpeechError> {
+pub fn speak(markdown: &str, manner: &Manner, stop: &Stop) -> Result<(), SpeechError> {
     let text = spoken_text(markdown);
     if text.is_empty() {
         return Ok(());
     }
     #[cfg(windows)]
-    return engine::speak(&text, stop);
+    return engine::speak(&text, manner, stop);
     #[cfg(not(windows))]
     {
-        let _ = stop;
+        let _ = (manner, stop);
         Err(SpeechError::Unsupported)
     }
 }
@@ -173,6 +249,21 @@ mod tests {
         assert_eq!(spoken_text("---\n\n"), "");
         assert_eq!(spoken_text("array[0] and f(x)"), "array[0] and f(x)");
         assert_eq!(spoken_text("a ]( b [c](d)"), "a ]( b [c](d)");
+    }
+
+    #[test]
+    fn only_stop_is_a_command_when_heard_live() {
+        assert_eq!(live_wish("Stop.", true), Some(LiveWish::StopRun));
+        assert_eq!(live_wish("stop it", true), Some(LiveWish::StopRun));
+        assert_eq!(live_wish("Stop.", false), None);
+        assert_eq!(live_wish(" ... ", true), None);
+        for words in ["Stop the server", "Approve", "Yes, allow it"] {
+            assert_eq!(
+                live_wish(words, true),
+                Some(LiveWish::Say(words.to_owned())),
+                "words for the agent, never an answer to an approval"
+            );
+        }
     }
 
     #[test]

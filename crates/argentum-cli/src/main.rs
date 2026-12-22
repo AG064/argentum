@@ -3903,6 +3903,46 @@ fn print_learning(state: &argentum_domain::learning::LearningState, most_request
     println!("A comparison takes at most {most_requests} model requests.");
 }
 
+/// How the owner wants Argentum to sound.
+async fn saved_voice(
+    config: CommandHostConfig,
+) -> Result<argentum_domain::modules::VoiceChoice, Box<dyn std::error::Error>> {
+    with_one_shot_host(config, move |host| {
+        Box::pin(async move {
+            let client = host.client();
+            let mut events = client.subscribe();
+            client.dispatch(AppCommand::LoadModuleSettings).await?;
+            let mut choice = argentum_domain::modules::VoiceChoice::default();
+            while let Ok(event) = events.try_recv() {
+                if let argentum_domain::AppEvent::ModuleSettingsSnapshot { settings } = event {
+                    choice = argentum_domain::modules::VoiceChoice::from_settings(&settings);
+                }
+            }
+            Ok(choice)
+        })
+    })
+    .await
+}
+
+/// The one installed voice whose name has `wanted` in it. Empty is the Windows voice.
+fn installed_voice(voices: &[String], wanted: &str) -> Result<String, String> {
+    let wanted = wanted.trim().to_lowercase();
+    if wanted.is_empty() {
+        return Ok(String::new());
+    }
+    if let Some(exact) = voices.iter().find(|name| name.to_lowercase() == wanted) {
+        return Ok(exact.clone());
+    }
+    let mut matching = voices
+        .iter()
+        .filter(|name| name.to_lowercase().contains(&wanted));
+    match (matching.next(), matching.next()) {
+        (Some(one), None) => Ok(one.clone()),
+        (Some(_), Some(_)) => Err("more than one voice has that name. Write more of it".into()),
+        _ => Err("no such voice is installed. 'argentum voice list' names them".into()),
+    }
+}
+
 /// Speech on this computer. Each half needs its module on, and the microphone opens
 /// only for a person at this terminal, so a script or the agent cannot listen.
 async fn run_voice_command(
@@ -3910,16 +3950,63 @@ async fn run_voice_command(
     action: VoiceAction,
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use argentum_domain::modules::{READ_ALOUD_CAPABILITY, VOICE_INPUT_CAPABILITY};
+    use argentum_domain::modules::{
+        READ_ALOUD, READ_ALOUD_CAPABILITY, SETTING_VOICE, VOICE_INPUT_CAPABILITY,
+    };
     let at_terminal = direct_local_user_interaction(
         options.non_interactive,
         json,
         io::stdin().is_terminal(),
         io::stdout().is_terminal(),
     );
-    let needed = match action {
+    let needed = match &action {
         VoiceAction::Say(_) => READ_ALOUD_CAPABILITY,
         VoiceAction::Listen | VoiceAction::File(_) => VOICE_INPUT_CAPABILITY,
+        VoiceAction::Set(key, value) => {
+            let value = if key == SETTING_VOICE {
+                let voices = tokio::task::spawn_blocking(argentum_speech::voices).await??;
+                installed_voice(&voices, value)?
+            } else {
+                value.clone()
+            };
+            let action = HarnessAction::SetModuleSetting {
+                module_id: READ_ALOUD.id.into(),
+                key: key.clone(),
+                value,
+            };
+            return run_harness_command(options, action, json).await;
+        }
+        VoiceAction::List => {
+            let choice = saved_voice(options.host_config()?).await?;
+            let voices = tokio::task::spawn_blocking(argentum_speech::voices).await??;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "voices": voices,
+                        "voice": choice.voice,
+                        "speed": choice.speed,
+                        "pitch": choice.pitch,
+                        "every_reply": choice.every_reply,
+                    })
+                );
+                return Ok(());
+            }
+            println!(
+                "{} Windows voice",
+                if choice.voice.is_empty() { "*" } else { " " }
+            );
+            for voice in &voices {
+                println!("{} {voice}", if *voice == choice.voice { "*" } else { " " });
+            }
+            println!(
+                "Speed {}, pitch {}, read every reply: {}",
+                choice.speed,
+                choice.pitch,
+                if choice.every_reply { "yes" } else { "no" }
+            );
+            return Ok(());
+        }
     };
     let config = options.host_config()?;
     let on = with_one_shot_host(config, move |host| {
@@ -3942,12 +4029,17 @@ async fn run_voice_command(
     let stop = argentum_speech::Stop::default();
     let words = match action {
         VoiceAction::Say(text) => {
-            tokio::task::spawn_blocking(move || argentum_speech::speak(&text, &stop)).await??;
+            let choice = saved_voice(options.host_config()?).await?;
+            tokio::task::spawn_blocking(move || {
+                argentum_speech::speak(&text, &argentum_cli::manner(choice), &stop)
+            })
+            .await??;
             return Ok(());
         }
         VoiceAction::File(path) => {
             tokio::task::spawn_blocking(move || argentum_speech::transcribe_wave(&path)).await??
         }
+        VoiceAction::List | VoiceAction::Set(..) => return Ok(()),
         VoiceAction::Listen => {
             if !at_terminal {
                 return Err("voice listen needs a person at an interactive terminal".into());
@@ -7675,6 +7767,10 @@ enum VoiceAction {
     Listen,
     File(PathBuf),
     Say(String),
+    /// The installed voices and the choices in use.
+    List,
+    /// One choice of how Argentum sounds: its key and value.
+    Set(String, String),
 }
 
 #[derive(Debug)]
@@ -9045,7 +9141,15 @@ where
                 ["listen"] => VoiceAction::Listen,
                 ["file", path] => VoiceAction::File(path.into()),
                 ["say", text] => VoiceAction::Say(text.into()),
-                _ => return Err("voice requires 'listen', 'file WAV_FILE' or 'say TEXT'".into()),
+                ["list"] => VoiceAction::List,
+                ["set", key, value] => VoiceAction::Set(key.into(), value.into()),
+                _ => {
+                    return Err(
+                        "voice requires 'listen', 'file WAV_FILE', 'say TEXT', 'list' or \
+                         'set voice|speed|pitch|every-reply VALUE'"
+                            .into(),
+                    )
+                }
             };
             Ok(Arguments::Voice {
                 options,
@@ -10850,7 +10954,8 @@ argentum harness module MODULE_ID install|enable|disable|remove [OPTIONS]\n  \
 argentum harness trajectory [SESSION_ID] [OPTIONS]\n  \
 argentum tool list [OPTIONS]\n  \
 argentum learn list|add|remove|propose|compare|approve|rollback [OPTIONS]\n  \
-argentum voice listen|file WAV_FILE|say TEXT [OPTIONS]\n  \
+argentum voice listen|file WAV_FILE|say TEXT|list [OPTIONS]\n  \
+argentum voice set voice|speed|pitch|every-reply VALUE [OPTIONS]\n  \
 argentum desktop status [OPTIONS]\n  \
 argentum desktop list [--json] [OPTIONS]\n  \
 argentum desktop inspect --hwnd <0x...> [--depth N] [--json] [OPTIONS]\n  \
@@ -12950,6 +13055,15 @@ mod tests {
             Arguments::Voice { action: VoiceAction::Say(text), .. } if text == "hello there"
         ));
         assert!(parse_args(["voice", "listen", "now"]).is_err());
+        assert!(matches!(
+            parse_args(["voice", "set", "speed", "-3"]).unwrap(),
+            Arguments::Voice { action: VoiceAction::Set(key, value), .. } if key == "speed" && value == "-3"
+        ));
+        let voices = ["Microsoft Zira - English", "Microsoft David - English"].map(String::from);
+        assert_eq!(installed_voice(&voices, "zira").unwrap(), voices[0]);
+        assert_eq!(installed_voice(&voices, "").unwrap(), "");
+        assert!(installed_voice(&voices, "english").is_err());
+        assert!(installed_voice(&voices, "nobody").is_err());
         assert!(matches!(
             parse_args(["learn", "add", "Check CI", "cargo test --locked"]).unwrap(),
             Arguments::Learn { command: AppCommand::AddCorrection { expected, .. }, .. } if expected == ["cargo test --locked"]

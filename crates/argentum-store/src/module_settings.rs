@@ -6,15 +6,13 @@
 //! module's switch is its capability in the execution policy, and each call
 //! still needs its own approval.
 
-use std::collections::BTreeMap;
-
 use argentum_domain::modules::validate_setting;
 use argentum_domain::ProjectId;
 use rusqlite::{params, OptionalExtension};
 
 use super::{Store, StoreError};
 
-pub type ModuleSettings = BTreeMap<String, BTreeMap<String, String>>;
+pub use argentum_domain::modules::ModuleSettings;
 
 const MAX_PAYLOAD_BYTES: usize = 32 * 1024;
 
