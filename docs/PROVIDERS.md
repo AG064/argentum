@@ -495,3 +495,20 @@ These need a sign-in scheme other than an API key, so they are not available yet
 | --- | --- |
 | Amazon Bedrock | Requires AWS SigV4 credentials; not an OpenAI-compatible endpoint. |
 | Google Vertex AI | Requires Google service-account credentials; not an OpenAI-compatible endpoint. |
+
+
+### Hosted model context defaults
+
+For an HTTPS OpenAI-compatible route, selecting a model does not require typing
+a token budget. Argentum uses the selected endpoint/model's reported window and
+output limit, bounded by any built-in adapter ceiling. If the catalog omits the
+window and the adapter does not know the model, Argentum uses a **provisional
+client cap**, not a claim about the model (16,384 tokens, at most 2,048 output).
+Refreshing the model list updates automatic budgets; manual budgets and older
+saved declarations are preserved. For a legacy declaration, use **Use defaults**
+to opt into automatic updates. Models with a smaller real window can still reject
+a request. Local engines retain their loaded-context checks.
+
+In the desktop provider settings, enable **Advanced context controls** to edit
+limits, use the context command in the palette, or reset to the model defaults.
+Hiding advanced controls only locks editing; it does not erase a saved override.

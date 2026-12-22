@@ -108,6 +108,7 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
     // The optional part that shows a reply's thinking.
     ui.window().global::<Mods>().set_reasoning(true);
     let id = messages[299].id.to_string();
+    let run = messages[299].run_id;
     ui.window()
         .set_active_session_id(session_id.to_string().into());
     ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
@@ -127,7 +128,7 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
     let closed = picture(&window);
 
     let app = ui.window().global::<App>();
-    let keys = ["/steps", "/s0/r", "/work"].map(|part| format!("{id}{part}"));
+    let keys = [format!("{run}/work")];
     let opened = || {
         keys.iter()
             .find(|key| app.invoke_row_open(key.as_str().into()))
@@ -145,7 +146,7 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
         .expect("a disclosure to open");
     let key = opened().expect("opened").clone();
     let open = picture(&window);
-    assert!(open != closed, "opening shows the thinking");
+    assert!(open != closed, "opening shows the work evidence");
 
     let held = || {
         let rows = ui.window().get_conversation_messages();

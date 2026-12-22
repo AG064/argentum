@@ -1407,6 +1407,15 @@ fn built_in_profiles() -> Vec<ProfileRegistration> {
 
 fn built_in_execution_profiles() -> Vec<ExecutionProfileRegistration> {
     vec![
+        ExecutionProfileRegistration {
+            id: "conversation".into(),
+            label: "Conversation".into(),
+            detail: "Chat with all configurable harness capabilities off. Does not change providers or delete session history.".into(),
+            order: 5,
+            sandbox_scope: SandboxScope::ReadOnly,
+            approval_mode: ApprovalMode::Always,
+            capability_enabled: BTreeMap::new(),
+        },
         execution_profile(
             "observe",
             "Observe",
@@ -1944,6 +1953,36 @@ mod tests {
                 && capability.configurable
                 && !capability.enabled
         }));
+    }
+
+    #[test]
+    fn conversation_preset_clears_previous_optional_tools_without_changing_the_default() {
+        let registry = HarnessRegistry::built_in().expect("registry");
+        let baseline = HarnessExecutionPolicy::default();
+        let initial = registry
+            .apply_execution_profile(&baseline, "developer")
+            .unwrap();
+        let chat = registry
+            .apply_execution_profile(&initial, "conversation")
+            .unwrap();
+        assert_eq!(chat.sandbox_scope, SandboxScope::ReadOnly);
+        assert_eq!(chat.approval_mode, ApprovalMode::Always);
+        let snapshot =
+            registry.snapshot(&LayoutProfile::default(), &chat, &HarnessFacts::default());
+        assert_eq!(snapshot.selected_execution_profile_id, "conversation");
+        assert!(snapshot
+            .execution_profiles
+            .iter()
+            .any(|p| p.id == "conversation" && p.selected));
+        assert!(snapshot
+            .capabilities
+            .iter()
+            .filter(|c| c.configurable)
+            .all(|c| !c.enabled));
+        let observe = registry.apply_execution_profile(&chat, "observe").unwrap();
+        assert!(registry.capability_is_enabled(&observe, "tool.read-text"));
+        assert!(!registry.capability_is_enabled(&observe, "execution.shell"));
+        assert_ne!(baseline.profile_id, "conversation");
     }
 
     #[test]

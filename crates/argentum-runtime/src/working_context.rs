@@ -494,17 +494,44 @@ impl RuntimeService {
     /// Resolve the current stored declaration without contacting a provider.
     /// Setup, admission, preview and request preparation share this boundary.
     ///
-    /// When no declaration is stored, the default comes from, in order:
-    /// 1. the limits bundled in this program for the model;
-    /// 2. the context size the provider's model list reported for it, as stored
-    ///    by `model_context_window` and already clamped to the accepted range.
-    ///
-    /// A stored or hand-set declaration is never replaced. A model with neither
-    /// source fails closed, as before.
+    /// Prefer the live model listing, bounded by the adapter's validated ceiling.
+    /// For an unlisted remote compatible route a conservative *client* budget
+    /// allows a first turn; it is not a claim about the provider's capacity.
+    /// Local engines and routes without representation accounting never guess.
     pub(super) fn ensure_default_model_budget(
         &self,
         profile: &argentum_domain::ProviderProfile,
     ) -> Result<(), RuntimeError> {
+        let Some(mut budget) = self.automatic_model_budget(profile)? else {
+            return Ok(());
+        };
+        // Owner-authored and legacy revisions are v4 and are never replaced.
+        // Generated v8 revisions identify automatic limits across process restarts.
+        let previous = match self.store.model_budget(self.project_id, profile) {
+            Ok(Some(previous)) if previous.revision.get_version_num() == 8 => Some(previous),
+            Ok(None) => None,
+            _ => return Ok(()),
+        };
+        if let Some(previous) = &previous {
+            budget.revision = previous.revision;
+            if &budget == previous {
+                return Ok(());
+            }
+        }
+        let mut bytes = *uuid::Uuid::new_v4().as_bytes();
+        bytes[6] = (bytes[6] & 0x0f) | 0x80;
+        budget.revision = uuid::Uuid::from_bytes(bytes);
+        self.validate_model_budget(profile, &budget)?;
+        self.store.save_model_budget(self.project_id, &budget)?;
+        Ok(())
+    }
+
+    /// Compute limits for the exact selected model, without writing the
+    /// profile's saved budget. Explicit session model choices use this path.
+    pub(super) fn automatic_model_budget(
+        &self,
+        profile: &argentum_domain::ProviderProfile,
+    ) -> Result<Option<argentum_domain::context_budget::ModelBudget>, RuntimeError> {
         // Accounting counts wire bytes, which is about 3.6 times the tokens a coding
         // run really uses, and never fewer. The model's full window is therefore safe,
         // and a lower cap ends long runs far below what the model can hold.
@@ -521,37 +548,27 @@ impl RuntimeService {
             Some(listed) => DEFAULT_OUTPUT.min(listed as u32),
             None => DEFAULT_OUTPUT,
         };
-        let (limit, requested_output, uncertainty) =
-            match argentum_providers::bundled_context_window(profile) {
-                Some(limit) => (limit, default_output, DEFAULT_UNCERTAINTY),
-                None => {
-                    let Some(listed) = self
-                        .profile_catalog_context_limit(profile, &profile.model)?
-                        .filter(|tokens| {
-                            (argentum_providers::MIN_LISTED_CONTEXT_TOKENS
-                                ..=argentum_providers::MAX_LISTED_CONTEXT_TOKENS)
-                                .contains(tokens)
-                        })
-                    else {
-                        return Ok(());
-                    };
-                    // A small listed window cannot hold the defaults, so the output
-                    // and the margin shrink to a quarter of it. Validation needs both
-                    // below the window, and the margin is at least 128 tokens.
-                    let quarter = listed / 4;
-                    let output = u64::from(default_output).min(quarter);
-                    (
-                        listed,
-                        u32::try_from(output).unwrap_or(DEFAULT_OUTPUT),
-                        DEFAULT_UNCERTAINTY.min(quarter),
-                    )
-                }
-            };
-        if !matches!(self.store.model_budget(self.project_id, profile), Ok(None)) {
-            return Ok(());
-        }
-        let budget = argentum_domain::context_budget::ModelBudget {
-            revision: uuid::Uuid::new_v4(),
+        let bundled = argentum_providers::bundled_context_window(profile);
+        let listed = self.profile_catalog_context_limit(profile, &profile.model)?;
+        let context = match (listed, bundled) {
+            (Some(live), Some(bound)) => Some(live.min(bound)),
+            (live, bound) => live.or(bound),
+        };
+        let (limit, default_output) = match context {
+            Some(limit) => (limit, default_output),
+            None if profile.kind == argentum_domain::ProviderKind::OpenAiCompatible
+                && profile.id != "chatgpt"
+                && profile.endpoint.starts_with("https://") =>
+            {
+                (16_384, default_output.min(2_048))
+            }
+            None => return Ok(None),
+        };
+        let quarter = limit / 4;
+        let requested_output = u64::from(default_output).min(quarter) as u32;
+        let uncertainty = DEFAULT_UNCERTAINTY.min(quarter);
+        Ok(Some(argentum_domain::context_budget::ModelBudget {
+            revision: uuid::Uuid::nil(),
             profile_id: profile.id.clone(),
             provider_kind: profile.kind,
             endpoint: profile.endpoint.clone(),
@@ -561,10 +578,7 @@ impl RuntimeService {
             maximum_output_tokens: requested_output,
             requested_output_tokens: requested_output,
             uncertainty_tokens: uncertainty,
-        };
-        self.validate_model_budget(profile, &budget)?;
-        self.store.save_model_budget(self.project_id, &budget)?;
-        Ok(())
+        }))
     }
 
     pub fn resolve_model_budget(

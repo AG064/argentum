@@ -193,6 +193,7 @@ struct ProjectionState {
     pending_reasoning: String,
     /// The final part of the streaming reply, and of each of its steps.
     live_settled: Settled,
+    final_settled: Settled,
     step_settled: Vec<Settled>,
     /// The session the shown conversation belongs to.
     conversation_session: Option<SessionId>,
@@ -2013,6 +2014,13 @@ impl UiHandle {
                     .set_run_state(TaskLifecycle::Running.label().into());
                 self.window.set_running(true);
                 self.schedule_live_redraw();
+                if let Some(label) = activity::private_action(&trace.tool_id) {
+                    self.projection()
+                        .run_steps
+                        .entry(trace.run_id)
+                        .or_default()
+                        .describe(trace.id, label);
+                }
                 self.set_live_status(tool_status(&trace.tool_id));
                 self.push_activity(
                     format!("{} started", tool_label(&trace.tool_id)),
@@ -2168,7 +2176,9 @@ impl UiHandle {
                     activity.record_change(record);
                     activity.clone()
                 };
-                self.apply_live_activity(&current);
+                if self.window.get_active_run_id().as_str() == record.run_id.to_string() {
+                    self.apply_live_activity(&current);
+                }
                 self.append_file_change(record);
             }
             AppEvent::WorkspaceDirectoryLoaded {
@@ -4419,6 +4429,20 @@ impl UiHandle {
             true,
             activity.as_ref(),
         );
+        let (steps, finale) = split_work(steps);
+        let app = self.window.global::<App>();
+        let final_text = finale.first().map_or("", |row| row.answer.as_str());
+        let final_blocks = app.get_live_final();
+        if let Some(model) = final_blocks
+            .as_any()
+            .downcast_ref::<VecModel<RichBlockView>>()
+        {
+            let mut settled = std::mem::take(&mut self.projection().final_settled);
+            sync_reply_blocks(model, final_text, &mut settled);
+            self.projection().final_settled = settled;
+        } else {
+            app.set_live_final(markdown::model(final_text));
+        }
         // Taken out, so no lock is held while the window's models change.
         let mut settled = std::mem::take(&mut self.projection().step_settled);
         sync_live_segments(
@@ -4443,6 +4467,9 @@ impl UiHandle {
 }
 
 fn clear_live_segments(app: &App<'_>) {
+    app.set_live_final(ModelRc::default());
+    app.set_live_changes(ModelRc::default());
+    app.set_live_steps(SharedString::default());
     if let Some(rows) = app
         .get_live_segments()
         .as_any()
@@ -4553,10 +4580,8 @@ fn reply_step_rows(
 }
 
 /// A finished reply, split into the work before the final answer and the
-/// final answer itself. `extra` is set when the reply has more to show in
-/// the work, such as changed files. A reply that only thought before it
-/// answered keeps that one thinking block in the open, with no work block.
-fn split_work(mut rows: Vec<StepRow>, extra: bool) -> (Vec<StepRow>, Vec<StepRow>) {
+/// final answer itself. Even a single reasoning block belongs in the disclosure.
+fn split_work(mut rows: Vec<StepRow>) -> (Vec<StepRow>, Vec<StepRow>) {
     let mut last = rows.pop();
     let mut finale = Vec::new();
     if let Some(row) = last.as_mut() {
@@ -4571,12 +4596,6 @@ fn split_work(mut rows: Vec<StepRow>, extra: bool) -> (Vec<StepRow>, Vec<StepRow
         if !row.reasoning.is_empty() || !row.tools.title.is_empty() || !row.answer.is_empty() {
             rows.push(row);
         }
-    }
-    let only_thinking =
-        rows.len() == 1 && rows[0].answer.is_empty() && rows[0].tools.title.is_empty();
-    if !extra && (rows.is_empty() || only_thinking) {
-        rows.extend(finale);
-        return (Vec::new(), rows);
     }
     (rows, finale)
 }
@@ -5227,9 +5246,12 @@ fn conversation_message_view(
                 std::collections::HashSet::new()
             };
             let unplaced = activity.details_except(&placed);
-            let extra = !unplaced.is_empty() || !activity.files.is_empty();
-            let (work, shown) = split_work(rows, extra);
-            let work_title = if work.is_empty() {
+            let extra = !unplaced.is_empty()
+                || !activity.files.is_empty()
+                || (message.role == ConversationRole::Assistant
+                    && message.status != ConversationMessageStatus::Complete);
+            let (work, shown) = split_work(rows);
+            let work_title = if work.is_empty() && !extra {
                 String::new()
             } else {
                 match worked_ms {
@@ -5239,6 +5261,7 @@ fn conversation_message_view(
             };
             ConversationMessageView {
                 id: message.id.to_string().into(),
+                work_id: message.run_id.to_string().into(),
                 note: SharedString::default(),
                 steps: unplaced.into(),
                 steps_title: activity.title_except(&placed).into(),
@@ -8347,6 +8370,10 @@ where
         let Some(window) = save_budget_window.upgrade() else {
             return;
         };
+        if !window.global::<App>().get_advanced_context() {
+            window.set_provider_budget_error("Enable Advanced context controls first.".into());
+            return;
+        }
         if window.get_running() || !window.get_provider_pending().is_empty() {
             return;
         }
@@ -9945,6 +9972,7 @@ mod tests {
         );
         assert!(take().is_empty());
         // The server step validates its fields and the context size.
+        app.set_advanced_context(true);
         app.invoke_first_run_save_server("not a url".into(), "model".into(), "32768".into());
         assert!(!ui.window().get_first_run_error().is_empty());
         app.invoke_first_run_save_server(
@@ -11656,7 +11684,7 @@ Second grows
         let rows = reply_step_rows(&reasoning, text, false, None);
         assert_eq!(rows[0].title, "Thought for 4s");
         assert_eq!(rows[1].title, "Thought for 1m 5s");
-        let (work, shown) = split_work(rows, false);
+        let (work, shown) = split_work(rows);
         let work = work
             .iter()
             .map(|row| (row.reasoning.as_str(), row.answer.as_str()))
@@ -11667,15 +11695,16 @@ Second grows
             (shown[0].reasoning.as_str(), shown[0].answer.as_str()),
             ("", "Done.")
         );
-        // A reply that only thought, then answered, has no work block.
+        // A single thought is evidence too; the collapsed reply is answer-only.
         let rows = reply_step_rows(&format!("Plan{}", thought_mark(900)), "Hi.", false, None);
-        let (work, shown) = split_work(rows, false);
-        assert!(work.is_empty());
-        assert_eq!(shown.len(), 2);
-        assert_eq!(shown[0].title, "Thought for 1s");
+        let (work, shown) = split_work(rows);
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].title, "Thought for 1s");
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].answer, "Hi.");
         // Changed files are work, so the same reply folds.
         let rows = reply_step_rows("Plan", "Hi.", false, None);
-        let (work, shown) = split_work(rows, true);
+        let (work, shown) = split_work(rows);
         assert_eq!(work.len(), 1);
         assert_eq!(shown[0].answer, "Hi.");
         assert_eq!(duration_label(3_725_000), "1h 2m");
@@ -12517,6 +12546,9 @@ Second grows
             .set_provider_budget_requested_output("512".into());
         ui.window().set_provider_budget_uncertainty("512".into());
         commands.borrow_mut().clear();
+        ui.window().global::<App>().invoke_save_provider_budget();
+        assert!(ui.window().get_provider_budget_error().contains("Advanced"));
+        ui.window().global::<App>().set_advanced_context(true);
         ui.window().global::<App>().invoke_save_provider_budget();
         assert!(matches!(
             commands.borrow().first(),

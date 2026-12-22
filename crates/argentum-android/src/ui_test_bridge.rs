@@ -171,6 +171,7 @@ fn run_command(window: &argentum_ui::MainWindow, line: &str) -> Result<(), &'sta
     match fields.as_slice() {
         // The Continue button on the first-run server page.
         ["first_run_server", endpoint, model, context] => {
+            app.set_advanced_context(true);
             app.invoke_first_run_save_server(
                 (*endpoint).into(),
                 (*model).into(),

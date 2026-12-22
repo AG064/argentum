@@ -17174,6 +17174,10 @@ mod tests {
                 .unwrap(),
             None
         );
+        let provisional = runtime
+            .resolve_model_budget(&profile)
+            .expect("provisional budget");
+        assert_eq!(provisional.usable_context_tokens, 16_384);
         // The size a provider's list reports for this model (its `limit.context`,
         // see the providers crate's parser tests), as the catalog stores it.
         runtime
@@ -17209,6 +17213,7 @@ mod tests {
         let resolved = runtime
             .resolve_model_budget(&profile)
             .expect("listed size sets a default budget");
+        assert_ne!(resolved.revision, provisional.revision);
         assert_eq!(resolved.usable_context_tokens, 500_000);
         assert_eq!(resolved.model, profile.model);
 
@@ -17245,14 +17250,35 @@ mod tests {
             200_000
         );
 
-        // A model with neither a bundled nor a listed size still fails closed.
+        // An unlisted HTTPS model gets a provisional client-side budget.
+        let (_, session_budget, _) = runtime
+            .session_model_route(
+                argentum_domain::model_tiers::ModelStep::Planning,
+                &profile,
+                &resolved,
+                "deepseek-v4.1-flash-fast",
+            )
+            .expect("an explicit session model selection sizes its own requests");
+        assert_eq!(session_budget.usable_context_tokens, 16_384);
+        assert!(runtime
+            .session_model_route(
+                argentum_domain::model_tiers::ModelStep::Planning,
+                &profile,
+                &budget,
+                "deepseek-v4.1-flash-fast"
+            )
+            .is_err());
         let mut unknown = profile.clone();
-        unknown.model = "no-size-model".into();
+        unknown.model = "deepseek-v4.1-flash-fast".into();
         runtime.save_provider_profile(unknown.clone()).unwrap();
-        let error = runtime
+        let first = runtime
             .resolve_model_budget(&unknown)
-            .expect_err("no size known");
-        assert!(error.to_string().contains("unknown"), "{error}");
+            .expect("hosted fallback");
+        assert_eq!(
+            (first.usable_context_tokens, first.requested_output_tokens),
+            (16_384, 2_048)
+        );
+        assert_eq!(first, runtime.resolve_model_budget(&unknown).unwrap());
     }
 
     #[tokio::test]

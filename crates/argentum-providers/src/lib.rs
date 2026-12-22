@@ -3971,8 +3971,13 @@ impl ProviderRegistry {
         }
         let endpoint = Url::parse(&profile.endpoint).ok();
         for model in &mut models {
-            model.context_window_tokens =
-                canonical_context_window(&profile.id, &model.id).or(model.context_window_tokens);
+            model.context_window_tokens = match (
+                model.context_window_tokens,
+                canonical_context_window(&profile.id, &model.id),
+            ) {
+                (Some(live), Some(ceiling)) => Some(live.min(ceiling)),
+                (live, ceiling) => live.or(ceiling),
+            };
             // ChatGPT's levels come from its own catalogue, and its request
             // builder sends only the effort words that catalogue lists.
             // Local runtimes keep their own thinking switches, so they offer none here.
@@ -6492,20 +6497,15 @@ mod tests {
 
     struct ObservedServer {
         endpoint: String,
-        request: std_mpsc::Receiver<Option<String>>,
         stop: std_mpsc::Sender<()>,
-        handle: thread::JoinHandle<()>,
+        handle: thread::JoinHandle<Option<String>>,
     }
 
     impl ObservedServer {
         fn finish(self) -> Option<String> {
             let _ = self.stop.send(());
-            let request = self
-                .request
-                .recv_timeout(Duration::from_secs(2))
-                .expect("observed server result");
-            self.handle.join().expect("observed server");
-            request
+            // Wait for the worker itself, not a second, competing timeout.
+            self.handle.join().expect("observed server")
         }
     }
 
@@ -6515,14 +6515,10 @@ mod tests {
             .set_nonblocking(true)
             .expect("set observed server nonblocking");
         let address = listener.local_addr().expect("observed address");
-        let (request_sender, request) = std_mpsc::channel();
         let (stop, stop_receiver) = std_mpsc::channel();
         let handle = thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
-            let observed = loop {
-                if stop_receiver.try_recv().is_ok() {
-                    break None;
-                }
+            loop {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         stream
@@ -6530,29 +6526,43 @@ mod tests {
                             .expect("set observed stream blocking");
                         let request =
                             String::from_utf8_lossy(&read_mock_request(&mut stream)).into_owned();
+                        // Oversized-response tests deliberately stop reading early.
+                        stream
+                            .set_write_timeout(Some(Duration::from_secs(1)))
+                            .expect("set observed write timeout");
                         let _ = stream.write_all(response.as_bytes());
                         break Some(request);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        if Instant::now() >= deadline {
+                        if stop_receiver.try_recv().is_ok() || Instant::now() >= deadline {
                             break None;
                         }
                         thread::sleep(Duration::from_millis(5));
                     }
                     Err(error) => panic!("accept observed request: {error}"),
                 }
-            };
-            request_sender
-                .send(observed)
-                .expect("record observed request");
+            }
         });
 
         ObservedServer {
             endpoint: format!("http://{address}/v1"),
-            request,
             stop,
             handle,
         }
+    }
+
+    #[test]
+    fn finishing_an_observer_does_not_discard_a_queued_request() {
+        let server = spawn_observed_server(String::new());
+        let addr = server
+            .endpoint
+            .trim_start_matches("http://")
+            .trim_end_matches("/v1");
+        let mut client = TcpStream::connect(addr).expect("connect to observer");
+        client
+            .write_all(b"GET /queued HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        assert!(server.finish().unwrap().starts_with("GET /queued "));
     }
 
     #[tokio::test]

@@ -70,6 +70,10 @@ try {
     New-Item -ItemType Directory -Path $package | Out-Null
     $targetRoot = if ($TargetDirectory) { [IO.Path]::GetFullPath($TargetDirectory) } else { $metadata.target_directory }
     Copy-Item -LiteralPath (Join-Path $targetRoot 'release/argentum.exe') -Destination (Join-Path $package 'argentum.exe')
+    $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    $speech = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET/assembly/GAC_MSIL/System.Speech/v4.0_4.0.0.0__31bf3856ad364e35/System.Speech.dll'
+    & $compiler /nologo /target:exe /optimize+ "/out:$package\argentum-voice.exe" "/reference:$speech" /reference:System.Windows.Forms.dll "$sourceRoot\platforms\windows\voice\VoiceDraft.cs"
+    if ($LASTEXITCODE -ne 0) { throw 'Building the local Windows voice companion failed.' }
     foreach ($relative in @('LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.md', 'README.md')) {
         Copy-Item -LiteralPath (Join-Path $sourceRoot $relative) -Destination (Join-Path $package $relative)
     }
@@ -199,6 +203,12 @@ try {
         target='x86_64-pc-windows-msvc'; rustc=$rustc; cargo=$cargo
         build_arguments=@('build','-p','argentum-cli','--bin','argentum','--release','--locked','-j',[string]$Jobs) + $featureArgs
         features=@($selectedFeatures | ForEach-Object {$_ -replace '^argentum-cli/',''})
+        voice_companion=@{
+            source='platforms/windows/voice/VoiceDraft.cs'
+            compiler=(Get-Item -LiteralPath $compiler).VersionInfo.FileVersion
+            sha256=(Get-FileHash -LiteralPath (Join-Path $package 'argentum-voice.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+            signed=$false
+        }
         optional_browser_adapter_included=[bool]$Extensions
         optional_windows_desktop_adapter_included=[bool]$DesktopControl
         optional_local_artifacts_included=[bool]$Artifacts
