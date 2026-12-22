@@ -461,7 +461,7 @@ pub(crate) fn spoken_words_join_the_message_and_send_nothing(window: &MainWindow
     );
     assert!(app.get_voice_every_reply());
     // The module is off, so a finished run reads nothing.
-    let run = RunId::new();
+    let run = RunId::new_v4();
     run_ended(window, run, TaskLifecycle::Complete, &[]);
     assert!(VOICE.with_borrow(|voice| voice.due.is_none()));
     // On: the reply is due until it is stored, and only after a finished run.
