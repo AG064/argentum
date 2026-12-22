@@ -201,6 +201,8 @@ fn only_read_only_inputs_join_a_parallel_round() {
         ("read_text", json!({"path":"a.txt"})),
         ("file_metadata", json!({"path":"a.txt"})),
         ("read_output", json!({"handle":"h","offset":0,"length":10})),
+        ("web_fetch", json!({"url":"https://docs.example.com/"})),
+        ("web_search", json!({"query":"argentum"})),
     ];
     for (name, arguments) in reads {
         let input = parse_model_tool_input(&call("read", name, arguments))
@@ -211,6 +213,7 @@ fn only_read_only_inputs_join_a_parallel_round() {
     let writes = [
         ("write_text", json!({"path":"a.txt","content":"x"})),
         ("delete_file", json!({"path":"a.txt"})),
+        ("web_request", json!({"url":"https://docs.example.com/"})),
     ];
     for (name, arguments) in writes {
         let input = parse_model_tool_input(&call("write", name, arguments))

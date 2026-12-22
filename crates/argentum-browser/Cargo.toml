@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 argentum-domain.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 reqwest.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net"] }
