@@ -413,7 +413,7 @@ component VoiceChoices inherits VerticalLayout {
     Divider { }
     SettingRow {
         title: "Voice";
-        detail: App.voice_name == "" ? "The voice Windows is set to" : App.voice_name;
+        detail: App.voice_name == "" ? (App.touch_device ? "The voice this phone is set to" : "The voice Windows is set to") : App.voice_name;
         Btn {
             y: (parent.height - self.height) / 2;
             label: App.voice_choosing ? "Close" : "Change";
@@ -427,7 +427,7 @@ component VoiceChoices inherits VerticalLayout {
         spacing: Theme.sp1;
         padding-bottom: Theme.sp8;
         Row {
-            title: "Windows voice";
+            title: App.touch_device ? "Voice of the phone" : "Windows voice";
             selected: App.voice_name == "";
             enabled: root.can-change;
             clicked => { App.voice_set("voice", ""); App.voice_choosing = false; }
@@ -438,7 +438,7 @@ component VoiceChoices inherits VerticalLayout {
             enabled: root.can-change;
             clicked => { App.voice_set("voice", name); App.voice_choosing = false; }
         }
-        Label { text: "Add more in Windows Settings > Time and language > Speech."; tone: "muted"; size: "xs"; wrap: word-wrap; overflow: clip; }
+        Label { text: App.touch_device ? "Add more in the text-to-speech settings of Android. Only voices that work offline are listed." : "Add more in Windows Settings > Time and language > Speech."; tone: "muted"; size: "xs"; wrap: word-wrap; overflow: clip; }
     }
     Divider { }
     SettingRow {

@@ -218,8 +218,8 @@ pub const VOICE_INPUT: ModuleManifest = ModuleManifest {
     capability_id: VOICE_INPUT_CAPABILITY,
     existing_capability: false,
     label: "Voice input",
-    summary: "Speak a message instead of typing it. The words appear in the message box for you to check and send. With Live, each phrase is sent as you finish it, so you can talk to a run while it works. Uses the speech recognition of Windows, so there is nothing to download.",
-    access: Some("Your microphone, only while you record or Live is on. Audio stays on this computer and is not saved"),
+    summary: "Speak a message instead of typing it. The words appear in the message box for you to check and send. With Live, each phrase is sent as you finish it, so you can talk to a run while it works. Uses the speech recognition of Windows, or the one that works offline on your phone.",
+    access: Some("Your microphone, only while you record or Live is on. Audio stays on this device and is not saved"),
     permissions: &[],
     tools: &[],
     settings: &[],
@@ -232,14 +232,14 @@ pub const READ_ALOUD: ModuleManifest = ModuleManifest {
     existing_capability: false,
     label: "Read replies aloud",
     summary: "Adds a button to each reply that reads it with the voice, speed and pitch you choose. Code and addresses are left out.",
-    access: Some("Your speakers. The text stays on this computer"),
+    access: Some("Your speakers. The text stays on this device"),
     permissions: &[],
     tools: &[],
     settings: &[
         ModuleSettingSpec {
             key: SETTING_VOICE,
             label: "Voice",
-            detail: "One of the voices installed in Windows. Empty uses the one Windows is set to.",
+            detail: "One of the voices installed in Windows or on your phone. Empty uses the one it is set to.",
             kind: ModuleSettingKind::Voice,
         },
         ModuleSettingSpec {

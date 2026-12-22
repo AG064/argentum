@@ -209,6 +209,11 @@ public final class ArgentumActivity extends NativeActivity {
         return com.argentum.bridge.ArgentumFilePicker.takePickedFiles();
     }
 
+    /** One request of voice input or reading aloud, answered at once. */
+    public String argentumVoice(String what, String text) {
+        return com.argentum.bridge.ArgentumVoice.call(this, what, text);
+    }
+
     public void argentumRestart() {
         com.argentum.bridge.ArgentumSharedStorage.restart(this);
     }
