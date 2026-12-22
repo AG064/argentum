@@ -2366,7 +2366,7 @@ fn phone_tool_error(error: argentum_extensions::phone::PhoneError) -> ToolError 
 }
 
 /// Takes the sign off the screen, when the run that used it is over.
-pub fn desktop_use_finished(run_id: RunId) {
+pub fn desktop_use_finished(run_id: argentum_domain::RunId) {
     #[cfg(all(windows, feature = "desktop-control"))]
     argentum_extensions::desktop_sign::finished(&run_id.to_string());
     #[cfg(all(not(windows), feature = "desktop-control"))]
