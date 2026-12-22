@@ -3882,7 +3882,7 @@ fn print_learning(state: &argentum_domain::learning::LearningState, most_request
         for result in &comparison.results {
             let word = |passed| if passed { "right" } else { "wrong" };
             println!(
-                "      [{}{}] {}: {} before, {} now",
+                "      [{}{}] {}: was {}, now {}",
                 result.repository,
                 if result.unseen { ", new to it" } else { "" },
                 result.correction,
