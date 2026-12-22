@@ -264,11 +264,9 @@ impl RuntimeService {
                 listing
                     .entries
                     .into_iter()
-                    .filter_map(|entry| {
-                        let name = entry.path.file_name()?.to_string_lossy().into_owned();
-                        (name.ends_with(".yml") || name.ends_with(".yaml"))
-                            .then(|| format!("{WORKFLOWS}/{name}"))
-                    })
+                    .map(|entry| entry.name)
+                    .filter(|name| name.ends_with(".yml") || name.ends_with(".yaml"))
+                    .map(|name| format!("{WORKFLOWS}/{name}"))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -557,8 +555,8 @@ impl RuntimeService {
         .await;
         cost.requests += 1;
         if let (Some(usage), false) = (outcome.usage.as_ref(), outcome.invalid_usage) {
-            cost.input_tokens += usage.input_tokens;
-            cost.output_tokens += usage.output_tokens;
+            cost.input_tokens += usage.input_tokens.unwrap_or(0);
+            cost.output_tokens += usage.output_tokens.unwrap_or(0);
             self.emit_for_run(
                 AppEvent::CompactionUsageRecorded {
                     session_id: *session,
