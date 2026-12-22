@@ -344,7 +344,10 @@ impl TuiState {
                     .filter(|p| {
                         p.selectable
                             && (o.advanced
-                                || matches!(p.id.as_str(), "observe" | "guided" | "verification"))
+                                || matches!(
+                                    p.id.as_str(),
+                                    "conversation" | "observe" | "guided" | "verification"
+                                ))
                     })
                     .collect()
             })

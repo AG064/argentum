@@ -379,7 +379,7 @@ Reasoning that a route streams is shown as thinking, whether it comes in the `re
 
 In the desktop app, the model menu above the composer shows the thinking levels of the model in use. It also asks whether a model choice applies to **This session** or becomes the **New default**. A session's own model:
 
-- is another model of the same provider, and only one whose known context window holds the run's limits;
+- is another model of the same provider; automatic budgets narrow to the selected model, while explicit and legacy budgets require a model known to hold those limits;
 - changes only the model a request names, as a fallback does. The run keeps its provider, budget, spend limit, goal budgets, approvals and permissions;
 - is named in run details for each step that used it;
 - is kept in memory only. It ends when the session is archived, when you choose a new default model or provider, or when the app closes.
@@ -495,3 +495,20 @@ These need a sign-in scheme other than an API key, so they are not available yet
 | --- | --- |
 | Amazon Bedrock | Requires AWS SigV4 credentials; not an OpenAI-compatible endpoint. |
 | Google Vertex AI | Requires Google service-account credentials; not an OpenAI-compatible endpoint. |
+
+
+### Hosted model context defaults
+
+For an HTTPS OpenAI-compatible route, selecting a model does not require typing
+a token budget. Argentum uses the selected endpoint/model's reported window and
+output limit, bounded by any built-in adapter ceiling. If the catalog omits the
+window and the adapter does not know the model, Argentum uses a **provisional
+client cap**, not a claim about the model (16,384 tokens, at most 2,048 output).
+Refreshing the model list updates automatic budgets; manual budgets and older
+saved declarations are preserved. For a legacy declaration, use **Use defaults**
+to opt into automatic updates. Models with a smaller real window can still reject
+a request. Local engines retain their loaded-context checks.
+
+In the desktop provider settings, enable **Advanced context controls** to edit
+limits, use the context command in the palette, or reset to the model defaults.
+Hiding advanced controls only locks editing; it does not erase a saved override.

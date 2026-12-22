@@ -42,6 +42,9 @@ struct Call {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RunActivity {
+    // A description arrives before ToolStarted identifies its type. Do not
+    // display it until we know whether its arguments must be withheld.
+    awaiting_start: BTreeMap<ToolCallId, String>,
     described: BTreeMap<ToolCallId, String>,
     calls: Vec<Call>,
     pub files: BTreeMap<String, ChangedFile>,
@@ -145,7 +148,27 @@ fn summary<'a>(
     capitalized(parts.join(", "))
 }
 
+pub(crate) fn private_action(tool: &str) -> Option<&'static str> {
+    match tool {
+        "execute_shell" | "execute_argv" => Some("Command (arguments hidden)"),
+        "desktop_action" | "desktop_type_text" | "desktop_type" | "desktop_keys"
+        | "desktop_key" => Some("Desktop input (content hidden)"),
+        _ => None,
+    }
+}
+
 impl RunActivity {
+    pub fn queue_description(&mut self, call: ToolCallId, text: &str) {
+        self.awaiting_start.insert(call, text.to_owned());
+    }
+
+    pub fn start(&mut self, trace: &ToolTrace) {
+        let pending = self.awaiting_start.remove(&trace.id);
+        if let Some(text) = private_action(&trace.tool_id).or(pending.as_deref()) {
+            self.describe(trace.id, text);
+        }
+    }
+
     pub fn describe(&mut self, call: ToolCallId, text: &str) {
         self.described.insert(call, text.to_owned());
     }
@@ -154,10 +177,32 @@ impl RunActivity {
         if matches!(trace.result, ToolResultState::Running) {
             return;
         }
-        let text = self
-            .described
-            .remove(&trace.id)
-            .unwrap_or_else(|| fallback.to_owned());
+        let described = self.described.remove(&trace.id);
+        self.awaiting_start.remove(&trace.id);
+        // Persisted command targets can contain tokens, credential flags, or
+        // typed text. Replay the receipt, never its raw arguments.
+        let text = if let Some(label) = private_action(&trace.tool_id) {
+            label.to_owned()
+        } else if matches!(
+            trace.tool_id.as_str(),
+            "write_text"
+                | "edit_text"
+                | "apply_patch"
+                | "move_file"
+                | "copy_file"
+                | "delete_file"
+                | "create_directory"
+        ) && (trace.summary.starts_with("Created ")
+            || trace.summary.starts_with("Modified ")
+            || trace.summary.starts_with("Deleted ")
+            || trace.summary.starts_with("Line replacement: "))
+        {
+            // The runtime's committed mutation receipt has one line per file,
+            // not the proposed action. Show it at this call's exact anchor.
+            trace.summary.clone()
+        } else {
+            described.unwrap_or_else(|| fallback.to_owned())
+        };
         let (line, failed) = match trace.result {
             ToolResultState::Cancelled => (format!("{text} (cancelled)"), false),
             ToolResultState::NotExecuted => (format!("{text} (skipped)"), false),
@@ -306,7 +351,39 @@ mod tests {
         activity.describe(done.id, "Ran `cargo test`");
         activity.finish(&done, "fallback");
         activity.finish(&trace("read_text", ToolResultState::Failed), "Read file");
-        assert_eq!(activity.details(), "Ran `cargo test`\nRead file (failed)");
+        assert_eq!(
+            activity.details(),
+            "Command (arguments hidden)\nRead file (failed)"
+        );
+    }
+
+    #[test]
+    fn pending_command_never_exposes_unclassified_arguments() {
+        let mut activity = RunActivity::default();
+        let cmd = trace("execute_argv", ToolResultState::Running);
+        let id = cmd.id.to_string();
+        activity.queue_description(cmd.id, "run --token=secret");
+        assert!(activity.group(&[&id]).details.is_empty());
+        activity.start(&cmd);
+        assert_eq!(activity.group(&[&id]).details, "Command (arguments hidden)");
+    }
+
+    #[test]
+    fn replay_uses_committed_file_order_and_redacts_failed_commands() {
+        let mut activity = RunActivity::default();
+        let mut edit = trace("apply_patch", ToolResultState::Succeeded);
+        edit.summary = "Modified z.rs\nCreated a.rs".into();
+        let cmd = trace("execute_argv", ToolResultState::Failed);
+        activity.describe(edit.id, "Plan: edit files");
+        activity.finish(&edit, "fallback");
+        activity.describe(cmd.id, "command --token=secret");
+        activity.finish(&cmd, "command --token=secret");
+        assert_eq!(
+            activity
+                .group(&[&edit.id.to_string(), &cmd.id.to_string()])
+                .details,
+            "Modified z.rs\nCreated a.rs\nCommand (arguments hidden) (failed)"
+        );
     }
 
     #[test]

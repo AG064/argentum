@@ -3,6 +3,9 @@
 What Argentum has today, and where it goes next. Plans can change, and nothing
 here is a promise of a date.
 
+See the [nonvisual delivery plan](docs/NONVISUAL_ROADMAP.md) for milestones from
+0.1.8 to 0.2.0 and the conditions for eventual 1.0 and 2.0 releases.
+
 ## In 0.1.0
 
 The first stable release, for Windows x64 and Android arm64:

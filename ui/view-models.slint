@@ -121,6 +121,8 @@ export struct AttachmentView {
 }
 
 export struct ConversationMessageView {
+    // Stable across live and saved views of the same turn.
+    work_id: string,
     // The stored message, naming what the reader opened in its row.
     id: string,
     role: string,

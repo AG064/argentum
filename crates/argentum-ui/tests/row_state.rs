@@ -108,6 +108,7 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
     // The optional part that shows a reply's thinking.
     ui.window().global::<Mods>().set_reasoning(true);
     let id = messages[299].id.to_string();
+    let run = messages[299].run_id;
     ui.window()
         .set_active_session_id(session_id.to_string().into());
     ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
@@ -127,7 +128,7 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
     let closed = picture(&window);
 
     let app = ui.window().global::<App>();
-    let keys = ["/steps", "/s0/r", "/work"].map(|part| format!("{id}{part}"));
+    let keys = [format!("{run}/work")];
     let opened = || {
         keys.iter()
             .find(|key| app.invoke_row_open(key.as_str().into()))
@@ -145,7 +146,7 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
         .expect("a disclosure to open");
     let key = opened().expect("opened").clone();
     let open = picture(&window);
-    assert!(open != closed, "opening shows the thinking");
+    assert!(open != closed, "opening shows the work evidence");
 
     let held = || {
         let rows = ui.window().get_conversation_messages();
@@ -162,4 +163,29 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
     assert!(app.invoke_row_open(key.as_str().into()));
     let back = picture(&window);
     assert!(back == open, "the row came back as it was left");
+
+    // The second delta is still queued when another task is accepted. Even
+    // after the old redraw timer fires it must not repopulate the new turn.
+    ui.apply_event(&AppEvent::AssistantReasoningDelta {
+        run_id: run,
+        text: "previous evidence".into(),
+    });
+    ui.apply_event(&AppEvent::AssistantReasoningDelta {
+        run_id: run,
+        text: " queued tail".into(),
+    });
+    ui.apply_event(&AppEvent::TaskAccepted(argentum_domain::Task {
+        id: argentum_domain::TaskId::new_v4(),
+        session_id,
+        prompt: "Next turn".into(),
+        lifecycle: argentum_domain::TaskLifecycle::Queued,
+        created_at: time::OffsetDateTime::UNIX_EPOCH,
+    }));
+    std::thread::sleep(Duration::from_millis(150));
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.window().get_user_prompt(), "Next turn");
+    assert_eq!(ui.window().get_current_reasoning(), "");
+    assert_eq!(app.get_live_segments().row_count(), 0);
+    assert_eq!(app.get_live_changes().row_count(), 0);
+    assert_eq!(app.get_live_final().row_count(), 0);
 }

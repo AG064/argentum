@@ -10,6 +10,7 @@ export global App {
     in-out property <string> transcript: "";
     in-out property <string> current_reasoning: "";
     // The streaming reply by model step: each step's thinking, then its answer.
+    in-out property <[RichBlockView]> live_final: [];
     in-out property <[ReplyStepView]> live_segments: [];
     // What the running turn is doing now, such as "Running a command".
     in-out property <string> live_status: "";
@@ -472,6 +473,7 @@ export global App {
     callback first_run_choose(ProviderPresetView);
     // Saves a server chosen at first run with the context size the owner gave.
     callback first_run_save_server(string, string, string);
+    in-out property <bool> advanced_context: false;
     in-out property <string> provider_draft_context: "32768";
     callback first_run_finish();
     in-out property <bool> provider_credential_needed: false;

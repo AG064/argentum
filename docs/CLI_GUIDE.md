@@ -669,3 +669,16 @@ few suggest. Shell completion is not included.
 | `prompt` | reserved | Reserved prompt-template management | Reserved |
 | `self` | reserved | Reserved self-management command | Reserved |
 | `update` | reserved | Reserved self-update command | Reserved |
+
+## Windows voice draft companion
+
+In the Windows CLI package, open `argentum-voice.exe`. Confirm to listen for
+one phrase, up to 12 seconds. Windows recognizes it locally using an installed
+desktop speech language. Review the result and choose Yes only if you want it
+on the **system clipboard**. Paste into the Argentum composer, edit the draft,
+and press Send yourself. Clipboard history or sync, if enabled in Windows, may
+retain copied text. No audio is saved or sent by the companion. For a recording,
+use `argentum-voice.exe --wave C:\path\to\speech.wav` instead. To emit the
+transcript to standard output rather than the clipboard, explicitly add
+`--transcript-only` to that file command. This is a separate Windows utility,
+not an in-app microphone or a cross-platform transcription service.

@@ -624,9 +624,9 @@ impl SearchServer {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopping = stop.clone();
         let worker = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !stopping.load(std::sync::atomic::Ordering::Acquire) && Instant::now() < deadline
-            {
+            // The child fixture bounds the scenario. Keep listening while the test
+            // owns this server; concurrent child tests can delay setup and dispatch.
+            while !stopping.load(std::sync::atomic::Ordering::Acquire) {
                 let (mut stream, _) = match listener.accept() {
                     Ok(connection) => connection,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -714,10 +714,16 @@ impl SearchServer {
         if let Some(worker) = self.worker.take() {
             worker.join().expect("F12 search server worker");
         }
-        std::sync::Arc::try_unwrap(self.requests)
-            .expect("F12 search request references")
-            .into_inner()
-            .expect("F12 search request lock")
+        std::mem::take(&mut *self.requests.lock().expect("F12 search request lock"))
+    }
+}
+
+impl Drop for SearchServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 

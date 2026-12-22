@@ -320,3 +320,43 @@ fn the_limits_match_the_desktop_app() {
     assert_eq!(state.pending_file_names().len(), 8);
     assert!(state.status.contains("at most 8"), "{}", state.status);
 }
+
+#[test]
+fn mixed_text_and_picture_use_selected_bytes_once_and_do_not_leak_into_the_next_turn() {
+    use base64::Engine as _;
+    let directory = tempfile::tempdir().expect("workspace");
+    let note = directory.path().join("note.txt");
+    let image = directory.path().join("small.png");
+    let pixels = png(12, 8);
+    std::fs::write(&note, "selected text").unwrap();
+    std::fs::write(&image, &pixels).unwrap();
+    let mut state = state_with(directory.path(), Clipboard::Nothing, None);
+    state.apply_input(InputEvent::Text("/attach note.txt small.png".into()));
+    let prepare = state.apply_input(InputEvent::Enter);
+    finish(&mut state, prepare);
+    // Changing files after the cards are ready must not change what is sent.
+    std::fs::write(&note, "new private contents").unwrap();
+    std::fs::remove_file(&image).unwrap();
+    state.apply_input(InputEvent::Text("Compare both.".into()));
+    let TuiAction::Dispatch(AppCommand::SubmitTaskWithFiles { prompt, files }) =
+        state.apply_input(InputEvent::Enter)
+    else {
+        panic!("expected a mixed-file submission");
+    };
+    assert_eq!(prompt, "Compare both.");
+    assert_eq!(files.len(), 2);
+    let decode = |index: usize| {
+        base64::engine::general_purpose::STANDARD
+            .decode(&files[index].data_base64)
+            .unwrap()
+    };
+    assert_eq!(files[0].name, "note.txt");
+    assert_eq!(decode(0), b"selected text");
+    assert_eq!(files[1].name, "small.png");
+    assert_eq!(decode(1), pixels);
+    state.apply_input(InputEvent::Text("Next turn.".into()));
+    assert!(!matches!(
+        state.apply_input(InputEvent::Enter),
+        TuiAction::Dispatch(AppCommand::SubmitTaskWithFiles { .. })
+    ));
+}

@@ -636,3 +636,20 @@ Windows platform documentation:
 - Windows Sandbox overview:
   https://learn.microsoft.com/windows/security/threat-protection/windows-sandbox/windows-sandbox-overview
 - AT-SPI2 license background (C implementation is LGPL): https://en.wikipedia.org/wiki/Assistive_Technology_Service_Provider_Interface
+
+## Windows: manually capture a screenshot for chat
+
+1. In Windows Snipping Tool, choose window or rectangle mode and select
+   only the window or area you want to share. Review the result for private
+   information. Copy the reviewed snip, or save it as a local PNG.
+2. In Argentum's message composer, press Ctrl+V to paste the copied image
+   or choose **Attach** and select that one PNG. Wait for the attachment
+   card to finish preparing. Remove it if it is the wrong image.
+3. Choose an image-capable model, enter your question, and send when ready.
+   Attaching does not itself send the screenshot to a provider. Sending
+   with a hosted model shares it with that provider; the attachment can
+   also remain in local session history. Argentum does not capture or
+   monitor the screen in this workflow.
+
+See [Attaching files](../FILE_ATTACHMENTS.md) for supported formats,
+size limits and terminal options.

@@ -17174,6 +17174,10 @@ mod tests {
                 .unwrap(),
             None
         );
+        let provisional = runtime
+            .resolve_model_budget(&profile)
+            .expect("provisional budget");
+        assert_eq!(provisional.usable_context_tokens, 16_384);
         // The size a provider's list reports for this model (its `limit.context`,
         // see the providers crate's parser tests), as the catalog stores it.
         runtime
@@ -17209,6 +17213,7 @@ mod tests {
         let resolved = runtime
             .resolve_model_budget(&profile)
             .expect("listed size sets a default budget");
+        assert_ne!(resolved.revision, provisional.revision);
         assert_eq!(resolved.usable_context_tokens, 500_000);
         assert_eq!(resolved.model, profile.model);
 
@@ -17245,14 +17250,45 @@ mod tests {
             200_000
         );
 
-        // A model with neither a bundled nor a listed size still fails closed.
+        // An unlisted HTTPS model gets a provisional client-side budget.
+        let (_, session_budget, _) = runtime
+            .session_model_route(
+                argentum_domain::model_tiers::ModelStep::Planning,
+                &profile,
+                &resolved,
+                "deepseek-v4.1-flash-fast",
+            )
+            .expect("an explicit session model selection sizes its own requests");
+        assert_eq!(session_budget.usable_context_tokens, 16_384);
+        let mut legacy_auto = resolved.clone();
+        legacy_auto.revision = uuid::Uuid::new_v4();
+        assert!(runtime
+            .session_model_route(
+                argentum_domain::model_tiers::ModelStep::Planning,
+                &profile,
+                &legacy_auto,
+                "deepseek-v4.1-flash-fast"
+            )
+            .is_ok());
+        assert!(runtime
+            .session_model_route(
+                argentum_domain::model_tiers::ModelStep::Planning,
+                &profile,
+                &budget,
+                "deepseek-v4.1-flash-fast"
+            )
+            .is_err());
         let mut unknown = profile.clone();
-        unknown.model = "no-size-model".into();
+        unknown.model = "deepseek-v4.1-flash-fast".into();
         runtime.save_provider_profile(unknown.clone()).unwrap();
-        let error = runtime
+        let first = runtime
             .resolve_model_budget(&unknown)
-            .expect_err("no size known");
-        assert!(error.to_string().contains("unknown"), "{error}");
+            .expect("hosted fallback");
+        assert_eq!(
+            (first.usable_context_tokens, first.requested_output_tokens),
+            (16_384, 2_048)
+        );
+        assert_eq!(first, runtime.resolve_model_budget(&unknown).unwrap());
     }
 
     #[tokio::test]
@@ -19706,7 +19742,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn context_budget_catalog_ceiling_is_exact_origin_bound_and_never_a_default_budget() {
+    async fn context_budget_catalog_ceiling_is_exact_origin_bound_and_does_not_cross_endpoints() {
         let (runtime, _events) = runtime_with_providers(ProviderRegistry::default());
         configure_selected_provider(&runtime, "budget-origin").await;
         let profile = runtime
@@ -19756,8 +19792,19 @@ mod tests {
             .store
             .save_provider_profile(runtime.project_id, &changed)
             .unwrap();
-        let unknown = runtime.context_preview(runtime.session_id()).unwrap();
-        assert!(unknown.accounting_error.unwrap().contains("unknown"));
+        let preview = runtime.context_preview(runtime.session_id()).unwrap();
+        let accounting = preview
+            .accounting
+            .expect("detached origin uses its own provisional cap");
+        assert_eq!(accounting.profile_catalog_context_limit, None);
+        assert_eq!(accounting.profile_catalog_source, None);
+        assert_eq!(
+            runtime
+                .resolve_model_budget(&changed)
+                .unwrap()
+                .usable_context_tokens,
+            16_384
+        );
         runtime
             .declare_model_budget(&changed.id, [2_000_000, 1_900_000, 8192, 4096, 1024])
             .unwrap();
@@ -20159,6 +20206,51 @@ mod tests {
                 ..
             } if *run_budget == budget
         )));
+    }
+
+    #[tokio::test]
+    async fn new_hosted_session_model_can_complete_a_short_turn_without_manual_context() {
+        let workspace = tempfile::tempdir().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let runtime = scripted_runtime(
+            vec![ScriptedProvider {
+                id: "deepseek",
+                mode: ScriptedMode::Answers,
+                requests: Arc::clone(&requests),
+            }],
+            &workspace,
+        );
+        runtime
+            .dispatch(AppCommand::SaveProviderProfile {
+                profile: ProviderProfile {
+                    id: "deepseek".into(),
+                    label: "DeepSeek".into(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: "https://api.deepseek.com/".into(),
+                    model: "deepseek-v4-pro".into(),
+                    selected: true,
+                },
+            })
+            .await
+            .unwrap();
+        runtime
+            .dispatch(AppCommand::SetSessionModel {
+                session_id: runtime.session_id(),
+                model: Some("deepseek-v4.1-flash-fast".into()),
+            })
+            .await
+            .expect("unlisted Fast model selectable on an automatic budget");
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "Hello".into(),
+            })
+            .await
+            .expect("the first coding turn fits the provisional model budget");
+        assert!(requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.model == "deepseek-v4.1-flash-fast"));
     }
 
     #[tokio::test]
