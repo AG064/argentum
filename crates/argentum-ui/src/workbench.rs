@@ -2002,7 +2002,8 @@ mod tests {
             include_str!("../../../ui/workbench/shell.slint"),
         ];
         for source in sources {
-            for line in source.lines() {
+            // The name of a `Fact` row is its label, and it has no icon.
+            for line in source.lines().filter(|line| !line.contains("Fact { ")) {
                 for prefix in ["icon: ", "name: "] {
                     let mut rest = line;
                     while let Some(at) = rest.find(prefix) {

@@ -151,7 +151,7 @@ already has.
 `learn-corrections` (`module.learn-corrections`) turns a correction into a test case
 and tries new working instructions against it before you use them. It starts off, and
 covers one thing for now: finding the right check to run before a pull request. It is
-in Settings > Tools, next to project memory, and in `argentum learn`.
+in Settings > Workspace, next to project memory, and in `argentum learn`.
 
 1. **Keep a correction** with the command that was right. Argentum copies the
    project's CI, build and readme files next to it, so the case can be tried later and
