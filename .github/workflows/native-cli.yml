@@ -230,6 +230,8 @@ jobs:
       - name: Advisory, source and license policy
         shell: pwsh
         run: |
+          cargo fetch --locked --manifest-path fuzz/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'Locked fuzz dependency fetch failed' }
           cargo deny fetch
           if ($LASTEXITCODE -ne 0) { throw 'Current dependency-policy data fetch failed' }
           $cargoRoot = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }

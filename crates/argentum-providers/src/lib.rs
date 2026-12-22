@@ -1968,7 +1968,11 @@ pub trait ModelProvider: Send + Sync {
         sender: mpsc::Sender<ProviderEvent>,
         cancellation: CancellationToken,
     ) -> Result<(), ProviderError> {
+        if cancellation.is_cancelled() {
+            return Err(ProviderError::RequestCancelled);
+        }
         tokio::select! {
+            biased;
             _ = cancellation.cancelled() => Err(ProviderError::RequestCancelled),
             result = self.stream(request, sender) => result,
         }
@@ -3178,6 +3182,9 @@ impl ModelProvider for OpenAiCompatibleProvider {
         sender: mpsc::Sender<ProviderEvent>,
         cancellation: CancellationToken,
     ) -> Result<(), ProviderError> {
+        if cancellation.is_cancelled() {
+            return Err(ProviderError::RequestCancelled);
+        }
         if self.sidecar_protocol {
             return self
                 .stream_validated_with_cancellation(
@@ -3196,6 +3203,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             .continuation_scope
             .map(|scope| scope.session_id);
         tokio::select! {
+            biased;
             _ = cancellation.cancelled() => Err(ProviderError::RequestCancelled),
             result = self.stream_openai_body(body, context_window_tokens, session_id, sender) => result,
         }
