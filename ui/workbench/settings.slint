@@ -626,6 +626,12 @@ component LimitsPage inherits VerticalLayout {
     }
     VerticalLayout {
         spacing: Theme.sp6;
+        SectionLabel { text: "LONG SESSIONS"; height: 22px; }
+        Label { text: "For this project. When a session fills this much of the model's context window, Argentum summarizes its older part and goes on. The chat always keeps every message."; tone: "muted"; size: "sm"; wrap: word-wrap; }
+        Field { numeric: true; label: "Compact at, percent of the context window"; hint: "20 to 95"; value: App.limits_compact_percent; edited(text) => { App.limits_compact_percent = text; } }
+    }
+    VerticalLayout {
+        spacing: Theme.sp6;
         SectionLabel { text: "MONTHLY TOKEN LIMITS"; height: 22px; }
         Label { text: "Each provider's monthly limit is set in the Usage panel, under All sessions, by provider."; tone: "muted"; size: "sm"; wrap: word-wrap; }
     }

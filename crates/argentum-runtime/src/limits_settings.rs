@@ -74,6 +74,19 @@ impl RuntimeService {
         Ok(())
     }
 
+    /// Saves when sessions are compacted and keeps the rest of the run budget.
+    pub fn set_compact_percent(&self, percent: u8) -> Result<(), RuntimeError> {
+        let budget = RunBudget {
+            compact_percent: percent,
+            ..self.run_budget_for_project()?
+        };
+        budget
+            .validate()
+            .map_err(|message| RuntimeError::ToolLimits(message.to_owned()))?;
+        self.store.set_run_budget(self.project_id, &budget)?;
+        Ok(())
+    }
+
     /// Checks both settings first, so a bad value saves nothing. Then writes
     /// the tool limits file whole, through a temporary file, and stores the
     /// run budget. New runs use the new values; a run already working keeps

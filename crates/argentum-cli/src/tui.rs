@@ -126,6 +126,8 @@ pub enum TuiAction {
         operation: RunId,
         deactivate: bool,
     },
+    /// Saves the percentage of the window at which sessions are compacted.
+    SetCompactPercent(u8),
     Exit,
 }
 
@@ -2069,8 +2071,22 @@ impl TuiState {
             }
             "/compact" => {
                 let argument = parts.next();
+                if argument == Some("at") {
+                    use argentum_domain::run_budget::{MAX_COMPACT_PERCENT, MIN_COMPACT_PERCENT};
+                    let percent = parts
+                        .next()
+                        .and_then(|text| text.trim_end_matches('%').parse::<u8>().ok())
+                        .filter(|value| {
+                            (MIN_COMPACT_PERCENT..=MAX_COMPACT_PERCENT).contains(value)
+                        });
+                    let (Some(percent), None) = (percent, parts.next()) else {
+                        self.append_system("Usage: /compact at PERCENT, from 20 to 95.");
+                        return TuiAction::Redraw;
+                    };
+                    return TuiAction::SetCompactPercent(percent);
+                }
                 if !matches!(argument, None | Some("deactivate")) || parts.next().is_some() {
-                    self.append_system("Usage: /compact [deactivate]");
+                    self.append_system("Usage: /compact [deactivate | at PERCENT]");
                     return TuiAction::Redraw;
                 }
                 if self.active_run_id.is_some()
@@ -2827,6 +2843,9 @@ where
         TuiAction::InspectContext(session_id) => {
             append_context_preview(state, client.context_preview(session_id));
         }
+        TuiAction::SetCompactPercent(percent) => {
+            append_compact_percent(state, percent, client.set_compact_percent(percent));
+        }
         TuiAction::CompactContext {
             session,
             operation,
@@ -3337,6 +3356,10 @@ fn dispatch_tui_action(
             append_context_preview(state, local.context_preview(session_id));
             false
         }
+        TuiAction::SetCompactPercent(percent) => {
+            append_compact_percent(state, percent, local.set_compact_percent(percent));
+            false
+        }
         TuiAction::CompactContext {
             session,
             operation,
@@ -3500,6 +3523,15 @@ fn dispatch_tui_action(
             false
         }
         TuiAction::LocalText(_) | TuiAction::None | TuiAction::Redraw => false,
+    }
+}
+
+fn append_compact_percent(state: &mut TuiState, percent: u8, saved: Result<(), HostError>) {
+    match saved {
+        Ok(()) => state.append_system(&format!(
+            "Sessions in this project are compacted at {percent}% of the context window."
+        )),
+        Err(error) => state.append_system(&format!("Not saved: {error}")),
     }
 }
 
@@ -4358,6 +4390,28 @@ mod tests {
         let output = String::from_utf8(renderer.writer.clone()).expect("terminal bytes");
         assert_eq!(output.matches("\x1b[2J").count(), 1);
         assert!(output.contains("\x1b[1;"));
+    }
+
+    #[test]
+    fn compact_at_takes_a_percentage_in_range_only() {
+        let mut state = TuiState::new(PathBuf::from("fixture"), true);
+        for text in ["/compact at 70", "/compact at 70%"] {
+            assert!(matches!(
+                state.handle_slash_command(text),
+                TuiAction::SetCompactPercent(70)
+            ));
+        }
+        for text in [
+            "/compact at",
+            "/compact at 5",
+            "/compact at 96",
+            "/compact at 70 x",
+        ] {
+            assert!(
+                matches!(state.handle_slash_command(text), TuiAction::Redraw),
+                "{text}"
+            );
+        }
     }
 
     #[test]

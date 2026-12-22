@@ -20,17 +20,31 @@ optional downloads, and nothing downloads until you review it and press the butt
    quantization on its own row, with its size and a badge for this computer: **Fits
    on GPU**, **Needs offload**, **CPU only** or **Too large**. Pick one, press
    **Download**, review it, and confirm. Models you do not pick are never downloaded.
-4. Choose the local model in the model chooser. The runtime starts only when you
-   choose it and approve it, and it listens only on 127.0.0.1.
+4. When the download is done, Argentum shows how the model will start: the program, the
+   model file and its checksum, the context size, and the memory it may use. Press
+   **Start model** to approve it. Downloaded models are listed under **On this computer**
+   with **Use** and **Stop**. A model stops when Argentum closes, so start it again the
+   next time.
 
-The badge is an estimate from the model file size plus a cache for an 8,192-token
-context, against your GPU and system memory. Your memory and GPU are read locally and
+Any other GGUF model comes from **Model marketplace**, on the same page: search Hugging
+Face, open a model, pick a file, review it and download it. It then starts the same way.
+
+Argentum starts a model with the largest context, up to 64K tokens, that fits your
+graphics card, and with 32K if part of the model must run in system memory. An agent with
+tools needs that room: its instructions alone take about 6,000 tokens. Pick another
+size under **Context size**.
+
+The badge is an estimate from the model file size and its context cache, against your GPU
+and system memory. Your memory and GPU are read locally and
 never sent. If a refresh or download fails, the message shows in place and Settings
 stays usable.
 
 From a terminal, `argentum local status`, `argentum local install-runtime`,
-`argentum local models` and `argentum local download MODEL_ID` do the same, and
-`argentum doctor` says how to install the runtime when it is missing.
+`argentum local models` and `argentum local download MODEL_ID` do the same.
+`argentum local search WORDS` searches Hugging Face, `argentum local download OWNER/NAME`
+lists a model's files, and adding a file or quantization downloads it. `argentum local use`
+lists the downloaded models, and with a file name selects one for the project; `argentum
+chat` then asks before it starts. `argentum doctor` says how to install the runtime when it is missing.
 
 **Remove runtime and listed models** stops the local model and deletes the runtime and
 the listed models. A graphics card with a current Vulkan driver makes local models

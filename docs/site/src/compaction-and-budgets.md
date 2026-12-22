@@ -15,8 +15,29 @@ the numbers. It turns amber, then red, as the context fills.
 
 ## Compact a session
 
-Compaction replaces the older part of the conversation with a summary, so the
-session can go on with room to spare.
+Compaction replaces the older part of the conversation with a summary for the model,
+so one session can go on for as long as you like. The chat itself keeps every message
+and every tool call: scroll up to read back to the first one.
+
+Argentum compacts by itself. When a request fills 80 percent of the model's context
+window, it first shortens old tool output, which needs no model call, and then writes
+a summary if the request is still that full. The next summary builds on the last one.
+Change the percentage, from 20 to 95, for each project:
+
+- **In the app:** Settings > Limits, **Compact at, percent of the context window**.
+- **From the command line:** `argentum compact --at 70 --json`.
+- **In `argentum chat`:** `/compact at 70`.
+
+A lower number costs more summaries and keeps requests smaller and faster. A higher one
+keeps more of the conversation word for word. A run that fills the window by itself
+shortens its own oldest tool output and goes on. If you change to a model with a smaller
+window, the session is summarized in a few steps to fit it.
+
+The size of a request is estimated before it is sent, and corrected with the token count
+the provider reported for the one before. The first request of a model has only the
+estimate.
+
+To compact at any moment:
 
 - **In the app:** open Settings > Diagnostics, find **Context**, press
   **Compact**, then **Confirm**. Turn on **Turn compaction off afterwards** if you
@@ -47,16 +68,10 @@ again when you change the model.
 
 ## Compaction and the request bounds
 
-Compaction also starts before a request reaches its byte or message bound, not only
-its token limit. Long sessions full of tool output reach the byte bound before the
-token limit, and the bound would otherwise stop the run. At 85 percent of a bound,
-Argentum first shortens old tool output, which needs no model call, and then compacts
-if the request is still near the bound. The bounds are 512 KiB of history and required
-context, 768 KiB for the whole request, and 128 messages. For a model that accepts more
-than 262,144 input tokens they grow with the window, up to 2 MiB, 3 MiB and 512 messages
-from about one million tokens. Only tool output from earlier turns is shortened; the tool results of the
-run in progress stay whole, so a single run that outgrows a bound still stops with
-`context_capacity_exceeded`. `argentum context --json` shows how close each bound is, in
+A request also has bounds on its bytes and messages, which protect the local store and
+the provider. They grow with the model's window: 4 bytes of history for each token of it,
+at least 512 KiB and at most 4 MiB, and 512 to 4,096 messages. Compaction starts before one
+of them is reached, too. `argentum context --json` shows how close each bound is, in
 `limits`, and the closest one in `closest_limit`.
 
 ## Output limit

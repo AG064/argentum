@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_MAX_TOKENS: u64 = 10_000_000;
 /// Seconds one run may last: two hours.
 pub const DEFAULT_MAX_SECONDS: u64 = 7_200;
+/// Percent of the context window at which a session is compacted.
+pub const DEFAULT_COMPACT_PERCENT: u8 = 80;
+pub const MIN_COMPACT_PERCENT: u8 = 20;
+pub const MAX_COMPACT_PERCENT: u8 = 95;
 pub const MIN_MAX_TOKENS: u64 = 1_000;
 pub const MAX_MAX_TOKENS: u64 = 1_000_000_000;
 pub const MIN_MAX_SECONDS: u64 = 60;
@@ -28,6 +32,14 @@ pub const MAX_MAX_SECONDS: u64 = 7 * 24 * 3_600;
 pub struct RunBudget {
     pub max_tokens: u64,
     pub max_seconds: u64,
+    /// Percent of the model's context window at which the older part of a
+    /// session is summarized, so the session can go on.
+    #[serde(default = "default_compact_percent")]
+    pub compact_percent: u8,
+}
+
+fn default_compact_percent() -> u8 {
+    DEFAULT_COMPACT_PERCENT
 }
 
 impl Default for RunBudget {
@@ -35,6 +47,7 @@ impl Default for RunBudget {
         Self {
             max_tokens: DEFAULT_MAX_TOKENS,
             max_seconds: DEFAULT_MAX_SECONDS,
+            compact_percent: DEFAULT_COMPACT_PERCENT,
         }
     }
 }
@@ -47,6 +60,9 @@ impl RunBudget {
         }
         if !(MIN_MAX_SECONDS..=MAX_MAX_SECONDS).contains(&self.max_seconds) {
             return Err("the time budget must be between 60 seconds and 7 days");
+        }
+        if !(MIN_COMPACT_PERCENT..=MAX_COMPACT_PERCENT).contains(&self.compact_percent) {
+            return Err("compaction must start between 20 and 95 percent of the context window");
         }
         Ok(())
     }
@@ -108,6 +124,13 @@ mod tests {
             ..RunBudget::default()
         };
         assert!(too_long.validate().is_err());
+        for compact_percent in [19, 96] {
+            let out_of_range = RunBudget {
+                compact_percent,
+                ..RunBudget::default()
+            };
+            assert!(out_of_range.validate().unwrap_err().contains("compaction"));
+        }
     }
 
     #[test]
@@ -115,6 +138,7 @@ mod tests {
         let budget = RunBudget {
             max_tokens: 100,
             max_seconds: 60,
+            ..RunBudget::default()
         };
         assert_eq!(exhausted(&budget, 99, 59), None);
         assert_eq!(exhausted(&budget, 100, 0), Some(BudgetKind::Tokens));

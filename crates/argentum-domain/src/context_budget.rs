@@ -305,6 +305,41 @@ impl RequestAccounting {
         })
     }
 
+    /// Replaces the input count, and with it whether the request fits. The
+    /// output reserve and the owner's uncertainty allowance still apply.
+    pub fn recount(&mut self, input: u64, method: &str) {
+        let uncertain = input.saturating_add(self.uncertainty_allowance);
+        self.accounted_input = input;
+        self.method = method.into();
+        self.fits = uncertain.saturating_add(u64::from(self.output_reserve)) <= self.usable_context
+            && self
+                .separate_input_limit
+                .is_none_or(|limit| uncertain <= limit);
+    }
+
+    /// The tokens a request may fill. Some models accept less input than their
+    /// whole window.
+    #[must_use]
+    pub fn input_window(&self) -> u64 {
+        self.separate_input_limit
+            .map_or(self.usable_context, |limit| limit.min(self.usable_context))
+    }
+
+    /// Percent of the context window the input fills. An estimate from bytes
+    /// alone is meant to be too high, so it counts at 0.7, the measured ratio.
+    #[must_use]
+    pub fn window_percent(&self) -> u64 {
+        let input = if self.method.starts_with("estimated_utf8_") {
+            self.accounted_input.saturating_mul(7) / 10
+        } else {
+            self.accounted_input
+        };
+        input
+            .saturating_mul(100)
+            .checked_div(self.input_window())
+            .unwrap_or(0)
+    }
+
     /// Total serialized wire bytes the estimate was computed from. Request
     /// bodies are checked against this, never against the token estimate.
     pub fn wire_bytes(&self) -> Option<u64> {
@@ -379,6 +414,11 @@ mod tests {
         assert_eq!(exact.wire_bytes(), Some(1930));
         assert!(exact.fits);
         assert_eq!(exact.output_reserve, 100);
+        let mut counted = exact.clone();
+        counted.recount(450, "reported");
+        assert_eq!(counted.window_percent(), 50);
+        counted.separate_input_limit = Some(500);
+        assert_eq!(counted.window_percent(), 90);
         assert!(
             !RequestAccounting::from_wire_bytes(&budget, 1859, 60, 12)
                 .unwrap()

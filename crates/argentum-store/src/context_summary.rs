@@ -231,6 +231,7 @@ mod tests {
             session_id: session,
             budget_revision: Uuid::new_v4(),
             input_binding_sha256: "a".repeat(64),
+            carried: None,
             sources: vec![SourceCoverage {
                 identity: identity.clone(),
                 projection_sha256: "b".repeat(64),

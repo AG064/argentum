@@ -1742,6 +1742,41 @@ fn local_models(ui: &UiHandle, state: &str) {
         )
         .collect::<Vec<_>>();
     app.set_addon_models(ModelRc::new(VecModel::from(views)));
+    let downloaded = [
+        (
+            "Qwen3.5-4B-Q4_K_M.gguf",
+            "2.74 GB, starts with 32K tokens of context. Fits fully on GPU.",
+            true,
+        ),
+        (
+            "a-model-with-a-long-file-name-Coder-14B-Instruct-UD-Q4_K_XL.gguf",
+            "9.05 GB, starts with 32K tokens of context. Fits with offload to system memory.",
+            false,
+        ),
+    ];
+    app.set_local_run_models(ModelRc::new(VecModel::from(
+        downloaded
+            .iter()
+            .map(|(name, detail, running)| argentum_ui::LocalRunView {
+                name: (*name).into(),
+                detail: (*detail).into(),
+                fit: if *running {
+                    "Fits on GPU"
+                } else {
+                    "Needs offload"
+                }
+                .into(),
+                fit_tone: if *running { "ok" } else { "secondary" }.into(),
+                running: *running,
+            })
+            .collect::<Vec<_>>(),
+    )));
+    app.set_local_run_active(downloaded[1].0.into());
+    app.set_local_run_state("confirm".into());
+    app.set_local_run_text(
+        "Start a-model-with-a-long-file-name-Coder-14B-Instruct-UD-Q4_K_XL.gguf (9.05 GB) with 32K tokens of context. Fits with offload to system memory.\nProgram: llama.cpp v0.4.0 at C:\\Example\\runtimes\\llama-server.exe\nIt answers only to Argentum, on 127.0.0.1:60164, and stops when Argentum closes. It may use up to 14.2 GB of memory.\nModel SHA-256: 49738991d8d1441056f9048043a518bf61ff8c83bb51eed9b621358f7797da30"
+            .into(),
+    );
 }
 
 /// The model marketplace in Settings > Providers, with fixture search results.
@@ -1897,6 +1932,7 @@ fn scenes() -> Vec<Scene> {
             run_budget: RunBudget {
                 max_tokens: 2_000_000,
                 max_seconds: 1_800,
+                ..RunBudget::default()
             },
             can_save_tool_limits: true,
         });
@@ -1981,6 +2017,24 @@ Qwen3.5-4B-Q4_K_M.gguf: 2.74 GB, from huggingface.co
   SHA-256 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
 
 Each file's SHA-256 is pinned in Argentum, and a file that does not match is deleted. Model files have no publisher signature to check. The files go to C:\\Users\\you\\AppData\\Roaming\\Argentum\\models and are written to a temporary file first.".into());
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("providers".into());
+        }),
+        s("78-local-models-on-this-computer", (1280, 900), |ui| {
+            modules(ui, "standard");
+            local_models(ui, "idle");
+            let app = ui.window().global::<App>();
+            app.set_addon_runtime_installed(true);
+            app.set_addon_any_installed(true);
+            ui.window().set_settings_open(true);
+            ui.window().set_settings_section("providers".into());
+        }),
+        s("79-local-models-on-this-computer-phone", (360, 760), |ui| {
+            modules(ui, "standard");
+            local_models(ui, "idle");
+            let app = ui.window().global::<App>();
+            app.set_addon_runtime_installed(true);
+            app.set_addon_any_installed(true);
             ui.window().set_settings_open(true);
             ui.window().set_settings_section("providers".into());
         }),
@@ -3517,6 +3571,19 @@ fn main() {
                 slint::platform::update_timers_and_animations();
                 let _ = ui.window().window().take_snapshot();
             }
+        }
+        // Back up from the end of the page to the downloaded models.
+        if scene.name.contains("on-this-computer") {
+            let (width, height) = (scene.size.0 as f32, scene.size.1 as f32);
+            ui.window()
+                .window()
+                .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(width * 0.6, height * 0.5),
+                    delta_x: 0.0,
+                    delta_y: 700.0,
+                });
+            slint::platform::update_timers_and_animations();
+            let _ = ui.window().window().take_snapshot();
         }
         if scene.name.contains("select-text") {
             select_text(&ui);

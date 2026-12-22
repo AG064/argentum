@@ -50,16 +50,15 @@ limit. When visible text was cut short, the reason stays the plain output-limit 
 
 ## Request bounds
 
-Besides the token budget, a request has bounds on its size: 512 KiB for the history and
-the context a run must send, 768 KiB for the whole request, and 128 messages. They protect
-the local store and the request body. A model whose input limit is above 262,144 tokens
-gets larger ones, in step with its window, up to four times as much: 2 MiB of history,
-3 MiB for the whole request and 512 messages, from about one million tokens. No provider
-has been measured with larger bodies, so a larger window gets no more than that.
-Compaction and the shortening of old
-tool output start when a request reaches 85 percent of a byte or message bound, before
-the bound is reached. Only earlier turns' tool output is shortened. A run's own tool
-results stay whole, so one run whose own results alone exceed the bound still stops with
+Besides the token budget, a request has bounds on its size, which protect the local store
+and the request body. They follow the model's window: 4 bytes of history for each token,
+at least 512 KiB and at most 4 MiB, half as much again for the whole request, and 512
+to 4,096 messages. Larger bodies have not been measured with a live provider.
+
+A request is compacted before it reaches a bound, and before that when it fills the
+percentage of the window the owner chose, 80 by default (`argentum compact --at`). A run
+whose own tool results grow past a little under half the window shortens the oldest of
+them and goes on. When nothing more can be shortened or summarized, the run stops with
 `context_capacity_exceeded`, and the reason names the bound. `argentum context --json`
 shows each bound and which one is closest, in `limits` and `closest_limit`.
 

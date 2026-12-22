@@ -61,7 +61,8 @@ The review and `argentum local install-runtime` show the build and the reason.
 
 The fit badge uses the launcher's own rules (`crates/argentum-providers/src/local_fit.rs`),
 the same ones as the model marketplace: the model file plus an estimated KV cache
-for an 8,192-token context.
+for an 8,192-token context. A start uses more context when it fits, and its review shows
+the estimate for that size.
 
 | Badge | Rule |
 | --- | --- |

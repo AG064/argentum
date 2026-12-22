@@ -75,6 +75,7 @@ pub mod instructions;
 mod plan;
 mod retry;
 mod submission;
+mod token_calibration;
 mod trim;
 pub mod working_context;
 pub use answer_contract::{
@@ -593,6 +594,7 @@ pub struct RuntimeService {
         Arc<Mutex<std::collections::VecDeque<(RunId, argentum_domain::tool_limits::ToolLimits)>>>,
     /// Owner overrides for tool limits, from the settings file and the command line.
     tool_limit_overrides: Arc<Mutex<limits_settings::ToolLimitSources>>,
+    reported_counts: Arc<Mutex<token_calibration::ReportedCounts>>,
     /// Long tool output kept in full and read back in pages.
     long_output: Arc<argentum_tools::long_output::LongOutputStore>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
@@ -1085,6 +1087,7 @@ impl RuntimeService {
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
             run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             tool_limit_overrides: Arc::new(Mutex::new(Default::default())),
+            reported_counts: Arc::default(),
             long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
                 long_output_root,
             )),
@@ -1157,6 +1160,7 @@ impl RuntimeService {
             model_context_windows: Arc::new(Mutex::new(BTreeMap::new())),
             run_tool_limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             tool_limit_overrides: Arc::new(Mutex::new(Default::default())),
+            reported_counts: Arc::default(),
             long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
                 long_output_root,
             )),
@@ -5760,6 +5764,35 @@ impl RuntimeService {
                     }
                     None => {}
                 }
+                // The calls of this run may take up to about half the window,
+                // so a long run shortens its own oldest output and goes on.
+                let own_room = self
+                    .request_budget(
+                        context.session_id,
+                        &context.profile,
+                        context.budget_snapshot.as_ref().and_then(Option::as_ref),
+                    )
+                    .map_or(usize::MAX, |budget| {
+                        own_exchange_room(budget.usable_context_tokens)
+                    });
+                let unseen = exchanges.len().saturating_sub(model_seen_exchanges);
+                let shortened = trim::shorten_own_exchanges(
+                    promoted_run_history
+                        .iter_mut()
+                        .filter_map(|message: &mut argentum_providers::ModelMessage| {
+                            message.tool_exchange.as_mut()
+                        })
+                        .chain(exchanges.iter_mut()),
+                    unseen,
+                    own_room,
+                );
+                if shortened > 0 {
+                    self.publish_transient(AppEvent::ContextCompactionProgress {
+                        session_id: context.session_id,
+                        operation_id: context.run_id,
+                        phase: format!("old_tool_output_shortened:{shortened}"),
+                    });
+                }
                 let mut handoff_report = self.native_soft_handoff(context.run_id, round_index)?;
                 if exchanges.is_empty() {
                     model_seen_exchanges = 0;
@@ -6057,11 +6090,12 @@ impl RuntimeService {
                     }
                 }
                 // Compaction starts before the window is full, with the free
-                // step: near the limit, older tool output is shortened with no
-                // model call. A request that no longer fits keeps the model
-                // summary below, unchanged.
-                if accounting.fits
-                    && (trim::near_full(&accounting) || request_near_history_bounds(prepared.request(), bounds))
+                // step: at the owner's percentage, or when the request does not
+                // fit, older tool output is shortened with no model call. When
+                // that is not enough, the model summary below follows.
+                if !accounting.fits
+                    || trim::near_full(&accounting, run_budget.compact_percent)
+                    || request_near_history_bounds(prepared.request(), bounds)
                 {
                     if let Some((shorter, shortened)) =
                         trim::trim_old_tool_output(prepared.request())
@@ -6093,13 +6127,15 @@ impl RuntimeService {
                         }
                     }
                 }
-                // Compaction also starts near the request byte or message bound,
-                // which token accounting cannot see. When only that bound is near,
-                // a compaction that cannot help keeps the request as it is.
+                // The model summary starts at the owner's percentage of the
+                // window, and near the request byte or message bound, which
+                // token accounting cannot see. While the request still fits, a
+                // compaction that cannot help keeps the request as it is.
                 let bounds_only = accounting.fits;
                 if !accounting.fits
                     || (!bounds_compaction_failed
-                        && request_near_history_bounds(prepared.request(), bounds))
+                        && (trim::near_full(&accounting, run_budget.compact_percent)
+                            || request_near_history_bounds(prepared.request(), bounds)))
                 {
                   'compaction: {
                     // Earlier turns do not change during a run, so a compaction
@@ -6144,7 +6180,11 @@ impl RuntimeService {
                         prepared.request(),
                         &mut instruction_run,
                         &context.cancellation,
-                        true,
+                        compaction::CompactionNeed {
+                            host_fallback: true,
+                            must_fit: !bounds_only,
+                            percent: run_budget.compact_percent,
+                        },
                     ))
                     .await;
                     if let Ok(compacted) = &compaction {
@@ -6433,6 +6473,10 @@ impl RuntimeService {
 
                     match round_result {
                         Ok(round) => {
+                            self.keep_reported_count(
+                                prepared.accounting(),
+                                stream.latest_usage.as_ref().map(|usage| usage.input_tokens),
+                            )?;
                             self.publish_transient(AppEvent::ModelRequestAttempt {
                                 session_id: context.session_id,
                                 run_id: context.run_id,
@@ -11850,6 +11894,12 @@ fn model_system_prompt(base: &str, skill: Option<&SelectedSkill>) -> Result<Stri
 }
 
 /// Whether a request is near the history byte bound or the message bound.
+/// Bytes of tool calls one run may keep whole in a window of `tokens`: a little
+/// under half of it, at the measured 3.6 bytes per token.
+fn own_exchange_room(tokens: u64) -> usize {
+    usize::try_from(tokens.saturating_mul(8) / 5).unwrap_or(usize::MAX)
+}
+
 fn request_near_history_bounds(
     request: &ModelRequest,
     bounds: argentum_domain::working_context::HistoryBounds,
@@ -13958,9 +14008,11 @@ fn provider_probe_failure_detail(label: &str, error_value: &ProviderError) -> St
         ProviderError::LocalRuntimeFileRejected { .. }
         | ProviderError::LocalRuntimeStartFailed { .. } => format!("{label}: {error_value}"),
         ProviderError::LocalRuntimeLaunchFailed { .. }
-        | ProviderError::LocalRuntimeLifecycleFailed
-        | ProviderError::LocalRuntimeLeaseStale => {
-            format!("{label} local runtime is not active or could not start safely.")
+        | ProviderError::LocalRuntimeLifecycleFailed => {
+            format!("{label} local runtime could not start safely.")
+        }
+        ProviderError::LocalRuntimeLeaseStale => {
+            format!("The {label} model is not running. Start it in Settings, under Providers, Local models. In the terminal, use 'argentum local use' or /model.")
         }
         ProviderError::Api(_)
         | ProviderError::ApiHttpStatus { .. }
@@ -14592,6 +14644,7 @@ mod tests {
     mod approval_tests;
     mod compaction_accounting_tests;
     mod delegation_tests;
+    mod endless_session_tests;
     mod goal_composer_tests;
     mod goal_freshness_tests;
     mod grant_lookup_tests;
@@ -19578,7 +19631,7 @@ mod tests {
             .collect::<Vec<_>>();
         let bounded = bounded_model_history(history);
         assert_eq!(bounded.len(), MAX_HISTORY_MESSAGES);
-        assert_eq!(bounded.last().expect("latest").content, "message-131");
+        assert_eq!(bounded.last().expect("latest").content, "message-515");
 
         let oversized_recent = bounded_model_history(vec![ModelMessage {
             role: ModelMessageRole::Assistant,
@@ -20124,6 +20177,7 @@ mod tests {
         let budget = RunBudget {
             max_tokens: 200_000,
             max_seconds: 1_800,
+            compact_percent: 70,
         };
         assert!(runtime
             .dispatch(AppCommand::SaveLimits {
@@ -20211,6 +20265,7 @@ mod tests {
         let budget = RunBudget {
             max_tokens: 50_000,
             max_seconds: 600,
+            compact_percent: 90,
         };
         runtime
             .dispatch(AppCommand::SaveLimits {
@@ -20458,6 +20513,7 @@ mod tests {
                 budget: argentum_domain::run_budget::RunBudget {
                     max_tokens: 1_000,
                     max_seconds: 3_600,
+                    ..Default::default()
                 },
             })
             .await

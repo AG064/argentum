@@ -394,6 +394,15 @@ export struct AddonModelView {
     installed: bool,
 }
 
+// One downloaded model that can run on this computer.
+export struct LocalRunView {
+    name: string,
+    detail: string,
+    fit: string,
+    fit_tone: string,
+    running: bool,
+}
+
 // One Hugging Face search result in the model marketplace.
 export struct MarketRepoView {
     id: string,

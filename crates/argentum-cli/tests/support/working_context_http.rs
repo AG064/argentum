@@ -917,37 +917,16 @@ fn a_large_window_sends_more_than_the_base_message_bound_without_a_summary() {
     cli.finish(&mut replies);
 }
 
-// Near the message bound a run first compacts its history. A summary request
-// carries no tools: answer it, then return the task request that follows.
-fn task_request_after_compaction(server: &Server) -> Value {
-    loop {
-        let request = server
-            .requests
-            .recv_timeout(std::time::Duration::from_secs(15))
-            .expect("F06 request watchdog");
-        if request.get("tools").is_some() {
-            assert_catalog(&request);
-            return request;
-        }
-        let summary = compaction_http::summary_for(&request);
-        server
-            .replies
-            .send(json!({"choices":[{"delta":{"content":summary.to_string()},"finish_reason":"stop"}]}))
-            .unwrap();
-    }
-}
-
 #[test]
-fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() {
+fn a_long_session_stays_whole_and_required_group_overflow_is_typed() {
     let server = Server::start();
     let fixture = CliFixture::new(&server.endpoint);
-    // The largest window that still has the base history bounds.
     let limited = fixture.run(&[
         "provider",
         "budget",
         "f01-fixture",
         "--limits",
-        "262144,258048,4096,4096,1024",
+        "131072,126976,4096,4096,1024",
         "--json",
     ]);
     assert!(limited.status.success());
@@ -973,13 +952,10 @@ fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() 
                 prompt: "Intentionally identical submission".into(),
             },
         );
-        // Near the message bound the run first compacts its history: that
-        // summary request carries no tools, so answer it and take the task
-        // request that follows.
-        let request = task_request_after_compaction(&server);
+        // A summary request has no tools, and `request` checks for them.
+        let request = server.request();
         if index == 67 {
-            assert!(!request.to_string().contains(FILE_CONTENT.trim()));
-            assert!(request.to_string().contains("omitted_older_sources"));
+            assert!(request.to_string().contains(FILE_CONTENT.trim()));
             assert!(
                 request["messages"]
                     .as_array()
@@ -988,16 +964,15 @@ fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() 
                     .filter(|message| message["role"] == "user"
                         && message["content"] == "Intentionally identical submission")
                     .count()
-                    > 1
+                    == 68
             );
         }
         server.complete();
         cli.collect_until(&mut replies, |items| completed(items, &id));
     }
-    let metadata = preview_with_window(&fixture, 262_144);
-    assert!(metadata["omitted_older_sources"].as_u64().unwrap() > 0);
-    assert!(metadata["selected_messages"].as_u64().unwrap() <= 128);
-    assert_ne!(metadata["first_source"], metadata["first_durable_source"]);
+    let metadata = preview_with_window(&fixture, 131_072);
+    assert_eq!(metadata["omitted_older_sources"], 0);
+    assert_eq!(metadata["first_source"], metadata["first_durable_source"]);
     std::fs::write(
         fixture.workspace.join("AGENTS.md"),
         "F06_REQUIRED_CURRENT_INSTRUCTION",
@@ -1011,7 +986,7 @@ fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() 
             prompt: "F06_REQUIRED_CURRENT_TASK".into(),
         },
     );
-    let request = task_request_after_compaction(&server);
+    let request = server.request();
     assert!(request
         .to_string()
         .contains("F06_REQUIRED_CURRENT_INSTRUCTION"));
@@ -1037,7 +1012,7 @@ fn f06a_group_window_pressure_is_visible_and_required_group_overflow_is_typed() 
         server.requests.try_recv().is_err(),
         "oversized required context reached provider"
     );
-    let metadata = preview_with_window(&fixture, 262_144);
+    let metadata = preview_with_window(&fixture, 131_072);
     assert!(
         metadata["runs_without_completed_assistant"]
             .as_u64()

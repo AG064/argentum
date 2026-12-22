@@ -203,16 +203,40 @@ pub fn model_review_text(layout: &Layout, pin: &ModelPin, fit: LocalModelFit) ->
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LocalCommand {
-    Status { json: bool },
-    InstallRuntime { yes: bool },
-    Models { json: bool },
-    Download { id: String, yes: bool },
+    Status {
+        json: bool,
+    },
+    InstallRuntime {
+        yes: bool,
+    },
+    Models {
+        json: bool,
+    },
+    Download {
+        id: String,
+        yes: bool,
+    },
+    /// Hugging Face, on the owner's command.
+    Hub(crate::local_hub::HubCommand),
+    /// Select a downloaded model, or list them.
+    Use(UseCommand),
 }
 
-pub const LOCAL_USAGE: &str = "Usage: argentum local status [--json]\n       argentum local install-runtime [--yes]\n       argentum local models [--json]\n       argentum local download MODEL_ID [--yes]";
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UseCommand {
+    pub model: Option<String>,
+    pub context_tokens: Option<u32>,
+    pub workspace: Option<std::path::PathBuf>,
+    pub database: Option<std::path::PathBuf>,
+}
+
+pub const LOCAL_USAGE: &str = "Usage: argentum local status [--json]\n       argentum local install-runtime [--yes]\n       argentum local models [--json]\n       argentum local download MODEL_ID [--yes]\n       argentum local search WORDS\n       argentum local download OWNER/NAME [FILE_OR_QUANTIZATION] [--yes]\n       argentum local use [MODEL_FILE] [--context 8K|16K|32K|64K|128K|256K] [--workspace PATH] [--database PATH]";
 
 /// Parse the words after `argentum local`.
 pub fn parse_local_args(words: &[String]) -> Result<LocalCommand, String> {
+    if words.first().is_some_and(|word| word == "use") {
+        return parse_use_args(&words[1..]).map(LocalCommand::Use);
+    }
     let mut json = false;
     let mut yes = false;
     let mut positional = Vec::new();
@@ -248,6 +272,21 @@ pub fn parse_local_args(words: &[String]) -> Result<LocalCommand, String> {
             reject("--json", !json)?;
             Ok(LocalCommand::InstallRuntime { yes })
         }
+        ["search", query @ ..] if !query.is_empty() => {
+            reject("--yes", !yes)?;
+            reject("--json", !json)?;
+            Ok(LocalCommand::Hub(crate::local_hub::HubCommand::Search {
+                query: query.join(" "),
+            }))
+        }
+        ["download", repo, file @ ..] if repo.contains('/') && file.len() <= 1 => {
+            reject("--json", !json)?;
+            Ok(LocalCommand::Hub(crate::local_hub::HubCommand::Download {
+                repo: (*repo).to_owned(),
+                file: file.first().map(|file| (*file).to_owned()),
+                yes,
+            }))
+        }
         ["download", id] => {
             reject("--json", !json)?;
             Ok(LocalCommand::Download {
@@ -257,6 +296,34 @@ pub fn parse_local_args(words: &[String]) -> Result<LocalCommand, String> {
         }
         _ => Err(LOCAL_USAGE.to_owned()),
     }
+}
+
+fn parse_use_args(words: &[String]) -> Result<UseCommand, String> {
+    let mut command = UseCommand::default();
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let mut value = || {
+            words
+                .next()
+                .cloned()
+                .ok_or_else(|| format!("{word} needs a value.\n{LOCAL_USAGE}"))
+        };
+        match word.as_str() {
+            "--context" => {
+                command.context_tokens = Some(
+                    argentum_providers::parse_sidecar_context(&value()?)
+                        .map_err(|_| format!("Choose a listed context size.\n{LOCAL_USAGE}"))?,
+                );
+            }
+            "--workspace" => command.workspace = Some(value()?.into()),
+            "--database" => command.database = Some(value()?.into()),
+            other if other.starts_with('-') || command.model.is_some() => {
+                return Err(format!("Unknown option {other}.\n{LOCAL_USAGE}"));
+            }
+            other => command.model = Some(other.to_owned()),
+        }
+    }
+    Ok(command)
 }
 
 /// Exit codes of `argentum local`.
@@ -326,7 +393,12 @@ impl ProgressLine {
     }
 }
 
-fn confirmed(yes: bool, interactive: bool, input: &mut dyn BufRead, out: &mut dyn Write) -> bool {
+pub(crate) fn confirmed(
+    yes: bool,
+    interactive: bool,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> bool {
     if yes {
         return true;
     }
@@ -370,6 +442,11 @@ pub async fn run(
     } = console;
     let memory = memory_facts(hardware);
     match command {
+        // The caller runs these: they need Hugging Face or a workspace.
+        LocalCommand::Hub(_) | LocalCommand::Use(_) => {
+            let _ = writeln!(out, "{LOCAL_USAGE}");
+            EXIT_FAILED
+        }
         LocalCommand::Status { json } => {
             let choice = runtime_choice(hardware);
             let installed = runtime_installed(layout);
@@ -532,10 +609,14 @@ pub async fn run(
                 finish(install, cancel).await
             };
             line.end(out);
-            report(result, out, &format!(
-                "Installed {}. Choose llama.cpp in Providers and pick this model. Starting it asks for your approval.",
-                pin.label
-            ))
+            report(
+                result,
+                out,
+                &format!(
+                    "Installed {}. Use it with: argentum local use {}",
+                    pin.label, pin.id
+                ),
+            )
         }
     }
 }
@@ -619,6 +700,43 @@ mod tests {
 
     fn words(text: &str) -> Vec<String> {
         text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn hub_and_use_commands_parse() {
+        use crate::local_hub::HubCommand;
+        let parse = |text: &str| parse_local_args(&words(text));
+        assert_eq!(
+            parse("search qwen coder"),
+            Ok(LocalCommand::Hub(HubCommand::Search {
+                query: "qwen coder".into()
+            }))
+        );
+        assert_eq!(
+            parse("download owner/name Q4_K_M --yes"),
+            Ok(LocalCommand::Hub(HubCommand::Download {
+                repo: "owner/name".into(),
+                file: Some("Q4_K_M".into()),
+                yes: true,
+            }))
+        );
+        assert_eq!(
+            parse("use model.gguf --context 32K"),
+            Ok(LocalCommand::Use(UseCommand {
+                model: Some("model.gguf".into()),
+                context_tokens: Some(32_768),
+                ..UseCommand::default()
+            }))
+        );
+        assert_eq!(parse("use"), Ok(LocalCommand::Use(UseCommand::default())));
+        for text in [
+            "search",
+            "use a.gguf b.gguf",
+            "use --context 7K",
+            "use --context",
+        ] {
+            assert!(parse(text).is_err(), "{text}");
+        }
     }
 
     fn machine(gpu_gb: Option<u64>, ram_gb: u64) -> HardwareInfo {

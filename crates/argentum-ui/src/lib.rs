@@ -4185,7 +4185,9 @@ impl UiHandle {
                             "It does not fit, so it was not sent."
                         },
                         workbench::compact_count(requests::left_before_compaction(
-                            accounting, input
+                            accounting,
+                            input,
+                            u8::try_from(app.get_compact_percent()).unwrap_or(100),
                         )),
                         scale.label(),
                     )

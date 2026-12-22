@@ -70,6 +70,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// The percentage `compact --at` saves, with or without a percent sign.
+fn parse_compact_percent(value: &str) -> Result<u8, String> {
+    use argentum_domain::run_budget::{MAX_COMPACT_PERCENT, MIN_COMPACT_PERCENT};
+    value
+        .trim_end_matches('%')
+        .parse::<u8>()
+        .ok()
+        .filter(|percent| (MIN_COMPACT_PERCENT..=MAX_COMPACT_PERCENT).contains(percent))
+        .ok_or_else(|| "compact --at takes a percentage from 20 to 95".to_owned())
+}
+
 /// Takes `--tool-limit name=value` pairs out of the arguments. The flag applies
 /// to every command, so no command has to parse it. A value that does not
 /// parse or lies outside its range is an error, not a clamped value.
@@ -1710,9 +1721,15 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             options,
             deactivate,
             goal_id,
+            percent,
         } => {
             with_one_shot_host(options.host_config()?, move |host| {
                 Box::pin(async move {
+                    if let Some(percent) = percent {
+                        host.set_compact_percent(percent)?;
+                        println!("{}", serde_json::json!({"compact_percent": percent}));
+                        return Ok(());
+                    }
                     if !deactivate { eprintln!("Context compaction uses the selected model and may consume usage; tools remain disabled. Accounting scope: {}.", goal_id.map_or_else(|| "owner-initiated maintenance outside goal quotas".into(), |id| format!("goal {id}"))); }
                     let outcome = if let Some(goal_id) = goal_id {
                         host.local_handle().compact_goal_context(host.workspace_snapshot()?.active_session_id.ok_or("no active session")?, argentum_domain::RunId::new_v4(), goal_id).await
@@ -3023,7 +3040,11 @@ where
 async fn run_local_command(
     command: argentum_cli::local_setup::LocalCommand,
 ) -> Result<i32, Box<dyn std::error::Error>> {
+    use argentum_cli::local_setup::LocalCommand;
     use std::io::IsTerminal;
+    if let LocalCommand::Use(command) = command {
+        return run_local_use_command(command).await;
+    }
     let paths = AppPaths::discover()?;
     let layout = argentum_cli::local_setup::layout(&paths.data_dir)
         .ok_or("this build has no local runtime pin")?;
@@ -3039,6 +3060,24 @@ async fn run_local_command(
         let mut input = stdin.lock();
         let stdout = io::stdout();
         let mut output = stdout.lock();
+        if let LocalCommand::Hub(command) = command {
+            let secrets =
+                argentum_platform::default_secret_store(argentum_platform::SECRET_SERVICE);
+            return Ok(runtime.block_on(argentum_cli::local_hub::run(
+                command,
+                &layout,
+                &argentum_cli::local_setup::memory_facts(&hardware),
+                argentum_cli::local_hub::hub_token(secrets.as_ref()),
+                argentum_cli::local_setup::Console {
+                    input: &mut input,
+                    out: &mut output,
+                    interactive,
+                },
+                async {
+                    let _ = tokio::signal::ctrl_c().await;
+                },
+            )));
+        }
         Ok(runtime.block_on(argentum_cli::local_setup::run(
             command,
             &layout,
@@ -3056,6 +3095,64 @@ async fn run_local_command(
     })
     .await??;
     Ok(code)
+}
+
+/// `argentum local use`: lists the downloaded models, or selects one for the
+/// workspace with a context size that suits this computer. Starts nothing.
+async fn run_local_use_command(
+    command: argentum_cli::local_setup::UseCommand,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    use argentum_cli::{local_setup, local_use};
+    let layout = local_setup::layout(&AppPaths::discover()?.data_dir)
+        .ok_or("this build has no local runtime pin")?;
+    let memory = local_setup::memory_facts(&argentum_platform::detect_hardware());
+    let models = local_use::local_model_files(&layout.models_dir);
+    let Some(name) = command.model else {
+        for model in &models {
+            let start = local_use::suggested_start(model, &memory);
+            println!(
+                "{:<56} {:>9}  {}, {}K context",
+                model.name,
+                local_setup::size_text(model.size_bytes),
+                local_setup::fit_badge(start.fit),
+                start.context_tokens / 1024
+            );
+        }
+        if models.is_empty() {
+            println!("No model is downloaded. Find one with: argentum local search WORDS");
+        }
+        return Ok(local_setup::EXIT_OK);
+    };
+    let Some(model) = models.iter().find(|model| model.name == name) else {
+        println!(
+            "{name} is not in {}. See the choices with: argentum local use",
+            layout.models_dir.display()
+        );
+        return Ok(local_setup::EXIT_FAILED);
+    };
+    let context = command
+        .context_tokens
+        .unwrap_or_else(|| local_use::suggested_start(model, &memory).context_tokens);
+    let options = CommonOptions {
+        workspace: command.workspace.unwrap_or_else(default_workspace),
+        database: command.database,
+        ..CommonOptions::default()
+    };
+    with_one_shot_host(options.host_config()?, move |host| {
+        Box::pin(async move {
+            Ok(host
+                .local_handle()
+                .select_local_model(&name, context)
+                .await?)
+        })
+    })
+    .await?;
+    println!(
+        "Selected {} with {}K tokens of context. 'argentum chat' or 'argentum run' shows the exact launch and asks before it starts.",
+        model.name,
+        context / 1024
+    );
+    Ok(local_setup::EXIT_OK)
 }
 
 async fn prompt_local_runtime_install<R, W>(
@@ -6835,6 +6932,7 @@ enum Arguments {
         options: CommonOptions,
         deactivate: bool,
         goal_id: Option<argentum_domain::GoalId>,
+        percent: Option<u8>,
     },
     ProviderAdd {
         options: CommonOptions,
@@ -7633,6 +7731,7 @@ where
     let mut provider_preset_list = false;
     let mut provider_preset_changes: Vec<(String, String)> = Vec::new();
     let mut deactivate_summary = false;
+    let mut compact_percent = None;
     let mut select_saved_provider = false;
     let mut provider_free_only = false;
     let mut goal_action = None;
@@ -7774,6 +7873,12 @@ where
                 );
             }
             "--deactivate" if command == "compact" => deactivate_summary = true,
+            "--at" if command == "compact" => {
+                index += 1;
+                compact_percent = Some(parse_compact_percent(required_value(
+                    &values, index, "--at",
+                )?)?);
+            }
             "--title" if command == "session" && session_action.as_deref() == Some("fork") => {
                 if session_title.is_some() {
                     return Err("session fork accepts --title only once".into());
@@ -8398,7 +8503,8 @@ where
         "compact" if prompt.is_some() => Err("compact does not accept a prompt".into()),
         "compact" if values.iter().any(|value| matches!(value.as_str(), "--model" | "--endpoint")) => Err("compact uses the saved selected profile; configure/select a profile separately".into()),
         "compact" if deactivate_summary && associated_goal.is_some() => Err("--deactivate is provider-free; omit --goal".into()),
-        "compact" => Ok(Arguments::Compact { options, deactivate: deactivate_summary, goal_id: associated_goal }),
+        "compact" if compact_percent.is_some() && (deactivate_summary || associated_goal.is_some()) => Err("compact --at only saves the setting; omit --deactivate and --goal".into()),
+        "compact" => Ok(Arguments::Compact { options, deactivate: deactivate_summary, goal_id: associated_goal, percent: compact_percent }),
         "chat" if prompt.is_some() => Err("chat does not accept a prompt; use 'run'".into()),
         "chat" => Ok(Arguments::Interactive { options }),
         "commands" if prompt.is_some() => Err("commands does not accept a prompt".into()),
@@ -9269,6 +9375,16 @@ mod changes_page_cli_tests {
     #[test]
     fn changes_page_parser_enforces_bounds_and_accepts_json_contract() {
         let run = "01234567-89ab-cdef-0123-456789abcdef";
+        assert!(matches!(
+            parse_args(["compact", "--at", "70", "--json"]),
+            Ok(Arguments::Compact {
+                percent: Some(70),
+                deactivate: false,
+                ..
+            })
+        ));
+        assert!(parse_args(["compact", "--at", "10", "--json"]).is_err());
+        assert!(parse_args(["compact", "--at", "70", "--deactivate", "--json"]).is_err());
         let default_page = parse_args(["changes", "page", "--run-id", run, "--json"]).unwrap();
         assert!(matches!(
             default_page,
@@ -10179,7 +10295,7 @@ argentum provider budget PROFILE_ID --limits TOTAL,INPUT,MAX_OUTPUT,REQUESTED_OU
 argentum provider context llama-cpp [--size 8k|16k|32k|64k|128k|256k] [OPTIONS]\n  \
 argentum context --json [OPTIONS]\n  \
 argentum instructions [--directory RELATIVE_DIRECTORY] [OPTIONS]\n  \
-argentum compact [--deactivate | --goal GOAL_ID] --json [OPTIONS]\n  \
+argentum compact [--deactivate | --goal GOAL_ID | --at PERCENT] --json [OPTIONS]\n  \
 argentum provider credential set PROFILE_ID < credential.txt\n  \
 argentum provider credential clear PROFILE_ID [--yes] [OPTIONS]\n  \
 argentum workspace status [OPTIONS]\n  \
@@ -10244,7 +10360,10 @@ argentum device connect HOST[:PORT]\n\n\
 argentum local status [--json]\n  \
 argentum local install-runtime [--yes]\n  \
 argentum local models [--json]\n  \
-argentum local download MODEL_ID [--yes]\n\n\
+argentum local download MODEL_ID [--yes]\n  \
+argentum local search WORDS\n  \
+argentum local download OWNER/NAME [FILE_OR_QUANTIZATION] [--yes]  (Hugging Face)\n  \
+argentum local use [MODEL_FILE] [--context 32K] [--workspace PATH] [--database PATH]\n\n\
 Commands:\n  \
 no command  Open the interactive terminal shell\n  \
 chat        Open the interactive terminal shell\n  \

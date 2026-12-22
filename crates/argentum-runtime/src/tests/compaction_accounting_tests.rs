@@ -223,6 +223,8 @@ impl Fixture {
         runtime
             .declare_model_budget("exact-compaction", [8192, 8192, 2048, 512, 128])
             .unwrap();
+        // The seeded turns fill 93 percent, and each test compacts on its own.
+        runtime.set_compact_percent(95).unwrap();
         for i in 0..4 {
             runtime
                 .dispatch(AppCommand::SubmitTask {

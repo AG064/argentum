@@ -238,7 +238,7 @@ pub(super) const COMMANDS: &[Command] = &[
     ),
     cmd!(
         "/compact",
-        "Request bounded compaction",
+        "Compact now, or at PERCENT of the window",
         "diagnostics",
         None,
         false

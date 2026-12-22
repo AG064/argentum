@@ -206,7 +206,7 @@ pub enum ProviderError {
     LocalRuntimeStartFailed { stage: &'static str, detail: String },
     #[error("local runtime lifecycle operation failed")]
     LocalRuntimeLifecycleFailed,
-    #[error("local runtime client lease is stale")]
+    #[error("the local model is not running, or it was started for another model or context size; start it again")]
     LocalRuntimeLeaseStale,
     #[error("local inference backend is being reconfigured")]
     LocalBackendBusy,
@@ -4508,6 +4508,21 @@ fn build_chat_request_inner(
     build_chat_request_with_effort(request, minimax, deepseek, sidecar, effort)
 }
 
+/// llama.cpp turns a tool's schema into the grammar its output must follow. A
+/// rule about which fields go together, beside the fields themselves, makes it
+/// drop the fields, and the model then calls the tool with none. The fields
+/// and which are required are enough here: Argentum checks every call against
+/// the whole schema before it runs.
+fn plain_object_schema(schema: &mut serde_json::Value) {
+    if let Some(schema) = schema.as_object_mut() {
+        if schema.contains_key("properties") {
+            for rule in ["oneOf", "anyOf", "allOf", "not"] {
+                schema.remove(rule);
+            }
+        }
+    }
+}
+
 fn build_chat_request_with_effort(
     request: ModelRequest,
     minimax: bool,
@@ -4576,7 +4591,12 @@ fn build_chat_request_with_effort(
         tools: request
             .tools
             .into_iter()
-            .map(ChatToolDefinition::from)
+            .map(|mut tool| {
+                if sidecar {
+                    plain_object_schema(&mut tool.parameters);
+                }
+                ChatToolDefinition::from(tool)
+            })
             .collect(),
         stream_options: ChatStreamOptions {
             include_usage: true,
@@ -6343,6 +6363,23 @@ mod tests {
         endpoint: String,
         request: std_mpsc::Receiver<String>,
         handle: thread::JoinHandle<()>,
+    }
+
+    #[test]
+    fn a_local_model_gets_the_tool_fields_without_rules_between_them() {
+        // With the rules, llama.cpp dropped the fields, and every local model
+        // called read_text without a path.
+        let mut schema = serde_json::json!({
+            "type": "object",
+            "properties": {"path": {"oneOf": [{"type": "string"}]}, "line": {"type": "integer"}},
+            "required": ["path"],
+            "oneOf": [{"required": ["line"]}, {"not": {"required": ["line"]}}],
+            "additionalProperties": false
+        });
+        let mut expected = schema.clone();
+        expected.as_object_mut().unwrap().remove("oneOf");
+        plain_object_schema(&mut schema);
+        assert_eq!(schema, expected);
     }
 
     #[tokio::test]
