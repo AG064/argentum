@@ -27,6 +27,7 @@ pub fn connect(device: Arc<dyn Device>) {
     let _ = DEVICE.set(device);
 }
 
+#[cfg(not(windows))]
 pub(crate) fn device() -> Result<&'static dyn Device, SpeechError> {
     DEVICE
         .get()
