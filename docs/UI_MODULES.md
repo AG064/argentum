@@ -83,7 +83,11 @@ changes that require approval. These are execution presets, not layout sets.
 Conversation is optional: existing projects keep their saved choice. It does
 not change providers, clear messages, or guarantee an offline conversation.
 Switching to a broader preset uses the existing local authorization flow.
-Individual capability edits use the existing Custom policy.
+Turning a tool on yourself makes a Custom set, which runs what is on without asking.
+Turning one off never takes a question away. Full Access and Developer keep their name
+when you change a tool. They have every tool of Argentum and of the modules that are on.
+Choosing Guided, Supervised, Automatic, Developer or Full Access leaves the modules as
+they are. The tool list in Settings > Permissions shows a module only while it is on.
 
 ## A module never grants authority
 
@@ -154,11 +158,11 @@ session".
 
 | Tool | Approval | Purpose |
 | --- | --- | --- |
-| `argentum_inspect` | None. Listing sessions asks, because their titles go to the model | Capabilities and modules with their state, providers and models, token use, and what only you can do |
-| `argentum_update` | One per request, in every permission profile | Turn capabilities on or off, switch the provider or model, set the model of this session, and rename, pin or archive sessions |
+| `argentum_inspect` | None. Listing sessions asks, because their titles go to the model, unless you chose not to be asked | Capabilities and modules with their state, providers and models, token use, and what only you can do |
+| `argentum_update` | One per request. A change to capabilities, the provider or a model asks in every permission profile | Turn capabilities on or off, switch the provider or model, set the model of this session, and rename, pin or archive sessions |
 
 - The approval lists every change, what a capability gives access to, and any side
-  effect. Under Full Access, it says that what you turn on will work without asking.
+  effect. Where you chose not to be asked, it says that what you turn on works without asking.
 - A longer approval does not cover a later request. Only you, at the computer or phone
   Argentum runs on, can approve.
 - The permissions of a turn never change while it runs. Changes to capabilities, the

@@ -108,7 +108,7 @@ impl RuntimeService {
             } => {
                 let current = self.execution_policy()?;
                 let requested = self.with_harness(|harness| {
-                    harness.set_capability_enabled(&current, capability_id, *enabled)
+                    harness.owner_set_capability_enabled(&current, capability_id, *enabled)
                 })?;
                 Ok(
                     execution_policy_is_elevation(&current, &requested).then(|| {

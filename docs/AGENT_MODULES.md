@@ -271,7 +271,8 @@ argentum harness hook remove lint
 Browser module. `web_search` sends a query to a search address that the owner
 sets, which must answer in the SearXNG JSON format (`?q=...&format=json`).
 
-- Each request needs an approval for its host. An "always allow" answer covers
+- Each request needs an approval for its host, unless the owner chose Full Access,
+  Developer or a Custom set that does not ask. An "always allow" answer covers
   only that tool and that host. Run, session, workspace and profile approvals do
   not cover network access, in any profile.
 - Redirects are followed only within the approved host. A redirect to another

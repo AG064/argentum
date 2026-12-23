@@ -721,6 +721,7 @@ pub struct HarnessProfileSummary {
 
 pub const DEFAULT_EXECUTION_PROFILE_ID: &str = "guided";
 pub const CUSTOM_EXECUTION_PROFILE_ID: &str = "custom";
+pub const DEVELOPER_EXECUTION_PROFILE_ID: &str = "developer";
 pub const LEGACY_READ_ONLY_EXECUTION_PROFILE_ID: &str = "read-only";
 pub const LEGACY_GUIDED_EXECUTION_PROFILE_ID: &str = "confirm-before-changes";
 
@@ -736,6 +737,26 @@ pub struct HarnessExecutionPolicy {
     pub approval_mode: ApprovalMode,
     #[serde(default = "default_execution_capabilities")]
     pub capability_enabled: BTreeMap<String, bool>,
+}
+
+impl HarnessExecutionPolicy {
+    /// The owner chose that enabled tools run without a question: Full Access,
+    /// Developer, or a Custom set the owner put together by turning a tool on. A Custom set
+    /// that only came from another profile, such as one saved before 0.1.9,
+    /// does not count, because nobody chose that for it.
+    pub fn runs_without_asking(&self) -> bool {
+        self.approval_mode == ApprovalMode::Never
+            && match self.sandbox_scope {
+                SandboxScope::Unrestricted => true,
+                SandboxScope::WorkspaceWrite => {
+                    self.profile_id == DEVELOPER_EXECUTION_PROFILE_ID
+                        || self.profile_id == CUSTOM_EXECUTION_PROFILE_ID
+                            && self.source_profile_id.as_deref()
+                                == Some(CUSTOM_EXECUTION_PROFILE_ID)
+                }
+                SandboxScope::ReadOnly => false,
+            }
+    }
 }
 
 impl Default for HarnessExecutionPolicy {

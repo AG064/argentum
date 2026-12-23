@@ -161,6 +161,17 @@ impl Fixture {
             .join("\n")
     }
 
+    /// The module is on in a profile that asks.
+    async fn turn_on_and_ask(&self) {
+        self.turn_on().await;
+        self.owner
+            .dispatch(AppCommand::SelectExecutionProfile {
+                profile_id: "guided".into(),
+            })
+            .await
+            .expect("guided keeps the module");
+    }
+
     async fn turn_on(&self) {
         self.owner
             .dispatch(AppCommand::SetHarnessCapabilityEnabled {
@@ -250,10 +261,40 @@ async fn module_switch_and_settings_need_local_owner_authority() {
 }
 
 #[tokio::test]
-async fn web_fetch_asks_once_per_host_and_returns_untrusted_text() {
+async fn a_module_the_owner_turned_on_runs_without_asking() {
     let server = page_server().await;
     let fixture = Fixture::new().await;
     fixture.turn_on().await;
+    for profile in [None, Some("developer"), Some("full-access")] {
+        if let Some(profile) = profile {
+            fixture
+                .owner
+                .dispatch(AppCommand::SelectExecutionProfile {
+                    profile_id: profile.into(),
+                })
+                .await
+                .unwrap();
+        }
+        let mut events = fixture.owner.subscribe();
+        let before = server.hits.load(Ordering::SeqCst);
+        fixture.fetch(&format!("http://127.0.0.1:{}/free", server.port));
+        settle(fixture.start()).await.unwrap();
+        assert_eq!(
+            server.hits.load(Ordering::SeqCst),
+            before + 1,
+            "{profile:?}"
+        );
+        assert!(!drain_events(&mut events)
+            .iter()
+            .any(|event| matches!(event, AppEvent::ApprovalRequested(_))));
+    }
+}
+
+#[tokio::test]
+async fn web_fetch_asks_once_per_host_and_returns_untrusted_text() {
+    let server = page_server().await;
+    let fixture = Fixture::new().await;
+    fixture.turn_on_and_ask().await;
     let mut events = fixture.owner.subscribe();
 
     fixture.fetch(&format!("http://127.0.0.1:{}/first", server.port));
@@ -315,7 +356,7 @@ async fn web_fetch_asks_once_per_host_and_returns_untrusted_text() {
 async fn a_session_approval_for_the_network_covers_one_host() {
     let server = page_server().await;
     let fixture = Fixture::new().await;
-    fixture.turn_on().await;
+    fixture.turn_on_and_ask().await;
     let mut events = fixture.owner.subscribe();
     fixture.fetch(&format!("http://127.0.0.1:{}/a", server.port));
     let run = fixture.start();

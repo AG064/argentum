@@ -109,9 +109,17 @@ impl ExecutionAuthorizer {
     ) -> Result<AuthorizationDecision, SecurityError> {
         validate_sandbox(request)?;
 
-        // The first use of the desktop in a workspace always asks, with a
-        // notice of what it can do. No profile and no older grant skips it.
-        if request.capability == Capability::ControlDesktop && !request.desktop_started {
+        // The owner chose Full Access, Developer or a Custom set that does not ask. That
+        // choice needs local owner authority, so it answers every question
+        // below: programs, network and other applications as well.
+        let without_asking = request.policy.runs_without_asking();
+
+        // Elsewhere, the first use of the desktop in a workspace asks, with a
+        // notice of what it can do. No older grant skips it.
+        if request.capability == Capability::ControlDesktop
+            && !request.desktop_started
+            && !without_asking
+        {
             return Ok(AuthorizationDecision::Prompt);
         }
 
@@ -126,21 +134,20 @@ impl ExecutionAuthorizer {
             return Ok(AuthorizationDecision::AllowedByGrants(grant_ids));
         }
 
+        if without_asking {
+            return Ok(AuthorizationDecision::AllowedByPolicy);
+        }
+
         // Looking is a read, which every approval mode below allows. Pressing and typing in other
         // applications can start programs and reach the network through them,
-        // so it needs what a shell command needs: an answer each time, except
-        // under Full Access with approvals off.
-        if request.capability == Capability::ControlDesktop
-            && request.risk.requires_risk_approval()
-            && (request.policy.sandbox_scope != SandboxScope::Unrestricted
-                || request.policy.approval_mode != ApprovalMode::Never)
+        // so it needs what a shell command needs: an answer each time.
+        if request.capability == Capability::ControlDesktop && request.risk.requires_risk_approval()
         {
             return Ok(AuthorizationDecision::Prompt);
         }
 
-        // Network is never policy-ambient either. Agent modules that reach the
-        // network need an owner grant for the exact host (an action grant) or
-        // the exact call, whatever the profile or approval mode says.
+        // Network needs an owner grant for the exact host (an action grant) or
+        // the exact call. An approval mode alone, as in Automatic, is not enough.
         if request.capability == Capability::Network {
             return Ok(AuthorizationDecision::Prompt);
         }
@@ -1035,12 +1042,12 @@ mod tests {
         let write = SandboxScope::WorkspaceWrite;
         let full = SandboxScope::Unrestricted;
         for mode in [Always, OnRisk, OnFailure, Never] {
-            // The first use asks under every setting, also for a look.
+            // The first use asks, also for a look, unless the owner chose not to be asked.
             for risk in [look, act] {
-                for (profile, scope) in [("workspace-write", write), ("full-access", full)] {
-                    let first = ask(profile, scope, mode, risk, false);
-                    assert_eq!(first, AuthorizationDecision::Prompt);
-                }
+                let first = ask("workspace-write", write, mode, risk, false);
+                assert_eq!(first, AuthorizationDecision::Prompt);
+                let first = ask("full-access", full, mode, risk, false);
+                assert_eq!(first == AuthorizationDecision::Prompt, mode != Never);
             }
             let later = ask("workspace-write", write, mode, look, true);
             assert_eq!(later, AuthorizationDecision::AllowedByPolicy);
@@ -1057,7 +1064,7 @@ mod tests {
 
         // A grant from before the notice does not replace it.
         let mut request = phase4_request(
-            phase4_policy("full-access", full, Never),
+            phase4_policy("automatic", write, Never),
             Capability::ControlDesktop,
             act,
         );
@@ -1264,11 +1271,74 @@ mod tests {
     }
 
     #[test]
-    fn network_needs_a_host_or_call_grant_in_every_profile() {
+    fn only_a_choice_of_the_owner_runs_everything_without_asking() {
+        let mut custom = phase4_policy("custom", SandboxScope::WorkspaceWrite, ApprovalMode::Never);
+        custom.source_profile_id = Some("custom".into());
+        let mut inherited = custom.clone();
+        inherited.source_profile_id = Some("automatic".into());
+        let mut asking = custom.clone();
+        asking.approval_mode = ApprovalMode::Always;
+        let mut read_only = custom.clone();
+        read_only.sandbox_scope = SandboxScope::ReadOnly;
+        let full = phase4_policy(
+            "full-access",
+            SandboxScope::Unrestricted,
+            ApprovalMode::Never,
+        );
+        let developer = phase4_policy(
+            "developer",
+            SandboxScope::WorkspaceWrite,
+            ApprovalMode::Never,
+        );
+        let automatic = phase4_policy(
+            "automatic",
+            SandboxScope::WorkspaceWrite,
+            ApprovalMode::Never,
+        );
+        for (policy, free) in [
+            (&custom, true),
+            (&full, true),
+            (&developer, true),
+            (&inherited, false),
+            (&asking, false),
+            (&automatic, false),
+        ] {
+            for (capability, risk) in [
+                (Capability::ExternalProcess, ToolRisk::Process),
+                (Capability::Network, ToolRisk::ReadOnly),
+                (Capability::ControlDesktop, ToolRisk::Process),
+            ] {
+                let mut request = phase4_request(policy.clone(), capability, risk);
+                request.desktop_started = false;
+                assert_eq!(
+                    ExecutionAuthorizer::authorize(&request, &[]).unwrap()
+                        == AuthorizationDecision::AllowedByPolicy,
+                    free,
+                    "{} {capability:?}",
+                    policy.profile_id
+                );
+            }
+        }
+        assert!(!read_only.runs_without_asking());
+        // The step from one to the other needs the owner, though only the origin differs.
+        assert!(authority::execution_policy_is_elevation(
+            &inherited, &custom
+        ));
+        assert!(authority::execution_policy_is_elevation(
+            &automatic, &developer
+        ));
+        assert_ne!(
+            authority::execution_policy_digest(&inherited),
+            authority::execution_policy_digest(&custom)
+        );
+    }
+
+    #[test]
+    fn network_needs_a_host_or_call_grant_where_the_owner_is_asked() {
         let mut request = phase4_request(
             phase4_policy(
-                "full-access",
-                SandboxScope::Unrestricted,
+                "automatic",
+                SandboxScope::WorkspaceWrite,
                 ApprovalMode::Never,
             ),
             Capability::Network,
@@ -1322,8 +1392,8 @@ mod tests {
         ));
         let other_host = phase4_request(
             phase4_policy(
-                "full-access",
-                SandboxScope::Unrestricted,
+                "automatic",
+                SandboxScope::WorkspaceWrite,
                 ApprovalMode::Never,
             ),
             Capability::Network,

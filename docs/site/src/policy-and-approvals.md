@@ -18,10 +18,11 @@ mode is also shown next to the model in the composer.
 | Supervised | Asks before risky commands and changes |
 | Automatic | Runs workspace tools without asking. Starting other programs still asks |
 | Verification | Reading, editing and the fixed verification runners you chose. Other programs still ask |
-| Developer | The full set of workspace tools, and asks before risky actions |
-| Full Access | Runs enabled tools without folder limits or prompts |
+| Developer | Every tool, and every module you turned on, without asking. File tools stay in the workspace |
+| Full Access | Every tool, and every module you turned on, without folder limits or prompts |
+| Custom | What you get when you turn a tool on yourself. Runs what is on without asking |
 
-Only you can choose Full Access, in the app or at the local command line. Paired
+Only you can choose Full Access, Developer or Custom, in the app or at the local command line. Paired
 devices and scripts cannot. Operating-system permissions still apply.
 
 ## Answer an approval

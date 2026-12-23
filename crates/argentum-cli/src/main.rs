@@ -5610,6 +5610,10 @@ fn print_harness(snapshot: argentum_domain::HarnessSnapshot, json: bool) {
     }
     println!("Capabilities:");
     for capability in snapshot.capabilities {
+        // `argentum harness modules` lists the modules that are off.
+        if !capability.enabled && argentum_domain::modules::is_module_capability(&capability.id) {
+            continue;
+        }
         let state = match capability.availability {
             argentum_domain::HarnessAvailability::Unavailable => "unavailable",
             argentum_domain::HarnessAvailability::Available if !capability.enabled => "disabled",

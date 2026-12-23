@@ -76,6 +76,7 @@ pub const WEB_REQUEST_TOOL: &str = "web_request";
 pub const SETTING_ALLOW_LOCAL_ADDRESSES: &str = "allow-local-addresses";
 pub const SETTING_SEARCH_ADDRESS: &str = "search-address";
 pub const SETTING_IMAGE_MODELS: &str = "image-models";
+pub const DESKTOP_CAPABILITY: &str = "desktop.control";
 pub const IMAGES_CAPABILITY: &str = "module.images";
 pub const VOICE_INPUT_CAPABILITY: &str = "module.voice-input";
 pub const READ_ALOUD_CAPABILITY: &str = "module.read-aloud";
@@ -316,6 +317,15 @@ pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[
     MCP_AND_SKILLS,
     HOOKS,
 ];
+
+/// Whether a capability is the switch of a module on the Modules page. The rest
+/// is part of Argentum itself.
+pub fn is_module_capability(id: &str) -> bool {
+    id == DESKTOP_CAPABILITY
+        || FIRST_PARTY_MODULES
+            .iter()
+            .any(|module| module.capability_id == id)
+}
 
 pub fn module(id: &str) -> Option<&'static ModuleManifest> {
     FIRST_PARTY_MODULES.iter().find(|module| module.id == id)

@@ -633,7 +633,7 @@ pub(super) fn open_view(
             let h=local.harness_snapshot()?;let backend=facts["coding_available"].as_bool().unwrap_or(false);
             let mut rows=vec!["Host inspection is not a model tool. Exact actions are checked again at execution.".into()];
             for t in local.tool_descriptors(){let p=h.capabilities.iter().find(|c|c.id==t.capability_id);let exposed=facts["model_tools"].as_array().is_some_and(|tools|tools.iter().any(|name|name.as_str()==Some(t.id.as_str())));rows.push(format!("{}: registered; coding_backend={}; policy_enabled={}; in_model_catalog={}; descriptor_approval={}; availability={:?}",t.id,backend,p.is_some_and(|c|c.enabled),exposed,t.requires_approval,p.map(|c|c.availability)));}
-            rows.push("Descriptor approval is refined by the profile, exact grants and runtime checks. Processes outside Full Access need approval; project verifiers need their exact binding.".into());state.info_overlay(view,rows.join("\n"));
+            rows.push("Descriptor approval is refined by the profile, exact grants and runtime checks. Processes need approval outside Full Access, Developer and a Custom set that does not ask; project verifiers need their exact binding.".into());state.info_overlay(view,rows.join("\n"));
         }
         View::Providers=>state.info_overlay(view,local.provider_profiles()?.iter().map(|p|format!("{} [{}] {:?}: {}{}",p.id,p.label,p.kind,p.model,if p.selected{" (selected)"}else{""})).collect::<Vec<_>>().join("\n")),
         View::Skills=>{let catalog=local.skill_catalog()?;state.info_overlay(view,format!("Catalog complete: {}\n{}",catalog.complete,catalog.entries.iter().map(|s|format!("{} [{}]: {}",s.name.as_deref().unwrap_or("unnamed"),if s.valid{"available"}else{"invalid"},s.description.as_deref().or(s.error.as_deref()).unwrap_or(""))).collect::<Vec<_>>().join("\n")));},
@@ -689,7 +689,7 @@ pub(super) fn review_access(
                 .unwrap_or(false)
         ));
     }
-    text.push_str("Processes remain approval-gated outside Full Access. Project-defined verifiers still require exact owner authorization. Full Access is not OS elevation or arbitrary filesystem/network isolation. Provider transport is separate from agent network tools.\n");
+    text.push_str("Processes remain approval-gated outside Full Access, Developer and a Custom set that does not ask. Project-defined verifiers still require exact owner authorization. Full Access is not OS elevation or arbitrary filesystem/network isolation. Provider transport is separate from agent network tools.\n");
     if state.local_text_mode {
         text.push_str("This model stays text-only with no tools under every project profile.\n");
     }

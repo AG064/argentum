@@ -13,8 +13,8 @@ says how it works now:
 
 - **Several steps in one call.** `desktop_run` carries out up to 32 steps and stops
   at the first that cannot be done. This proposal asked for one action at a time.
-- **Approval follows the overall setting.** After a first approval with a notice,
-  Full Access with approvals off also covers computer use. This proposal kept an
+- **Approval follows the overall setting.** Full Access, Developer and a Custom set
+  the owner made also cover computer use. Other profiles ask, with a notice first. This proposal kept an
   approval for every action.
 
 - **Clicks.** A step can click a control, a point, or text that was read from a

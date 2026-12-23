@@ -35,6 +35,43 @@ pub use lifecycle::{
 
 pub const DEFAULT_PROFILE_ID: &str = "focused";
 pub const CUSTOM_PROFILE_ID: &str = "custom";
+const DEVELOPER_PROFILE_ID: &str = argentum_domain::DEVELOPER_EXECUTION_PROFILE_ID;
+/// These have every tool of Argentum and of the modules that are on. Changing
+/// one tool does not end them.
+const FULL_SETS: [&str; 2] = [FULL_ACCESS_PROFILE_ID, DEVELOPER_PROFILE_ID];
+/// Profiles an agent works under. Which modules are on is a separate choice of
+/// the owner, so choosing one of these leaves it alone.
+const KEEPS_MODULES: [&str; 5] = [
+    "guided",
+    "supervised",
+    "automatic",
+    FULL_ACCESS_PROFILE_ID,
+    DEVELOPER_PROFILE_ID,
+];
+/// Switches that give the agent no tool to act with, or that have an owner
+/// decision of their own. Turning one on says nothing about approvals.
+const NOT_A_TOOL: [&str; 4] = [
+    argentum_domain::modules::VOICE_INPUT_CAPABILITY,
+    argentum_domain::modules::READ_ALOUD_CAPABILITY,
+    argentum_domain::modules::LEARNING_CAPABILITY,
+    "verification.supplemental-rust",
+];
+/// What the Verification profile can take on and stay the narrow set it is:
+/// reading, targeted edits and the fixed checks.
+const STAYS_VERIFICATION: [&str; 12] = [
+    "tool.list-directory",
+    "tool.file-metadata",
+    "tool.read-text",
+    "tool.read-binary-metadata",
+    "tool.search-text",
+    "tool.search-filenames",
+    "tool.read-output",
+    "tool.ui-inspect",
+    "tool.app-inspect",
+    "tool.edit-text",
+    "model.delegate-readonly",
+    "verification.runner",
+];
 const FULL_ACCESS_PROFILE_ID: &str = "full-access";
 
 const MAX_REGISTRATIONS: usize = 128;
@@ -373,7 +410,12 @@ impl HarnessRegistry {
         execution_profiles.push(HarnessExecutionProfileSummary {
             id: CUSTOM_EXECUTION_PROFILE_ID.to_owned(),
             label: "Custom".to_owned(),
-            detail: "Exact developer-tool enablement saved for this project.".to_owned(),
+            detail: if execution_policy.runs_without_asking() {
+                "Runs what you turned on without asking. File tools stay in the workspace; programs and applications have your account's access."
+            } else {
+                "Your own set of tools. Turn a tool on to run what is on without asking."
+            }
+            .to_owned(),
             selected: selected_execution_profile_id == CUSTOM_EXECUTION_PROFILE_ID,
             selectable: false,
         });
@@ -568,21 +610,54 @@ impl HarnessRegistry {
         resolved.sandbox_scope = profile.sandbox_scope;
         resolved.approval_mode = profile.approval_mode;
         for capability in self.capabilities.values().filter(|item| item.configurable) {
-            // Full Access limits nothing, so what the owner turned on stays on.
-            let kept = profile.id == FULL_ACCESS_PROFILE_ID
-                && self.capability_is_enabled(policy, &capability.id);
-            resolved.capability_enabled.insert(
-                capability.id.clone(),
+            let on = if is_module(&capability.id) {
+                KEEPS_MODULES.contains(&profile.id.as_str())
+                    && self.capability_is_enabled(policy, &capability.id)
+            } else if FULL_SETS.contains(&profile.id.as_str()) {
+                capability.available
+            } else {
                 profile
                     .capability_enabled
                     .get(&capability.id)
                     .copied()
-                    .unwrap_or(kept),
-            );
+                    .unwrap_or(false)
+            };
+            resolved
+                .capability_enabled
+                .insert(capability.id.clone(), on);
         }
         Ok(self.reconcile_execution_policy(&resolved))
     }
 
+    /// The owner's own switch. Turning a tool on makes a Custom set that runs
+    /// what is on without asking, inside the workspace. Turning one off never
+    /// takes a question away. A request of the agent goes through
+    /// `set_capability_enabled`, so approving one tool cannot end the questions
+    /// for all others.
+    pub fn owner_set_capability_enabled(
+        &self,
+        policy: &HarnessExecutionPolicy,
+        capability_id: &str,
+        enabled: bool,
+    ) -> Result<HarnessExecutionPolicy, HarnessError> {
+        let id = capability_id.trim();
+        let turned_on = enabled && !self.capability_is_enabled(policy, id);
+        let mut resolved = self.set_capability_enabled(policy, id, enabled)?;
+        let narrow = resolved.source_profile_id.as_deref() == Some("verification")
+            && STAYS_VERIFICATION.contains(&id);
+        if turned_on
+            && !narrow
+            && resolved.profile_id == CUSTOM_EXECUTION_PROFILE_ID
+            && !NOT_A_TOOL.contains(&id)
+        {
+            resolved.source_profile_id = Some(CUSTOM_EXECUTION_PROFILE_ID.to_owned());
+            resolved.sandbox_scope = SandboxScope::WorkspaceWrite;
+            resolved.approval_mode = ApprovalMode::Never;
+        }
+        Ok(resolved)
+    }
+
+    /// Changes one capability and keeps how the policy asks.
     pub fn set_capability_enabled(
         &self,
         policy: &HarnessExecutionPolicy,
@@ -610,9 +685,9 @@ impl HarnessRegistry {
         {
             resolved.source_profile_id = Some(resolved.profile_id.clone());
         }
-        // Full Access is about approvals and reach. Which capabilities are on is a
-        // separate choice, so changing one does not end it.
-        if resolved.profile_id != FULL_ACCESS_PROFILE_ID {
+        // Full Access and Developer are about approvals and reach. Which
+        // capabilities are on is a separate choice, so changing one does not end them.
+        if !FULL_SETS.contains(&resolved.profile_id.as_str()) {
             resolved.profile_id = CUSTOM_EXECUTION_PROFILE_ID.to_owned();
         }
         resolved
@@ -720,11 +795,15 @@ impl HarnessRegistry {
         if let Some(profile) = self.execution_profiles.get(&resolved.profile_id) {
             let matches_profile = resolved.sandbox_scope == profile.sandbox_scope
                 && resolved.approval_mode == profile.approval_mode
-                && (profile.id == FULL_ACCESS_PROFILE_ID
+                && (FULL_SETS.contains(&profile.id.as_str())
                     || self
                         .capabilities
                         .values()
                         .filter(|capability| capability.configurable)
+                        .filter(|capability| {
+                            !(is_module(&capability.id)
+                                && KEEPS_MODULES.contains(&profile.id.as_str()))
+                        })
                         .all(|capability| {
                             self.capability_is_enabled(&resolved, &capability.id)
                                 == profile
@@ -832,6 +911,8 @@ impl HarnessRegistry {
         Ok(())
     }
 }
+
+use argentum_domain::modules::is_module_capability as is_module;
 
 fn availability(available: bool) -> HarnessAvailability {
     if available {
@@ -1024,21 +1105,21 @@ fn built_in_capabilities() -> Vec<CapabilityRegistration> {
             "tool.ui-update",
             "Interface changes",
             HarnessCapabilityKind::Tool,
-            "The agent can change modules, layout, and theme, one approval at a time. Presentation only.",
+            "The agent can change modules, layout, and theme, one approval at a time unless you chose not to be asked. Presentation only.",
             vec!["approval.write"],
         ),
         configurable_capability(
             "tool.app-inspect",
             "Argentum awareness",
             HarnessCapabilityKind::Tool,
-            "The agent can read which capabilities, providers and models Argentum has, and how many tokens were used. Listing sessions asks first. It never sees keys.",
+            "The agent can read which capabilities, providers and models Argentum has, and how many tokens were used. Listing sessions asks first unless you chose not to be asked. It never sees keys.",
             vec![],
         ),
         configurable_capability(
             "tool.app-update",
             "Argentum changes",
             HarnessCapabilityKind::Tool,
-            "The agent can ask to turn capabilities on or off, switch the provider or model, and rename, pin or archive sessions. You approve every change, also under Full Access.",
+            "The agent can ask to turn capabilities on or off, switch the provider or model, and rename, pin or archive sessions. You approve changes to capabilities, providers and models, also under Full Access.",
             vec!["approval.write"],
         ),
         configurable_capability(
@@ -1114,12 +1195,12 @@ fn desktop_control_capability() -> CapabilityRegistration {
         #[cfg(target_os = "android")]
         let (label, summary) = (
             "Phone use",
-            "Lets the agent read the applications on this phone and use their controls. Also turn on Argentum phone use under Accessibility in Android settings. The first use in a workspace always asks. After that, it looks without asking, and pressing or typing asks unless you use Full Access with approvals off. A sign with a Stop button shows while it is in use. No pictures of the screen, password fields, Android settings or password managers.",
+            "Lets the agent read the applications on this phone and use their controls. Also turn on Argentum phone use under Accessibility in Android settings. It reads what applications show, which goes to the model you chose, and presses and types with your rights. Full Access, Developer and your own Custom set do not ask. Other profiles ask at the first use in a workspace and before pressing or typing. A sign with a Stop button shows while it is in use. No pictures of the screen, password fields, Android settings or password managers.",
         );
         #[cfg(not(target_os = "android"))]
         let (label, summary) = (
             "Windows desktop control",
-            "Lets the agent read windows and use controls in your Windows applications. The first use in a workspace always asks. After that, it looks without asking, and pressing, clicking or typing asks unless you use Full Access with approvals off. No focus stealing, clipboard or password fields.",
+            "Lets the agent read windows and use controls in your Windows applications. It reads the text in open windows, which goes to the model you chose, and presses, clicks and types with your rights. Full Access, Developer and your own Custom set do not ask. Other profiles ask at the first use in a workspace and before pressing, clicking or typing. No focus stealing, clipboard or password fields.",
         );
         let mut capability = disabled_configurable_capability(
             "desktop.control",
@@ -1504,7 +1585,7 @@ fn built_in_execution_profiles() -> Vec<ExecutionProfileRegistration> {
         execution_profile(
             FULL_ACCESS_PROFILE_ID,
             "Full Access",
-            "Run enabled capabilities without workspace containment or interactive approval.",
+            "Runs every tool and every module you turned on without workspace containment or interactive approval.",
             50,
             SandboxScope::Unrestricted,
             ApprovalMode::Never,
@@ -1513,10 +1594,10 @@ fn built_in_execution_profiles() -> Vec<ExecutionProfileRegistration> {
         execution_profile(
             "developer",
             "Developer",
-            "Enable the complete workspace-scoped toolkit and prompt for risky actions.",
+            "Runs every tool and every module you turned on without asking. File tools stay in the workspace; programs and applications have your account's access.",
             60,
             SandboxScope::WorkspaceWrite,
-            ApprovalMode::OnRisk,
+            ApprovalMode::Never,
             true,
         ),
     ]
@@ -2075,6 +2156,10 @@ mod tests {
             assert_eq!(policy.source_profile_id.as_deref(), Some(profile_id));
             let restored = registry.reconcile_execution_policy(&policy);
             assert_eq!(restored, policy);
+            // Developer also has the isolated check, which needs the runners.
+            let restored = registry
+                .set_capability_enabled(&restored, "verification.supplemental-rust", false)
+                .expect("disable the isolated check");
             let disabled = registry
                 .set_capability_enabled(&restored, "verification.runner", false)
                 .expect("disable verification");
@@ -2264,7 +2349,7 @@ mod tests {
             (
                 "developer",
                 argentum_domain::SandboxScope::WorkspaceWrite,
-                argentum_domain::ApprovalMode::OnRisk,
+                argentum_domain::ApprovalMode::Never,
                 true,
                 true,
             ),
@@ -2286,8 +2371,9 @@ mod tests {
                 argv_enabled,
                 "{profile_id}"
             );
-            assert!(
-                !registry.capability_is_enabled(&policy, "model.delegate-readonly"),
+            assert_eq!(
+                registry.capability_is_enabled(&policy, "model.delegate-readonly"),
+                FULL_SETS.contains(&profile_id),
                 "{profile_id}"
             );
         }
@@ -2322,12 +2408,99 @@ mod tests {
                 enabled
             );
         }
-        // The other profiles still say which capabilities they have.
-        let guided = registry
-            .apply_execution_profile(&full, "guided")
-            .expect("guided");
-        assert!(!registry.capability_is_enabled(&guided, module));
-        assert_ne!(guided.sandbox_scope, SandboxScope::Unrestricted);
+        // Working profiles leave the modules alone, so going through one does not
+        // lose them. Profiles that only read turn them off.
+        for profile in ["guided", "supervised", "automatic", "developer"] {
+            let other = registry
+                .apply_execution_profile(&full, profile)
+                .expect(profile);
+            assert_eq!(other.profile_id, profile);
+            assert_ne!(other.sandbox_scope, SandboxScope::Unrestricted);
+            assert!(registry.capability_is_enabled(&other, module), "{profile}");
+        }
+        let observe = registry
+            .apply_execution_profile(&full, "observe")
+            .expect("observe");
+        assert!(!registry.capability_is_enabled(&observe, module));
+    }
+
+    #[test]
+    fn full_access_and_developer_have_everything_but_modules_that_are_off() {
+        let registry = HarnessRegistry::built_in().expect("registry");
+        for profile in FULL_SETS {
+            let policy = registry
+                .apply_execution_profile(&HarnessExecutionPolicy::default(), profile)
+                .expect(profile);
+            assert!(policy.runs_without_asking());
+            for capability in registry.capabilities.values() {
+                if capability.configurable && capability.available {
+                    assert_eq!(
+                        registry.capability_is_enabled(&policy, &capability.id),
+                        !is_module(&capability.id),
+                        "{profile} {}",
+                        capability.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn turning_a_tool_on_is_a_choice_of_the_owner_not_to_be_asked() {
+        let registry = HarnessRegistry::built_in().expect("registry");
+        let guided = HarnessExecutionPolicy::default();
+        let module = "module.web-fetch";
+        let custom = registry
+            .owner_set_capability_enabled(&guided, module, true)
+            .expect("on");
+        assert_eq!(custom.profile_id, CUSTOM_EXECUTION_PROFILE_ID);
+        assert!(custom.runs_without_asking());
+        assert_eq!(custom.sandbox_scope, SandboxScope::WorkspaceWrite);
+        assert_eq!(registry.reconcile_execution_policy(&custom), custom);
+        // Turning something off keeps that, and never starts it.
+        let less = registry
+            .owner_set_capability_enabled(&custom, module, false)
+            .expect("off");
+        assert!(less.runs_without_asking());
+        let less = registry
+            .owner_set_capability_enabled(&guided, "execution.shell", false)
+            .expect("off");
+        assert!(!less.runs_without_asking());
+        // Neither does a request of the agent, or a switch for something else.
+        let asked = registry
+            .set_capability_enabled(&guided, module, true)
+            .expect("agent");
+        assert!(!asked.runs_without_asking());
+        assert_eq!(asked.approval_mode, guided.approval_mode);
+        let same = registry
+            .owner_set_capability_enabled(&guided, "execution.shell", true)
+            .expect("already on");
+        assert!(!same.runs_without_asking());
+        // Verification stays narrow while it only reads and checks.
+        let narrow = registry
+            .apply_execution_profile(&guided, "verification")
+            .expect("verification");
+        let search = registry
+            .owner_set_capability_enabled(&narrow, "tool.search-text", true)
+            .expect("search");
+        assert!(!search.runs_without_asking());
+        assert_eq!(search.source_profile_id.as_deref(), Some("verification"));
+        let shell = registry
+            .owner_set_capability_enabled(&search, "execution.shell", true)
+            .expect("shell");
+        assert!(shell.runs_without_asking());
+        for other in NOT_A_TOOL {
+            if registry
+                .capabilities
+                .get(other)
+                .is_some_and(|c| c.available)
+            {
+                let policy = registry
+                    .owner_set_capability_enabled(&guided, other, true)
+                    .expect(other);
+                assert!(!policy.runs_without_asking(), "{other}");
+            }
+        }
     }
 
     #[test]
