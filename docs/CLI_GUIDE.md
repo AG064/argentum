@@ -730,8 +730,8 @@ language > Speech.
 
 `voice listen` records until you press Enter, for two minutes at most, and prints the
 words. It needs a person at an interactive terminal, so a script or the agent cannot
-open the microphone. To talk to a run while it works, use `/live` in chat. Linux, macOS and
-Android have no voice support yet.
+open the microphone. To talk to a run while it works, use `/live` in chat. Linux
+has no voice support yet.
 
 ## Windows voice draft companion
 

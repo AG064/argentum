@@ -7,7 +7,8 @@ native backends for the desktop app.
 | --- | --- | --- |
 | Windows x64 | Installer, portable zip, CLI zips | Desktop app and CLI |
 | Android arm64 | APK | Same interface at narrow width. See [Argentum on Android](../docs/ANDROID_HOST.md) |
-| Linux, macOS | None | The CLI builds from source. The desktop app is not tested there |
+| Linux x64 | `.deb`, tarballs | Desktop app and CLI, tested in CI |
+| macOS | None | Development stopped with 0.1.9 |
 | iOS | None | No app host exists |
 
 Support details are in [the support matrix](../docs/SUPPORT_MATRIX.md).

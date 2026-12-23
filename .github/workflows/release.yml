@@ -2,7 +2,7 @@
 # Copyright (C) 2026 AG064
 name: Release
 # Builds the release files: the Windows installer and portable zips, the
-# Linux x64 tarballs and .deb, the macOS (Apple silicon and Intel) tarballs, the
+# Linux x64 tarballs and .deb, the
 # release-signed Android arm64 APK, SHA-256 checksums, signed build provenance
 # and an SBOM. Only the APK is signed. A version tag push also creates a draft GitHub release.
 # Nothing is published here. Publishing the draft is a manual owner step.
@@ -191,17 +191,10 @@ jobs:
           - name: linux-x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - name: macos-arm64
-            os: macos-15
-            target: aarch64-apple-darwin
-          - name: macos-x64
-            os: macos-15-intel
-            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: '0'
-      MACOSX_DEPLOYMENT_TARGET: '11.0'
       TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -269,7 +262,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: '{windows,linux-x64,macos-arm64,macos-x64,android}'
+          pattern: '{windows,linux-x64,android}'
           path: dist
           merge-multiple: true
       # Lists the Cargo, Gradle and npm dependencies declared in the source tree

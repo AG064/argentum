@@ -9,8 +9,8 @@ session, so the chat shows the same cards after a restart.
 ## How to attach
 
 - Desktop: the Attach button in the composer (Windows and Android), a drop on the
-  window, or Ctrl+V (Cmd+V on a Mac) with files or a picture on the clipboard, on
-  Windows, macOS and Linux. A card appears in the composer at once, with a spinner
+  window, or Ctrl+V with files or a picture on the clipboard, on
+  Windows and Linux. A card appears in the composer at once, with a spinner
   and a remove button, while the file is read and a picture is prepared. A message
   waits until its cards are ready. If a file cannot be used, the card shows why.
 - Android: the Attach button, which opens the system document picker. Argentum
@@ -26,8 +26,8 @@ session, so the chat shows the same cards after a restart.
 | Where | Keys | What is read |
 | --- | --- | --- |
 | Windows desktop app | Ctrl+V | Copied files, then a copied picture (the PNG format that browsers and the Snipping Tool use, which keeps transparency, then a bitmap) |
-| macOS and Linux desktop app | Ctrl+V or Cmd+V | Copied files, then a copied picture |
-| Terminal chat | Ctrl+V or Alt+V | The same, on Windows, macOS and Linux. Alt+V is the key for Windows Terminal and WSL, which take Ctrl+V for themselves |
+| Linux desktop app | Ctrl+V | Copied files, then a copied picture |
+| Terminal chat | Ctrl+V or Alt+V | The same, on Windows and Linux. Alt+V is the key for Windows Terminal and WSL, which take Ctrl+V for themselves |
 | WSL | Alt+V | When the Linux clipboard has nothing, Windows PowerShell is asked for the picture. The command is fixed text, runs only when you press the key, and is stopped after 6 seconds or 48 MB of output |
 
 When the clipboard holds neither a file nor a picture, the key pastes its text as
@@ -37,7 +37,7 @@ session) there is no clipboard to read, and terminal paste is the only way.
 In the terminal, a paste or a drag whose whole text is one or more existing
 pictures becomes attachments instead of text: plain paths, paths in quotes (Windows
 "Copy as path"), `file://` links with percent-encoding, and paths with
-backslash-escaped spaces (a macOS drag), separated by spaces or line breaks. The
+backslash-escaped spaces (a drag on Linux), separated by spaces or line breaks. The
 bytes decide, not the name, so a HEIC picture is attached as a refused card with its
 reason. Any other file is never attached by a paste, because the path may have
 been pasted only to ask about it (for example a `.env` or an SSH config): the text
