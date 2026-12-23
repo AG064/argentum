@@ -38,7 +38,7 @@ controls that window shows, one line each, such as `button "Save"` or
 | `press` | Activates a control, as a click does |
 | `click` | Clicks a control, drawn text or a point such as `120,340`, counted from the corner of the window |
 | `set` | Replaces the text of a field |
-| `check` | Turns a check box or switch `on` or `off` |
+| `check` | Turns a check box or switch `on` or `off`, or chooses a radio button with `on` |
 | `expand`, `collapse` | Opens or closes a menu, list or tree branch |
 | `scroll` | Scrolls a control `up`, `down`, `left` or `right` by a page |
 | `wait` | Waits until a control is there |
@@ -50,6 +50,8 @@ to a dialog that only opens after an earlier step, so a whole dialog can be one
 call. Each step waits up to 4 seconds for its control, and no longer than needed.
 The run stops at the first step that cannot be done, when a name fits more than
 one control, or after 30 seconds. The result lists what changed in the window.
+When no control of the named kind appears and exactly one usable control has that name,
+the step uses that one.
 
 It is fast because it reads a window with one request instead of one for each
 control, waits for Windows to report a change instead of for a fixed time, and
@@ -171,6 +173,9 @@ result is unknown.
 
 ## Approval
 
+Turning computer use or another capability on or off keeps Full Access, and choosing
+Full Access keeps the capabilities you had turned on.
+
 The first use in a workspace always asks, in every permission profile. That
 approval says what computer use can read and do. Nothing is read before you
 answer, and approvals from versions before 0.1.9 do not count as an answer.
@@ -187,6 +192,21 @@ You can approve one call, the run or the session, as with other tools. An
 approval shows every step, with secrets masked. Turning the capability off stops
 computer use at once. Model output, window text and document content cannot grant
 approval.
+
+### Answering without leaving the application
+
+When a run asks, a small panel also shows beside the application. It lists every step
+and offers **Allow**, **Allow for this run** and **Don't allow**. It never takes the
+focus, so open menus stay open and the next steps can use the keyboard. The panel shows
+in the app and in the terminal chat. The same question waits in Argentum, and the first
+answer counts.
+
+- The first use in a workspace is answered in Argentum, because it has a notice to read.
+- When the steps do not fit, the panel only offers **Don't allow**. Read and allow them
+  in Argentum.
+- Only a real mouse, pen or touch counts, not a click made by a program. Over remote
+  desktop software that makes clicks itself, answer in Argentum.
+- When you approve in Argentum, the application you came from goes back in front.
 
 The reviewed application tools ask as extensions do.
 

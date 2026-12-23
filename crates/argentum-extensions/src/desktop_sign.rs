@@ -228,7 +228,7 @@ struct Shape {
 
 type Placed = (POINT, Shape);
 
-fn scale_of(window: HWND) -> f32 {
+pub(crate) fn scale_of(window: HWND) -> f32 {
     match unsafe { GetDpiForWindow(window) } {
         0 => 1.0,
         dpi => dpi as f32 / 96.0,
@@ -236,7 +236,7 @@ fn scale_of(window: HWND) -> f32 {
 }
 
 /// The window as it looks, without the invisible border Windows gives it.
-fn frame(window: HWND) -> Option<RECT> {
+pub(crate) fn frame(window: HWND) -> Option<RECT> {
     let mut frame = RECT::default();
     unsafe {
         DwmGetWindowAttribute(
@@ -406,7 +406,7 @@ fn ring(window: HWND, place: [i32; 4]) -> Option<Placed> {
 }
 
 /// How far a point is outside a rounded rectangle. Negative inside it.
-fn distance(x: f32, y: f32, edge: [i32; 4], radius: f32) -> f32 {
+pub(crate) fn distance(x: f32, y: f32, edge: [i32; 4], radius: f32) -> f32 {
     let [left, top, right, bottom] = edge.map(|value| value as f32);
     let across = (left - x).max(x - right) + radius;
     let down = (top - y).max(y - bottom) + radius;
@@ -458,15 +458,15 @@ fn draw(shape: &Shape, pixels: &mut [u32]) {
 }
 
 /// A drawing Windows can put on the screen.
-struct Picture {
-    dc: HDC,
+pub(crate) struct Picture {
+    pub(crate) dc: HDC,
     bitmap: HBITMAP,
     pixels: *mut u32,
     length: usize,
 }
 
 impl Picture {
-    fn new(width: i32, height: i32) -> Option<Self> {
+    pub(crate) fn new(width: i32, height: i32) -> Option<Self> {
         let length = usize::try_from(width).ok()? * usize::try_from(height).ok()?;
         if length == 0 {
             return None;
@@ -501,7 +501,7 @@ impl Picture {
         }
     }
 
-    fn pixels(&mut self) -> &mut [u32] {
+    pub(crate) fn pixels(&mut self) -> &mut [u32] {
         // SAFETY: Windows made the section with this many 32-bit pixels, and it
         // lives as long as `self`.
         unsafe {
@@ -520,14 +520,14 @@ impl Drop for Picture {
     }
 }
 
-fn font(scale: f32) -> HFONT {
+pub(crate) fn font(scale: f32, size: i32, weight: i32) -> HFONT {
     unsafe {
         CreateFontW(
-            -((12.0 * scale).round() as i32),
+            -((size as f32 * scale).round() as i32),
             0,
             0,
             0,
-            600,
+            weight,
             0,
             0,
             0,
@@ -547,7 +547,7 @@ fn label_width(scale: f32) -> i32 {
     };
     let mut place = RECT::default();
     unsafe {
-        let font = font(scale);
+        let font = font(scale, 12, 600);
         SelectObject(picture.dc, font.into());
         DrawTextW(
             picture.dc,
@@ -569,7 +569,7 @@ fn draw_label(label: [i32; 4], shape: &Shape, pixels: &mut [u32]) {
     };
     words.pixels().fill(0);
     unsafe {
-        let font = font(shape.scale);
+        let font = font(shape.scale, 12, 600);
         let before = SelectObject(words.dc, font.into());
         SetBkMode(words.dc, TRANSPARENT);
         SetTextColor(words.dc, COLORREF(0x00FF_FFFF));

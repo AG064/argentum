@@ -692,7 +692,7 @@ impl Engine {
                 return click(root, at, watch);
             }
         }
-        let target = Target::parse(target);
+        let mut target = Target::parse(target);
         let mut looked = false;
         loop {
             if cancel.is_cancelled() {
@@ -745,6 +745,9 @@ impl Engine {
                 continue;
             }
             if Instant::now() > deadline {
+                if target.any_kind(nodes, step.kind) {
+                    continue;
+                }
                 return Err(Stop::Reason(reason));
             }
             watch.wait_for_change(seen);
@@ -869,7 +872,41 @@ impl Engine {
                 }
                 Ok(())
             }
+            // Choosing a radio button is how it is turned on.
+            K::Check if node.can.select && text == "on" => {
+                let item = pattern::<IUIAutomationSelectionItemPattern>(
+                    element,
+                    UIA_SelectionItemPatternId,
+                )?;
+                let chosen = || {
+                    unsafe { item.CurrentIsSelected() }
+                        .map(|on| on.as_bool())
+                        .map_err(|_| DesktopError::ElementChanged)
+                };
+                if chosen()? {
+                    return Ok(());
+                }
+                sent(unsafe { item.Select() })?;
+                // Some programs take this and do nothing. Those can be pressed.
+                if !chosen()? && node.can.invoke {
+                    sent(unsafe {
+                        pattern::<IUIAutomationInvokePattern>(element, UIA_InvokePatternId)?
+                            .Invoke()
+                    })?;
+                }
+                if chosen()? {
+                    Ok(())
+                } else {
+                    Err(Stop::Reason(
+                        "the program did not choose it. Use `press`".into(),
+                    ))
+                }
+            }
             K::Expand | K::Collapse if node.can.expand => expand(node, step.kind == K::Expand),
+            // Older menus. Pressing is not the same, so the agent must ask for it.
+            K::Expand if node.can.invoke => {
+                Err(Stop::Reason("it only opens with `press`".to_owned()))
+            }
             K::Scroll if node.can.scroll => {
                 let scroll = pattern::<IUIAutomationScrollPattern>(element, UIA_ScrollPatternId)?;
                 let none = ScrollAmount_NoAmount;
@@ -1369,7 +1406,7 @@ fn usable_window(hwnd: HWND) -> Option<(String, String)> {
     Some((one_line(&title, 256), program))
 }
 
-fn find_window(wanted: &str) -> Result<HWND, DesktopError> {
+pub(crate) fn find_window(wanted: &str) -> Result<HWND, DesktopError> {
     let wanted = wanted.trim();
     if wanted.is_empty() || wanted.chars().count() > 256 {
         return Err(DesktopError::InvalidInput(

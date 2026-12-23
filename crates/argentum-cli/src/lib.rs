@@ -3,6 +3,8 @@
 
 pub mod attach_input;
 pub mod clipboard;
+#[cfg(all(windows, feature = "desktop-control"))]
+mod desktop_question;
 pub mod local_hub;
 pub mod local_setup;
 pub mod local_use;
@@ -504,6 +506,8 @@ pub struct CommandHost {
     android_inference: Option<Arc<AsyncMutex<AndroidInferenceModule>>>,
     local_authority: Option<Arc<LocalAuthorityOwner>>,
     provider_authority_mounted: bool,
+    #[cfg(all(windows, feature = "desktop-control"))]
+    questions: Option<desktop_question::Questions>,
 }
 
 impl std::fmt::Debug for CommandHost {
@@ -941,6 +945,8 @@ impl CommandHost {
             android_inference: None,
             local_authority: None,
             provider_authority_mounted: false,
+            #[cfg(all(windows, feature = "desktop-control"))]
+            questions: None,
         })
     }
 
@@ -1236,6 +1242,8 @@ impl CommandHost {
     }
 
     pub async fn shutdown(&mut self) -> Result<(), HostError> {
+        #[cfg(all(windows, feature = "desktop-control"))]
+        self.questions.take();
         self.runtime.shutdown().await?;
         self.approval_responder.take();
         if let Some(owner) = self.store_owner.as_mut() {
@@ -1247,6 +1255,8 @@ impl CommandHost {
     /// Select the fail-closed approval strategy for a frontend without an owner
     /// responder. Open stdin and terminal detection cannot change this decision.
     pub fn disconnect_approval_responder(&mut self) {
+        #[cfg(all(windows, feature = "desktop-control"))]
+        self.questions.take();
         self.approval_responder.take();
     }
 
@@ -1311,7 +1321,20 @@ impl CommandHost {
             android_inference,
             local_authority,
             provider_authority_mounted,
+            #[cfg(all(windows, feature = "desktop-control"))]
+            questions: None,
         })
+    }
+
+    /// For a frontend with an owner in front of it: a request to use an
+    /// application can also be answered beside that application.
+    pub fn ask_beside_applications(&mut self, runtime: &tokio::runtime::Handle) {
+        #[cfg(all(windows, feature = "desktop-control"))]
+        if self.approval_responder.is_some() {
+            self.questions = Some(desktop_question::start(self, runtime));
+        }
+        #[cfg(not(all(windows, feature = "desktop-control")))]
+        let _ = runtime;
     }
 
     pub fn local_runtime_configured(&self) -> bool {
@@ -2861,6 +2884,8 @@ impl LocalCommandHandle {
     }
 
     pub async fn dispatch(&self, command: AppCommand) -> Result<(), HostError> {
+        #[cfg(all(windows, feature = "desktop-control"))]
+        desktop_question::before_dispatch(&command);
         let Some(action) = self.runtime.required_local_authority_action(&command)? else {
             self.runtime.dispatch(command).await?;
             return Ok(());

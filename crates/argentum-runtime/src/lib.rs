@@ -82,7 +82,7 @@ pub mod working_context;
 pub use answer_contract::{
     AcceptedAnswerContract, AnswerContractError, ANSWER_CONTRACT_VALIDATOR_VERSION,
 };
-pub use approvals::{ApprovalFailureContext, InteractiveApprovalResponder};
+pub use approvals::{ApprovalFailureContext, DesktopQuestion, InteractiveApprovalResponder};
 #[cfg(test)]
 use argentum_providers::{ModelMessage, ModelMessageRole};
 pub use submission::{SubmissionTarget, TaskSubmission, TaskSubmissionResult};
@@ -13090,6 +13090,7 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
                 actual: Some("non_object"),
                 decoded_bytes: None,
                 limit_bytes: None,
+                step: None,
                 correction: "Send one JSON object, not a string, array, number, boolean, or null.",
             }),
         )
@@ -13104,11 +13105,22 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
                 actual: Some("unsupported_property"),
                 decoded_bytes: None,
                 limit_bytes: None,
+                step: None,
                 correction: "Remove unsupported properties and resend the same operation with only declared fields.",
             }),
         ));
     }
     validate_model_tool_object(call.name.as_str(), object)?;
+    if call.name == "desktop_run" {
+        if let Some(steps) = object
+            .get_mut("steps")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for (index, step) in steps.iter_mut().enumerate() {
+                tidy_desktop_step(step).map_err(|problem| desktop_step_failure(index, problem))?;
+            }
+        }
+    }
     object.insert("kind".into(), serde_json::Value::String(kind.into()));
     let mut input: ToolInput = serde_json::from_value(value)
         .map_err(|_| model_input_failure(PreflightCode::InvalidArguments, None))?;
@@ -13119,6 +13131,13 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
             window: Some(window),
         } => argentum_domain::desktop::validate_run(window, &[]),
         ToolInput::DesktopRun { window, steps } if !steps.is_empty() => {
+            if let Some((index, problem)) = steps
+                .iter()
+                .enumerate()
+                .find_map(|(index, step)| Some((index, step.validate().err()?)))
+            {
+                return Err(desktop_step_failure(index, problem));
+            }
             argentum_domain::desktop::validate_run(window, steps)
         }
         ToolInput::DesktopRun { .. } => Err("send at least one step"),
@@ -13134,11 +13153,71 @@ fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputF
                 actual: None,
                 decoded_bytes: None,
                 limit_bytes: None,
+                step: None,
                 correction,
             }),
         )
     })?;
     Ok(input)
+}
+
+fn desktop_step_failure(index: usize, correction: &'static str) -> ModelInputFailure {
+    model_input_failure(
+        PreflightCode::InvalidArguments,
+        Some(FeedbackIssue {
+            category: "desktop_step",
+            field: Some("steps"),
+            expected: None,
+            actual: None,
+            decoded_bytes: None,
+            limit_bytes: None,
+            step: Some(index + 1),
+            correction,
+        }),
+    )
+}
+
+/// Takes the ways models write a step that can only mean one thing, and says
+/// what is wrong with the rest. This is before any approval, which shows the
+/// step as it will be done.
+fn tidy_desktop_step(step: &mut serde_json::Value) -> Result<(), &'static str> {
+    use argentum_domain::desktop::DesktopStepKind;
+    let step = step
+        .as_object_mut()
+        .ok_or("a step is an object with `do`, and `on` or `text` where it needs them")?;
+    step.retain(|_, value| !value.is_null());
+    if step
+        .keys()
+        .any(|key| !matches!(key.as_str(), "do" | "on" | "text"))
+    {
+        return Err("a step only has `do`, `on` and `text`");
+    }
+    let kind = step
+        .get("do")
+        .and_then(|kind| serde_json::from_value::<DesktopStepKind>(kind.clone()).ok())
+        .ok_or(
+            "`do` is one of press, click, set, check, expand, collapse, scroll, wait, keys, type",
+        )?;
+    if kind == DesktopStepKind::Check {
+        if let Some(on) = step.get("text").and_then(serde_json::Value::as_bool) {
+            step.insert("text".into(), if on { "on" } else { "off" }.into());
+        }
+    }
+    let takes_text = matches!(
+        kind,
+        DesktopStepKind::Set
+            | DesktopStepKind::Check
+            | DesktopStepKind::Scroll
+            | DesktopStepKind::Keys
+            | DesktopStepKind::Type
+    );
+    if !takes_text && step.get("text").is_some_and(|text| text == "") {
+        step.remove("text");
+    }
+    if step.values().any(|value| !value.is_string()) {
+        return Err("`on` and `text` are strings");
+    }
+    Ok(())
 }
 
 fn validate_model_tool_object(
@@ -13184,6 +13263,7 @@ fn validate_model_tool_object(
                     actual: Some("missing"),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction:
                         "Add the named required property using the type shown in the tool schema.",
                 }),
@@ -13305,6 +13385,7 @@ fn validate_model_tool_object(
                     actual: Some(actual),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction: "Resend the property with the declared JSON type; null is not a substitute for a required value.",
                 }),
             ));
@@ -13326,6 +13407,7 @@ fn validate_model_tool_object(
                 actual: Some("unsupported"),
                 decoded_bytes: None,
                 limit_bytes: None,
+                step: None,
                 correction: "Use one of the four fixed runner IDs in the start_verification schema; project runners require an interactive owner decision.",
             }),
         ));
@@ -13347,6 +13429,7 @@ fn validate_model_tool_object(
                         }),
                         decoded_bytes: None,
                         limit_bytes: Some(MAX_PROCESS_JOB_ID_BYTES),
+                        step: None,
                         correction: "Use the job_id returned by start_verification or poll_selection unchanged.",
                     }),
                 ));
@@ -13378,6 +13461,7 @@ fn validate_model_tool_object(
                         actual: Some("out_of_range"),
                         decoded_bytes: None,
                         limit_bytes: None,
+                        step: None,
                         correction,
                     }),
                 ));
@@ -13398,6 +13482,7 @@ fn validate_model_tool_object(
                     actual: Some("mixed"),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction:
                         "Remove either both line fields or all byte selector fields, then retry.",
                 }),
@@ -13420,6 +13505,7 @@ fn validate_model_tool_object(
                     actual: Some("missing"),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction: "Provide both one-based start_line and line_count, or use byte selectors instead.",
                 }),
             ));
@@ -13443,6 +13529,7 @@ fn validate_model_tool_object(
                     actual: Some("invalid"),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction: "Use the exact lowercase SHA-256 returned by read_text; never fill it with a placeholder.",
                 }),
             ));
@@ -13466,6 +13553,7 @@ fn validate_model_tool_object(
                     actual: Some(if legacy { "mixed" } else { "missing" }),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction: "Use only old_text/new_text (optional newline_mode), or only start_line/line_count/replacement_lines from a complete read_text edit_selection. No operation was executed.",
                 }),
             ));
@@ -13486,6 +13574,7 @@ fn validate_model_tool_object(
                         actual: Some("missing"),
                         decoded_bytes: None,
                         limit_bytes: None,
+                        step: None,
                         correction: "Supply the complete selected edit form without fields from the other form.",
                     }),
                 ));
@@ -13517,6 +13606,7 @@ fn validate_model_tool_object(
                         actual: Some("out_of_range"),
                         decoded_bytes: None,
                         limit_bytes: None,
+                        step: None,
                         correction: "Use an existing one-based start_line, a line_count from 1 to 200, and 1 to 200 replacement line bodies.",
                     }),
                 ));
@@ -13537,6 +13627,7 @@ fn validate_model_tool_object(
                             actual: Some("non_string_item"),
                             decoded_bytes: None,
                             limit_bytes: None,
+                            step: None,
                             correction: "Send each replacement line as a JSON string without physical line separators.",
                         }),
                     ));
@@ -13554,6 +13645,7 @@ fn validate_model_tool_object(
                             actual: Some("physical_separator_or_nul"),
                             decoded_bytes: None,
                             limit_bytes: None,
+                            step: None,
                             correction: "Split physical lines into separate replacement_lines elements; literal backslash escapes are allowed.",
                         }),
                     ));
@@ -13570,6 +13662,7 @@ fn validate_model_tool_object(
                         actual: Some("oversized"),
                         decoded_bytes: Some(logical_bytes),
                         limit_bytes: Some(argentum_domain::text_contract::MAX_TARGETED_EDIT_BYTES),
+                        step: None,
                         correction: "Split the edit into smaller digest-bound line selections.",
                     }),
                 ));
@@ -13590,6 +13683,7 @@ fn validate_model_tool_object(
                     actual: Some("unsupported"),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction: "Use exact for literal byte matching or preserve for a multiline LF/CRLF-preserving edit.",
                 }),
             ));
@@ -13609,6 +13703,7 @@ fn validate_model_tool_object(
                         actual: Some("empty"),
                         decoded_bytes: Some(0),
                         limit_bytes: None,
+                        step: None,
                         correction: "Use the exact nonempty old_text from the digest-bound file.",
                     }),
                 ));
@@ -13623,6 +13718,7 @@ fn validate_model_tool_object(
                         actual: Some("oversized"),
                         decoded_bytes: Some(text.len()),
                         limit_bytes: Some(argentum_domain::text_contract::MAX_TARGETED_EDIT_BYTES),
+                        step: None,
                         correction: "Split the edit into smaller digest-bound operations; the limit is measured in UTF-8 bytes.",
                     }),
                 ));
@@ -13645,6 +13741,7 @@ fn validate_model_tool_object(
                     actual: Some("unsupported"),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction: "Use mode=literal for content text or mode=regex for a bounded Rust-regex query; use search_filenames for names.",
                 }),
             ));
@@ -13663,6 +13760,7 @@ fn validate_model_tool_object(
                     actual: Some("empty"),
                     decoded_bytes: Some(0),
                     limit_bytes: Some(4096),
+                    step: None,
                     correction: "Send a nonempty literal or regex query within the byte limit.",
                 }),
             ));
@@ -13677,6 +13775,7 @@ fn validate_model_tool_object(
                     actual: Some("oversized"),
                     decoded_bytes: Some(query.len()),
                     limit_bytes: Some(4096),
+                    step: None,
                     correction:
                         "Use a shorter search query or split the search into bounded operations.",
                 }),
@@ -13706,6 +13805,7 @@ fn validate_model_tool_object(
                     }),
                     decoded_bytes: Some(pattern.len()),
                     limit_bytes: Some(512),
+                    step: None,
                     correction: "Send a nonempty simple wildcard pattern within 512 UTF-8 bytes. Use search_text for content and do not add regex fields.",
                 }),
             ));
@@ -13735,6 +13835,7 @@ fn validate_model_tool_object(
                         actual: Some("out_of_range"),
                         decoded_bytes: None,
                         limit_bytes: None,
+                        step: None,
                         correction: "Use max_results from 1 through 1000 and optional search_text context counts from 0 through 8. Do not change types or add fields.",
                     }),
                 ));
@@ -15329,7 +15430,7 @@ mod tests {
         assert!(approval
             .target
             .contains("Rename this session to \"Set up\""));
-        assert!(approval.reason.contains("This ends Full Access"));
+        assert!(approval.reason.contains("Full Access stays on"));
         assert!(approval.reason.contains("when this turn ends"));
         assert!(!capability_on(&runtime, id));
         let before = runtime.load_execution_policy().expect("policy");
@@ -15357,7 +15458,8 @@ mod tests {
         assert!(capability_on(&runtime, id));
         let after = runtime.load_execution_policy().expect("policy");
         assert_ne!(before, after);
-        assert_ne!(after.sandbox_scope, SandboxScope::Unrestricted);
+        assert_eq!(after.sandbox_scope, SandboxScope::Unrestricted);
+        assert_eq!(after.profile_id, "full-access");
         assert_eq!(
             runtime
                 .inspect_session(runtime.session_id())
@@ -20198,6 +20300,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_capability_can_be_on_at_once() {
+        let (runtime, _events) = runtime_with_providers(ProviderRegistry::default());
+        configure_selected_provider(&runtime, "recording").await;
+        let profile = runtime
+            .store
+            .selected_provider_profile(runtime.project_id)
+            .unwrap();
+        let policy = runtime.with_harness(|harness| {
+            let base = HarnessExecutionPolicy::default();
+            let mut policy = harness
+                .apply_execution_profile(&base, "full-access")
+                .unwrap();
+            for id in policy.capability_enabled.clone().into_keys() {
+                // What this build or system cannot turn on is not offered either.
+                policy = harness
+                    .set_capability_enabled(&policy, &id, true)
+                    .unwrap_or(policy);
+            }
+            policy
+        });
+        let tools = runtime.model_tool_definitions_for_policy(&policy, profile.as_ref());
+        println!("{} tools", tools.len());
+        assert!(tools.len() > 20);
+        argentum_providers::ModelToolContract::validate_catalog(&tools).unwrap();
+    }
+
+    #[tokio::test]
     async fn model_request_assembly_uses_the_shared_catalog_boundary() {
         use argentum_providers::ModelToolContract;
         let (runtime, _events) = runtime_with_providers(ProviderRegistry::default());
@@ -23380,6 +23509,43 @@ mod tests {
     }
 
     #[cfg(feature = "desktop-control")]
+    #[test]
+    fn a_step_that_can_only_mean_one_thing_is_taken_and_a_wrong_one_is_named() {
+        let parse = |steps: &str| {
+            parse_model_tool_input(&ModelToolCall {
+                id: "call".into(),
+                name: "desktop_run".into(),
+                arguments: format!(r#"{{"window":"Notes","steps":[{steps}]}}"#),
+            })
+        };
+        let good = parse(
+            r#"{"do":"press","on":"Save","text":""},{"do":"check","on":"Gift","text":true},
+               {"do":"wait","on":"Saved","text":null}"#,
+        );
+        let Ok(ToolInput::DesktopRun { steps, .. }) = good else {
+            panic!("the steps are clear");
+        };
+        assert_eq!(steps[0].text, None);
+        assert_eq!(steps[1].describe(), "check Gift: \"on\"");
+        assert_eq!(steps[2].text, None);
+        for (bad, reason) in [
+            (
+                r#"{"do":"press","on":"Country","text":"Estonia"}"#,
+                "takes no",
+            ),
+            (r#"{"do":"check","on":"Gift"}"#, "on or off"),
+            (r#"{"do":"tap","on":"Save"}"#, "one of press"),
+            (r#"{"do":"press","target":"Save"}"#, "only has"),
+            (r#"{"do":"set","on":"Name","text":5}"#, "strings"),
+            (r#""press Save""#, "an object"),
+        ] {
+            let failure = parse(&format!(r#"{{"do":"press","on":"Save"}},{bad}"#)).unwrap_err();
+            let issue = failure.issue.expect(bad);
+            assert_eq!(issue.step, Some(2), "{bad}");
+            assert!(issue.correction.contains(reason), "{bad}");
+        }
+    }
+
     #[tokio::test]
     async fn the_first_computer_use_asks_with_a_notice_even_under_full_access() {
         let workspace_dir = tempfile::tempdir().expect("workspace");
@@ -23441,6 +23607,9 @@ mod tests {
             "{}",
             approval.target
         );
+        // The notice is only answered where all of it can be read.
+        let question = DesktopQuestion::of(&first.input, &approval).unwrap();
+        assert_eq!(question.steps, None);
         // An ordinary desktop approval is not the answer to the notice.
         let mut plain = approval.clone();
         plain.reason = "Argentum requested permission to use an application.".into();
@@ -23457,6 +23626,9 @@ mod tests {
         assert!(!asks(&act(), &full));
         let next = runtime.tool_approval_request(&act(), descriptor).unwrap();
         assert!(!next.reason.contains("Computer use starts here"));
+        let question = DesktopQuestion::of(&act().input, &next).unwrap();
+        assert_eq!(question.window, "No such window 7f3a");
+        assert_eq!(question.steps.as_deref(), Some("press Save"));
     }
 
     #[test]

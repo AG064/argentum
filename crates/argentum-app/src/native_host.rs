@@ -855,6 +855,7 @@ fn wire_host_to_ui(
     session: &mut NativeHostSession,
 ) -> Result<(), NativeHostError> {
     seed_missing_profiles(runtime, host, seed_profiles)?;
+    host.ask_beside_applications(runtime.handle());
 
     // Settings > Devices reads the identity and paired devices itself, and can
     // offer this app's runtime to paired devices while the owner allows it.

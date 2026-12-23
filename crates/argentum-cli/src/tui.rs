@@ -2750,6 +2750,7 @@ pub async fn run_interactive(mut host: CommandHost, options: TuiOptions) -> Resu
         )
         .await;
     }
+    host.ask_beside_applications(&tokio::runtime::Handle::current());
     let session_result = run_tty_session(&mut host, options).await;
     finish_session_shutdown(session_result, host.shutdown().await)
 }
