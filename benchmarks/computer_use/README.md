@@ -43,8 +43,9 @@ python benchmarks/computer_use/run.py --model MODEL --endpoint http://127.0.0.1:
 ```
 
 This runs Argentum with a database in memory against an endpoint without a key, such as
-llama.cpp. The example program says yes to using the test application and refuses everything
-else that asks. Looking at windows does not ask after the first time, so use a model you trust
-with the titles and text of your open windows, or close them. `--output FOLDER` keeps the log.
+llama.cpp. The example program says yes to using the test application and to listing the open
+windows, and refuses everything else that asks. Looking at windows does not ask after the
+first time, so use a model you trust with the titles and text of your open windows, or close
+them. `--output FOLDER` keeps the log.
 
 The test application opens behind your other windows in both unattended modes.

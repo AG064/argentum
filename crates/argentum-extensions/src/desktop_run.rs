@@ -59,8 +59,8 @@ use crate::desktop::{
 use crate::desktop_drawn::{self, Reader};
 use crate::desktop_sign;
 use crate::screen_view::{
-    changes, clip, lines, number, one_line, plain, whole_view, Can, Control, Found, Target, DRAWN,
-    MAX_NAME, MAX_VALUE,
+    changes, clip, lines, number, one_line, plain, whole_view, window_title, Can, Control, Found,
+    Target, DRAWN, KIND_WAIT, MAX_NAME, MAX_VALUE, NOTHING_CHANGED,
 };
 
 /// Controls read from one application.
@@ -510,6 +510,14 @@ impl Engine {
                 view
             }
         };
+        let clicked = steps[..done]
+            .iter()
+            .any(|step| step.kind == DesktopStepKind::Click);
+        let view = if clicked && view == NOTHING_CHANGED {
+            view + "Some programs ignore a click while they are behind other windows. Use `press` on the control.\n"
+        } else {
+            view
+        };
         let elapsed = clock.elapsed();
         let head = match (&stopped, steps.is_empty()) {
             (_, true) => String::new(),
@@ -674,7 +682,8 @@ impl Engine {
         watch: &Watch,
         cancel: &CancellationToken,
     ) -> Result<(), Stop> {
-        let deadline = Instant::now() + STEP_WAIT;
+        let started = Instant::now();
+        let deadline = started + STEP_WAIT;
         let Some(target) = step
             .on
             .as_deref()
@@ -718,6 +727,15 @@ impl Engine {
                         Ok(()) if step.kind == DesktopStepKind::Wait => {
                             return Ok(());
                         }
+                        Ok(()) if step.kind == DesktopStepKind::Click && menu_item(node) => {
+                            shown();
+                            watch.mark();
+                            let press = DesktopStep {
+                                kind: DesktopStepKind::Press,
+                                ..step.clone()
+                            };
+                            return self.act(node, &press, cancel);
+                        }
                         Ok(()) if node.at.is_some() || step.kind == DesktopStepKind::Click => {
                             shown();
                             return self.click_node(node, step, watch);
@@ -744,10 +762,12 @@ impl Engine {
                 looked = true;
                 continue;
             }
+            if started.elapsed() > KIND_WAIT
+                && target.any_kind(nodes, step.kind, &|node| ready(node).is_ok())
+            {
+                continue;
+            }
             if Instant::now() > deadline {
-                if target.any_kind(nodes, step.kind, &|node| ready(node).is_ok()) {
-                    continue;
-                }
                 return Err(Stop::Reason(reason));
             }
             watch.wait_for_change(seen);
@@ -1406,6 +1426,11 @@ fn usable_window(hwnd: HWND) -> Option<(String, String)> {
     Some((one_line(&title, 256), program))
 }
 
+/// Menus of a window behind others ignore a click, and pressing is the same.
+fn menu_item(node: &Node) -> bool {
+    node.role == "menuitem" && node.at.is_none() && (node.can.invoke || node.can.expand)
+}
+
 pub(crate) fn find_window(wanted: &str) -> Result<HWND, DesktopError> {
     let wanted = wanted.trim();
     if wanted.is_empty() || wanted.chars().count() > 256 {
@@ -1434,6 +1459,11 @@ pub(crate) fn find_window(wanted: &str) -> Result<HWND, DesktopError> {
         }
     }
     let matches = if exact.is_empty() { part } else { exact };
+    if matches.is_empty() {
+        if let Some(title) = window_title(&wanted) {
+            return find_window(title);
+        }
+    }
     match matches.as_slice() {
         [one] => Ok(*one),
         [] => Err(DesktopError::InvalidInput(

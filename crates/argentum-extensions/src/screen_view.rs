@@ -6,6 +6,7 @@
 //! can use one can use the other.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use argentum_domain::desktop::DesktopStepKind;
 
@@ -13,6 +14,12 @@ const MAX_LINES: usize = 300;
 const MAX_VIEW_BYTES: usize = 24 * 1024;
 pub(crate) const MAX_NAME: usize = 160;
 pub(crate) const MAX_VALUE: usize = 200;
+
+pub(crate) const NOTHING_CHANGED: &str = "Nothing visible changed.\n";
+
+/// How long a step waits for the kind of control it names, before the only one
+/// with that name will do.
+pub(crate) const KIND_WAIT: Duration = Duration::from_secs(1);
 
 /// The role of text that was read from a picture.
 pub(crate) const DRAWN: &str = "drawn";
@@ -256,7 +263,7 @@ pub(crate) fn changes(before: &[String], after: &[String]) -> Option<String> {
     let gone = left_out(before, count(after));
     let new = left_out(after, count(before));
     if gone.is_empty() && new.is_empty() {
-        return Some("Nothing visible changed.\n".into());
+        return Some(NOTHING_CHANGED.into());
     }
     if gone.len() + new.len() > after.len() {
         return None;
@@ -333,7 +340,7 @@ impl Target {
         }
     }
 
-    /// For a step that waited in vain for a control of the kind it names: when
+    /// For a step that waited a moment in vain for a control of the kind it names: when
     /// exactly one control has that name, it is the one, whatever its kind.
     pub fn any_kind<T: AsRef<Control>>(
         &mut self,
@@ -451,6 +458,13 @@ impl Target {
     }
 }
 
+/// A window title out of a line of the view, such as `window "Settings" #1`.
+#[cfg(windows)]
+pub(crate) fn window_title(line: &str) -> Option<&str> {
+    let title = line.trim().strip_prefix("window \"")?;
+    title.rfind('"').map(|end| &title[..end])
+}
+
 /// Names without the marks that differ between what is shown and what a
 /// person writes: access keys, trailing dots and colons, case.
 pub(crate) fn plain(name: &str) -> String {
@@ -559,6 +573,15 @@ mod tests {
         assert!(!Target::parse("link \"Delete\"").any_kind(&nodes, press, &|_| true));
         assert!(!Target::parse("link \"Del\"").any_kind(&nodes, press, &|_| true));
         assert!(!Target::parse("OK").any_kind(&nodes, press, &|_| true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_window_can_be_named_by_its_line() {
+        assert_eq!(window_title("window \"Settings\" #1"), Some("Settings"));
+        assert_eq!(window_title("window \"A \"b\" c\""), Some("A \"b\" c"));
+        assert_eq!(window_title("Settings"), None);
+        assert_eq!(window_title("window cleaner"), None);
     }
 
     #[test]
