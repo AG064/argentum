@@ -176,7 +176,7 @@ steps in one application: `press`, `click`, `set`, `type`, `check`, `expand`,
   screen, so any model that can call tools can use it. What an application draws
   itself, such as a game, is not readable.
 - While a run uses the phone, there is a red frame around the screen, a ring on the
-  control in use, and an Argentum: Stop button over the clock in the status bar. The
+  control in use, a cursor that says each step, and an Argentum: Stop button over the clock in the status bar. The
   frame and the ring let every touch through. Stop ends phone use for that run.
 - When a step needs your approval, Argentum comes to the front and asks. After you
   allow it, the application comes back.

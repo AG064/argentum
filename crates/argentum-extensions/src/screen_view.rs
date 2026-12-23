@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use argentum_domain::desktop::DesktopStepKind;
+use argentum_domain::desktop::{DesktopStep, DesktopStepKind};
 
 const MAX_LINES: usize = 300;
 const MAX_VIEW_BYTES: usize = 24 * 1024;
@@ -494,6 +494,48 @@ pub(crate) fn one_line(text: &str, limit: usize) -> String {
     )
 }
 
+/// Beside the cursor while the model decides what to do next.
+pub(crate) const THINKING: &str = "Thinking about the next step";
+const MAX_WORDS_NAME: usize = 32;
+
+/// What a step does, in a few words for the person at the screen. It never says
+/// what is typed, because that can be a secret.
+pub(crate) fn words(step: &DesktopStep, name: &str, number: usize, steps: usize) -> String {
+    use DesktopStepKind as K;
+    let on = step.on.as_deref().unwrap_or("").trim();
+    // `button "Save" #2` is Save to a person.
+    let quoted = on
+        .split_once('"')
+        .and_then(|(_, rest)| rest.rsplit_once('"'))
+        .map_or(on, |(name, _)| name);
+    let name = one_line(
+        if name.trim().is_empty() { quoted } else { name },
+        MAX_WORDS_NAME,
+    );
+    let text = step.text.as_deref().unwrap_or("");
+    let doing = match step.kind {
+        K::Press => format!("Pressing {name}"),
+        K::Click => format!("Clicking {name}"),
+        K::Set => format!("Filling in {name}"),
+        K::Check => format!(
+            "Turning {} {name}",
+            if text == "off" { "off" } else { "on" }
+        ),
+        K::Expand => format!("Opening {name}"),
+        K::Collapse => format!("Closing {name}"),
+        K::Scroll => format!("Scrolling {}", one_line(text, 8)),
+        K::Wait => format!("Waiting for {name}"),
+        K::Keys => format!("Pressing {}", one_line(text, MAX_WORDS_NAME)),
+        K::Type if name.is_empty() => "Typing".to_owned(),
+        K::Type => format!("Typing in {name}"),
+    };
+    if steps > 1 {
+        format!("{doing} ({number} of {steps})")
+    } else {
+        doing
+    }
+}
+
 pub(crate) fn clip(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
@@ -504,6 +546,35 @@ pub(crate) fn clip(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_words_beside_the_cursor_name_the_step_and_never_what_is_typed() {
+        let step = |step: &str| serde_json::from_str::<DesktopStep>(step).unwrap();
+        for (one, name, said) in [
+            (
+                r#"{"do":"press","on":"button \"Save\" #2"}"#,
+                "",
+                "Pressing Save",
+            ),
+            (r#"{"do":"press","on":"id:ok"}"#, "OK", "Pressing OK"),
+            (
+                r#"{"do":"set","on":"Name","text":"hunter2"}"#,
+                "",
+                "Filling in Name",
+            ),
+            (r#"{"do":"type","text":"hunter2"}"#, "", "Typing"),
+            (
+                r#"{"do":"check","on":"Gift","text":"off"}"#,
+                "",
+                "Turning off Gift",
+            ),
+            (r#"{"do":"keys","text":"Ctrl+S"}"#, "", "Pressing Ctrl+S"),
+        ] {
+            assert_eq!(words(&step(one), name, 1, 1), said);
+        }
+        let last = words(&step(r#"{"do":"wait","on":"Done"}"#), "", 2, 5);
+        assert_eq!(last, "Waiting for Done (2 of 5)");
+    }
 
     fn text(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| (*line).to_owned()).collect()

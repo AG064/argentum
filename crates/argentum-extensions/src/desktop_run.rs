@@ -59,8 +59,8 @@ use crate::desktop::{
 use crate::desktop_drawn::{self, Reader};
 use crate::desktop_sign;
 use crate::screen_view::{
-    changes, clip, lines, number, one_line, plain, whole_view, window_title, Can, Control, Found,
-    Target, DRAWN, KIND_WAIT, MAX_NAME, MAX_VALUE, NOTHING_CHANGED,
+    changes, clip, lines, number, one_line, plain, whole_view, window_title, words, Can, Control,
+    Found, Target, DRAWN, KIND_WAIT, MAX_NAME, MAX_VALUE, NOTHING_CHANGED, THINKING,
 };
 
 /// Controls read from one application.
@@ -475,12 +475,13 @@ impl Engine {
         };
         let mut done = 0;
         let mut stopped = None;
-        for step in steps {
+        for (index, step) in steps.iter().enumerate() {
             if clock.elapsed() > RUN_WAIT {
                 stopped = Some("the run took longer than 30 seconds".to_owned());
                 break;
             }
-            match self.step(root, process, step, &mut nodes, &watch, cancel) {
+            let say = |name: &str| words(step, name, index + 1, steps.len());
+            match self.step(root, process, step, &mut nodes, &watch, cancel, &say) {
                 Ok(()) => done += 1,
                 Err(Stop::Failed(DesktopError::Cancelled)) => return Err(DesktopError::Cancelled),
                 Err(stop) => {
@@ -489,6 +490,7 @@ impl Engine {
                 }
             }
         }
+        desktop_sign::saying(root, THINKING.into());
         let after = if steps.is_empty() {
             Some(nodes)
         } else if unsafe { IsWindow(Some(root)) }.as_bool() {
@@ -673,6 +675,7 @@ impl Engine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn step(
         &mut self,
         root: HWND,
@@ -681,6 +684,7 @@ impl Engine {
         nodes: &mut Vec<Node>,
         watch: &Watch,
         cancel: &CancellationToken,
+        say: &dyn Fn(&str) -> String,
     ) -> Result<(), Stop> {
         let started = Instant::now();
         let deadline = started + STEP_WAIT;
@@ -691,13 +695,20 @@ impl Engine {
             .filter(|on| !on.is_empty())
         else {
             check_live(root, process)?;
+            // Only real key names are shown, never text that was meant to be typed.
+            if step.kind == DesktopStepKind::Keys {
+                for chord in chords(step) {
+                    parse_chord(chord)?;
+                }
+            }
+            desktop_sign::saying(root, say(""));
             watch.mark();
             return keyboard(&self.uia, root, step, cancel);
         };
         if step.kind == DesktopStepKind::Click {
             if let Some(at) = argentum_domain::desktop::click_point(target) {
                 check_live(root, process)?;
-                desktop_sign::touching(root, root, around(root, at));
+                desktop_sign::touching(root, root, around(root, at), say(""));
                 return click(root, at, watch);
             }
         }
@@ -721,7 +732,7 @@ impl Engine {
                     }
                     let shown = || {
                         let place = node.at.map_or(node.place, |at| around(node.top, at));
-                        desktop_sign::touching(root, node.top, place);
+                        desktop_sign::touching(root, node.top, place, say(&node.name));
                     };
                     match ready(node) {
                         Ok(()) if step.kind == DesktopStepKind::Wait => {
@@ -770,6 +781,7 @@ impl Engine {
             if Instant::now() > deadline {
                 return Err(Stop::Reason(reason));
             }
+            desktop_sign::saying(root, format!("Waiting. Next: {}", say("")));
             watch.wait_for_change(seen);
         }
     }

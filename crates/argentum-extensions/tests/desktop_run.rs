@@ -132,15 +132,19 @@ fn a_window_in_use_is_marked_and_the_mark_is_never_in_the_way() {
     let fixture = fixture();
     let target = HWND(isize::from_str_radix(&fixture.hwnd[2..], 16).unwrap() as *mut _);
     let on_target = || {
-        signs()
+        let all = signs();
+        all.clone()
             .into_iter()
             .filter(|sign| {
                 // Other tests of this file use windows at the same time.
                 let mut below = *sign;
-                for _ in 0..3 {
+                for _ in 0..4 {
                     below = unsafe { GetWindow(below, GW_HWNDNEXT) }.unwrap_or_default();
                     if below == target {
                         return true;
+                    }
+                    if !all.contains(&below) {
+                        return false;
                     }
                 }
                 false
@@ -151,22 +155,30 @@ fn a_window_in_use_is_marked_and_the_mark_is_never_in_the_way() {
     let steps = [step(K::Check, "Remember", Some("on"))];
     let run = desktop_run::run("sign", &fixture.hwnd, &steps, &cancel).unwrap();
     assert_eq!(run.done, 1, "{}", run.text);
-    // The outline and the ring on the check box.
-    assert!(soon(|| on_target().len() == 2), "{:?}", on_target());
+    // The outline, the ring on the check box, and the cursor.
+    assert!(soon(|| on_target().len() == 3), "{:?}", on_target());
     for sign in on_target() {
         let style = WINDOW_EX_STYLE(unsafe { GetWindowLongW(sign, GWL_EXSTYLE) } as u32);
         assert!(style.contains(WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE));
         assert!(!style.contains(WS_EX_TOPMOST));
         assert_ne!(unsafe { GetForegroundWindow() }, sign);
     }
-    // The ring goes by itself, and the outline follows the window.
-    assert!(soon(|| on_target().len() == 1));
+    // The ring goes by itself. The outline and the cursor follow the window.
+    assert!(soon(|| on_target().len() == 2));
     let place = |window: HWND| {
         let mut place = RECT::default();
         unsafe { GetWindowRect(window, &mut place) }.unwrap();
         place
     };
-    let before = place(on_target()[0]);
+    let left = || {
+        let mut left = on_target()
+            .into_iter()
+            .map(|sign| place(sign).left)
+            .collect::<Vec<_>>();
+        left.sort_unstable();
+        left
+    };
+    let after = left().iter().map(|left| left + 50).collect::<Vec<_>>();
     let start = place(target);
     unsafe {
         SetWindowPos(
@@ -180,18 +192,14 @@ fn a_window_in_use_is_marked_and_the_mark_is_never_in_the_way() {
         )
     }
     .unwrap();
-    assert!(soon(|| on_target().first().is_some_and(|sign| place(
-        *sign
-    )
-    .left
-        == before.left + 50)));
+    assert!(soon(|| left() == after));
     // The sign is not one of the windows an agent can use.
     assert!(!desktop_run::windows(&cancel)
         .unwrap()
         .contains("ArgentumComputerUseSign"));
     desktop_sign::finished("someone else");
     std::thread::sleep(std::time::Duration::from_millis(100));
-    assert_eq!(on_target().len(), 1);
+    assert_eq!(on_target().len(), 2);
     desktop_sign::finished("sign");
     assert!(soon(|| on_target().is_empty()));
 }
