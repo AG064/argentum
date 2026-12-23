@@ -316,7 +316,7 @@ fn first_attempt_search_bounds_modes_and_privacy_have_specific_feedback() {
         let failure = parse_model_tool_input(&call("bad-search", "search_text", args)).unwrap_err();
         let body = failure
             .code
-            .content_with_issues(Some("PRIVATE_PATH"), &[failure.issue.unwrap()]);
+            .content_with_issues(Some("PRIVATE_PATH"), &[*failure.issue.unwrap()]);
         let retained = super::super::tool_feedback::retained_feedback(&body).unwrap();
         let value: Value = serde_json::from_str(&retained).unwrap();
         assert_eq!(value["correction_category"], category);
@@ -406,7 +406,12 @@ fn model_input_feedback_is_typed_bounded_and_does_not_echo_unknown_input() {
     assert_eq!(unknown.code, PreflightCode::UnknownField);
     let unknown_feedback = unknown.code.content_with_issues(
         None,
-        unknown.issue.into_iter().collect::<Vec<_>>().as_slice(),
+        unknown
+            .issue
+            .map(|issue| *issue)
+            .into_iter()
+            .collect::<Vec<_>>()
+            .as_slice(),
     );
     assert!(!unknown_feedback.contains("private_secret_field"));
     assert!(unknown_feedback.len() <= 2 * 1024);
@@ -488,7 +493,12 @@ fn polling_input_requires_integer_bounds_without_coercion() {
     assert_eq!(rejected.code, PreflightCode::InvalidArguments);
     let feedback = rejected.code.content_with_issues(
         None,
-        rejected.issue.into_iter().collect::<Vec<_>>().as_slice(),
+        rejected
+            .issue
+            .map(|issue| *issue)
+            .into_iter()
+            .collect::<Vec<_>>()
+            .as_slice(),
     );
     let feedback: Value = serde_json::from_str(&feedback).expect("poll feedback JSON");
     assert_eq!(feedback["executed"], false);
@@ -546,10 +556,17 @@ fn asynchronous_verifier_input_matches_its_advertised_runner_set() {
     ))
     .expect_err("an unadvertised project runner must not reach authorization");
     assert_eq!(rejected.code, PreflightCode::InvalidArguments);
-    let feedback: Value = serde_json::from_str(&rejected.code.content_with_issues(
-        None,
-        rejected.issue.into_iter().collect::<Vec<_>>().as_slice(),
-    ))
+    let feedback: Value = serde_json::from_str(
+        &rejected.code.content_with_issues(
+            None,
+            rejected
+                .issue
+                .map(|issue| *issue)
+                .into_iter()
+                .collect::<Vec<_>>()
+                .as_slice(),
+        ),
+    )
     .unwrap();
     assert_eq!(feedback["executed"], false);
     assert_eq!(feedback["issues"][0]["field"], "runner");

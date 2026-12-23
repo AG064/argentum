@@ -745,7 +745,7 @@ impl Engine {
                 continue;
             }
             if Instant::now() > deadline {
-                if target.any_kind(nodes, step.kind) {
+                if target.any_kind(nodes, step.kind, &|node| ready(node).is_ok()) {
                     continue;
                 }
                 return Err(Stop::Reason(reason));

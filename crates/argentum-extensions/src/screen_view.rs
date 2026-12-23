@@ -335,7 +335,12 @@ impl Target {
 
     /// For a step that waited in vain for a control of the kind it names: when
     /// exactly one control has that name, it is the one, whatever its kind.
-    pub fn any_kind<T: AsRef<Control>>(&mut self, nodes: &[T], kind: DesktopStepKind) -> bool {
+    pub fn any_kind<T: AsRef<Control>>(
+        &mut self,
+        nodes: &[T],
+        kind: DesktopStepKind,
+        ready: &dyn Fn(&T) -> bool,
+    ) -> bool {
         if self.role.is_none()
             || self.id.is_some()
             || self.number > 0
@@ -346,13 +351,21 @@ impl Target {
         }
         let mut same = nodes
             .iter()
-            .map(AsRef::as_ref)
-            .filter(|node| node.enabled && node.acts() && plain(&node.name) == self.name);
+            .filter(|node| {
+                let control = node.as_ref();
+                control.acts() && plain(&control.name) == self.name
+            })
+            .collect::<Vec<_>>();
         // Not when a control of the named kind is there, but cannot be used now.
-        let only = same
-            .next()
-            .is_some_and(|node| Some(node.role) != self.role.as_deref())
-            && same.next().is_none();
+        if same
+            .iter()
+            .any(|node| Some(node.as_ref().role) == self.role.as_deref())
+        {
+            return false;
+        }
+        // Windows lists a dialog a second time below its owner, which is disabled.
+        same.retain(|node| ready(node));
+        let only = same.len() == 1;
         if only {
             self.role = None;
         }
@@ -530,16 +543,22 @@ mod tests {
         let press = DesktopStepKind::Press;
         let mut target = Target::parse("drawn \"OK\"");
         assert!(matches!(target.find(&nodes, press, &|_| true), Found::None));
-        assert!(!target.any_kind(&nodes, DesktopStepKind::Wait));
-        assert!(target.any_kind(&nodes, press));
+        assert!(!target.any_kind(&nodes, DesktopStepKind::Wait, &|_| true));
+        assert!(target.any_kind(&nodes, press, &|_| true));
         assert!(matches!(
             target.find(&nodes, press, &|_| true),
             Found::One(1)
         ));
+        // A second copy that cannot be used does not count.
+        assert!(Target::parse("link \"Delete\"")
+            .any_kind(&nodes, press, &|node| { node.role == "button" }));
+        // A disabled control of the named kind is the one that was meant.
+        assert!(!Target::parse("button \"Delete\"")
+            .any_kind(&nodes, press, &|node| { node.role == "menuitem" }));
         // Two could be meant, or only a part of the name is right.
-        assert!(!Target::parse("link \"Delete\"").any_kind(&nodes, press));
-        assert!(!Target::parse("link \"Del\"").any_kind(&nodes, press));
-        assert!(!Target::parse("OK").any_kind(&nodes, press));
+        assert!(!Target::parse("link \"Delete\"").any_kind(&nodes, press, &|_| true));
+        assert!(!Target::parse("link \"Del\"").any_kind(&nodes, press, &|_| true));
+        assert!(!Target::parse("OK").any_kind(&nodes, press, &|_| true));
     }
 
     #[test]
