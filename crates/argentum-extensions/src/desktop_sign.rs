@@ -2,7 +2,9 @@
 // Copyright (C) 2026 AG064
 
 //! The sign on the screen while the agent uses a window: an outline around the
-//! window, a label beside it, and a ring around the control in use.
+//! window, a label beside it, a ring around the control in use, and a cursor of its
+//! own that goes from control to control and says what the agent does. The mouse
+//! of the person never moves for it.
 //!
 //! It never gets in the way. Clicks and the wheel pass through it, it cannot
 //! take the focus, and it lies directly above its window, so windows in front of
@@ -27,26 +29,29 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GdiFlush,
     GetMonitorInfoW, MonitorFromRect, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA,
     AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, HBITMAP, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS,
-    TRANSPARENT,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, HBITMAP, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindow, GetWindowLongW,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, PeekMessageW, RegisterClassW, SetWindowPos,
-    ShowWindow, UpdateLayeredWindow, GWL_EXSTYLE, GW_HWNDPREV, HWND_TOP, HWND_TOPMOST, MSG,
-    PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowRect, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PeekMessageW, RegisterClassW,
+    SetWindowPos, ShowWindow, UpdateLayeredWindow, GWL_EXSTYLE, GW_HWNDPREV, HWND_TOP,
+    HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::desktop::window_is_cloaked;
+use crate::desktop::{window_class, window_is_cloaked};
 
 /// The class of every window of the sign.
 pub const CLASS: PCWSTR = w!("ArgentumComputerUseSign");
+/// How long the cursor takes to the next control. No step waits for it.
+const GLIDE: Duration = Duration::from_millis(110);
+const GLIDE_FRAME: Duration = Duration::from_millis(8);
 const LABEL: &str = "Argentum is using this window";
 /// How long the sign outlasts the last call when nobody says that it is over.
 /// Longer than a model usually thinks between two calls.
@@ -72,6 +77,77 @@ struct Use {
     until: Instant,
     /// The window a control is in, where the control is, and until when to show it.
     control: Option<(isize, [i32; 4], Instant)>,
+    cursor: Cursor,
+}
+
+/// Where the cursor of the agent is, and what it says.
+#[derive(Debug, Clone)]
+struct Cursor {
+    /// The window it is over, and its place counted from the corner of that window,
+    /// so it moves with it.
+    top: isize,
+    at: (i32, i32),
+    /// Where on the screen it started from, and when.
+    from: (i32, i32),
+    since: Instant,
+    words: String,
+}
+
+impl Cursor {
+    fn new(window: HWND) -> Self {
+        let at = frame(window).map_or((0, 0), |frame| {
+            let corner = corner_of(window);
+            (
+                (frame.left + frame.right) / 2 - corner.0,
+                (frame.top + frame.bottom) / 2 - corner.1,
+            )
+        });
+        let corner = corner_of(window);
+        Self {
+            top: window.0 as isize,
+            at,
+            from: (corner.0 + at.0, corner.1 + at.1),
+            since: Instant::now(),
+            words: String::new(),
+        }
+    }
+
+    fn goal(&self) -> (i32, i32) {
+        let corner = corner_of(HWND(self.top as *mut c_void));
+        (corner.0 + self.at.0, corner.1 + self.at.1)
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        now.duration_since(self.since) < GLIDE
+    }
+
+    /// Where it is now, on the screen.
+    fn place(&self, now: Instant) -> (i32, i32) {
+        between(self.from, self.goal(), now.duration_since(self.since))
+    }
+
+    fn go(&mut self, top: HWND, to: (i32, i32)) {
+        let now = Instant::now();
+        self.from = self.place(now);
+        self.since = now;
+        let corner = corner_of(top);
+        self.top = top.0 as isize;
+        self.at = (to.0 - corner.0, to.1 - corner.1);
+    }
+}
+
+fn corner_of(window: HWND) -> (i32, i32) {
+    let mut place = RECT::default();
+    let _ = unsafe { GetWindowRect(window, &mut place) };
+    (place.left, place.top)
+}
+
+/// Fast at first and soft at the end.
+fn between(from: (i32, i32), to: (i32, i32), after: Duration) -> (i32, i32) {
+    let part = (after.as_secs_f32() / GLIDE.as_secs_f32()).clamp(0.0, 1.0);
+    let part = 1.0 - (1.0 - part).powi(3);
+    let step = |from: i32, to: i32| from + ((to - from) as f32 * part).round() as i32;
+    (step(from.0, to.0), step(from.1, to.1))
 }
 
 static USED: Mutex<Option<HashMap<isize, Use>>> = Mutex::new(None);
@@ -95,15 +171,29 @@ pub(crate) fn using(viewer: &str, window: HWND) {
             viewer: String::new(),
             until: Instant::now(),
             control: None,
+            cursor: Cursor::new(window),
         });
     viewer.clone_into(&mut entry.viewer);
+    entry.cursor.words = "Looking at this window".into();
     entry.until = Instant::now() + LINGER;
     CHANGED.notify_one();
 }
 
+/// What the agent does in `window` now, beside its cursor.
+pub(crate) fn saying(window: HWND, words: String) {
+    let mut used = USED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(entry) = used
+        .as_mut()
+        .and_then(|used| used.get_mut(&(window.0 as isize)))
+    {
+        entry.cursor.words = words;
+        CHANGED.notify_one();
+    }
+}
+
 /// A control of `window` is about to be used. `top` is the window it is in,
-/// which can be a dialog.
-pub(crate) fn touching(window: HWND, top: HWND, place: RECT) {
+/// which can be a dialog. The cursor goes there.
+pub(crate) fn touching(window: HWND, top: HWND, place: RECT, words: String) {
     if place.right <= place.left || place.bottom <= place.top {
         return;
     }
@@ -117,6 +207,14 @@ pub(crate) fn touching(window: HWND, top: HWND, place: RECT) {
             [place.left, place.top, place.right, place.bottom],
             Instant::now() + RING,
         ));
+        entry.cursor.go(
+            top,
+            (
+                place.left + (place.right - place.left) / 2,
+                place.top + (place.bottom - place.top) / 2,
+            ),
+        );
+        entry.cursor.words = words;
         CHANGED.notify_one();
     }
 }
@@ -141,6 +239,7 @@ fn follow() {
     }
     let mut outlines: HashMap<isize, Layer> = HashMap::new();
     let mut rings: HashMap<isize, Layer> = HashMap::new();
+    let mut cursors: HashMap<isize, Layer<Pointer>> = HashMap::new();
     let mut used = USED.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         let now = Instant::now();
@@ -152,18 +251,27 @@ fn follow() {
             });
             for (window, entry) in used.iter_mut() {
                 entry.control = entry.control.filter(|control| control.2 > now);
-                shown.push((*window, entry.control));
+                let top = HWND(entry.cursor.top as *mut c_void);
+                if !unsafe { IsWindow(Some(top)) }.as_bool() {
+                    // The dialog it was over is gone.
+                    entry.cursor = Cursor {
+                        words: std::mem::take(&mut entry.cursor.words),
+                        ..Cursor::new(HWND(*window as *mut c_void))
+                    };
+                }
+                shown.push((*window, entry.control, entry.cursor.clone()));
             }
         }
         // Whoever uses a window never waits for the drawing.
         drop(used);
-        outlines.retain(|window, _| shown.iter().any(|(used, _)| used == window));
+        outlines.retain(|window, _| shown.iter().any(|(used, ..)| used == window));
+        cursors.retain(|window, _| shown.iter().any(|(used, ..)| used == window));
         rings.retain(|window, _| {
             shown
                 .iter()
-                .any(|(used, control)| used == window && control.is_some())
+                .any(|(used, control, _)| used == window && control.is_some())
         });
-        for (window, control) in &shown {
+        for (window, control, cursor) in &shown {
             let target = HWND(*window as *mut c_void);
             if let Some(layer) = layer(&mut outlines, *window) {
                 layer.show(target, outline(target));
@@ -173,6 +281,10 @@ fn follow() {
                     let top = HWND(*top as *mut c_void);
                     layer.show(top, ring(top, *place));
                 }
+            }
+            if let Some(layer) = layer(&mut cursors, *window) {
+                let top = HWND(cursor.top as *mut c_void);
+                layer.show(top, pointer(top, cursor, now));
             }
         }
         let mut message = MSG::default();
@@ -186,7 +298,14 @@ fn follow() {
                 .unwrap_or_else(PoisonError::into_inner)
         } else {
             CHANGED
-                .wait_timeout(used, FOLLOW)
+                .wait_timeout(
+                    used,
+                    if shown.iter().any(|(.., cursor)| cursor.moving(now)) {
+                        GLIDE_FRAME
+                    } else {
+                        FOLLOW
+                    },
+                )
                 .unwrap_or_else(PoisonError::into_inner)
                 .0
         };
@@ -202,7 +321,10 @@ unsafe extern "system" fn plain(
     unsafe { DefWindowProcW(window, message, w, l) }
 }
 
-fn layer(layers: &mut HashMap<isize, Layer>, window: isize) -> Option<&mut Layer> {
+fn layer<D: Drawing>(
+    layers: &mut HashMap<isize, Layer<D>>,
+    window: isize,
+) -> Option<&mut Layer<D>> {
     if let std::collections::hash_map::Entry::Vacant(empty) = layers.entry(window) {
         empty.insert(Layer::new()?);
     }
@@ -226,7 +348,197 @@ struct Shape {
     scale: f32,
 }
 
-type Placed = (POINT, Shape);
+type Placed<D = Shape> = (POINT, D);
+
+/// Something a layer shows. Equal drawings are drawn once.
+trait Drawing: PartialEq {
+    fn size(&self) -> (i32, i32);
+    fn paint(&self, pixels: &mut [u32]);
+}
+
+impl Drawing for Shape {
+    fn size(&self) -> (i32, i32) {
+        (self.width, self.height)
+    }
+
+    fn paint(&self, pixels: &mut [u32]) {
+        draw(self, pixels);
+        if let Some(label) = self.label {
+            draw_label(LABEL, label, self.width, self.scale, pixels);
+        }
+    }
+}
+
+/// The cursor of the agent, with its words on one side.
+#[derive(Debug, Clone, PartialEq)]
+struct Pointer {
+    width: i32,
+    height: i32,
+    /// Where the tip is, inside the drawing.
+    tip: (i32, i32),
+    label: Option<[i32; 4]>,
+    words: String,
+    scale: f32,
+}
+
+/// The arrow at 100 percent scale, counted from its tip.
+const ARROW: [(f32, f32); 7] = [
+    (0.0, 0.0),
+    (0.0, 20.0),
+    (4.9, 15.6),
+    (8.4, 23.0),
+    (11.8, 21.4),
+    (8.4, 14.2),
+    (14.8, 14.2),
+];
+const ARROW_EDGE: f32 = 1.6;
+
+/// How far a point is outside the arrow. Negative inside it.
+fn from_arrow(x: f32, y: f32) -> f32 {
+    let mut nearest = f32::MAX;
+    let mut inside = false;
+    for (index, (ax, ay)) in ARROW.iter().enumerate() {
+        let (bx, by) = ARROW[(index + 1) % ARROW.len()];
+        let (dx, dy) = (bx - ax, by - ay);
+        let along = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        nearest = nearest.min((x - ax - along * dx).hypot(y - ay - along * dy));
+        if (*ay > y) != (by > y) && x < ax + (y - ay) * dx / dy {
+            inside = !inside;
+        }
+    }
+    if inside {
+        -nearest
+    } else {
+        nearest
+    }
+}
+
+impl Drawing for Pointer {
+    fn size(&self) -> (i32, i32) {
+        (self.width, self.height)
+    }
+
+    /// A red arrow with a white edge, so it shows on every color.
+    fn paint(&self, pixels: &mut [u32]) {
+        pixels.fill(0);
+        if let Some(label) = self.label {
+            draw_label(&self.words, label, self.width, self.scale, pixels);
+        }
+        let reach = |value: f32| (value * self.scale).ceil() as i32;
+        for y in (self.tip.1 - reach(3.0)).max(0)..(self.tip.1 + reach(26.0)).min(self.height) {
+            for x in (self.tip.0 - reach(3.0)).max(0)..(self.tip.0 + reach(18.0)).min(self.width) {
+                let out = from_arrow(
+                    ((x - self.tip.0) as f32 + 0.5) / self.scale,
+                    ((y - self.tip.1) as f32 + 0.5) / self.scale,
+                ) * self.scale;
+                let all = (ARROW_EDGE * self.scale - out + 0.5).clamp(0.0, 1.0);
+                if all > 0.0 {
+                    let red = (0.5 - out).clamp(0.0, 1.0);
+                    let mix = |value: u32| (255.0 + (value as f32 - 255.0) * red + 0.5) as u32;
+                    pixels[(y * self.width + x) as usize] =
+                        blend((mix(RED.0), mix(RED.1), mix(RED.2)), all);
+                }
+            }
+        }
+    }
+}
+
+/// Where the cursor and its words are drawn. The words change side before they
+/// would leave the screen.
+fn pointer(top: HWND, cursor: &Cursor, now: Instant) -> Option<Placed<Pointer>> {
+    if !unsafe { IsWindowVisible(top) }.as_bool()
+        || unsafe { IsIconic(top) }.as_bool()
+        || window_is_cloaked(top)
+    {
+        return None;
+    }
+    let place = cursor.place(now);
+    let goal = cursor.goal();
+    let near = RECT {
+        left: goal.0,
+        top: goal.1,
+        right: goal.0 + 1,
+        bottom: goal.1 + 1,
+    };
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let _ = unsafe {
+        GetMonitorInfoW(
+            MonitorFromRect(&near, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        )
+    };
+    let scale = scale_of(top);
+    let words = if cursor.words.is_empty() {
+        0
+    } else {
+        (text_width(&cursor.words, scale) as f32 + 20.0 * scale) as i32
+    };
+    // The side is chosen for the goal, so it does not change on the way.
+    let (corner, pointer) = place_pointer(goal, monitor.rcWork, words, scale, &cursor.words);
+    Some((
+        POINT {
+            x: corner.x + place.0 - goal.0,
+            y: corner.y + place.1 - goal.1,
+        },
+        pointer,
+    ))
+}
+
+fn place_pointer(
+    tip: (i32, i32),
+    work: RECT,
+    label_width: i32,
+    scale: f32,
+    words: &str,
+) -> Placed<Pointer> {
+    let px = |value: f32| (value * scale).round() as i32;
+    let label_height = px(LABEL_HEIGHT);
+    // Counted from the tip.
+    let mut label = [px(14.0), px(24.0), 0, 0];
+    if tip.0 + label[0] + label_width > work.right {
+        label[0] = -label_width - px(4.0);
+    }
+    if tip.1 + label[1] + label_height > work.bottom {
+        label[1] = -label_height - px(6.0);
+    }
+    (label[2], label[3]) = (label[0] + label_width, label[1] + label_height);
+    let shown = label_width > 0;
+    let around = [-px(3.0), -px(3.0), px(18.0), px(26.0)];
+    let whole = if shown {
+        [
+            around[0].min(label[0]),
+            around[1].min(label[1]),
+            around[2].max(label[2]),
+            around[3].max(label[3]),
+        ]
+    } else {
+        around
+    };
+    (
+        POINT {
+            x: tip.0 + whole[0],
+            y: tip.1 + whole[1],
+        },
+        Pointer {
+            width: whole[2] - whole[0],
+            height: whole[3] - whole[1],
+            tip: (-whole[0], -whole[1]),
+            label: shown.then(|| {
+                [
+                    label[0] - whole[0],
+                    label[1] - whole[1],
+                    label[2] - whole[0],
+                    label[3] - whole[1],
+                ]
+            }),
+            words: words.to_owned(),
+            scale,
+        },
+    )
+}
 
 pub(crate) fn scale_of(window: HWND) -> f32 {
     match unsafe { GetDpiForWindow(window) } {
@@ -289,7 +601,7 @@ fn outline(window: HWND) -> Option<Placed> {
     };
     let full = unsafe { IsZoomed(window) }.as_bool();
     let scale = scale_of(window);
-    let width = (label_width(scale) as f32 + 24.0 * scale) as i32;
+    let width = (text_width(LABEL, scale) as f32 + 24.0 * scale) as i32;
     Some(place_outline(
         frame,
         monitor.rcWork,
@@ -541,7 +853,7 @@ pub(crate) fn font(scale: f32, size: i32, weight: i32) -> HFONT {
     }
 }
 
-fn label_width(scale: f32) -> i32 {
+fn text_width(text: &str, scale: f32) -> i32 {
     let Some(picture) = Picture::new(1, 1) else {
         return i32::MAX / 4;
     };
@@ -551,9 +863,9 @@ fn label_width(scale: f32) -> i32 {
         SelectObject(picture.dc, font.into());
         DrawTextW(
             picture.dc,
-            &mut LABEL.encode_utf16().collect::<Vec<_>>(),
+            &mut text.encode_utf16().collect::<Vec<_>>(),
             &mut place,
-            DT_CALCRECT | DT_SINGLELINE,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
         );
         drop(picture);
         let _ = DeleteObject(font.into());
@@ -562,14 +874,14 @@ fn label_width(scale: f32) -> i32 {
 }
 
 /// White words on the red of the outline.
-fn draw_label(label: [i32; 4], shape: &Shape, pixels: &mut [u32]) {
+fn draw_label(text: &str, label: [i32; 4], width: i32, scale: f32, pixels: &mut [u32]) {
     let (wide, high) = (label[2] - label[0], label[3] - label[1]);
     let Some(mut words) = Picture::new(wide, high) else {
         return;
     };
     words.pixels().fill(0);
     unsafe {
-        let font = font(shape.scale, 12, 600);
+        let font = font(scale, 12, 600);
         let before = SelectObject(words.dc, font.into());
         SetBkMode(words.dc, TRANSPARENT);
         SetTextColor(words.dc, COLORREF(0x00FF_FFFF));
@@ -581,9 +893,9 @@ fn draw_label(label: [i32; 4], shape: &Shape, pixels: &mut [u32]) {
         };
         DrawTextW(
             words.dc,
-            &mut LABEL.encode_utf16().collect::<Vec<_>>(),
+            &mut text.encode_utf16().collect::<Vec<_>>(),
             &mut place,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
         SelectObject(words.dc, before);
         let _ = DeleteObject(font.into());
@@ -601,7 +913,7 @@ fn draw_label(label: [i32; 4], shape: &Shape, pixels: &mut [u32]) {
             if alpha > 0.0 {
                 let white = words[(y * wide + x) as usize] & 0xFF;
                 let mix = |red: u32| red + (255 - red) * white / 255;
-                pixels[((label[1] + y) * shape.width + label[0] + x) as usize] =
+                pixels[((label[1] + y) * width + label[0] + x) as usize] =
                     blend((mix(RED.0), mix(RED.1), mix(RED.2)), alpha);
             }
         }
@@ -609,12 +921,33 @@ fn draw_label(label: [i32; 4], shape: &Shape, pixels: &mut [u32]) {
 }
 
 /// One window of the sign.
-struct Layer {
+struct Layer<D: Drawing = Shape> {
     window: HWND,
-    shown: Option<Placed>,
+    shown: Option<Placed<D>>,
 }
 
-impl Layer {
+/// Whether nothing but the sign lies between a window and `sign` above it.
+fn directly_above(target: HWND, sign: HWND) -> bool {
+    let mut above = target;
+    for _ in 0..8 {
+        above = match unsafe { GetWindow(above, GW_HWNDPREV) } {
+            Ok(above) if above == sign => return true,
+            Ok(above)
+                if window_class(above).is_ok_and(|class| {
+                    class
+                        .encode_utf16()
+                        .eq(unsafe { CLASS.as_wide() }.iter().copied())
+                }) =>
+            {
+                above
+            }
+            _ => return false,
+        };
+    }
+    false
+}
+
+impl<D: Drawing> Layer<D> {
     fn new() -> Option<Self> {
         let window = unsafe {
             CreateWindowExW(
@@ -640,19 +973,19 @@ impl Layer {
     }
 
     /// Puts the sign at its place, directly above `target`.
-    fn show(&mut self, target: HWND, placed: Option<Placed>) {
-        let Some((at, shape)) = placed else {
+    fn show(&mut self, target: HWND, placed: Option<Placed<D>>) {
+        let Some((at, shape)) = &placed else {
             if self.shown.take().is_some() {
                 let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
             }
             return;
         };
         if self.shown != placed {
-            let same = self.shown.is_some_and(|(_, shown)| shown == shape);
+            let same = self.shown.as_ref().is_some_and(|(_, shown)| shown == shape);
             let done = if same {
-                self.put(at)
+                self.put(*at)
             } else {
-                self.draw(at, &shape)
+                self.draw(*at, shape)
             };
             if !done {
                 return;
@@ -660,8 +993,8 @@ impl Layer {
         }
         let new = self.shown.is_none();
         self.shown = placed;
-        let above = unsafe { GetWindow(target, GW_HWNDPREV) }.unwrap_or_default();
-        if new || above != self.window {
+        if new || !directly_above(target, self.window) {
+            let above = unsafe { GetWindow(target, GW_HWNDPREV) }.unwrap_or_default();
             let topmost = |window: HWND| {
                 let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) };
                 style as u32 & WS_EX_TOPMOST.0 != 0
@@ -707,18 +1040,16 @@ impl Layer {
         .is_ok()
     }
 
-    fn draw(&self, at: POINT, shape: &Shape) -> bool {
-        let Some(mut picture) = Picture::new(shape.width, shape.height) else {
+    fn draw(&self, at: POINT, shape: &D) -> bool {
+        let (width, height) = shape.size();
+        let Some(mut picture) = Picture::new(width, height) else {
             return false;
         };
         let pixels = picture.pixels();
-        draw(shape, pixels);
-        if let Some(label) = shape.label {
-            draw_label(label, shape, pixels);
-        }
+        shape.paint(pixels);
         let size = SIZE {
-            cx: shape.width,
-            cy: shape.height,
+            cx: width,
+            cy: height,
         };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -743,7 +1074,7 @@ impl Layer {
     }
 }
 
-impl Drop for Layer {
+impl<D: Drawing> Drop for Layer<D> {
     fn drop(&mut self) {
         let _ = unsafe { DestroyWindow(self.window) };
     }
@@ -771,10 +1102,7 @@ mod tests {
 
     fn drawing(shape: &Shape) -> Vec<u32> {
         let mut pixels = vec![0; (shape.width * shape.height) as usize];
-        draw(shape, &mut pixels);
-        if let Some(label) = shape.label {
-            draw_label(label, shape, &mut pixels);
-        }
+        shape.paint(&mut pixels);
         pixels
     }
 
@@ -821,6 +1149,38 @@ mod tests {
             let covered = pixels.iter().filter(|pixel| **pixel != 0).count() as i32;
             assert_eq!(covered, 2 * 3 * (shape.width + shape.height) - 4 * 9);
         }
+    }
+
+    #[test]
+    fn the_cursor_points_at_its_place_and_keeps_its_words_on_the_screen() {
+        for scale in [1.0, 1.25, 2.0] {
+            for tip in [(400, 300), (1915, 300), (400, 1035), (1919, 1039), (0, 0)] {
+                let (at, pointer) = place_pointer(tip, WORK, 180, scale, "Pressing Save");
+                assert_eq!((at.x + pointer.tip.0, at.y + pointer.tip.1), tip);
+                let label = pointer.label.unwrap();
+                assert!(at.x + label[0] >= WORK.left && at.x + label[2] <= WORK.right);
+                assert!(at.y + label[1] >= WORK.top && at.y + label[3] <= WORK.bottom);
+                let mut pixels = vec![0; (pointer.width * pointer.height) as usize];
+                pointer.paint(&mut pixels);
+                let red = |x: f32, y: f32| {
+                    let x = pointer.tip.0 + (x * scale) as i32;
+                    let y = pointer.tip.1 + (y * scale) as i32;
+                    pixels[(y * pointer.width + x) as usize]
+                };
+                assert_eq!(red(3.0, 10.0), blend(RED, 1.0), "{tip:?} {scale}");
+                assert_eq!(red(16.5, 4.0) >> 24, 0, "beside the arrow");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cursor_reaches_the_next_control_in_a_moment() {
+        let (from, to) = ((10, 900), (1500, 40));
+        assert_eq!(between(from, to, Duration::ZERO), from);
+        assert_eq!(between(from, to, GLIDE), to);
+        assert_eq!(between(from, to, Duration::from_secs(9)), to);
+        let half = between(from, to, GLIDE / 2);
+        assert!(half.0 > 1_200 && half.1 < 200, "{half:?}");
     }
 
     #[test]

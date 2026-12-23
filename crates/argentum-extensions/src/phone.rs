@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::screen_view::{
-    changes, lines, number, one_line, whole_view, Can, Control, Found, Target, KIND_WAIT, MAX_NAME,
-    MAX_VALUE,
+    changes, lines, number, one_line, whole_view, words, Can, Control, Found, Target, KIND_WAIT,
+    MAX_NAME, MAX_VALUE, THINKING,
 };
 
 /// Controls read from one screen, and applications listed.
@@ -573,16 +573,17 @@ impl Engine {
         let _busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
         self.check(viewer, cancel)?;
         self.seen().using.insert(viewer.to_owned());
-        self.ask(&json!({"op": "sign", "on": true}))?;
+        self.ask(&json!({"op": "sign", "on": true, "words": "Looking at the screen"}))?;
         let mut screen = self.open(&app, viewer, cancel)?;
         let mut done = 0;
         let mut stopped = None;
-        for step in steps {
+        for (index, step) in steps.iter().enumerate() {
             if clock.elapsed() > RUN_WAIT {
                 stopped = Some("the run took longer than 60 seconds".to_owned());
                 break;
             }
-            match self.step(&app, step, &mut screen, viewer, cancel) {
+            let say = |name: &str| words(step, name, index + 1, steps.len());
+            match self.step(&app, step, &mut screen, viewer, cancel, &say) {
                 Ok(()) => done += 1,
                 Err(Stop::Failed(
                     error @ (PhoneError::Cancelled
@@ -599,6 +600,7 @@ impl Engine {
                 }
             }
         }
+        let _ = self.ask(&json!({"op": "sign", "on": true, "words": THINKING}));
         if !steps.is_empty() {
             screen = self.look_when_quiet(viewer, cancel)?;
         }
@@ -757,14 +759,17 @@ impl Engine {
         screen: &mut Screen,
         viewer: &str,
         cancel: &CancellationToken,
+        say: &dyn Fn(&str) -> String,
     ) -> Result<(), Stop> {
         use DesktopStepKind as K;
         let started = Instant::now();
         let deadline = started + STEP_WAIT;
-        let text = step.text.as_deref().unwrap_or("");
         let on = step.on.as_deref().map(str::trim).unwrap_or("");
         if step.kind == K::Keys && on.is_empty() {
-            for key in keys(step)? {
+            // Only real key names are shown, never text that was meant to be typed.
+            let keys = keys(step)?;
+            let _ = self.ask(&json!({"op": "sign", "on": true, "words": say("")}));
+            for key in keys {
                 self.check(viewer, cancel)?;
                 self.ask(&json!({"op": "key", "app": app.package, "key": key}))?;
                 *screen = self.look_after(screen, viewer, cancel)?;
@@ -774,6 +779,9 @@ impl Engine {
         if step.kind == K::Click {
             if let Some((x, y)) = click_point(on) {
                 self.check(viewer, cancel)?;
+                let place = [x - 1, y - 1, x + 1, y + 1];
+                let _ =
+                    self.ask(&json!({"op": "sign", "on": true, "place": place, "words": say("")}));
                 self.ask(&json!({"op": "tap", "app": app.package, "at": [x, y]}))?;
                 *screen = self.look_after(screen, viewer, cancel)?;
                 return Ok(());
@@ -806,7 +814,7 @@ impl Engine {
                             return Err(Stop::Reason("password fields are never used".into()))
                         }
                         Ok(()) if step.kind == K::Wait => return Ok(()),
-                        Ok(()) => match self.act(app, screen, node, step.kind, text) {
+                        Ok(()) => match self.act(app, screen, node, step, say) {
                             // The screen moved on after it was read. Look again.
                             Err(PhoneError::Input(reason)) if reason.contains("changed before") => {
                                 reason
@@ -859,17 +867,21 @@ impl Engine {
         app: &App,
         screen: &Screen,
         node: &Node,
-        kind: DesktopStepKind,
-        text: &str,
+        step: &DesktopStep,
+        say: &dyn Fn(&str) -> String,
     ) -> Result<(), PhoneError> {
         use DesktopStepKind as K;
+        let kind = step.kind;
+        let text = step.text.as_deref().unwrap_or("");
         let control = &node.control;
         let unable = || {
             Err(PhoneError::Input(
                 "this control cannot do that. Look at the application for what it can do".into(),
             ))
         };
-        let _ = self.ask(&json!({"op": "sign", "on": true, "place": node.place}));
+        let _ = self.ask(
+            &json!({"op": "sign", "on": true, "place": node.place, "words": say(&control.name)}),
+        );
         let action = match kind {
             K::Check if control.can.toggle => {
                 if control.toggle == Some(text == "on") {
