@@ -4,7 +4,7 @@
 //! One model run for `benchmarks/computer_use/run.py`. Not part of a release.
 //!
 //! It stands in for the owner in one thing: it says yes to using the program it
-//! is given. Everything else that asks is refused. The database is in memory,
+//! is given, and to listing the open windows. Everything else that asks is refused. The database is in memory,
 //! so nothing of the owner's setup is read or changed.
 //!
 //! `computer_use_bench PROGRAM WORKSPACE ENDPOINT MODEL LIMITS THINKING PROMPT`
@@ -20,7 +20,9 @@ fn answer(program: &str, approval: &ApprovalRequest) -> AppCommand {
     // Argentum ends the reason with the window it found: its title in quotes
     // and its program. The dialogs of the program count too.
     let found = approval.reason.ends_with(&format!("\" ({program})."));
-    if matches!(approval.tool_id.as_str(), "desktop_look" | "desktop_run") && found {
+    // The list of windows, which stays between this computer and the endpoint.
+    let list = approval.tool_id == "desktop_look" && approval.target == "open windows";
+    if list || matches!(approval.tool_id.as_str(), "desktop_look" | "desktop_run") && found {
         AppCommand::ApproveTool {
             approval_id,
             scope: ApprovalScope::Once,

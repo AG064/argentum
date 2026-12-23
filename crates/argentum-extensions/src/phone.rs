@@ -24,7 +24,8 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::screen_view::{
-    changes, lines, number, one_line, whole_view, Can, Control, Found, Target, MAX_NAME, MAX_VALUE,
+    changes, lines, number, one_line, whole_view, Can, Control, Found, Target, KIND_WAIT, MAX_NAME,
+    MAX_VALUE,
 };
 
 /// Controls read from one screen, and applications listed.
@@ -758,7 +759,8 @@ impl Engine {
         cancel: &CancellationToken,
     ) -> Result<(), Stop> {
         use DesktopStepKind as K;
-        let deadline = Instant::now() + STEP_WAIT;
+        let started = Instant::now();
+        let deadline = started + STEP_WAIT;
         let text = step.text.as_deref().unwrap_or("");
         let on = step.on.as_deref().map(str::trim).unwrap_or("");
         if step.kind == K::Keys && on.is_empty() {
@@ -837,12 +839,14 @@ impl Engine {
                 Found::None if on.is_empty() => "no text field is in use".to_owned(),
                 Found::None => "there is no such control".to_owned(),
             };
-            if Instant::now() > deadline {
-                if target.any_kind(&nodes, step.kind, &|node: &Node| {
+            if started.elapsed() > KIND_WAIT
+                && target.any_kind(&nodes, step.kind, &|node: &Node| {
                     ready(&node.control).is_ok()
-                }) {
-                    continue;
-                }
+                })
+            {
+                continue;
+            }
+            if Instant::now() > deadline {
                 return Err(Stop::Reason(reason));
             }
             self.wait_for_change(screen.changes)?;

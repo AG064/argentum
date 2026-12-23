@@ -82,7 +82,8 @@ def tools(argentum):
         step("press", 'button "OK"'),
         step("wait", "Order saved"),
         step("press", "Tools"),
-        step("press", "Settings..."),
+        # A click on a menu item must work behind other windows too.
+        step("click", "Settings..."),
         step("check", "Keep a backup", "on"),
         step("press", 'button "OK"'),
         step("press", "Open code..."),
