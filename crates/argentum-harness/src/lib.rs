@@ -35,6 +35,7 @@ pub use lifecycle::{
 
 pub const DEFAULT_PROFILE_ID: &str = "focused";
 pub const CUSTOM_PROFILE_ID: &str = "custom";
+const FULL_ACCESS_PROFILE_ID: &str = "full-access";
 
 const MAX_REGISTRATIONS: usize = 128;
 const MAX_ID_BYTES: usize = 64;
@@ -567,13 +568,16 @@ impl HarnessRegistry {
         resolved.sandbox_scope = profile.sandbox_scope;
         resolved.approval_mode = profile.approval_mode;
         for capability in self.capabilities.values().filter(|item| item.configurable) {
+            // Full Access limits nothing, so what the owner turned on stays on.
+            let kept = profile.id == FULL_ACCESS_PROFILE_ID
+                && self.capability_is_enabled(policy, &capability.id);
             resolved.capability_enabled.insert(
                 capability.id.clone(),
                 profile
                     .capability_enabled
                     .get(&capability.id)
                     .copied()
-                    .unwrap_or(false),
+                    .unwrap_or(kept),
             );
         }
         Ok(self.reconcile_execution_policy(&resolved))
@@ -606,10 +610,10 @@ impl HarnessRegistry {
         {
             resolved.source_profile_id = Some(resolved.profile_id.clone());
         }
-        resolved.profile_id = CUSTOM_EXECUTION_PROFILE_ID.to_owned();
-        if resolved.sandbox_scope == SandboxScope::Unrestricted {
-            resolved.sandbox_scope = SandboxScope::WorkspaceWrite;
-            resolved.approval_mode = ApprovalMode::OnRisk;
+        // Full Access is about approvals and reach. Which capabilities are on is a
+        // separate choice, so changing one does not end it.
+        if resolved.profile_id != FULL_ACCESS_PROFILE_ID {
+            resolved.profile_id = CUSTOM_EXECUTION_PROFILE_ID.to_owned();
         }
         resolved
             .capability_enabled
@@ -664,7 +668,7 @@ impl HarnessRegistry {
 
         let mut resolved = policy.clone();
         if resolved.sandbox_scope == SandboxScope::Unrestricted
-            && resolved.profile_id != "full-access"
+            && resolved.profile_id != FULL_ACCESS_PROFILE_ID
         {
             resolved.sandbox_scope = SandboxScope::WorkspaceWrite;
             resolved.approval_mode = ApprovalMode::OnRisk;
@@ -716,18 +720,19 @@ impl HarnessRegistry {
         if let Some(profile) = self.execution_profiles.get(&resolved.profile_id) {
             let matches_profile = resolved.sandbox_scope == profile.sandbox_scope
                 && resolved.approval_mode == profile.approval_mode
-                && self
-                    .capabilities
-                    .values()
-                    .filter(|capability| capability.configurable)
-                    .all(|capability| {
-                        self.capability_is_enabled(&resolved, &capability.id)
-                            == profile
-                                .capability_enabled
-                                .get(&capability.id)
-                                .copied()
-                                .unwrap_or(false)
-                    });
+                && (profile.id == FULL_ACCESS_PROFILE_ID
+                    || self
+                        .capabilities
+                        .values()
+                        .filter(|capability| capability.configurable)
+                        .all(|capability| {
+                            self.capability_is_enabled(&resolved, &capability.id)
+                                == profile
+                                    .capability_enabled
+                                    .get(&capability.id)
+                                    .copied()
+                                    .unwrap_or(false)
+                        }));
             if !matches_profile {
                 resolved.profile_id = CUSTOM_EXECUTION_PROFILE_ID.to_owned();
             }
@@ -1497,7 +1502,7 @@ fn built_in_execution_profiles() -> Vec<ExecutionProfileRegistration> {
         ),
         verification_execution_profile(),
         execution_profile(
-            "full-access",
+            FULL_ACCESS_PROFILE_ID,
             "Full Access",
             "Run enabled capabilities without workspace containment or interactive approval.",
             50,
@@ -2286,6 +2291,43 @@ mod tests {
                 "{profile_id}"
             );
         }
+    }
+
+    #[test]
+    fn full_access_and_the_capabilities_are_separate_choices() {
+        let registry = HarnessRegistry::built_in().expect("registry");
+        let module = "module.web-fetch";
+        // What was on before stays on, and what Full Access names is on as well.
+        let on = registry
+            .set_capability_enabled(&HarnessExecutionPolicy::default(), module, true)
+            .expect("turn on");
+        assert_eq!(on.profile_id, CUSTOM_EXECUTION_PROFILE_ID);
+        let full = registry
+            .apply_execution_profile(&on, FULL_ACCESS_PROFILE_ID)
+            .expect("full access");
+        assert!(registry.capability_is_enabled(&full, module));
+        assert!(registry.capability_is_enabled(&full, "execution.shell"));
+        assert!(!registry.capability_is_enabled(&full, "module.images"));
+        // Any change keeps it, also after the policy is read again.
+        for (capability, enabled) in [(module, false), ("module.images", true)] {
+            let changed = registry
+                .set_capability_enabled(&full, capability, enabled)
+                .expect("change");
+            let changed = registry.reconcile_execution_policy(&changed);
+            assert_eq!(changed.profile_id, FULL_ACCESS_PROFILE_ID);
+            assert_eq!(changed.sandbox_scope, SandboxScope::Unrestricted);
+            assert_eq!(changed.approval_mode, ApprovalMode::Never);
+            assert_eq!(
+                registry.capability_is_enabled(&changed, capability),
+                enabled
+            );
+        }
+        // The other profiles still say which capabilities they have.
+        let guided = registry
+            .apply_execution_profile(&full, "guided")
+            .expect("guided");
+        assert!(!registry.capability_is_enabled(&guided, module));
+        assert_ne!(guided.sandbox_scope, SandboxScope::Unrestricted);
     }
 
     #[test]

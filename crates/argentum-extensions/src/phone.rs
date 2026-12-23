@@ -777,7 +777,7 @@ impl Engine {
                 return Ok(());
             }
         }
-        let target = Target::parse(on);
+        let mut target = Target::parse(on);
         let mut brought = false;
         loop {
             self.check(viewer, cancel)?;
@@ -838,6 +838,9 @@ impl Engine {
                 Found::None => "there is no such control".to_owned(),
             };
             if Instant::now() > deadline {
+                if target.any_kind(&nodes, step.kind) {
+                    continue;
+                }
                 return Err(Stop::Reason(reason));
             }
             self.wait_for_change(screen.changes)?;
@@ -864,6 +867,16 @@ impl Engine {
         let action = match kind {
             K::Check if control.can.toggle => {
                 if control.toggle == Some(text == "on") {
+                    return Ok(());
+                }
+                if control.can.invoke {
+                    "press"
+                } else {
+                    "tap"
+                }
+            }
+            K::Check if control.can.select && text == "on" => {
+                if control.selected {
                     return Ok(());
                 }
                 if control.can.invoke {

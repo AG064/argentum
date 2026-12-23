@@ -273,6 +273,16 @@ impl RuntimeService {
                     .into(),
             );
         }
+        if !notes.is_empty()
+            && requested.sandbox_scope == SandboxScope::Unrestricted
+            && requested.approval_mode == argentum_domain::ApprovalMode::Never
+        {
+            notes.push(
+                "Full Access stays on, so this works without asking, apart from new web \
+                 addresses and the first use of your applications."
+                    .into(),
+            );
+        }
         for item in &snapshot.capabilities {
             let on = |policy| {
                 self.with_harness(|harness| harness.capability_is_enabled(policy, &item.id))

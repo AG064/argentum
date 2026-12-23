@@ -23,6 +23,29 @@ impl ApprovalFailureContext {
     }
 }
 
+/// What an approval panel beside an application shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopQuestion {
+    pub window: String,
+    /// One step on each line. None when the approval must be read in Argentum.
+    pub steps: Option<String>,
+}
+
+impl DesktopQuestion {
+    pub(super) fn of(input: &ToolInput, approval: &ApprovalRequest) -> Option<Self> {
+        let ToolInput::DesktopRun { window, .. } = input else {
+            return None;
+        };
+        let steps = approval.target.split_once('\n')?.1;
+        // The first use has a notice to read, so it is answered in Argentum.
+        let notice = approval.reason.starts_with(DESKTOP_NOTICE);
+        Some(Self {
+            window: window.clone(),
+            steps: (!notice).then(|| steps.to_owned()),
+        })
+    }
+}
+
 pub(super) struct ApprovalChannel {
     pub closed: CancellationToken,
 }
@@ -142,6 +165,13 @@ impl RuntimeService {
             })?;
         }
         Ok(())
+    }
+
+    /// What to ask beside an application, while that approval waits.
+    pub fn desktop_question(&self, id: argentum_domain::ApprovalId) -> Option<DesktopQuestion> {
+        let entries = self.pending_approvals.lock().ok()?;
+        let pending = entries.get(&id)?;
+        DesktopQuestion::of(&pending.request.input, &pending.approval)
     }
 
     /// Trusted host wiring only. This declares a live interactive responder; it

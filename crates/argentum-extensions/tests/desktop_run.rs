@@ -84,7 +84,8 @@ fn a_whole_dialog_is_one_run() {
         step(K::Set, "Name", Some("Ada")),
         step(K::Check, "Remember", Some("on")),
         step(K::Press, "Save", None),
-        step(K::Press, "button \"OK\"", None),
+        // The wrong kind, and only one control has this name.
+        step(K::Press, "menuitem \"OK\"", None),
         step(K::Wait, "Saved Ada", None),
     ];
     let run = desktop_run::run("test", &fixture.hwnd, &steps, &cancel).unwrap();

@@ -313,16 +313,50 @@ impl Target {
                 number,
             };
         }
-        let name = rest
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix('"'))
-            .unwrap_or(rest);
+        // A line of the view goes on after the name: a value, a state, a place.
+        let mut name = rest;
+        if let Some(quoted) = rest.strip_prefix('"') {
+            let end = quoted.find("\" = ").or_else(|| quoted.rfind('"'));
+            if let Some(end) = end {
+                name = &quoted[..end];
+                let after = quoted[end + 1..].split_whitespace().next();
+                if let Some(value) = after.and_then(|word| word.strip_prefix('#')?.parse().ok()) {
+                    number = value;
+                }
+            }
+        }
         Self {
             role,
             name: plain(name),
             id: None,
             number,
         }
+    }
+
+    /// For a step that waited in vain for a control of the kind it names: when
+    /// exactly one control has that name, it is the one, whatever its kind.
+    pub fn any_kind<T: AsRef<Control>>(&mut self, nodes: &[T], kind: DesktopStepKind) -> bool {
+        if self.role.is_none()
+            || self.id.is_some()
+            || self.number > 0
+            || self.name.is_empty()
+            || kind == DesktopStepKind::Wait
+        {
+            return false;
+        }
+        let mut same = nodes
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|node| node.enabled && node.acts() && plain(&node.name) == self.name);
+        // Not when a control of the named kind is there, but cannot be used now.
+        let only = same
+            .next()
+            .is_some_and(|node| Some(node.role) != self.role.as_deref())
+            && same.next().is_none();
+        if only {
+            self.role = None;
+        }
+        only
     }
 
     /// Finds the control a step means. `ready` says whether one can be used now.
@@ -374,7 +408,7 @@ impl Target {
         let able = |node: &Control| match kind {
             DesktopStepKind::Press => node.acts(),
             DesktopStepKind::Set => node.can.set || node.password,
-            DesktopStepKind::Check => node.can.toggle,
+            DesktopStepKind::Check => node.can.toggle || node.can.select,
             DesktopStepKind::Expand | DesktopStepKind::Collapse => node.can.expand,
             DesktopStepKind::Scroll => node.can.scroll,
             _ => true,
@@ -460,8 +494,52 @@ mod tests {
         assert_eq!((target.name.as_str(), target.number), ("", 3));
         let target = Target::parse("edit id:first name");
         assert_eq!(target.id.as_deref(), Some("first name"));
+        // Whole lines of a view.
+        for (line, name, number) in [
+            ("drawn \"Reveal\" at 201,114", "reveal", 0),
+            ("edit \"Code\" = \"12\"", "code", 0),
+            ("button \"OK\" #2 disabled", "ok", 2),
+            ("text \"Say \"hi\" now\"", "say \"hi\" now", 0),
+        ] {
+            let target = Target::parse(line);
+            assert_eq!((target.name.as_str(), target.number), (name, number));
+            assert!(target.role.is_some());
+        }
         // A name with a number sign in it stays a name.
         assert_eq!(Target::parse("Issue#12").name, "issue#12");
+    }
+
+    #[test]
+    fn a_wrong_kind_is_forgiven_when_only_one_control_has_the_name() {
+        let one = |role, name: &str, invoke| Control {
+            role,
+            name: name.into(),
+            enabled: true,
+            can: Can {
+                invoke,
+                ..Can::default()
+            },
+            ..Control::default()
+        };
+        let nodes = [
+            one("text", "OK", false),
+            one("button", "OK", true),
+            one("button", "Delete", true),
+            one("menuitem", "Delete", true),
+        ];
+        let press = DesktopStepKind::Press;
+        let mut target = Target::parse("drawn \"OK\"");
+        assert!(matches!(target.find(&nodes, press, &|_| true), Found::None));
+        assert!(!target.any_kind(&nodes, DesktopStepKind::Wait));
+        assert!(target.any_kind(&nodes, press));
+        assert!(matches!(
+            target.find(&nodes, press, &|_| true),
+            Found::One(1)
+        ));
+        // Two could be meant, or only a part of the name is right.
+        assert!(!Target::parse("link \"Delete\"").any_kind(&nodes, press));
+        assert!(!Target::parse("link \"Del\"").any_kind(&nodes, press));
+        assert!(!Target::parse("OK").any_kind(&nodes, press));
     }
 
     #[test]

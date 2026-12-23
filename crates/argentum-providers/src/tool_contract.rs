@@ -11,8 +11,9 @@ use super::{invalid_tool_request, valid_tool_name, ModelToolDefinition, Provider
 pub struct ModelToolContract;
 
 impl ModelToolContract {
-    /// Bounded headroom above the complete 17-tool built-in catalog.
-    pub const MAX_DEFINITIONS: usize = 32;
+    /// Above every built-in, module and extension tool turned on together. Common
+    /// providers accept 128 tools in one request.
+    pub const MAX_DEFINITIONS: usize = 128;
     /// Existing serialized parameter-schema byte limit, unchanged by F01.
     pub const MAX_SCHEMA_BYTES: usize = 32 * 1024;
 

@@ -158,7 +158,7 @@ session".
 | `argentum_update` | One per request, in every permission profile | Turn capabilities on or off, switch the provider or model, set the model of this session, and rename, pin or archive sessions |
 
 - The approval lists every change, what a capability gives access to, and any side
-  effect. Turning on a capability under Full Access ends Full Access, for example.
+  effect. Under Full Access, it says that what you turn on will work without asking.
 - A longer approval does not cover a later request. Only you, at the computer or phone
   Argentum runs on, can approve.
 - The permissions of a turn never change while it runs. Changes to capabilities, the

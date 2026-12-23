@@ -391,6 +391,8 @@ pub(super) struct FeedbackIssue {
     pub actual: Option<&'static str>,
     pub decoded_bytes: Option<usize>,
     pub limit_bytes: Option<usize>,
+    /// Which step of a list is meant, counted from one.
+    pub step: Option<usize>,
     pub correction: &'static str,
 }
 
@@ -414,6 +416,9 @@ impl FeedbackIssue {
         }
         if let Some(limit_bytes) = self.limit_bytes {
             value["limit_bytes"] = limit_bytes.into();
+        }
+        if let Some(step) = self.step {
+            value["step"] = step.into();
         }
         value
     }
@@ -715,7 +720,7 @@ pub(super) fn preparation_feedback(
                     actual: Some("exact_newline_mismatch"),
                     decoded_bytes: None,
                     limit_bytes: None,
-                    correction: "Submit a fresh edit using newline_mode=preserve for a multiline edit, or copy the exact physical line endings from read_text. The rejected call was not rewritten or applied.",
+                    step: None, correction: "Submit a fresh edit using newline_mode=preserve for a multiline edit, or copy the exact physical line endings from read_text. The rejected call was not rewritten or applied.",
                 })
             } else if reason.starts_with("preserve mode") {
                 Some(FeedbackIssue {
@@ -725,7 +730,7 @@ pub(super) fn preparation_feedback(
                     actual: Some("unsupported_source_or_argument_style"),
                     decoded_bytes: None,
                     limit_bytes: None,
-                    correction: "Use exact mode with literal bytes, or first make a separate authorized exact edit that establishes an explicit line-ending convention.",
+                    step: None, correction: "Use exact mode with literal bytes, or first make a separate authorized exact edit that establishes an explicit line-ending convention.",
                 })
             } else if reason.starts_with("line edit")
                 || reason.starts_with("replacement line")
@@ -739,7 +744,7 @@ pub(super) fn preparation_feedback(
                     actual: Some("unsupported_or_out_of_bounds"),
                     decoded_bytes: None,
                     limit_bytes: Some(argentum_domain::text_contract::MAX_TARGETED_EDIT_BYTES),
-                    correction: "Re-read a complete eligible line span and use its edit_selection unchanged. Send 1 to 200 logical replacement line bodies without physical CR/LF; keep selected and materialized text within 16 KiB. Exact mode remains available.",
+                    step: None, correction: "Re-read a complete eligible line span and use its edit_selection unchanged. Send 1 to 200 logical replacement line bodies without physical CR/LF; keep selected and materialized text within 16 KiB. Exact mode remains available.",
                 })
             } else if reason.contains("multiple matches") || reason.contains("not found") {
                 Some(FeedbackIssue {
@@ -753,6 +758,7 @@ pub(super) fn preparation_feedback(
                     }),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction: if reason.contains("multiple matches") {
                         "Include surrounding unchanged text to select exactly one occurrence within the 16 KiB bound."
                     } else {
@@ -763,13 +769,13 @@ pub(super) fn preparation_feedback(
                 Some(FeedbackIssue {
                     category: "nonempty_text", field: Some("old_text"), expected: Some("nonempty"), actual: Some("empty"),
                     decoded_bytes: Some(0), limit_bytes: None,
-                    correction: "Copy a nonempty unique old_text from read_text; edit_text does not insert without a match.",
+                    step: None, correction: "Copy a nonempty unique old_text from read_text; edit_text does not insert without a match.",
                 })
             } else if *reason == "new_text must differ from old_text" {
                 Some(FeedbackIssue {
                     category: "changed_text", field: Some("new_text"), expected: Some("different_from_old_text"), actual: Some("identical"),
                     decoded_bytes: None, limit_bytes: None,
-                    correction: "Provide the intended replacement in new_text, or omit the unchanged edit. The supplied digest was not the failing check.",
+                    step: None, correction: "Provide the intended replacement in new_text, or omit the unchanged edit. The supplied digest was not the failing check.",
                 })
             } else if *reason == "edit text must not contain NUL" {
                 Some(FeedbackIssue {
@@ -779,6 +785,7 @@ pub(super) fn preparation_feedback(
                     actual: Some("contains_nul"),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction:
                         "Use decoded UTF-8 text without NUL characters in old_text and new_text.",
                 })
@@ -790,6 +797,7 @@ pub(super) fn preparation_feedback(
                     actual: Some("invalid_or_missing"),
                     decoded_bytes: None,
                     limit_bytes: None,
+                    step: None,
                     correction:
                         "Use the exact digest returned by read_text for the same file revision.",
                 })
@@ -801,7 +809,7 @@ pub(super) fn preparation_feedback(
                     actual: Some("oversized"),
                     decoded_bytes: None,
                     limit_bytes: Some(argentum_domain::text_contract::MAX_TARGETED_EDIT_BYTES),
-                    correction: "Split the edit into smaller digest-bound operations; the limit is measured in UTF-8 bytes.",
+                    step: None, correction: "Split the edit into smaller digest-bound operations; the limit is measured in UTF-8 bytes.",
                 })
             } else {
                 None
@@ -826,6 +834,7 @@ pub(super) fn invalid_input_feedback(error: &ToolError, path: Option<&str>) -> O
                 actual: Some("mixed"),
                 decoded_bytes: None,
                 limit_bytes: None,
+                step: None,
                 correction:
                     "Remove either both line fields or all byte selector fields, then retry.",
             }),
@@ -840,7 +849,7 @@ pub(super) fn invalid_input_feedback(error: &ToolError, path: Option<&str>) -> O
                 actual: Some("incomplete_or_mixed"),
                 decoded_bytes: None,
                 limit_bytes: None,
-                correction: "Use only old_text/new_text, or only start_line/line_count/replacement_lines from a complete read_text edit_selection.",
+                step: None, correction: "Use only old_text/new_text, or only start_line/line_count/replacement_lines from a complete read_text edit_selection.",
             }),
         )
     } else if reason.contains("line addressing requires") {
@@ -853,7 +862,7 @@ pub(super) fn invalid_input_feedback(error: &ToolError, path: Option<&str>) -> O
                 actual: Some("incomplete"),
                 decoded_bytes: None,
                 limit_bytes: None,
-                correction: "Provide both one-based start_line and line_count, or use byte selectors instead.",
+                step: None, correction: "Provide both one-based start_line and line_count, or use byte selectors instead.",
             }),
         )
     } else if reason.contains("expected_sha256 must be") {
@@ -866,6 +875,7 @@ pub(super) fn invalid_input_feedback(error: &ToolError, path: Option<&str>) -> O
                 actual: Some("invalid"),
                 decoded_bytes: None,
                 limit_bytes: None,
+                step: None,
                 correction:
                     "Use the exact digest returned by read_text for the same file revision.",
             }),
@@ -880,7 +890,7 @@ pub(super) fn invalid_input_feedback(error: &ToolError, path: Option<&str>) -> O
                 actual: Some("missing"),
                 decoded_bytes: None,
                 limit_bytes: None,
-                correction: "First read the path from byte zero without an expected digest, then submit the nonzero byte range with the digest returned by that fresh observation.",
+                step: None, correction: "First read the path from byte zero without an expected digest, then submit the nonzero byte range with the digest returned by that fresh observation.",
             }),
         )
     } else if reason.contains("byte range") {
@@ -893,7 +903,7 @@ pub(super) fn invalid_input_feedback(error: &ToolError, path: Option<&str>) -> O
                 actual: Some("invalid"),
                 decoded_bytes: None,
                 limit_bytes: None,
-                correction: "Use zero-based UTF-8 byte offsets on character boundaries and include the current digest for continuation reads.",
+                step: None, correction: "Use zero-based UTF-8 byte offsets on character boundaries and include the current digest for continuation reads.",
             }),
         )
     } else if reason.contains("start_line") || reason.contains("line_count") {
@@ -906,6 +916,7 @@ pub(super) fn invalid_input_feedback(error: &ToolError, path: Option<&str>) -> O
                 actual: Some("invalid"),
                 decoded_bytes: None,
                 limit_bytes: None,
+                step: None,
                 correction: "Use a one-based start_line and a line_count between 1 and 200.",
             }),
         )
@@ -919,6 +930,7 @@ pub(super) fn invalid_input_feedback(error: &ToolError, path: Option<&str>) -> O
                 actual: Some("out_of_bounds"),
                 decoded_bytes: None,
                 limit_bytes: None,
+                step: None,
                 correction:
                     "Use a nonempty bounded query and max_results/context values from the schema.",
             }),

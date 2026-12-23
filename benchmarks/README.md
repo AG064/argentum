@@ -8,7 +8,8 @@ claim that any tool is better. Results will be added only from real runs, with t
 command, versions and model recorded.
 
 This is a small smoke test that runs on your own machine. For a comparison on real
-software tasks, see [public/README.md](public/README.md).
+software tasks, see [public/README.md](public/README.md). For work in Windows applications,
+see [computer_use/README.md](computer_use/README.md).
 
 ## What it measures
 
