@@ -1189,19 +1189,23 @@ fn agent_module_capabilities() -> impl Iterator<Item = CapabilityRegistration> {
 /// The systems the agent can use applications on.
 const APPLICATIONS_CAN_BE_USED: bool = cfg!(any(windows, target_os = "android"));
 
+#[cfg(feature = "desktop-control")]
+const PHONE_USE: &str = "Lets the agent read and use the applications on this phone. Also turn on Argentum phone use under Accessibility in Android settings. What applications show goes to the model you chose. Full Access, Developer and your own Custom set do not ask. Other profiles ask at the first use in a workspace and before pressing or typing. A sign with a Stop button shows while it is in use. No pictures of the screen, password fields, Android settings or password managers.";
+#[cfg(feature = "desktop-control")]
+const WINDOWS_USE: &str = "Lets the agent read windows and use controls in your Windows applications. It reads the text in open windows, which goes to the model you chose, and presses, clicks and types with your rights. Full Access, Developer and your own Custom set do not ask. Other profiles ask at the first use in a workspace and before pressing, clicking or typing. No focus stealing, clipboard or password fields.";
+// A longer text stops Argentum at its start, so no system builds with one, also
+// not the one that shows the other text.
+#[cfg(feature = "desktop-control")]
+const _: () = assert!(PHONE_USE.len() <= MAX_DETAIL_BYTES && WINDOWS_USE.len() <= MAX_DETAIL_BYTES);
+
 fn desktop_control_capability() -> CapabilityRegistration {
     #[cfg(feature = "desktop-control")]
     {
-        #[cfg(target_os = "android")]
-        let (label, summary) = (
-            "Phone use",
-            "Lets the agent read the applications on this phone and use their controls. Also turn on Argentum phone use under Accessibility in Android settings. It reads what applications show, which goes to the model you chose, and presses and types with your rights. Full Access, Developer and your own Custom set do not ask. Other profiles ask at the first use in a workspace and before pressing or typing. A sign with a Stop button shows while it is in use. No pictures of the screen, password fields, Android settings or password managers.",
-        );
-        #[cfg(not(target_os = "android"))]
-        let (label, summary) = (
-            "Windows desktop control",
-            "Lets the agent read windows and use controls in your Windows applications. It reads the text in open windows, which goes to the model you chose, and presses, clicks and types with your rights. Full Access, Developer and your own Custom set do not ask. Other profiles ask at the first use in a workspace and before pressing, clicking or typing. No focus stealing, clipboard or password fields.",
-        );
+        let (label, summary) = if cfg!(target_os = "android") {
+            ("Phone use", PHONE_USE)
+        } else {
+            ("Windows desktop control", WINDOWS_USE)
+        };
         let mut capability = disabled_configurable_capability(
             "desktop.control",
             label,
