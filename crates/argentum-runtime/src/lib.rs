@@ -7981,7 +7981,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                     &call,
                     failure.code,
                     None,
-                    failure.issue,
+                    failure.issue.map(|issue| *issue),
                 );
             }
         };
@@ -12948,14 +12948,17 @@ fn validate_runtime_model_tool_call(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct ModelInputFailure {
     code: PreflightCode,
-    issue: Option<FeedbackIssue>,
+    issue: Option<Box<FeedbackIssue>>,
 }
 
 fn model_input_failure(code: PreflightCode, issue: Option<FeedbackIssue>) -> ModelInputFailure {
-    ModelInputFailure { code, issue }
+    ModelInputFailure {
+        code,
+        issue: issue.map(Box::new),
+    }
 }
 
 fn parse_model_tool_input(call: &ModelToolCall) -> Result<ToolInput, ModelInputFailure> {

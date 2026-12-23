@@ -838,7 +838,9 @@ impl Engine {
                 Found::None => "there is no such control".to_owned(),
             };
             if Instant::now() > deadline {
-                if target.any_kind(&nodes, step.kind) {
+                if target.any_kind(&nodes, step.kind, &|node: &Node| {
+                    ready(&node.control).is_ok()
+                }) {
                     continue;
                 }
                 return Err(Stop::Reason(reason));
