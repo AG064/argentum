@@ -3615,7 +3615,7 @@ impl RuntimeService {
         self.ensure_execution_policy_mutable()?;
         let current = self.load_execution_policy()?;
         let requested = self.with_harness(|harness| {
-            harness.set_capability_enabled(&current, &capability_id, enabled)
+            harness.owner_set_capability_enabled(&current, &capability_id, enabled)
         })?;
         let action = execution_policy_is_elevation(&current, &requested).then(|| {
             LocalAuthorityAction::EnableCapability {
@@ -8072,14 +8072,16 @@ The reply stream broke. Retrying (attempt {} of {}).
         }
         let mut authorization =
             self.authorize_tool_request_with_policy(&request, &descriptor, &policy, true)?;
-        // They carry no capability, so no grant or approval mode can stand in for
-        // asking. Each change is shown to the person once.
-        authorization.prompt |= matches!(
-            &request.input,
+        // They carry no capability, so no grant can stand in for asking. What the
+        // agent may do, and where the conversation goes, is asked in every
+        // profile. The look and the session list follow the owner's choice.
+        authorization.prompt |= match &request.input {
+            ToolInput::UpdateApp { patch } if patch.waits_for_the_turn() => true,
             ToolInput::UpdateUi { .. }
-                | ToolInput::UpdateApp { .. }
-                | ToolInput::InspectApp { sessions: true }
-        );
+            | ToolInput::UpdateApp { .. }
+            | ToolInput::InspectApp { sessions: true } => !policy.runs_without_asking(),
+            _ => false,
+        };
         let prepared_patch = match self.tools.prepare_mutations(
             &request,
             &self.workspace,
@@ -12203,10 +12205,10 @@ const SINGLE_DESKTOP_TOOLS: [&str; 6] = [
 
 /// Shown with the first approval for using applications in a workspace.
 #[cfg(target_os = "android")]
-const DESKTOP_NOTICE: &str = "Phone use starts here for the first time. Argentum can open your applications and read the text they show, and what it reads goes to the model you chose. No picture of the screen is taken. Argentum can also press controls and type in your applications. It does not use password fields, Android settings, permission questions, terminals, password managers or itself. While it uses the phone, a red frame and a Stop button show on the screen. After this, it opens and reads applications without asking. Pressing or typing still asks, unless you use Full Access with approvals off. You can turn phone use off in the capabilities or in Android settings at any time.";
+const DESKTOP_NOTICE: &str = "Phone use starts here for the first time. Argentum can open your applications and read the text they show, and what it reads goes to the model you chose. No picture of the screen is taken. Argentum can also press controls and type in your applications. It does not use password fields, Android settings, permission questions, terminals, password managers or itself. While it uses the phone, a red frame and a Stop button show on the screen. After this, it opens and reads applications without asking. Pressing or typing still asks, unless you use Full Access, Developer or your own Custom set. You can turn phone use off in the capabilities or in Android settings at any time.";
 /// Shown with the first approval for using applications in a workspace.
 #[cfg(not(target_os = "android"))]
-const DESKTOP_NOTICE: &str = "Computer use starts here for the first time. Argentum can read the text in your open windows, and what it reads goes to the model you chose. Where an application draws its text itself, a picture of that window is read on this computer and not sent. Argentum can also press controls, click and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window. After this, it looks at windows without asking. Pressing, clicking or typing still asks, unless you use Full Access with approvals off. You can turn computer use off in the capabilities at any time.";
+const DESKTOP_NOTICE: &str = "Computer use starts here for the first time. Argentum can read the text in your open windows, and what it reads goes to the model you chose. Where an application draws its text itself, a picture of that window is read on this computer and not sent. Argentum can also press controls, click and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window. After this, it looks at windows without asking. Pressing, clicking or typing still asks, unless you use Full Access, Developer or your own Custom set. You can turn computer use off in the capabilities at any time.";
 /// The record of the owner's yes to that notice.
 const DESKTOP_START_GRANT: &str = "Owner approved the first use of the desktop";
 
@@ -15433,7 +15435,7 @@ mod tests {
         assert!(approval
             .target
             .contains("Rename this session to \"Set up\""));
-        assert!(approval.reason.contains("Full Access stays on"));
+        assert!(approval.reason.contains("works without asking"));
         assert!(approval.reason.contains("when this turn ends"));
         assert!(!capability_on(&runtime, id));
         let before = runtime.load_execution_policy().expect("policy");
@@ -23550,7 +23552,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_first_computer_use_asks_with_a_notice_even_under_full_access() {
+    async fn the_first_computer_use_asks_with_a_notice_where_the_owner_is_asked() {
         let workspace_dir = tempfile::tempdir().expect("workspace");
         let broker =
             CapabilityBroker::new(workspace_dir.path(), ApprovalPolicy::default()).expect("broker");
@@ -23597,7 +23599,8 @@ mod tests {
                 .unwrap()
                 .prompt
         };
-        assert!(asks(&look(), &full) && asks(&act(), &full));
+        assert!(asks(&look(), &write) && asks(&act(), &write));
+        assert!(!asks(&look(), &full) && !asks(&act(), &full));
 
         let first = act();
         let descriptor = runtime.tool_descriptor(&first).unwrap();
@@ -23619,7 +23622,7 @@ mod tests {
         runtime
             .issue_user_grants(&first, &plain, ApprovalScope::Session)
             .unwrap();
-        assert!(asks(&act(), &full));
+        assert!(asks(&look(), &write));
 
         runtime
             .issue_user_grants(&first, &approval, ApprovalScope::Once)

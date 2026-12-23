@@ -192,13 +192,16 @@ async fn contained_engine_drives_shared_read_edit_readback_without_touching_unre
         })
         .await
         .unwrap();
-    runtime
-        .dispatch(AppCommand::SetHarnessCapabilityEnabled {
-            capability_id: "verification.runner".into(),
-            enabled: false,
-        })
-        .await
-        .unwrap();
+    // The isolated check needs the runners, so it goes first.
+    for capability_id in ["verification.supplemental-rust", "verification.runner"] {
+        runtime
+            .dispatch(AppCommand::SetHarnessCapabilityEnabled {
+                capability_id: capability_id.into(),
+                enabled: false,
+            })
+            .await
+            .unwrap();
+    }
     for descriptor in runtime.tool_descriptors() {
         if !matches!(descriptor.id.as_str(), "read_text" | "edit_text") {
             if descriptor.capability_id == "verification.runner" {

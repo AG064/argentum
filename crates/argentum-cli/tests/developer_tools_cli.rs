@@ -135,7 +135,9 @@ fn fixed_verification_survives_generic_argv_disable_and_fresh_process_readback()
                 .unwrap()
                 .source_profile_id
                 .as_deref(),
-            Some("verification")
+            // Turning commands on was a choice of the owner, so this is no longer the
+            // narrow Verification set.
+            Some("custom")
         );
         host.shutdown().await.unwrap();
     });

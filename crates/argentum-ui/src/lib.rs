@@ -6557,6 +6557,10 @@ fn harness_capability_model(
 ) -> ModelRc<HarnessCapabilityView> {
     let rows = capabilities
         .iter()
+        // A module is turned on in Modules. Until then it has nothing to set here.
+        .filter(|capability| {
+            capability.enabled || !argentum_domain::modules::is_module_capability(&capability.id)
+        })
         .map(|capability| HarnessCapabilityView {
             id: capability.id.clone().into(),
             label: capability.label.clone().into(),

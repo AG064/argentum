@@ -430,6 +430,10 @@ pub fn execution_policy_digest(policy: &HarnessExecutionPolicy) -> Sha256Digest 
         hash_text(&mut hasher, capability_id);
         hasher.update([u8::from(*enabled)]);
     }
+    // Two policies with the same fields above can still differ in whether they ask.
+    if policy.runs_without_asking() {
+        hasher.update(b"runs-without-asking");
+    }
     Sha256Digest(hex::encode(hasher.finalize()))
 }
 
@@ -439,6 +443,7 @@ pub fn execution_policy_is_elevation(
 ) -> bool {
     sandbox_order(requested.sandbox_scope) > sandbox_order(current.sandbox_scope)
         || approval_order(requested.approval_mode) > approval_order(current.approval_mode)
+        || requested.runs_without_asking() && !current.runs_without_asking()
         || requested.capability_enabled.iter().any(|(id, enabled)| {
             *enabled && !current.capability_enabled.get(id).copied().unwrap_or(false)
         })

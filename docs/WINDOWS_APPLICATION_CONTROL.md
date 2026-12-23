@@ -63,7 +63,10 @@ windows of that one application.
 ### What you see while it works
 
 The window in use has a red outline with the label "Argentum is using this window",
-and a ring shows for a moment on the control in use. The outline lies around the
+and a ring shows for a moment on the control in use. A red cursor of its own goes to each
+control in about a tenth of a second and says the step beside it, such as "Pressing Save
+(2 of 5)". Between calls it says that the model is thinking. It never shows text that is
+typed, no step waits for it, and your own mouse does not move for it. The outline lies around the
 window, not over it. Clicks go through all of it, it never takes the focus, and it
 stays right above its window, so other windows cover it as usual. It goes when the run
 ends, or 30 seconds after the last use.
@@ -174,9 +177,9 @@ result is unknown.
 ## Approval
 
 Turning computer use or another capability on or off keeps Full Access, and choosing
-Full Access keeps the capabilities you had turned on.
+Full Access or Developer keeps the modules you had turned on.
 
-The first use in a workspace always asks, in every permission profile. That
+The first use in a workspace asks, except in the profiles that never ask. That
 approval says what computer use can read and do. Nothing is read before you
 answer, and approvals from versions before 0.1.9 do not count as an answer.
 
@@ -186,7 +189,7 @@ After that:
 | --- | --- | --- |
 | Read only | Not available | Not available |
 | Profiles that ask | Allowed | Asks, as a command does |
-| Full Access with approvals off | Allowed | Allowed |
+| Full Access, Developer, or a Custom set you made | Allowed, also the first time | Allowed, also the first time |
 
 You can approve one call, the run or the session, as with other tools. An
 approval shows every step, with secrets masked. Turning the capability off stops

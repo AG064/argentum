@@ -4,8 +4,9 @@
 //! How the agent operates Argentum itself.
 //!
 //! `argentum_inspect` reads what can be changed. `argentum_update` changes it, and
-//! every request waits for the owner, in every permission profile. An approval
-//! needs local owner authority, so neither model output nor a remote client can
+//! a change to capabilities, the provider or a model waits for the owner in every
+//! permission profile. Renaming, pinning and archiving sessions waits too, except
+//! where the owner chose not to be asked. An approval needs local owner authority, so neither model output nor a remote client can
 //! answer it. It is for one request: no longer approval covers a later one.
 //!
 //! The policy of a run never changes while it runs. An approved change to
@@ -128,7 +129,7 @@ impl RuntimeService {
             .transpose()?
             .flatten();
         let mut manifest = serde_json::json!({
-            "about": "Argentum itself. Use argentum_update to change what is listed here, and ui_update for its look. The user approves every change.",
+            "about": "Argentum itself. Use argentum_update to change what is listed here, and ui_update for its look. The user approves changes to capabilities, providers and models.",
             "capabilities": capabilities,
             "permission_profile": snapshot.selected_execution_profile_id,
             "providers": providers,
@@ -273,14 +274,9 @@ impl RuntimeService {
                     .into(),
             );
         }
-        if !notes.is_empty()
-            && requested.sandbox_scope == SandboxScope::Unrestricted
-            && requested.approval_mode == argentum_domain::ApprovalMode::Never
-        {
+        if !notes.is_empty() && requested.runs_without_asking() {
             notes.push(
-                "Full Access stays on, so this works without asking, apart from new web \
-                 addresses and the first use of your applications."
-                    .into(),
+                "You chose not to be asked, so what this turns on works without asking.".into(),
             );
         }
         for item in &snapshot.capabilities {
