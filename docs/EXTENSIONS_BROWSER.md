@@ -15,7 +15,7 @@ endpoint is contacted and no extension file is written.
 
 What works where:
 
-| | Windows | Linux, macOS | Android |
+| | Windows | Linux | Android |
 | --- | --- | --- | --- |
 | Portable skills | Yes | Yes | Yes |
 | MCP servers over HTTPS | Yes | Yes | Yes |

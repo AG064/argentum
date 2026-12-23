@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 AG064
-"""Assemble the Linux and macOS release files, with licenses, from finished builds.
+"""Assemble the Linux release files, with licenses, from finished builds.
 
 It builds nothing. Run it after `cargo build --release --locked -p argentum-app`
 and `cargo build --release --locked -p argentum-cli --bin argentum` for the same
 target, then point --target-dir at that build folder.
 
 Linux files: Argentum-<v>-linux-x64.tar.gz (desktop app), argentum-genesis-<v>-
-linux-x64.tar.gz (CLI) and argentum_<v>_amd64.deb (both). macOS files:
-Argentum-<v>-macos-<arch>.tar.gz (Argentum.app, unsigned) and
-argentum-genesis-<v>-macos-<arch>.tar.gz (CLI). No file is code signed.
+linux-x64.tar.gz (CLI) and argentum_<v>_amd64.deb (both). No file is code signed.
 """
 
 import argparse
@@ -27,8 +25,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 PLATFORMS = {
     "linux-x64": {"target": "x86_64-unknown-linux-gnu", "deb_arch": "amd64"},
-    "macos-arm64": {"target": "aarch64-apple-darwin"},
-    "macos-x64": {"target": "x86_64-apple-darwin"},
 }
 CLI_DOCS = ("CLI_GUIDE.md", "CHATGPT_SIGN_IN.md", "SUPPORT_MATRIX.md", "NATIVE_DELIVERY.md")
 NOTICE_FILES = ("LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md")
@@ -116,26 +112,6 @@ def desktop_entry():
             "Categories=Development;IDE;\n")
 
 
-def info_plist(version):
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key><string>Argentum</string>
-  <key>CFBundleDisplayName</key><string>Argentum</string>
-  <key>CFBundleIdentifier</key><string>eu.ag064.argentum</string>
-  <key>CFBundleVersion</key><string>{version}</string>
-  <key>CFBundleShortVersionString</key><string>{version}</string>
-  <key>CFBundleExecutable</key><string>Argentum</string>
-  <key>CFBundleIconFile</key><string>argentum.icns</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-"""
-
-
 def build_deb(output, version, arch, desktop_binary, cli_binary, mtime):
     with tempfile.TemporaryDirectory() as temporary:
         root = pathlib.Path(temporary) / "root"
@@ -201,16 +177,9 @@ def main():
 
         desktop = temporary / f"Argentum-{version}-{suffix}"
         desktop.mkdir()
-        if suffix.startswith("macos"):
-            contents = desktop / "Argentum.app" / "Contents"
-            install_binary(desktop_binary, contents / "MacOS" / "Argentum")
-            (contents / "Resources").mkdir(parents=True)
-            shutil.copy(ROOT / "assets/brand/argentum.icns", contents / "Resources")
-            (contents / "Info.plist").write_text(info_plist(version), encoding="utf-8")
-        else:
-            install_binary(desktop_binary, desktop / "argentum-desktop")
-            shutil.copy(ROOT / "assets/brand/argentum-256.png", desktop / "argentum.png")
-            (desktop / "argentum.desktop").write_text(desktop_entry(), encoding="utf-8")
+        install_binary(desktop_binary, desktop / "argentum-desktop")
+        shutil.copy(ROOT / "assets/brand/argentum-256.png", desktop / "argentum.png")
+        (desktop / "argentum.desktop").write_text(desktop_entry(), encoding="utf-8")
         shutil.copy(ROOT / "crates/argentum-app/README.md", desktop / "README.md")
         records = copy_notices(desktop, metadata, "argentum-app")
         write_provenance(desktop, "Argentum desktop", version, commit, target)

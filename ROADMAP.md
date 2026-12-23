@@ -112,13 +112,12 @@ separate 0.1.1 or 0.1.2 release.
   stopped.
 - **Usage across restarts:** the context meter shows the latest reported use
   after the app opens again, in the app and in `argentum chat`.
-- **Linux and macOS:** the desktop app and the CLI build and pass their tests
-  on Linux x64 and macOS (Apple silicon and Intel) in CI, and the release
-  workflow makes their files: tarballs, a `.deb` for Linux, and an unsigned
-  `Argentum.app`. Commands run in their own process group, without the Windows
+- **Linux:** the desktop app and the CLI build and pass their tests on Linux
+  x64 in CI, and the release workflow makes their files: tarballs and a `.deb`.
+  macOS had files from 0.1.5 to 0.1.8. Commands run in their own process group, without the Windows
   job limits. Supplemental Rust checks, the local model add-on, desktop control
   and installing updates from the app stay Windows-only for now. See
-  [the support matrix](docs/SUPPORT_MATRIX.md#linux-and-macos).
+  [the support matrix](docs/SUPPORT_MATRIX.md#linux).
 - **Android checks in CI:** every pull request that touches the app runs it on
   an Android emulator: it opens, first run accepts a local server, Settings
   opens, Back closes Settings and the drawer, and a message reaches a local fake
@@ -388,7 +387,7 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 
 ## Planned for future builds
 
-- **Computer use on Linux and macOS:** Windows and Android have it from 0.1.9.
+- **Computer use on Linux:** Windows and Android have it from 0.1.9.
 - **More folders:** add more than one folder to a project or session.
 - **A local model for Argentum:** a small local model trained for working in
   Argentum. Any training data comes only from use the owner chooses to share,
@@ -408,9 +407,9 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
   with the same checks and approvals as other interface changes.
 - **Android:** working with folders on shared storage, and a full shell and
   terminal for the agent, with Termux as one option.
-- **Platforms:** Windows features on Linux and macOS (resource limits for
+- **Platforms:** Windows features on Linux (resource limits for
   commands, supplemental Rust checks, the local model add-on, installing
-  updates from the app), a signed and notarized macOS app, then an iOS app.
+  updates from the app). macOS development stopped with 0.1.9.
 - **Signing:** code-signed Windows releases.
 - **More agent modules:** scheduled tasks, an approval reviewer that only
   suggests and never approves, a timeline of a run, and fork or replay of a

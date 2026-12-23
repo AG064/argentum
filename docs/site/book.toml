@@ -34,3 +34,7 @@ enable = true
 
 [output.html.print]
 enable = false
+
+# The page had macOS in its name until 0.1.9.
+[output.html.redirect]
+"/install/linux-macos.html" = "linux.html"

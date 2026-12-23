@@ -1,16 +1,18 @@
-# Install on Linux and macOS
+# Install on Linux
 
-Linux and macOS are new in 0.1.5. They pass the same tests as Windows in CI, but
-have not been tested by hand on a real Linux desktop or Mac yet. Reports about
-what works and what does not are welcome as
+The Linux version passes the same tests as Windows in CI, but has not been tested by
+hand on a real Linux desktop yet. Reports about what works and what does not are
+welcome as
 [GitHub issues](https://github.com/AG064/argentum/issues).
 
 Download from the
 [latest release](https://github.com/AG064/argentum/releases/latest), with
 `SHA256SUMS.txt` if you want to check the files. Check a file with
-`sha256sum FILE` (Linux) or `shasum -a 256 FILE` (macOS).
+`sha256sum FILE`.
 
-## Linux
+There is no macOS version. 0.1.8 was the last release with files for it.
+
+## Install
 
 You need x64 Linux with glibc 2.35 or later, such as Ubuntu 22.04, Debian 12 or
 Fedora 36, and an X11 or Wayland desktop.
@@ -34,27 +36,11 @@ Provider keys are kept in the Linux kernel key store, in memory only: a restart
 clears them. Set the provider's key variable, such as `DEEPSEEK_API_KEY`, if you
 want a key kept.
 
-## macOS
-
-You need macOS 11 or later.
-
-| File | What it is |
-| --- | --- |
-| `Argentum-0.1.5-macos-arm64.tar.gz` | The app for Apple silicon (M1 and later) |
-| `Argentum-0.1.5-macos-x64.tar.gz` | The app for Intel Macs |
-| `argentum-genesis-0.1.5-macos-arm64.tar.gz`, `argentum-genesis-0.1.5-macos-x64.tar.gz` | Only the command-line agent |
-
-Unpack the file and move `Argentum.app` to Applications. The app is not signed or
-notarized, so macOS blocks it the first time: Control-click it and choose
-**Open**, or run `xattr -d com.apple.quarantine Argentum.app`.
-
-Provider keys are kept in the macOS Keychain.
-
 ## What is different from Windows
 
 The local model add-on, desktop control and installing updates from the app are
 Windows-only for now. The app still tells you when a new version is out, so
 download the new files yourself. The full list is in
-[the support matrix](https://github.com/AG064/argentum/blob/development/docs/SUPPORT_MATRIX.md#linux-and-macos).
+[the support matrix](https://github.com/AG064/argentum/blob/development/docs/SUPPORT_MATRIX.md#linux).
 
 Then continue with [first run and the project folder](../first-run.md).

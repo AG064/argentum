@@ -23,8 +23,6 @@ Download one of these from [Argentum 0.1.5](https://github.com/AG064/argentum/re
   desktop control and extensions built in.
 - `argentum-genesis-0.1.5-linux-x64.tar.gz`, or `argentum_0.1.5_amd64.deb` for Debian and
   Ubuntu, which also installs the desktop app.
-- `argentum-genesis-0.1.5-macos-arm64.tar.gz` for Apple silicon or
-  `argentum-genesis-0.1.5-macos-x64.tar.gz` for Intel.
 
 You can also install the desktop app, which puts `argentum` on your PATH. The files are not
 code signed. What each platform and provider supports is in
