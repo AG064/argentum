@@ -29,6 +29,8 @@ Apache-2.0 option for these exact revisions, retains full standard terms and
 their original manifest/README grant and attribution metadata, and records the
 selection. `third-party/missing-license-texts.json` pins the declaration sources
 and retained term identity. An unknown missing notice still fails packaging.
+`profiling` 1.0.18 (`MIT OR Apache-2.0`) and `spirv` 0.4.0 (Apache-2.0), used by the
+Windows voice, omit license text in the same way and are handled the same.
 
 ## Separate source modules and optional downloads
 

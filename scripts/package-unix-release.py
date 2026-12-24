@@ -40,6 +40,12 @@ def cargo_metadata(target):
                           "--filter-platform", target))
 
 
+def shipped(package):
+    """Registry packages, and the copies kept in third-party, need their licenses shipped."""
+    manifest = pathlib.Path(package["manifest_path"])
+    return bool(package["source"]) or manifest.is_relative_to(ROOT / "third-party")
+
+
 def dependencies(metadata, root_package):
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
@@ -54,7 +60,7 @@ def dependencies(metadata, root_package):
             if any(kind["kind"] is None for kind in dependency["dep_kinds"]):
                 queue.append(dependency["pkg"])
     return [packages[item] for item in sorted(seen, key=lambda i: packages[i]["name"])
-            if packages[item]["source"]]
+            if shipped(packages[item])]
 
 
 def copy_notices(stage, metadata, root_package):
