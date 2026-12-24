@@ -71,6 +71,10 @@ fn conversation_full(ui: &UiHandle, reply: &str, reasoning: &str) {
     conversation_with_tools(ui, reply, reasoning, &[]);
 }
 
+/// What the running turn in the pictures has written so far.
+const ANSWER: &str =
+    "All store tests pass now. The one failure was a test that counted transactions.";
+
 /// A finished reply whose tool calls ran with these ids, tools and lines.
 /// A turn that is still running: a finished step, then one the agent thinks in.
 fn live_turn(ui: &UiHandle, answering: bool) {
@@ -97,13 +101,16 @@ fn live_turn(ui: &UiHandle, answering: bool) {
         ReplyStepView {
             reasoning: "One test still expects a transaction per row. The new batch size makes it write 500 rows at a time, so the count in the test is out of date and not the code.".into(),
             title: if answering { "Thought for 6s" } else { "Thinking" }.into(),
+            blocks: if answering {
+                paragraph(ANSWER)
+            } else {
+                ModelRc::default()
+            },
             ..Default::default()
         },
     ])));
     if answering {
-        app.set_live_final(paragraph(
-            "All store tests pass now. The one failure was a test that counted transactions.",
-        ));
+        app.set_live_final(paragraph(ANSWER));
     }
 }
 

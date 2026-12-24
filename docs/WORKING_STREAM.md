@@ -3,8 +3,13 @@
 
 # Working stream
 
-Each turn has its own disclosure. The answer streams outside it; intermediate
-answers, provider-supplied visible reasoning and tool evidence belong inside it.
+Each turn has its own disclosure. Intermediate answers, provider-supplied visible
+reasoning and tool evidence belong inside it. While a run works, nobody knows yet
+which answer is the last, so each one stays at its own step inside the open
+disclosure and later steps are added after it. Nothing already shown moves until
+the run ends, when the last answer is placed below the folded disclosure. While
+the disclosure is closed, the newest answer shows below it. A reply without
+thinking or tool calls has no disclosure.
 A pending submission cannot display the preceding turn's work. The disclosure
 uses the same run key before and after the answer is saved.
 

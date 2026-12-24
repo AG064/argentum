@@ -371,11 +371,15 @@ component WorkBlock inherits VerticalLayout {
     // A running turn starts open and remembers being closed; a finished one
     // starts closed and remembers being opened.
     private property <string> key: root.identity + (root.live-mode ? "/work-closed" : "/work");
-    function restore() { root.open = App.row_open(root.key) != root.live-mode; }
+    function restore() {
+        root.open = App.row_open(root.key) != root.live-mode;
+        if root.live-mode { App.live_work_open = root.open; }
+    }
     init => { root.restore(); }
     changed key => { root.restore(); }
     function toggle() {
         root.open = !root.open;
+        if root.live-mode { App.live_work_open = root.open; }
         App.set_row_open(root.key, root.open != root.live-mode);
     }
     spacing: Theme.sp7;
@@ -504,7 +508,9 @@ component LiveTurn inherits VerticalLayout {
     opacity: root.shown;
     spacing: Theme.sp8;
     if Mods.reasoning && !App.submission_pending && (App.live_steps != "" || App.live_segments.length > 0 || App.live_changes.length > 0): WorkBlock { live-mode: true; }
-    if !App.submission_pending && App.live_final.length > 0: RichBlocks {
+    // The open working block already shows this answer at its own step, so it
+    // shows here only while that block is closed or turned off.
+    if !App.submission_pending && App.live_final.length > 0 && !(Mods.reasoning && App.live_work_open && App.live_segments.length > 0): RichBlocks {
         blocks: App.live_final;
         link(url) => { App.open_link(url); }
     }
