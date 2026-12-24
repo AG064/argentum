@@ -19,14 +19,14 @@ Fedora 36, and an X11 or Wayland desktop.
 
 | File | What it is |
 | --- | --- |
-| `argentum_0.1.5_amd64.deb` | The desktop app (`argentum-desktop`) and the command-line agent (`argentum`), for Debian and Ubuntu |
-| `Argentum-0.1.5-linux-x64.tar.gz` | The desktop app without installing |
-| `argentum-genesis-0.1.5-linux-x64.tar.gz` | Only the command-line agent |
+| `argentum_0.1.10_amd64.deb` | The desktop app (`argentum-desktop`) and the command-line agent (`argentum`), for Debian and Ubuntu |
+| `Argentum-0.1.10-linux-x64.tar.gz` | The desktop app without installing |
+| `argentum-genesis-0.1.10-linux-x64.tar.gz` | Only the command-line agent |
 
 On Debian or Ubuntu:
 
 ```sh
-sudo apt install ./argentum_0.1.5_amd64.deb
+sudo apt install ./argentum_0.1.10_amd64.deb
 ```
 
 Then start Argentum from your app menu, or run `argentum-desktop`. On other
