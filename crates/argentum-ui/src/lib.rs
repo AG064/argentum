@@ -2053,6 +2053,7 @@ impl UiHandle {
                     .set_active_run_id(trace.run_id.to_string().into());
                 self.window
                     .set_run_state(TaskLifecycle::Running.label().into());
+                voice::prepare(&self.window);
                 self.window.set_running(true);
                 self.schedule_live_redraw();
                 self.projection()

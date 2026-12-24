@@ -908,6 +908,9 @@ impl TuiState {
                         }
                     }
                 } else if belongs_here {
+                    if self.active_run_id != Some(run_id) {
+                        self.speaking.prepare();
+                    }
                     self.active_run_id = Some(run_id);
                     if let Some(session) = self.active_session_id {
                         self.observed_runs.insert(session, run_id);

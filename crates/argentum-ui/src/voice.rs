@@ -81,6 +81,26 @@ pub(crate) fn apply_settings(window: &MainWindow, settings: &ModuleSettings) {
     VOICE.with_borrow_mut(|voice| voice.choice = choice);
 }
 
+/// Work began, so its reply will be read soon if the owner chose that. Loads the voice
+/// meanwhile, once for each run.
+pub(crate) fn prepare(window: &MainWindow) {
+    if window.get_running() || !window.global::<App>().get_read_aloud_on() {
+        return;
+    }
+    let choice = VOICE.with_borrow(|voice| voice.choice.clone());
+    if choice.every_reply {
+        std::thread::spawn(move || argentum_speech::prepare(&manner(&choice)));
+    }
+}
+
+fn manner(choice: &VoiceChoice) -> Manner {
+    Manner {
+        voice: choice.voice.clone(),
+        speed: choice.speed,
+        pitch: choice.pitch,
+    }
+}
+
 /// A run of the open session ended. Its reply is read if the owner chose that.
 pub(crate) fn run_ended(
     window: &MainWindow,
@@ -370,11 +390,7 @@ fn toggle_reading(window: &MainWindow, id: SharedString, text: SharedString) {
     let stop = Stop::default();
     let manner = VOICE.with_borrow_mut(|voice| {
         voice.reading = Some(stop.clone());
-        Manner {
-            voice: voice.choice.voice.clone(),
-            speed: voice.choice.speed,
-            pitch: voice.choice.pitch,
-        }
+        manner(&voice.choice)
     });
     app.set_reading_id(id.clone());
     app.set_voice_notice(SharedString::default());

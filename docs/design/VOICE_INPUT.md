@@ -59,6 +59,7 @@ Goals:
 Non-goals (for the first releases):
 
 - Talking back: text to speech is a separate item (ROADMAP "Voice", read-aloud).
+  Argentum's own voice, Warden Titan, is described in `docs/AGENT_MODULES.md`.
 - Voice commands that approve, deny or change settings. Spoken words are user text
   and get no extra authority. The approval prompt stays the only place to approve.
 - Always-listening or wake words. The mic runs only while the user holds the key or

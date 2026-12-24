@@ -240,7 +240,7 @@ pub const READ_ALOUD: ModuleManifest = ModuleManifest {
         ModuleSettingSpec {
             key: SETTING_VOICE,
             label: "Voice",
-            detail: "One of the voices installed in Windows or on your phone. Empty uses the one it is set to.",
+            detail: "Argentum's own voice, or one of those installed in Windows or on your phone. Empty uses the one it is set to.",
             kind: ModuleSettingKind::Voice,
         },
         ModuleSettingSpec {

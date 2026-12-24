@@ -75,3 +75,32 @@ dropping it.
 
 The `LICENSES/` folder and the file headers are kept as they came from upstream. `REUSE.toml`
 annotates this folder with the upstream license expression.
+
+## pokka-core 1.0.5 (reduced and patched)
+
+Folder: `pokka-core/`
+
+- Upstream: `rust/pokka-core` in `pokka_tts-1.0.5.tar.gz` from https://github.com/bgub/pokka/releases,
+  SHA-256 `e0c0e72405ad390fb31863e6bbd500bcbe69b534db9b46ffb8c22f1a4bd5296a`. It is not on
+  crates.io, so the copy here is the only source. The exception is written down in `SECURITY.md`.
+- License: Apache-2.0 (`LICENSE`). `LICENSE-READINGS.txt` has the MIT and BSD-2-Clause terms of the
+  pronunciation tables in `data/`, and `LICENSE-ASSETS.md` those of the word lists that come with
+  the model.
+- What it does: turns text into speech with a model that the owner downloads. `argentum-speech` is
+  its only user, on Windows.
+- Updates: only by hand, after the same review. Neither Cargo nor Dependabot changes it.
+
+Left out of the copy: the CUDA and Metal engines, the encoder that copies a voice from a recording,
+the browser build and the scripts that made `data/`.
+
+Changes:
+
+1. Ported from wgpu 24 to wgpu 30, the version Argentum already uses.
+2. `safetensors.rs` checks the header length against the size of the file before it reads the header.
+3. `Cargo.toml`: not published, no browser target, fewer wgpu features and a workspace of its own.
+4. `LICENSES.md` and `READINGS-LICENSES.txt` are named as above, so the package script finds them.
+5. Formatted with this workspace's rustfmt settings.
+
+Review of 2026-12-24: the copy opens no network connection, starts no process and writes no file. It
+reads files only from the folder it is given, and one environment variable, `RAYON_NUM_THREADS`.
+Unsafe code is limited to SIMD instructions, the thread pool and reading tensors.

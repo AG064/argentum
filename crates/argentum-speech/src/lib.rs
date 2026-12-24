@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! Speech in and out with the engine Windows or Android already has. Everything runs
-//! on this device: no audio is saved, logged or sent, and there is nothing to download.
+//! Speech in and out with the engine Windows or Android already has, and on Windows
+//! with Argentum's own voice once the owner downloads it. Everything runs on this
+//! device: no audio is saved, logged or sent.
 //!
 //! Every call blocks, so callers use a thread of their own. Nothing here listens
 //! until the owner starts it, and listening ends at the limit even if nobody stops it.
@@ -17,6 +18,8 @@ use std::time::Duration;
 mod engine;
 #[cfg(any(not(windows), test))]
 pub mod phone;
+#[cfg(windows)]
+mod warden;
 
 /// The longest one recording can be.
 pub const LISTEN_LIMIT: Duration = Duration::from_secs(120);
@@ -33,6 +36,10 @@ pub enum SpeechError {
     NoMicrophone,
     #[error("Windows has no voice installed to read aloud with")]
     NoVoice,
+    #[error("Argentum's own voice could not be started. Remove it and download it again")]
+    Voice,
+    #[error("The speakers could not be opened. Check that some are connected")]
+    NoSpeakers,
     #[error("No speech was recognized")]
     NothingHeard,
     #[error("The recording could not be read. Use a WAV file")]
@@ -55,10 +62,49 @@ pub struct Manner {
     pub pitch: i32,
 }
 
-/// The names of the voices installed on this computer.
+/// Argentum's own voice, as [`voices`] names it.
+pub const OWN_VOICE: &str = "Warden Titan";
+
+/// Where the owner's download of [`OWN_VOICE`] is, or would be.
+pub fn set_own_voice_folder(folder: std::path::PathBuf) {
+    #[cfg(windows)]
+    warden::set_folder(folder);
+    #[cfg(not(windows))]
+    let _ = folder;
+}
+
+/// Whether this build can speak with [`OWN_VOICE`] once it is downloaded.
+pub const fn own_voice_supported() -> bool {
+    cfg!(windows)
+}
+
+/// Loads the voice in `manner` ahead of time, so its first word comes sooner. Only
+/// [`OWN_VOICE`] has anything to load.
+pub fn prepare(manner: &Manner) {
+    #[cfg(windows)]
+    if manner.voice == OWN_VOICE && warden::installed() {
+        warden::prepare();
+    }
+    #[cfg(not(windows))]
+    let _ = manner;
+}
+
+/// Lets go of the files of [`OWN_VOICE`], so they can be removed.
+pub fn release_own_voice() {
+    #[cfg(windows)]
+    warden::unload();
+}
+
+/// The names of the voices on this computer, Argentum's own first if it is there.
 pub fn voices() -> Result<Vec<String>, SpeechError> {
     #[cfg(windows)]
-    return engine::voices();
+    {
+        let own = warden::installed().then(|| OWN_VOICE.to_owned());
+        match engine::voices() {
+            Ok(names) => Ok(own.into_iter().chain(names).collect()),
+            Err(error) => own.map(|own| vec![own]).ok_or(error),
+        }
+    }
     #[cfg(not(windows))]
     phone::voices(phone::device()?)
 }
@@ -162,7 +208,16 @@ pub fn speak(markdown: &str, manner: &Manner, stop: &Stop) -> Result<(), SpeechE
         return Ok(());
     }
     #[cfg(windows)]
-    return engine::speak(&text, manner, stop);
+    {
+        if manner.voice == OWN_VOICE && warden::installed() {
+            let (said, heard) = warden::speak(&text, manner, stop);
+            // The Windows voice reads what this one could not begin.
+            if said.is_ok() || heard {
+                return said;
+            }
+        }
+        engine::speak(&text, manner, stop)
+    }
     #[cfg(not(windows))]
     phone::speak(phone::device()?, &text, manner, stop)
 }

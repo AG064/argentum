@@ -537,6 +537,11 @@ export global App {
     callback voice_list();
     // Saves one choice (its key and value).
     callback voice_set(string, string);
+    // Argentum's own voice, which this device can download.
+    in-out property <string> own_voice: "";
+    in-out property <string> own_voice_size: "";
+    in-out property <bool> own_voice_installed: false;
+    callback own_voice_remove();
     // Says a sentence with the choices above, or stops it.
     callback voice_sample();
     // Starts listening, or stops and adds the words to the message.

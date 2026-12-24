@@ -16,6 +16,7 @@ pub mod remote;
 pub mod remote_app;
 pub mod server;
 pub mod tui;
+pub mod voice_setup;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

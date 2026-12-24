@@ -339,7 +339,7 @@ impl Status {
     }
 }
 
-fn has_size(path: &Path, size: u64) -> bool {
+pub(crate) fn has_size(path: &Path, size: u64) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == size)
 }
 

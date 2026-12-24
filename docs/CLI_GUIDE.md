@@ -635,6 +635,8 @@ few suggest. Shell completion is not included.
 | `voice say` | voice | Read text aloud |  |
 | `voice list` | voice | List the installed voices and the one in use |  |
 | `voice set` | voice | Choose the voice, speed, pitch and reading every reply |  |
+| `voice install` | voice | Download Argentum's own voice and choose it |  |
+| `voice remove` | voice | Delete Argentum's own voice |  |
 | `desktop status` | desktop | Show desktop-control build and capability status | `desktop-control` build |
 | `desktop list` | desktop | List bounded top-level windows | `desktop-control` build |
 | `desktop inspect` | desktop | Inspect a bounded UIA element tree | `desktop-control` build |
@@ -706,7 +708,7 @@ few suggest. Shell completion is not included.
 
 Speaking a message and hearing a reply are two modules, Voice input and Read replies
 aloud. Both start off. They use the speech recognition and voices Windows already
-has, so nothing is downloaded, and no audio is saved or sent.
+has, and no audio is saved or sent. Argentum's own voice is an optional download.
 
 ```powershell
 argentum harness capability module.voice-input enable
@@ -714,6 +716,7 @@ argentum voice listen
 argentum voice file C:\path\to\speech.wav
 argentum harness capability module.read-aloud enable
 argentum voice list
+argentum voice install
 argentum voice set voice zira
 argentum voice set speed 2
 argentum voice set pitch -1
@@ -727,6 +730,12 @@ Windows is set to. Speed and pitch go from -10 to 10, and 0 is normal. With
 `every-reply` on, `argentum chat` and the app read each finished reply of the open
 session. In chat, Ctrl+C stops the reading. Add voices in Windows Settings > Time and
 language > Speech.
+
+`voice install` shows the size, source and checks of Warden Titan, Argentum's own
+voice, and downloads its 497 MB from huggingface.co after you confirm. Then it is the
+chosen voice, here and in the app. It speaks English, Russian and more on this
+computer. `--yes` confirms without asking, and `voice remove` deletes it. A script can
+download it, but only a person at the terminal can choose it.
 
 `voice listen` records until you press Enter, for two minutes at most, and prints the
 words. It needs a person at an interactive terminal, so a script or the agent cannot

@@ -52,6 +52,34 @@ precedence = "override"
 SPDX-FileCopyrightText = "Gradle, Inc. and contributors"
 SPDX-License-Identifier = "Apache-2.0"
 
+# Pokka's speech engine, copied from its 1.0.5 release and changed. See third-party/README.md.
+[[annotations]]
+path = "third-party/pokka-core/**"
+precedence = "override"
+SPDX-FileCopyrightText = "Pokka contributors; 2026 AG064 (changes)"
+SPDX-License-Identifier = "Apache-2.0"
+
+# The pronunciation tables inside that copy. Their full terms are in LICENSE-READINGS.txt.
+[[annotations]]
+path = "third-party/pokka-core/data/zh.json.gz"
+precedence = "override"
+SPDX-FileCopyrightText = "2016 mozillazg, 闲耘"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "third-party/pokka-core/data/yue.json.gz"
+precedence = "override"
+SPDX-FileCopyrightText = "2024 Cantonese Computational Linguistics Infrastructure Development Workgroup"
+SPDX-License-Identifier = "BSD-2-Clause"
+
+# Argentum's own voice: made by AG064 from a written description, not from a recording
+# of a person.
+[[annotations]]
+path = "crates/argentum-speech/assets/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 AG064"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
 # Slint's winit backend, copied from crates.io 1.19.1 and patched for issue #42. See
 # third-party/README.md. The file headers and the LICENSES folder inside the copy stay as upstream.
 [[annotations]]

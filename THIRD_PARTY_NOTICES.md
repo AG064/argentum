@@ -36,6 +36,8 @@ and retained term identity. An unknown missing notice still fails packaging.
 | --- | --- |
 | Lucide/selected Feather SVG assets in `ui/assets/icons/lucide` | ISC and retained MIT terms in that directory's LICENSE; retained with Slint source, not in the CLI binary package |
 | Slint 1.19.1 | `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0`; preserve upstream options, do not simplify to MIT. Argentum uses Slint under its `GPL-3.0-only` option, which section 13 of the AGPL-3.0 allows to be combined with this project, and keeps the `AboutSlint` widget in Settings > About. The CLI package does not include Slint |
+| pokka-core 1.0.5 in `third-party/pokka-core` | Apache-2.0, with MIT and BSD-2-Clause pronunciation tables; a reduced and changed copy, linked into the Windows builds. Its license files are in that folder and in the package |
+| Optional Warden Titan voice download | Pokka 1.0 8-bit speech model, Apache-2.0, with word lists under Apache-2.0 and MIT; explicit pinned download, not bundled. Its license files are downloaded with it |
 | Optional Windows llama.cpp b10621 | MIT upstream runtime; explicit separately pinned download, not bundled in the CLI package |
 | rmcp 3.16.0 | Apache-2.0; only in builds with the optional `extensions` feature |
 | Playwright 1.64.0 in `extensions/browser` | Apache-2.0; installed separately for the optional browser adapter, not bundled in any package |

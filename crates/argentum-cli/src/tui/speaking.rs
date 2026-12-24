@@ -121,6 +121,14 @@ impl Speaking {
         self.on && self.choice.every_reply
     }
 
+    /// Loads the voice while the reply it will read is being written.
+    pub(super) fn prepare(&self) {
+        if self.wants_replies() {
+            let manner = crate::manner(self.choice.clone());
+            std::thread::spawn(move || argentum_speech::prepare(&manner));
+        }
+    }
+
     pub(super) fn read(&mut self, reply: String) {
         self.stop();
         let stop = Stop::default();
