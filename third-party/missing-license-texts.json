@@ -45,6 +45,22 @@
       "selected": "Apache-2.0",
       "vcs": "e7af607ebd5ec2932709ef918c17cca2f9b0fce4",
       "grant_source": "https://github.com/utilityai/llama-cpp-rs/blob/e7af607ebd5ec2932709ef918c17cca2f9b0fce4/llama-cpp-sys-2/Cargo.toml"
+    },
+    {
+      "name": "profiling",
+      "version": "1.0.18",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "grant_source": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/profiling/Cargo.toml"
+    },
+    {
+      "name": "spirv",
+      "version": "0.4.0+sdk-1.4.341.0",
+      "declared": "Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4",
+      "grant_source": "https://github.com/gfx-rs/rspirv/blob/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4/spirv/Cargo.toml"
     }
   ]
 }

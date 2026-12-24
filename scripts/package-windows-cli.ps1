@@ -144,8 +144,12 @@ try {
         }
     }
     $notices = @()
+    # Copies kept in third-party have no registry source, but their licenses ship too.
+    $vendorRoot = (Join-Path $sourceRoot 'third-party').TrimEnd('\') + '\'
     foreach ($dependency in $metadata.packages | Sort-Object name, version) {
-        if (-not $selected.Contains($dependency.id) -or -not $dependency.source) { continue }
+        if (-not $selected.Contains($dependency.id)) { continue }
+        $vendored = [IO.Path]::GetFullPath($dependency.manifest_path).StartsWith($vendorRoot, [StringComparison]::OrdinalIgnoreCase)
+        if (-not $dependency.source -and -not $vendored) { continue }
         $directory = Split-Path -Parent $dependency.manifest_path
         $destination = Join-Path $package "licenses/$($dependency.name)-$($dependency.version)"
         $files = @(Get-ChildItem -LiteralPath $directory -File | Where-Object Name -Match '^(LICENSE|LICENCE|COPYING|NOTICE|COPYRIGHT)([._-]|$)')

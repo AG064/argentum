@@ -57,8 +57,8 @@ on or off, and the same agent runs natively on your phone.
     <td><code>cargo run -p argentum-cli --bin argentum</code></td>
   </tr>
   <tr>
-    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.9">0.1.9</a> for Windows x64, Linux x64 and Android arm64</td>
-    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.9">0.1.9</a> for Windows x64 and Linux x64</td>
+    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.10">0.1.10</a> for Windows x64, Linux x64 and Android arm64</td>
+    <td><b>Download:</b> <a href="https://github.com/AG064/argentum/releases/tag/v0.1.10">0.1.10</a> for Windows x64 and Linux x64</td>
   </tr>
 </table>
 
@@ -91,20 +91,20 @@ tasks with `argentum device connect`; see
 
 ## Download
 
-Get [Argentum 0.1.9](https://github.com/AG064/argentum/releases/tag/v0.1.9) from the releases page. Nothing else needs installing.
+Get [Argentum 0.1.10](https://github.com/AG064/argentum/releases/tag/v0.1.10) from the releases page. Nothing else needs installing.
 What each system needs, and what has been tested, is in
 [systems, requirements and support](docs/SUPPORT_MATRIX.md).
 
 | File | What it is |
 | --- | --- |
-| `Argentum-0.1.9-windows-x64.msi` | The Windows installer. Start here on Windows |
-| `Argentum-0.1.9-windows-x64.zip` | The Windows app without installing |
-| `argentum_0.1.9_amd64.deb` | The desktop app and the command-line agent for Debian and Ubuntu |
-| `Argentum-0.1.9-linux-x64.tar.gz` | The Linux desktop app without installing |
-| `Argentum-0.1.9-android-arm64.apk` | The Android app, for 64-bit ARM phones with Android 9 or later |
-| `argentum-genesis-0.1.9-windows-x64.zip` | Argentum Genesis, the command-line agent, for Windows |
-| `argentum-genesis-0.1.9-linux-x64.tar.gz` | Argentum Genesis for Linux |
-| `argentum-genesis-desktop-control-0.1.9-windows-x64.zip` | Argentum Genesis with Windows desktop control, extensions, and MCP |
+| `Argentum-0.1.10-windows-x64.msi` | The Windows installer. Start here on Windows |
+| `Argentum-0.1.10-windows-x64.zip` | The Windows app without installing |
+| `argentum_0.1.10_amd64.deb` | The desktop app and the command-line agent for Debian and Ubuntu |
+| `Argentum-0.1.10-linux-x64.tar.gz` | The Linux desktop app without installing |
+| `Argentum-0.1.10-android-arm64.apk` | The Android app, for 64-bit ARM phones with Android 9 or later |
+| `argentum-genesis-0.1.10-windows-x64.zip` | Argentum Genesis, the command-line agent, for Windows |
+| `argentum-genesis-0.1.10-linux-x64.tar.gz` | Argentum Genesis for Linux |
+| `argentum-genesis-desktop-control-0.1.10-windows-x64.zip` | Argentum Genesis with Windows desktop control, extensions, and MCP |
 | `SHA256SUMS.txt` | Checksums for every file |
 
 The Windows and Linux files are not code signed. Windows SmartScreen may
@@ -287,6 +287,7 @@ Values outside their ranges are refused. A limit never grants a permission.
 ### Desktop app
 
 - **Modules:** turn on only what you want: Sessions, Context meter, Reasoning, Goal, Command palette, Status bar, Changes, Git diff, Usage, Activity, Trajectory, Voice input, Read replies aloud, and Learn from corrections. Browser and Plan are listed as coming soon.
+- **Argentum's own voice:** on Windows, Warden Titan can read replies aloud in English and Russian, on your computer. It is an optional 497 MB download.
 - **Sessions:** search, rename, pin, archive, and fork.
 - **Drafts:** each session keeps its unsent text, and text you clear without sending can be brought back from the Drafts chip. Drafts stay on this computer, and one holding a key-shaped string is never saved.
 - **Themes:** Argentum, Obsidian, Graphite, Ember, and Silver, plus density, text size, corners, colors, and fonts.
@@ -338,7 +339,7 @@ For the terminal product, and for setup details, see
 
 ## Project status
 
-0.1.9 is the current release, for Windows x64, Linux x64 and Android arm64.
+0.1.10 is the current release, for Windows x64, Linux x64 and Android arm64.
 macOS development has stopped.
 
 | Read this | For |

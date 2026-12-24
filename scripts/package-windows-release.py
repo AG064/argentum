@@ -32,6 +32,12 @@ def workspace_version():
     return next(p["version"] for p in cargo_metadata()["packages"] if p["name"] == "argentum-app")
 
 
+def shipped(package):
+    """Registry packages, and the copies kept in third-party, need their licenses shipped."""
+    manifest = pathlib.Path(package["manifest_path"])
+    return bool(package["source"]) or manifest.is_relative_to(ROOT / "third-party")
+
+
 def dependencies():
     metadata = cargo_metadata()
     packages = {package["id"]: package for package in metadata["packages"]}
@@ -46,7 +52,7 @@ def dependencies():
         for dependency in nodes[current]["deps"]:
             if any(kind["kind"] is None for kind in dependency["dep_kinds"]):
                 queue.append(dependency["pkg"])
-    return [packages[item] for item in sorted(seen, key=lambda i: packages[i]["name"]) if packages[item]["source"]]
+    return [packages[item] for item in sorted(seen, key=lambda i: packages[i]["name"]) if shipped(packages[item])]
 
 
 def copy_notices(stage):
