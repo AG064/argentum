@@ -1,0 +1,320 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 AG064 -->
+
+# The 0.2.0 interface
+
+Status: proposal, 2026-12-25. No interface code for it exists yet. The toolkit is
+a recommendation that step 1 must prove before anything is built on it.
+
+Read with: `ROADMAP.md` (0.2.0 list), `docs/design/MODULE_CATEGORIES.md`
+(Marketplace rules), `docs/ARGENTUM_DESIGN_SYSTEM.md`, `docs/WORKING_STREAM.md`,
+`SECURITY.md`. This document changes no security rule.
+
+## What is wrong today
+
+- **It explains itself.** About 33 longer texts in the interface describe file
+  names, internals or how a rule works. They belong in the guides.
+- **Settings grew without a plan.** 14 pages in a window, with the same subject in
+  several places: a module can be on Modules, Capabilities, Tools and skills, and
+  Providers.
+- **The working stream moves.** Text written before a tool call first shows below
+  the working block, as if it were the answer, then jumps into the block. It
+  happens once per model step, so a long run looks as if it repeats itself. The
+  cause was confirmed by replaying a run. A small fix for the current interface
+  is on this branch.
+- **The interface state is one very large file.** `argentum-ui/src/lib.rs` has
+  about 13,900 lines and mixes what happened in a run with how it is drawn. This
+  is why the stream bug could exist and why Android and the CLI need their own
+  versions of the same logic.
+- **The toolkit limits the text.** Slint 1.x cannot select formatted text across
+  blocks, and shows one cursor instead of two handles on Android.
+
+## What stays
+
+The look: near black, silver and one red. The message box, the context ring and
+the calm motion. The five themes. The runtime, tools, policy, store and CLI.
+
+## Rules
+
+1. Nothing moves while a run works. A step stays where it first appeared.
+2. A module that is off adds nothing to the interface.
+3. Every setting is defined once. The settings pages, search, command palette,
+   CLI, Android and the agent all read the same list.
+4. The agent may change settings that are marked as open to it, after the
+   approval that the policy asks for. It can never change permissions, limits,
+   keys, paired devices or modules. This is checked in the runtime, not in the
+   interface.
+5. Every change can be undone, and shows who made it.
+6. Approvals and access reviews use fixed colours that no theme can change, never
+   take the focus and never block typing.
+7. Every part is optional, except the conversation, the message box and approval
+   questions.
+8. The interface never explains itself. See "Words" below.
+9. Every element has a reason to be there. If nobody would miss it, it goes.
+
+### Words
+
+- A label says what a thing is. If it needs an explanation, the label is wrong.
+- A second line is allowed only where a wrong choice costs money, sends data out or
+  cannot be undone, or where it is the value itself, such as a file size.
+- Never shown: file names of our own settings, crate or schema names, how a rule is
+  enforced, why the design is the way it is, praise, slogans.
+- An error says what happened and offers the next action as a button.
+- Longer help is on the help site. The app has one entry for it: General, search
+  and F1.
+
+### Look
+
+- Rows with thin lines, not boxes. A box is only for something acted on as a whole:
+  an approval, the changed files, a theme tile, a permission mode.
+- Red only for the main action, the current plan step and removal. A chosen item or
+  a switch that is on is silver.
+- Movement only for work in progress, and for things that open. While a run works, a
+  thin light travels along the edge of the message box. It stands still when
+  reduced motion is on.
+- A dot means "needs you" and nothing else. No dots for "online" or "ready".
+- No gradients on text, no glow, no sparkles, no emoji, no decorative icons.
+
+### Icons
+
+One set, Lucide, drawn at one size and line width. One meaning for each icon, also
+on the phone and on the help site. An icon without a visible label has a name for
+screen readers and a tooltip. Two have no Lucide drawing: the thinking level is
+three bars, and Argentum itself is the logo.
+
+| Icon | Means | Icon | Means |
+| --- | --- | --- | --- |
+| square-pen | New chat | shield-check | Permission |
+| search | Search | gauge | Limits |
+| boxes | Marketplace | target | Goal |
+| settings | Settings | clock | Waiting to be sent |
+| folder, file | Folder, file | message-circle | Side question |
+| file-diff | Edited file | text-quote | Quote |
+| terminal | Command | git-fork | Continue in a new chat |
+| globe | Network | git-branch | Git branch |
+| cpu | Model | undo | Go back |
+| book-open | Skill | pencil | Edit or rename |
+| plug | MCP server | align-left | Recap |
+| volume, mic | Read aloud, talk | external-link | Opens in the browser |
+
+`scripts/validate-icon-system.ps1` gets a check that every icon used in the
+interface is in the catalog, with one role each.
+
+## Layout
+
+| Place | Content |
+| --- | --- |
+| Sidebar | Project, New chat, Search, Marketplace, sessions by day, Settings |
+| First start | One screen: project folder, model, and what can be brought in from another app |
+| Conversation | Messages, one folded line for finished work, changed files, a line where older messages were summarized |
+| Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent |
+| Message box | Add, model, thinking level, permission mode, context ring, talk, send or stop |
+| Side panel | Work, Changes, Files, Context. Closed until asked for. Browser appears only while its module is on |
+| Phone | The same parts. The sidebar is a drawer, the panel fills the screen, controls are at least 48 dp |
+
+The side panel goes from 10 tabs to 4.
+
+### Where every current action goes
+
+The current interface has 213 actions (`callback` in `ui/workbench/state.slint`).
+Each has a place:
+
+| Place | Actions | What they do |
+| --- | --- | --- |
+| First start | 3 | Folder, provider or own server, finish |
+| Sidebar and search | 14 | New, find, pin, rename, archive, export, continue in a new chat, commands |
+| Project menu, General > Projects | 6 | Open, change and check the folder |
+| Message box | 17 | Send, stop, drafts, attachments, model, thinking, mode, voice |
+| Rows above the message box | 11 | Waiting messages, steering a run, limits, approvals |
+| Goal | 11 | Set, limits, what counts as done, pause, second model, deliver, report |
+| Conversation | 14 | Copy, quote, ask on the side, edit and send again, read aloud, older messages, latest message |
+| Panel: Work | 1 | Plan, time and steps of a run |
+| Panel: Changes | 7 | Differences, restore, recovery, Git |
+| Panel: Files | 3 | Browse and preview |
+| Panel: Context | 5 | What fills it, summarize, remove messages, each request, cost |
+| Panel: Browser | 5 | Only while its module is on |
+| General | 9 | Updates, problem report, bring in, diagnostics |
+| Appearance | 14 | Theme, size, density, corners, side, what is shown, status bar, undo |
+| Models | 20 | Models by task, providers, keys, context size, budgets |
+| Models > Local models | 17 | Engine, start, stop, speed, Hugging Face token |
+| Agent | 20 | Instructions, memory, corrections, checks, voice |
+| Permissions | 5 | Mode, every tool, standing approvals, phone access |
+| Usage and limits | 10 | Limits, currency, sources, prices |
+| Devices | 6 | Pair, connect, forget, phone access |
+| Marketplace | 15 | Find, get, choose a variant, turn on, update, remove |
+
+Step 2 turns this table into a test, so an action cannot be lost on the way.
+
+## Settings: 14 pages become 7
+
+| New page | Takes over from |
+| --- | --- |
+| General | Updates, About, Diagnostics (as a page inside), Workspace, language |
+| Appearance | Appearance, the interface part of Modules ("What is shown"), theme editor |
+| Models | Providers, models by task, context and compaction |
+| Agent | Verification, Tools and skills, memory, instructions, helpers, voice |
+| Permissions | Permissions, and the policy part of Capabilities |
+| Usage and limits | Usage, Limits, usage sources, prices |
+| Devices | Devices |
+
+Modules, local models, skills and MCP servers are found, installed and updated in
+the Marketplace. Before the old pages go, a test compares every current setting
+with the new list, so none is lost.
+
+"What is shown" has three sets, Minimal, Standard and Everything, and each part can
+still be switched on its own.
+
+**Permissions.** The eight modes and their meaning do not change. The page shows the
+four that form a scale: Observe, Guided, Automatic, Full access. Supervised,
+Verification and Developer are under "More modes". Custom appears when a tool
+differs from the chosen mode. An approval offers "Allow once", "Allow for" with the
+existing wider scopes, and "Deny".
+
+## Themes
+
+The owner picks a background, text and accent colour, a font, corners and
+density. The remaining colours are worked out from those, and text is kept at WCAG
+2.1 AA contrast. A theme is a small file with values only. It cannot contain code,
+addresses or pictures, and it cannot change approval colours.
+
+## Marketplace
+
+One place for modules, skills, MCP servers, local models and themes, with Discover
+and Installed. The rules in `MODULE_CATEGORIES.md` apply unchanged:
+
+- Getting something never turns it on. Turning it on gives no permission by itself.
+- Each item shows its source, licence, price, version, checksum and what it can
+  reach before it is turned on.
+- An update that asks for more access stays off until it is reviewed.
+- The number of updates shows only on the Installed tab.
+
+0.2.0 ships with items the project itself checks. The first catalog is built into
+the app, so opening the Marketplace contacts nobody. A catalog that is fetched, and
+items from other publishers, are a separate later decision because they add a
+network host and a review duty.
+
+## Help site
+
+Tutorials live outside the app, on the site that is already built from `docs/site`
+and checked in CI. It keeps its rules: nothing loaded from other hosts, no
+tracking.
+
+- **Layout:** pages on the left, one topic per page in the middle, "On this page"
+  on the right, search with Ctrl K, light and dark. On a phone, one column with a
+  menu.
+- **Get started:** Quickstart with a tab for each system, from download to a first
+  change in five minutes.
+- **Guides, one task each:** choose a model, run a local model, permissions, goals,
+  long chats, Marketplace, connect GitHub, web search, voice, computer control, pair
+  a phone, make a theme, bring in from Claude Code or Codex.
+- **Automation:** command line, JSONL server.
+- **Reference:** every setting, generated from the settings list, so it cannot go
+  out of date. Every command. Keyboard shortcuts.
+- **Help:** troubleshooting, security, what is new in each version.
+
+Every guide starts with what you get, uses numbered steps, shows real pictures from
+`ui_snapshot`, and ends with what to do next. The build fails on a missing page,
+link or picture.
+
+Hosting on GitHub Pages is prepared but off. Turning it on is the owner's
+decision. `ag064.eu/argentum` can link to it or serve the same files.
+
+## Replacing Slint
+
+"Native" can mean two things. Drawing with the system's own controls would need a
+separate interface for Windows and for Linux. The recommendation is native Rust
+code that draws on the graphics card, one codebase for both, as the Zed editor
+does.
+
+| Option | For | Against |
+| --- | --- | --- |
+| **GPUI 0.3 with gpui-base** | Built for a text-heavy desktop app. Text selection across blocks, long lists, input methods, screen reader support through AccessKit, headless tests. Apache-2.0 | Changes often before 1.0. Needs a newer Rust than the pinned 1.98.0. No supported Android. Open issues for screen readers and right-to-left text |
+| egui | Simple and mature | Redrawn as a whole each frame, harder to give this look and text quality |
+| Xilem and Masonry | Good design, strong text and accessibility base | Still early, few finished controls |
+| iced | Stable model | Weaker rich text and accessibility |
+| WinUI through windows-reactor | Real Windows controls | Windows only, so Linux needs a second interface |
+
+Recommended:
+
+- **Windows and Linux:** GPUI, with gpui-base for behaviour and our own look.
+- **Android:** Jetpack Compose over the same Rust core. It gives system text
+  selection with two handles, TalkBack and the system keyboard, which are on the
+  0.2.0 list.
+- **Shared:** a new crate, `argentum-view`, with no toolkit in it.
+
+The cost: two sets of screens to draw. The shared crate keeps that to drawing only.
+
+### `argentum-view`
+
+- **Turn state.** A pure function from run events to an ordered list of steps, by
+  run and step identity. Steps are added or changed in place, never moved. The same
+  events always give the same result, also after a reload in the middle of a run.
+- **Settings list.** Name, words for search, type, range, default, who may change
+  it, and where it is stored.
+- **Marketplace items.** Cards, access and the difference between two versions.
+- **Theme values** and the contrast check.
+- **Words.** Every text comes from a language file.
+
+## Steps
+
+Each step ends with something that can be tried. Slint stays the shipped interface
+until step 6, so `development` can always be released.
+
+| Step | Result | Done when |
+| --- | --- | --- |
+| 1. Prove the toolkit | A small window with the real chat, theme and message box | All gates below pass |
+| 2. Shared state | `argentum-view` with turn state and the settings list, used first by the CLI and the current app | Replayed runs give the same steps in both. No setting missing |
+| 3. Conversation | Sidebar, chat, message box, approvals, side panel in GPUI | A full day of work without the old interface |
+| 4. Settings and themes | The 7 pages, search, undo, theme editor, "What is shown", changes by the agent | Every setting works from the page, the CLI and the agent |
+| 5. Marketplace | Discover, Installed, access and update review, search modules | The acceptance test in `MODULE_CATEGORIES.md` 7.4 |
+| 6. Switch over | GPUI is the shipped desktop app. Slint is removed from it | Release gates in `ROADMAP.md` |
+| 7. Android | Compose screens with the same functions, two-handle selection, larger voice and phone use | Checked on a phone |
+| 8. Finish | Languages, accessibility pass, the new video, guides for everything new | 0.2.0 release gates |
+
+The new look of the help site does not depend on the toolkit and can be done at any
+time. Its pictures and texts change with steps 3 to 7.
+
+### Gates for step 1
+
+| Gate | Passes when |
+| --- | --- |
+| Text | Selecting and copying across paragraphs, lists, tables and code |
+| Input | Typing with an input method, and Russian and Estonian keyboards |
+| Screen reader | Narrator reads messages, buttons and approvals |
+| Tests | Pictures and clicks without showing a window or taking the focus |
+| Speed | A 10,000 message session scrolls smoothly. Memory and start time are not worse than 0.1.10 on the same computer |
+| Build | Rust upgrade passes all current tests, licences pass `cargo deny`, and build time is acceptable |
+| Graphics | Works without a dedicated graphics card, and says so plainly when it cannot |
+
+If text, input or screen reader fails and cannot be fixed within the step, the
+second choice is Xilem, and the shared crate is unaffected.
+
+## Where every 0.2.0 item goes
+
+| Roadmap item | Step |
+| --- | --- |
+| Interface without Slint | 1, 3, 6, 7 |
+| Customizable themes and interface | 4 |
+| Marketplace, skills in it | 5 |
+| Accessibility | Gate in 1, then every step, checked in 8 |
+| Languages | Words in 2, translations in 8 |
+| Selecting text on a phone, the phone as an assistant, checks on the phone | 7 |
+| Rewind, undo for tools, recaps, side questions, context control | 3 for the interface, with their runtime work |
+| Helpers, worktree per session, plan and work models | 4 for the settings, with their runtime work |
+| Language server diagnostics | 5, as a module |
+| Anthropic extended thinking | Runtime work, not tied to a step |
+| Computer use pointer and note of what it plans | 3, in theme colours, never over the thing it points at |
+| New video | 8, made with the finished interface |
+
+The runtime items are large. If 0.2.0 grows too big to check well, helpers,
+language server diagnostics and undo for tools are the first to move to 0.2.1.
+
+## Risks
+
+- **GPUI changes.** Pin exact versions and keep GPUI types out of `argentum-view`.
+- **Two interfaces for a while.** No new features go into Slint after step 2, only
+  fixes.
+- **New dependencies.** gpui-kit's own lock file lists about 1,230 packages. We take
+  only its base layer, and step 1 counts what we really add.
+- **Agent changes settings.** The list says who may change what, and the runtime
+  refuses the rest. This change gets a security review.
