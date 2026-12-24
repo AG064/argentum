@@ -4475,19 +4475,29 @@ impl UiHandle {
             true,
             activity.as_ref(),
         );
-        let (steps, finale) = split_work(steps);
         let app = self.window.global::<App>();
-        let final_text = finale.first().map_or("", |row| row.answer.as_str());
+        // Any step may turn out to be the last one, so while the run works each
+        // answer keeps its place in the working block. The closed block hides
+        // its steps, so the newest answer is also kept for below it.
+        let final_text = steps
+            .last()
+            .filter(|row| row.tools.title.is_empty())
+            .map_or(String::new(), |row| row.answer.clone());
+        // A reply that is only an answer so far has no work to show.
+        let only_answer = matches!(steps.as_slice(), [row] if !row.answer.is_empty()
+            && row.reasoning.is_empty()
+            && row.tools.title.is_empty());
+        let steps = if only_answer { Vec::new() } else { steps };
         let final_blocks = app.get_live_final();
         if let Some(model) = final_blocks
             .as_any()
             .downcast_ref::<VecModel<RichBlockView>>()
         {
             let mut settled = std::mem::take(&mut self.projection().final_settled);
-            sync_reply_blocks(model, final_text, &mut settled);
+            sync_reply_blocks(model, &final_text, &mut settled);
             self.projection().final_settled = settled;
         } else {
-            app.set_live_final(markdown::model(final_text));
+            app.set_live_final(markdown::model(&final_text));
         }
         // Taken out, so no lock is held while the window's models change.
         let mut settled = std::mem::take(&mut self.projection().step_settled);
@@ -10585,6 +10595,128 @@ mod tests {
         );
         ui.window().set_active_session_id(SharedString::default());
     }
+
+    /// While a run works, a step stays where it first appeared: later steps are
+    /// added after it, and no answer shows twice or moves.
+    fn live_steps_stay_where_they_first_appear(ui: &UiHandle) {
+        use argentum_domain::reply_steps::{step_start, thought_mark, tool_mark};
+        use argentum_domain::{ToolCallId, ToolResultState, ToolTrace};
+        let app = ui.window().global::<App>();
+        let session_id = SessionId::new_v4();
+        ui.window()
+            .set_active_session_id(session_id.to_string().into());
+        ui.apply_event(&AppEvent::TaskAccepted(argentum_domain::Task {
+            id: argentum_domain::TaskId::new_v4(),
+            session_id,
+            prompt: "Do three things".into(),
+            lifecycle: TaskLifecycle::Queued,
+            created_at: now(),
+        }));
+        let run_id = RunId::new_v4();
+        ui.projection().run_sessions.insert(run_id, session_id);
+        let think = |text: String| {
+            ui.apply_event(&AppEvent::AssistantReasoningDelta { run_id, text });
+        };
+        let shown = || {
+            let rows = app.get_live_segments();
+            rows.iter()
+                .flat_map(|row| {
+                    let answer = row
+                        .blocks
+                        .iter()
+                        .map(|block| block.text.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    [
+                        row.reasoning.to_string(),
+                        answer,
+                        row.tools_title.to_string(),
+                    ]
+                })
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+        };
+        let mut seen = Vec::<String>::new();
+        let mut check = |moment: &str| {
+            let rows = shown();
+            assert!(
+                rows.starts_with(&seen),
+                "{moment}: {seen:?} became {rows:?}"
+            );
+            assert_eq!(
+                app.get_live_steps(),
+                "",
+                "{moment}: a call shows at the top"
+            );
+            seen = rows;
+        };
+        let mut written = 0;
+        for step in 1..=3 {
+            if step > 1 {
+                think(step_start(written));
+            }
+            think(format!("thinking {step}"));
+            ui.redraw_live();
+            check("thinking");
+            think(thought_mark(1500));
+            let text = format!("Now part {step}.");
+            written += text.len();
+            ui.apply_event(&AppEvent::AssistantDelta { run_id, text });
+            ui.redraw_live();
+            check("answering");
+            let id = ToolCallId::new_v4();
+            think(tool_mark(written, &id.to_string()));
+            let started = ToolTrace {
+                id,
+                run_id,
+                tool_id: "read_text".into(),
+                summary: format!("part{step}.rs"),
+                result: ToolResultState::Running,
+                duration_ms: None,
+            };
+            ui.apply_event(&AppEvent::ToolStarted(started.clone()));
+            check("tool started");
+            ui.apply_event(&AppEvent::ToolFinished(ToolTrace {
+                result: ToolResultState::Succeeded,
+                duration_ms: Some(4),
+                ..started
+            }));
+            check("tool finished");
+            ui.redraw_live();
+            check("next step");
+        }
+        think(step_start(written));
+        ui.apply_event(&AppEvent::AssistantDelta {
+            run_id,
+            text: "All done.".into(),
+        });
+        ui.redraw_live();
+        check("last answer");
+        assert_eq!(seen.last().map(String::as_str), Some("All done."));
+        assert_eq!(seen.len(), 10);
+        // Below a closed block, only the newest answer shows.
+        assert_eq!(app.get_live_final().row_count(), 1);
+
+        // A reply without thinking or calls has no working block.
+        ui.window().set_current_reasoning(SharedString::default());
+        ui.window().set_transcript(SharedString::default());
+        ui.apply_event(&AppEvent::AssistantDelta {
+            run_id,
+            text: "Hello.".into(),
+        });
+        ui.redraw_live();
+        assert_eq!(app.get_live_segments().row_count(), 0);
+        assert_eq!(app.get_live_final().row_count(), 1);
+
+        ui.window().set_active_session_id(SharedString::default());
+        ui.window().set_active_run_id(SharedString::default());
+        ui.window().set_transcript(SharedString::default());
+        ui.window().set_current_reasoning(SharedString::default());
+        ui.window().set_user_prompt(SharedString::default());
+        ui.window().set_run_state("Ready".into());
+        ui.window().set_running(false);
+        clear_live_segments(&app);
+    }
     fn older_history_joins_the_conversation_and_outlives_a_refresh(ui: &UiHandle) {
         use argentum_domain::{ConversationMessage, ConversationSnapshot};
         let project_id = argentum_domain::ProjectId::new_v4();
@@ -12113,6 +12245,7 @@ Second grows
         models_by_task_show_change_and_reset(&ui);
         cleared_and_unsent_drafts_come_back(&ui);
         the_limits_page_checks_and_saves_the_owner_limits(&ui);
+        live_steps_stay_where_they_first_appear(&ui);
         older_history_joins_the_conversation_and_outlives_a_refresh(&ui);
         workbench_callbacks_send_the_expected_commands(&ui);
         a_refresh_never_holds_settings(&ui);

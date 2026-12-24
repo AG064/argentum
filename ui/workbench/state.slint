@@ -9,8 +9,11 @@ export global App {
     in-out property <string> run_state: "Ready";
     in-out property <string> transcript: "";
     in-out property <string> current_reasoning: "";
-    // The streaming reply by model step: each step's thinking, then its answer.
+    // The newest answer text of the running turn, for when its steps are hidden.
     in-out property <[RichBlockView]> live_final: [];
+    // Whether the running turn's working block is open and so shows its steps.
+    in-out property <bool> live_work_open: true;
+    // The streaming reply by model step: each step's thinking, then its answer.
     in-out property <[ReplyStepView]> live_segments: [];
     // What the running turn is doing now, such as "Running a command".
     in-out property <string> live_status: "";
