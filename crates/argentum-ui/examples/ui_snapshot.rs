@@ -3061,6 +3061,29 @@ If you choose to share it, this is the whole report:
             silver(ui);
         }),
         s("11j-voice-choices-phone", (360, 2600), voice_choices),
+        s("11n-voice-choices-own", (560, 2600), |ui| {
+            voice_choices(ui);
+            let app = ui.window().global::<App>();
+            app.set_own_voice("Warden Titan".into());
+            app.set_own_voice_size("496.8 MB".into());
+        }),
+        s("11o-voice-choices-own-confirm", (560, 2600), |ui| {
+            voice_choices(ui);
+            let app = ui.window().global::<App>();
+            app.set_own_voice("Warden Titan".into());
+            app.set_addon_active_id("own-voice".into());
+            app.set_addon_confirm_text(
+                "Download Warden Titan, Argentum's own voice.\n\nSize: 496.8 MB in 11 files."
+                    .into(),
+            );
+            app.set_addon_state("confirm".into());
+        }),
+        s("11p-voice-choices-own-installed", (560, 2600), |ui| {
+            voice_choices(ui);
+            let app = ui.window().global::<App>();
+            app.set_own_voice("Warden Titan".into());
+            app.set_own_voice_installed(true);
+        }),
         s("11g-voice", D, |ui| {
             modules(ui, "standard");
             let app = ui.window().global::<App>();

@@ -1,0 +1,30 @@
+[package]
+name = "pokka-core"
+version = "1.0.5"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Portable pure-Rust CPU and WebGPU inference engine for Pokka 1.0 TTS"
+
+[features]
+default = ["parallel"]
+parallel = []
+wgpu-gpu = ["dep:wgpu", "dep:bytemuck", "dep:pollster"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+half = "2"
+ndarray = "0.16"
+realfft = "3"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+unicode-normalization = "0.1"
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "unicode-bool", "perf"] }
+wgpu = { version = "30.0.1", optional = true, default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "wgsl"] }
+bytemuck = { version = "1", features = ["derive"], optional = true }
+pollster = { version = "0.4", optional = true }
+unicode-script = "0.5.8"
+unicode-general-category = "1.1.0"
+
+# Not a member of a workspace that a worktree may lie in.
+[workspace]

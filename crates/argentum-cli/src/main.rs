@@ -700,6 +700,7 @@ async fn run_context_preview_command(config: HostConfig) -> Result<(), Box<dyn s
 }
 
 async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
+    argentum_cli::voice_setup::find();
     match arguments {
         Arguments::LocalChat { options, text_only } => {
             if options.non_interactive || !io::stdin().is_terminal() || !io::stdout().is_terminal()
@@ -3943,6 +3944,35 @@ fn installed_voice(voices: &[String], wanted: &str) -> Result<String, String> {
     }
 }
 
+/// Runs on its own thread, so the question never stalls other work.
+async fn install_own_voice(yes: bool) -> Result<i32, Box<dyn std::error::Error>> {
+    let folder = argentum_cli::voice_setup::find()
+        .ok_or("Argentum's own voice is not available on this system yet")?;
+    let source = argentum_update::addon::Network::new().map_err(|error| error.to_string())?;
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let code = tokio::task::spawn_blocking(move || -> Result<i32, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?;
+        Ok(runtime.block_on(argentum_cli::voice_setup::install(
+            &folder,
+            yes,
+            &source,
+            argentum_cli::local_setup::Console {
+                input: &mut io::stdin().lock(),
+                out: &mut io::stdout().lock(),
+                interactive,
+            },
+            async {
+                let _ = tokio::signal::ctrl_c().await;
+            },
+        )))
+    })
+    .await??;
+    Ok(code)
+}
+
 /// Speech on this computer. Each half needs its module on, and the microphone opens
 /// only for a person at this terminal, so a script or the agent cannot listen.
 async fn run_voice_command(
@@ -3976,6 +4006,35 @@ async fn run_voice_command(
             };
             return run_harness_command(options, action, json).await;
         }
+        VoiceAction::Install { yes } => {
+            let code = install_own_voice(*yes).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            // Only a person at this terminal can change a setting.
+            if !at_terminal {
+                println!("Choose it with: argentum voice set voice warden");
+                return Ok(());
+            }
+            let action = HarnessAction::SetModuleSetting {
+                module_id: READ_ALOUD.id.into(),
+                key: SETTING_VOICE.into(),
+                value: argentum_speech::OWN_VOICE.into(),
+            };
+            return run_harness_command(options, action, json).await;
+        }
+        VoiceAction::Remove => {
+            let folder =
+                argentum_cli::voice_setup::find().ok_or("there is no such voice on this system")?;
+            tokio::task::spawn_blocking(move || argentum_cli::voice_setup::remove(&folder))
+                .await?
+                .map_err(|error| error.to_string())?;
+            println!(
+                "{} is removed. If it was the chosen voice, the Windows voice reads instead.",
+                argentum_speech::OWN_VOICE
+            );
+            return Ok(());
+        }
         VoiceAction::List => {
             let choice = saved_voice(options.host_config()?).await?;
             let voices = tokio::task::spawn_blocking(argentum_speech::voices).await??;
@@ -3998,6 +4057,16 @@ async fn run_voice_command(
             );
             for voice in &voices {
                 println!("{} {voice}", if *voice == choice.voice { "*" } else { " " });
+            }
+            if argentum_speech::own_voice_supported()
+                && !voices
+                    .iter()
+                    .any(|voice| voice == argentum_speech::OWN_VOICE)
+            {
+                println!(
+                    "'argentum voice install' downloads {}, Argentum's own voice",
+                    argentum_speech::OWN_VOICE
+                );
             }
             println!(
                 "Speed {}, pitch {}, read every reply: {}",
@@ -4039,7 +4108,10 @@ async fn run_voice_command(
         VoiceAction::File(path) => {
             tokio::task::spawn_blocking(move || argentum_speech::transcribe_wave(&path)).await??
         }
-        VoiceAction::List | VoiceAction::Set(..) => return Ok(()),
+        VoiceAction::List
+        | VoiceAction::Set(..)
+        | VoiceAction::Install { .. }
+        | VoiceAction::Remove => return Ok(()),
         VoiceAction::Listen => {
             if !at_terminal {
                 return Err("voice listen needs a person at an interactive terminal".into());
@@ -7775,6 +7847,11 @@ enum VoiceAction {
     List,
     /// One choice of how Argentum sounds: its key and value.
     Set(String, String),
+    /// Downloads Argentum's own voice and selects it.
+    Install {
+        yes: bool,
+    },
+    Remove,
 }
 
 #[derive(Debug)]
@@ -8660,6 +8737,7 @@ where
                 }
                 probe_local = true;
             }
+            "--yes" if command == "voice" => words.push("--yes".into()),
             "--yes"
                 if command == "provider" && provider_action.as_deref() == Some("credential") =>
             {
@@ -9153,10 +9231,13 @@ where
                 ["say", text] => VoiceAction::Say(text.into()),
                 ["list"] => VoiceAction::List,
                 ["set", key, value] => VoiceAction::Set(key.into(), value.into()),
+                ["install"] => VoiceAction::Install { yes: false },
+                ["install", "--yes"] => VoiceAction::Install { yes: true },
+                ["remove"] => VoiceAction::Remove,
                 _ => {
                     return Err(
-                        "voice requires 'listen', 'file WAV_FILE', 'say TEXT', 'list' or \
-                         'set voice|speed|pitch|every-reply VALUE'"
+                        "voice requires 'listen', 'file WAV_FILE', 'say TEXT', 'list', \
+                         'set voice|speed|pitch|every-reply VALUE', 'install' or 'remove'"
                             .into(),
                     )
                 }
@@ -10966,6 +11047,8 @@ argentum tool list [OPTIONS]\n  \
 argentum learn list|add|remove|propose|compare|approve|rollback [OPTIONS]\n  \
 argentum voice listen|file WAV_FILE|say TEXT|list [OPTIONS]\n  \
 argentum voice set voice|speed|pitch|every-reply VALUE [OPTIONS]\n  \
+argentum voice install [--yes] [OPTIONS]\n  \
+argentum voice remove [OPTIONS]\n  \
 argentum desktop status [OPTIONS]\n  \
 argentum desktop list [--json] [OPTIONS]\n  \
 argentum desktop inspect --hwnd <0x...> [--depth N] [--json] [OPTIONS]\n  \
@@ -13065,6 +13148,16 @@ mod tests {
             Arguments::Voice { action: VoiceAction::Say(text), .. } if text == "hello there"
         ));
         assert!(parse_args(["voice", "listen", "now"]).is_err());
+        for (words, sure) in [
+            (&["voice", "install"][..], false),
+            (&["voice", "install", "--yes"], true),
+        ] {
+            assert!(matches!(
+                parse_args(words.iter().copied()).unwrap(),
+                Arguments::Voice { action: VoiceAction::Install { yes }, .. } if yes == sure
+            ));
+        }
+        assert!(parse_args(["voice", "remove", "--yes"]).is_err());
         assert!(matches!(
             parse_args(["voice", "set", "speed", "-3"]).unwrap(),
             Arguments::Voice { action: VoiceAction::Set(key, value), .. } if key == "speed" && value == "-3"

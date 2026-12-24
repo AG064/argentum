@@ -333,14 +333,14 @@ pub const EXIT_NOT_CONFIRMED: i32 = 2;
 pub const EXIT_CANCELLED: i32 = 130;
 
 /// Writes one progress line per whole percent, rewriting the line on a terminal.
-struct ProgressLine {
+pub(crate) struct ProgressLine {
     terminal: bool,
     last: Option<(&'static str, u8)>,
     open: bool,
 }
 
 impl ProgressLine {
-    fn new(terminal: bool) -> Self {
+    pub(crate) fn new(terminal: bool) -> Self {
         Self {
             terminal,
             last: None,
@@ -348,7 +348,7 @@ impl ProgressLine {
         }
     }
 
-    fn update(
+    pub(crate) fn update(
         &mut self,
         out: &mut dyn Write,
         label: &'static str,
@@ -385,7 +385,7 @@ impl ProgressLine {
         let _ = out.flush();
     }
 
-    fn end(&mut self, out: &mut dyn Write) {
+    pub(crate) fn end(&mut self, out: &mut dyn Write) {
         if self.open {
             let _ = writeln!(out);
             self.open = false;
@@ -621,13 +621,13 @@ pub async fn run(
     }
 }
 
-enum Outcome {
+pub(crate) enum Outcome {
     Done,
     Failed(UpdateError),
     Cancelled,
 }
 
-async fn finish(
+pub(crate) async fn finish(
     install: impl Future<Output = Result<(), UpdateError>>,
     cancel: impl Future<Output = ()>,
 ) -> Outcome {
@@ -642,7 +642,7 @@ async fn finish(
     }
 }
 
-fn report(outcome: Outcome, out: &mut dyn Write, success: &str) -> i32 {
+pub(crate) fn report(outcome: Outcome, out: &mut dyn Write, success: &str) -> i32 {
     match outcome {
         Outcome::Done => {
             let _ = writeln!(out, "{success}");

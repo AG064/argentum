@@ -14,16 +14,17 @@
 //! runtime still asks for its own launch approval. `argentum local ...` does the
 //! same from the command line, through `argentum_cli::local_setup`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use argentum_cli::local_setup::{self, ModelRow};
+use argentum_cli::voice_setup::{self, OWN_VOICE};
 use argentum_cli::LocalCommandHandle;
 use argentum_platform::{AppPaths, HardwareInfo};
 use argentum_providers::MemoryFacts;
 use argentum_ui::{AddonModelView, App, MainWindow, UiHandle};
 use argentum_update::addon::{self, Layout, ModelPin, Step};
-use argentum_update::UpdateError;
+use argentum_update::{voice, UpdateError};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use tokio_util::sync::CancellationToken;
 
@@ -37,11 +38,15 @@ pub(crate) fn layout(data_dir: &Path) -> Option<Layout> {
     local_setup::layout(data_dir)
 }
 
+/// The id Argentum's own voice has in the download flow it shares with the models.
+const OWN_VOICE_ID: &str = "own-voice";
+
 /// What one download or install is for.
 #[derive(Clone, Copy)]
 enum Target {
     Runtime,
     Model(&'static ModelPin),
+    OwnVoice,
 }
 
 #[derive(Default)]
@@ -55,6 +60,8 @@ struct Shared {
 /// What the lists need to be drawn again after any change.
 struct View {
     layout: Layout,
+    /// Where Argentum's own voice goes, if this computer can speak with it.
+    voice: Option<PathBuf>,
     hardware: HardwareInfo,
     memory: MemoryFacts,
 }
@@ -78,8 +85,15 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
     app.set_addon_fit_rule(local_setup::FIT_RULE_SHORT.into());
     // An install the app was closed or killed during is rolled back here.
     let recovered = addon::recover(&layout);
+    let own_voice = voice_setup::find();
+    if let Some(folder) = &own_voice {
+        let _ = voice::recover(folder);
+        app.set_own_voice(OWN_VOICE.into());
+        app.set_own_voice_size(local_setup::size_text(voice::total_size_bytes()).into());
+    }
     let view = Arc::new(View {
         layout,
+        voice: own_voice,
         hardware,
         memory,
     });
@@ -89,6 +103,7 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
     }
 
     let shared = Arc::new(Mutex::new(Shared::default()));
+    connect_own_voice(ui, view.clone(), shared.clone());
 
     {
         let weak = ui.weak_window();
@@ -98,6 +113,8 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
             let Some(window) = weak.upgrade() else { return };
             let target = if id.as_str() == "runtime" {
                 Target::Runtime
+            } else if id.as_str() == OWN_VOICE_ID && view.voice.is_some() {
+                Target::OwnVoice
             } else if let Some(model) = addon::model(&id) {
                 Target::Model(model)
             } else {
@@ -154,7 +171,7 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
             app.set_addon_detail(
                 match target {
                     Target::Runtime => "Checking the publisher's signature.",
-                    Target::Model(_) => "Starting the download.",
+                    Target::Model(_) | Target::OwnVoice => "Starting the download.",
                 }
                 .into(),
             );
@@ -166,13 +183,26 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
             let spawned = std::thread::Builder::new()
                 .name("local-addon-install".into())
                 .spawn(move || {
-                    let result = run_install(&view.layout, target, &token, &weak);
+                    let result = run_install(&view, target, &token, &weak);
                     if let Ok(mut state) = thread_shared.lock() {
                         state.busy = None;
                         state.chosen = None;
                     }
                     let _ = weak.upgrade_in_event_loop(move |window| {
                         show_status(&window, &view);
+                        if let Target::OwnVoice = target {
+                            // Its page shows its own news, not that of the models.
+                            let app = window.global::<App>();
+                            app.invoke_voice_list();
+                            app.set_voice_notice(match result {
+                                Ok(()) => {
+                                    app.invoke_voice_set("voice".into(), OWN_VOICE.into());
+                                    format!("{OWN_VOICE} is installed and chosen.").into()
+                                }
+                                Err(error_value) => error_value.to_string().into(),
+                            });
+                            return;
+                        }
                         match result {
                             Ok(()) => {
                                 let app = window.global::<App>();
@@ -256,8 +286,45 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
     }
 }
 
+/// Removes Argentum's own voice, and goes back to the Windows voice if it was chosen.
+fn connect_own_voice(ui: &UiHandle, view: Arc<View>, shared: Arc<Mutex<Shared>>) {
+    let weak = ui.weak_window();
+    ui.window().global::<App>().on_own_voice_remove(move || {
+        let Some(folder) = view.voice.clone() else {
+            return;
+        };
+        let Ok(mut state) = shared.lock() else { return };
+        if state.busy.is_some() {
+            return;
+        }
+        state.busy = Some(CancellationToken::new());
+        drop(state);
+        let (weak, view, shared) = (weak.clone(), view.clone(), shared.clone());
+        std::thread::spawn(move || {
+            // Waits for a sentence that is being made, so not on the window's thread.
+            let removed = voice_setup::remove(&folder);
+            if let Ok(mut state) = shared.lock() {
+                state.busy = None;
+            }
+            let _ = weak.upgrade_in_event_loop(move |window| {
+                show_status(&window, &view);
+                let app = window.global::<App>();
+                if removed.is_ok() && app.get_voice_name() == OWN_VOICE {
+                    app.invoke_voice_set("voice".into(), "".into());
+                }
+                app.invoke_voice_list();
+                app.set_voice_notice(match removed {
+                    Ok(()) => format!("{OWN_VOICE} is removed.").into(),
+                    Err(error_value) => error_value.to_string().into(),
+                });
+            });
+        });
+    });
+}
+
 fn installed_text(target: Target) -> String {
     match target {
+        Target::OwnVoice => format!("{OWN_VOICE} is installed."),
         Target::Runtime => "llama.cpp is installed. Pick a model below to download.".to_owned(),
         Target::Model(model) => format!(
             "Installed {}. Press Use next to it to start it.",
@@ -267,7 +334,7 @@ fn installed_text(target: Target) -> String {
 }
 
 fn run_install(
-    layout: &Layout,
+    view: &View,
     target: Target,
     token: &CancellationToken,
     weak: &Weak<MainWindow>,
@@ -311,7 +378,7 @@ fn run_install(
             match target {
                 Target::Runtime => {
                     addon::install_runtime(
-                        layout,
+                        &view.layout,
                         &source,
                         local_setup::check_runtime_archive,
                         &mut progress,
@@ -319,8 +386,12 @@ fn run_install(
                     .await
                 }
                 Target::Model(model) => {
-                    addon::install_model(layout, model, &source, &mut progress).await
+                    addon::install_model(&view.layout, model, &source, &mut progress).await
                 }
+                Target::OwnVoice => match &view.voice {
+                    Some(folder) => voice::install(folder, &source, &mut progress).await,
+                    None => Err(UpdateError("This computer cannot use that voice.".into())),
+                },
             }
         };
         tokio::select! {
@@ -338,6 +409,7 @@ fn show_status(window: &MainWindow, view: &View) {
     let choice = local_setup::runtime_choice(&view.hardware);
     let app = window.global::<App>();
     app.set_addon_runtime_installed(status.runtime_installed);
+    app.set_own_voice_installed(view.voice.as_deref().is_some_and(voice::installed));
     app.set_addon_any_installed(status.runtime_installed || !status.models.is_empty());
     app.set_addon_runtime_available(choice.artifact.is_some());
     app.set_addon_runtime_offer(runtime_offer_text(&choice, status.runtime_installed).into());
@@ -441,6 +513,10 @@ fn model_detail_text(model: &ModelPin) -> String {
 /// is checked, where it goes, and for a model how it would run here.
 fn confirm_text(view: &View, target: Target) -> String {
     match target {
+        Target::OwnVoice => view
+            .voice
+            .as_deref()
+            .map_or_else(String::new, voice_setup::review_text),
         Target::Runtime => {
             let choice = local_setup::runtime_choice(&view.hardware);
             local_setup::runtime_review_text(&view.layout, &choice)
@@ -472,6 +548,7 @@ mod tests {
         (
             View {
                 layout: layout(&data).expect("layout"),
+                voice: Some(voice::folder(&data)),
                 hardware,
                 memory,
             },

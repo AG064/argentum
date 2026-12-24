@@ -438,6 +438,29 @@ component VoiceChoices inherits VerticalLayout {
             enabled: root.can-change;
             clicked => { App.voice_set("voice", name); App.voice_choosing = false; }
         }
+        if App.own_voice != "" && !App.own_voice_installed && App.addon_active_id != "own-voice": SettingRow {
+            title: App.own_voice;
+            detail: "Argentum's own voice. A " + App.own_voice_size + " download, free, and it speaks on this computer.";
+            Btn {
+                y: (parent.height - self.height) / 2;
+                label: "Get it";
+                spoken: "Review the download of " + App.own_voice;
+                small: true;
+                enabled: root.can-change && App.addon_state == "idle";
+                clicked => { App.addon_choose("own-voice"); }
+            }
+        }
+        if App.addon_active_id == "own-voice" && (App.addon_state == "confirm" || App.addon_state == "installing"): VerticalLayout {
+            padding-top: Theme.sp8;
+            padding-bottom: Theme.sp8;
+            AddonProgress { }
+        }
+        if App.own_voice_installed: HorizontalLayout {
+            alignment: start;
+            padding-top: Theme.sp8;
+            padding-bottom: Theme.sp8;
+            Btn { label: "Remove " + App.own_voice; small: true; enabled: root.can-change && App.addon_state == "idle" && App.reading_id == ""; clicked => { App.own_voice_remove(); } }
+        }
         Label { text: App.touch_device ? "Add more in the text-to-speech settings of Android. Only voices that work offline are listed." : "Add more in Windows Settings > Time and language > Speech."; tone: "muted"; size: "xs"; wrap: word-wrap; overflow: clip; }
     }
     Divider { }

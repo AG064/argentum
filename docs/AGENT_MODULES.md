@@ -135,7 +135,8 @@ accepted: a skill cannot widen what a tool may do.
 `voice-input` (`module.voice-input`) puts a Speak button in the composer.
 `read-aloud` (`module.read-aloud`) puts a button on each reply. Both start off, add no
 tool for the agent, and run on Windows and Android for now, with the speech engine
-the system already has.
+the system already has. On Windows, replies can also be read by Warden Titan,
+Argentum's own voice.
 
 - With Speak, the microphone is open only until you press Stop, for two minutes at
   most, and the words are added to the message box. Speak never sends them.
@@ -152,6 +153,12 @@ the system already has.
   finished reply of the open session is read. The choices are in Settings > Modules on
   the Read replies aloud card, and in `argentum voice set`. Changing one needs the
   owner, like any module setting.
+- Warden Titan is a 497 MB download from huggingface.co that starts only when you
+  press Download and install, or confirm `argentum voice install`. Every file is
+  pinned by size and SHA-256, and a download that stops or does not match is deleted.
+  It speaks on this computer, on the graphics card if it can and on the processor if
+  not. The model takes about 0.5 GB of memory while it is loaded, and is let go after
+  five minutes of silence. If it cannot start, the Windows voice reads instead.
 - The agent cannot start either one. Turning a module off stops it at once.
 - On Android, voice input needs Android 12 or later and an offline speech language.
   A phone that could only recognize speech by sending it away says so and does not
