@@ -167,8 +167,37 @@ still be switched on its own.
 **Permissions.** The eight modes and their meaning do not change. The page shows the
 four that form a scale: Observe, Guided, Automatic, Full access. Supervised,
 Verification and Developer are under "More modes". Custom appears when a tool
-differs from the chosen mode. An approval offers "Allow once", "Allow for" with the
-existing wider scopes, and "Deny".
+differs from the chosen mode.
+
+**Approving a command.** Three buttons: "Allow once", "Always allow" and "Deny".
+"Always allow" remembers this exact command for this project. The arrow beside it
+offers two choices before the same button:
+
+- What: this command, or any command with the same program and first word, such as
+  any `cargo test`.
+- Where: this run, this chat, this project, or everywhere.
+
+A standing approval names what it covers, and the runtime checks exactly that. The
+wider form is new in the runtime, so it needs its own record type, tests and a
+security review before the button exists:
+
+- It compares separate arguments, never a line of shell text.
+- It is not offered for shells, for interpreters that take code as an argument, for
+  joined, redirected or substituted commands, or for commands that delete, publish
+  or change permissions. Those can only be remembered exactly.
+- Only the owner can choose it, never the agent, a paired device or a script.
+
+**Always allowed.** Standing approvals are not one long list:
+
+- Grouped by where they count: this chat, this project, every project, then other
+  projects, which start closed.
+- Inside a place, commands of the same program share one row that opens.
+- Each shows when it was last used and how often. Search and filters by commands,
+  websites, files, and "Unused" for those not used for a month.
+- Revoke one, all of a program, all of a place, or all that a filter shows. Undo is
+  offered each time.
+
+Last use and count are new and are stored only on this computer.
 
 ## Themes
 
@@ -264,7 +293,7 @@ until step 6, so `development` can always be released.
 | --- | --- | --- |
 | 1. Prove the toolkit | A small window with the real chat, theme and message box | All gates below pass |
 | 2. Shared state | `argentum-view` with turn state and the settings list, used first by the CLI and the current app | Replayed runs give the same steps in both. No setting missing |
-| 3. Conversation | Sidebar, chat, message box, approvals, side panel in GPUI | A full day of work without the old interface |
+| 3. Conversation | Sidebar, chat, message box, approvals with "Always allow", side panel in GPUI | A full day of work without the old interface |
 | 4. Settings and themes | The 7 pages, search, undo, theme editor, "What is shown", changes by the agent | Every setting works from the page, the CLI and the agent |
 | 5. Marketplace | Discover, Installed, access and update review, search modules | The acceptance test in `MODULE_CATEGORIES.md` 7.4 |
 | 6. Switch over | GPUI is the shipped desktop app. Slint is removed from it | Release gates in `ROADMAP.md` |
@@ -318,3 +347,6 @@ language server diagnostics and undo for tools are the first to move to 0.2.1.
   only its base layer, and step 1 counts what we really add.
 - **Agent changes settings.** The list says who may change what, and the runtime
   refuses the rest. This change gets a security review.
+- **Wider approvals.** A rule that matches more than the owner expects is worse than
+  asking again. It starts narrow, and each program that gets the wider form has a
+  test.
