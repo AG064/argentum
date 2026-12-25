@@ -357,9 +357,9 @@ State on 2026-12-25, on one Windows computer:
 | --- | --- |
 | Text | Passed in tests: paragraphs, code and tables, forwards, backwards, by word and block |
 | Input | Russian, Estonian, joined emoji and an input method pass in tests. Not tried by hand with a real keyboard layout |
-| Screen reader | The tree Windows gets holds messages, steps, buttons and the whole question. Not listened to with Narrator |
+| Screen reader | The tree Windows gets holds messages, steps, buttons and the whole question. On every settings page each control has a name, a kind and its value. Not listened to with Narrator |
 | Tests | Passed. Pictures come from a window that is never shown, clicks and keys from tests with their own clipboard |
-| Speed | Optimized build, three runs: 10,000 messages open in 24 to 31 ms, a frame while scrolling takes 1.8 ms to prepare and 3.5 ms at most, 96 to 99 MB. The first frame comes 34 to 134 ms after the window is asked for. Not yet compared with 0.1.10 on the same computer |
+| Speed | Optimized build, three runs: 10,000 messages open in 25 to 33 ms, a frame while scrolling takes 1.8 to 1.9 ms to prepare and 4.9 ms at most, 96 to 99 MB. The first frame comes 34 to 134 ms after the window is asked for. Not yet compared with 0.1.10 on the same computer |
 | Build | Licences, sources and advisories pass. The newer Rust is used only in `crates/argentum-desktop`; the workspace stays on 1.98.0 until step 6 |
 | Graphics | Not checked without a dedicated card |
 
