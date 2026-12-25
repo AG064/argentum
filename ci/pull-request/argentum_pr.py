@@ -28,6 +28,7 @@ import urllib.request
 
 MARKER = "<!-- argentum-pull-request -->"
 MAX_PROMPT_DIFF_BYTES = 80 * 1024
+MIN_PROMPT_DIFF_BYTES = 10 * 1024
 MAX_LOG_BYTES = 24 * 1024
 MAX_COMMENT_CHARS = 60_000
 MAX_SUGGESTIONS = 20
@@ -224,6 +225,25 @@ class Argentum:
                               f"{result.returncode}): {result.stderr[-2000:].strip()}") from None
 
 
+def failure_code(result):
+    return (result.get("failure") or {}).get("code")
+
+
+def run_within_limits(argentum, prompt, limit, key_env, untouched=lambda: True):
+    """Run with less of the diff while the request is too large for the model.
+
+    How many tokens a diff takes depends on what is in it: a lock file full of
+    checksums takes twice as many as code. A run that already changed files is
+    never repeated."""
+    while True:
+        result = argentum.run_task(prompt(limit), key_env)
+        if (failure_code(result) != "context_capacity_exceeded"
+                or limit // 2 < MIN_PROMPT_DIFF_BYTES or not untouched()):
+            return result
+        limit //= 2
+        log(f"The request is too large for the model. Trying again with {limit} bytes of the diff.")
+
+
 def provider_key_variable(cli, preset):
     presets = json.loads(run([cli, "provider", "presets", "--json"]).stdout)
     for entry in presets:
@@ -241,8 +261,8 @@ def fenced(text):
     return f"{fence}text\n{text}\n{fence}"
 
 
-def review_prompt(pull, diff, extra):
-    diff_text, cut = bounded(diff, MAX_PROMPT_DIFF_BYTES, "diff")
+def review_prompt(pull, diff, extra, limit=MAX_PROMPT_DIFF_BYTES):
+    diff_text, cut = bounded(diff, limit, "diff")
     return "\n".join([
         "Review this pull request. The repository is checked out at the pull request head,",
         "and you can read and search any file in it. You cannot change files or run commands.",
@@ -264,8 +284,8 @@ def review_prompt(pull, diff, extra):
     ])
 
 
-def fix_prompt(pull, diff, task, check_log):
-    diff_text, _ = bounded(diff, MAX_PROMPT_DIFF_BYTES // 2, "diff")
+def fix_prompt(pull, diff, task, check_log, limit=MAX_PROMPT_DIFF_BYTES // 2):
+    diff_text, _ = bounded(diff, limit, "diff")
     log_text, _ = bounded(check_log, MAX_LOG_BYTES, "log")
     return "\n".join([
         "Fix the problem described below in this checkout, with the smallest correct change.",
@@ -482,18 +502,25 @@ def main():
 
     _, pr_diff = pull_request_diff(workspace, pull)
     if mode == "review":
-        prompt = review_prompt(pull, pr_diff, env("INPUT_INSTRUCTIONS"))
+        result = run_within_limits(
+            argentum,
+            lambda limit: review_prompt(pull, pr_diff, env("INPUT_INSTRUCTIONS"), limit),
+            MAX_PROMPT_DIFF_BYTES, key_env)
     else:
         log_path = env("INPUT_CHECK_LOG")
         check_log = pathlib.Path(log_path).read_text(encoding="utf-8", errors="replace") \
             if log_path else ""
-        prompt = fix_prompt(pull, pr_diff, env("INPUT_INSTRUCTIONS"), check_log)
+        result = run_within_limits(
+            argentum,
+            lambda limit: fix_prompt(pull, pr_diff, env("INPUT_INSTRUCTIONS"), check_log, limit),
+            MAX_PROMPT_DIFF_BYTES // 2, key_env,
+            untouched=lambda: not any(git_changes(workspace)))
 
-    result = argentum.run_task(prompt, key_env)
     result_path = pathlib.Path(data_dir) / "final-result.json"
     result_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
     state = result.get("run_state", "unknown")
-    log(f"Run state: {state}")
+    reason = failure_code(result)
+    log(f"Run state: {state}" + (f" ({reason})" if reason else ""))
     outputs = {"ran": "true", "run-state": state, "result-file": str(result_path),
                "changed": "false", "pushed": "false"}
 

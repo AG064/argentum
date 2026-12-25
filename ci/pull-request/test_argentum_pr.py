@@ -82,5 +82,36 @@ class Text(unittest.TestCase):
         self.assertIn("approval_required", argentum_pr.answer_text(result))
 
 
+class Limits(unittest.TestCase):
+    TOO_LARGE = {"run_state": "failed", "failure": {"code": "context_capacity_exceeded"}}
+    DONE = {"run_state": "complete"}
+
+    def run_with(self, results, untouched=lambda: True):
+        asked = []
+
+        class Fake:
+            def run_task(self, prompt, _key_env):
+                asked.append(prompt)
+                return results[min(len(asked), len(results)) - 1]
+
+        start = argentum_pr.MAX_PROMPT_DIFF_BYTES
+        result = argentum_pr.run_within_limits(Fake(), lambda limit: limit, start, None, untouched)
+        return result, [start // limit for limit in asked]
+
+    def test_a_request_that_is_too_large_is_sent_with_less_of_the_diff(self):
+        self.assertEqual(self.run_with([self.TOO_LARGE, self.DONE]), (self.DONE, [1, 2]))
+
+    def test_a_request_that_never_fits_ends(self):
+        self.assertEqual(self.run_with([self.TOO_LARGE]), (self.TOO_LARGE, [1, 2, 4, 8]))
+
+    def test_another_failure_is_not_repeated(self):
+        failed = {"run_state": "failed", "failure": {"code": "provider_stream_failed"}}
+        self.assertEqual(self.run_with([failed]), (failed, [1]))
+
+    def test_a_run_that_changed_files_is_not_repeated(self):
+        result, asked = self.run_with([self.TOO_LARGE], untouched=lambda: False)
+        self.assertEqual((result, asked), (self.TOO_LARGE, [1]))
+
+
 if __name__ == "__main__":
     unittest.main()
