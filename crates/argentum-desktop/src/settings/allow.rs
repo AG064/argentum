@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, Context, FontWeight, IntoElement, Role, SharedString, Window, div, prelude::*, px,
 };
 
-use super::{Asked, Settings};
+use super::{Asked, Settings, mode_warning};
 use crate::{
     icons::icon_at,
     kit::{Named, Segments, icon_button, input, name, panel, row, segments, switch},
@@ -37,12 +37,7 @@ impl Settings {
                     _ => "Turn on Full access?",
                 },
                 None,
-                match mode {
-                    Mode::Developer => {
-                        "Commands, network and other apps run without asking. Files stay in the project."
-                    }
-                    _ => "Commands, network and other apps run without asking, on the whole computer.",
-                },
+                mode_warning(mode),
                 "Turn on",
                 cx,
                 move |this, cx| this.set_mode(mode, cx),
@@ -144,7 +139,7 @@ impl Settings {
         if mode == self.data.mode && !self.is_custom() {
             return;
         }
-        if matches!(mode, Mode::FullAccess | Mode::Developer) {
+        if !mode_warning(mode).is_empty() {
             self.asked = Some(Asked::Mode(mode));
             cx.notify();
         } else {

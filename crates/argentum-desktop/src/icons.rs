@@ -23,6 +23,7 @@ macro_rules! icons {
 }
 
 icons![
+    "archive",
     "arrow-down",
     "arrow-left",
     "arrow-right-left",
@@ -65,6 +66,7 @@ icons![
     "paperclip",
     "pencil",
     "phone",
+    "pin",
     "play",
     "plug",
     "plus",

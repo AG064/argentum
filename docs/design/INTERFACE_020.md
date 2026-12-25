@@ -396,6 +396,34 @@ Windows.
 If text, input or screen reader fails and cannot be fixed within the step, the
 second choice is Xilem, and the shared crate is unaffected.
 
+### State of step 3
+
+The window works with the runtime. `argentum-desktop` opens the project that was open
+last; `argentum-desktop --sample` shows samples and needs no data. The runtime has
+threads of its own, so the window never waits for it.
+
+| Part | State |
+| --- | --- |
+| Projects | Choose a folder, change between projects, start again after a problem |
+| Chats | List with pinned and archived ones, rename, older messages as they are scrolled to, several at work side by side |
+| A run | Steps as they happen, stop, add to the run, a message for after it, try again |
+| Plan and questions | Above the message box, only while there is one |
+| Approvals | Allow once, always, for the run or the chat, deny. A command that is cut says so and gets no lasting yes |
+| Mode, model, thinking | From the message box. A mode that asks nothing needs a second click |
+| Context ring | From the counts the provider reports |
+| Look | Appearance and Your theme are stored |
+
+Not connected yet, and not shown while the window works with the runtime: the other
+settings, the Marketplace, adding a provider, voice. Not built yet: search, attachments,
+the side panel, continuing in a new chat, a mark where a chat was summed up, and drafts
+for each chat. Only one Argentum can use the data at a time, the current app or the new
+window.
+
+Checked with a stand-in model on this computer: messages, commands with an approval,
+stop, two chats at once, another project, a restart, and closing in the middle of a run.
+One test goes through the whole window: a click sends the message, another allows the
+command. Not yet checked: a day of work, a real provider, and Linux.
+
 ## Where every 0.2.0 item goes
 
 | Roadmap item | Step |

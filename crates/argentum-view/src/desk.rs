@@ -1,0 +1,1757 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! The state behind the window: projects, chats, runs, questions and models.
+//!
+//! It takes what the runtime reports and gives what a surface shows. What a person
+//! does becomes an [`Order`], which the surface hands to the runtime. Nothing here
+//! talks to the runtime, so tests can play both sides.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+};
+
+use argentum_domain::{
+    attachments::strip_attachment_note, context_budget::ModelBudget, known_thinking_levels,
+    model_display_name, AppCommand, AppEvent, ConversationMessageStatus, ConversationRole,
+    ConversationSnapshot, FileChangeRecord, GitStatusSnapshot, GitViewState, MessageId, ModelUsage,
+    PlanStep, Project, ProjectOverview, ProviderKind, ProviderModel, ProviderProfile, RunId,
+    SessionId, SteeringLifecycle, TaskId, TaskLifecycle, ThinkingMode, ToolCallId, UiPreferences,
+    WorkspaceSnapshot,
+};
+use uuid::Uuid;
+
+use crate::{
+    access::Mode,
+    follow::{record, Follow, Stored},
+    turn::{Act, Change, Outcome, Phase, Problem, Turn},
+};
+
+mod ask;
+mod trouble;
+
+pub use ask::{Ask, Kind, Offer};
+pub use trouble::problem;
+
+/// What the surface asks the runtime to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Order {
+    App(AppCommand),
+    /// Starts a run. Without a chat a new one is made for it.
+    Send {
+        run: RunId,
+        task: TaskId,
+        chat: Option<SessionId>,
+        prompt: String,
+    },
+    /// Adds to a run that works.
+    Steer {
+        id: Uuid,
+        run: RunId,
+        chat: SessionId,
+        text: String,
+    },
+    /// The messages before this one.
+    Older {
+        chat: SessionId,
+        before: MessageId,
+    },
+    /// What a command wrote.
+    Output {
+        chat: SessionId,
+        call: ToolCallId,
+    },
+    /// Works in another folder.
+    Project(PathBuf),
+    /// Tries once more to open what could not be opened.
+    Again,
+}
+
+/// What comes back.
+#[derive(Clone, Debug)]
+pub enum News {
+    /// The runtime works in a project.
+    Ready,
+    /// No project was chosen yet.
+    NoProject,
+    /// The runtime could not start.
+    NotStarted(String),
+    Event(Box<AppEvent>),
+    /// What a provider called its models when it was asked last.
+    Names {
+        provider: String,
+        names: BTreeMap<String, String>,
+    },
+    /// Reports were lost. What is watched has to be read again.
+    Gap,
+    /// The chat a run belongs to.
+    Sending {
+        run: RunId,
+        chat: SessionId,
+    },
+    /// A run is over, or was never taken.
+    Sent {
+        run: RunId,
+        taken: bool,
+        error: Option<String>,
+    },
+    /// The run took no more text.
+    NotSteered {
+        id: Uuid,
+        why: String,
+    },
+    Older(Box<ConversationSnapshot>),
+    Output {
+        call: ToolCallId,
+        text: String,
+    },
+    /// Another project could not be opened, so the one before it is open again.
+    NotOpened(String),
+    /// An order failed.
+    Failed {
+        order: Box<AppCommand>,
+        error: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Quiet,
+    Live,
+    /// The run waits for an answer.
+    NeedsYou,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: SessionId,
+    pub title: String,
+    /// Milliseconds since 1970.
+    pub updated: i64,
+    pub pinned: bool,
+    pub archived: bool,
+}
+
+/// One run in the open chat.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub run: RunId,
+    /// The message that asked for it.
+    message: Option<MessageId>,
+    pub profile: String,
+    pub model: String,
+    /// The runtime did not take it, so only this window knows it.
+    lost: bool,
+}
+
+struct Live {
+    task: Option<TaskId>,
+    chat: Option<SessionId>,
+    began: i64,
+    follow: Follow,
+}
+
+/// A message that waits above the message box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub id: Uuid,
+    pub text: String,
+    /// The run reads it at its next step. Otherwise it is sent when the run ends.
+    pub into: Option<RunId>,
+    /// The run has it. Until then it can be changed and taken back.
+    pub given: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub text: String,
+    pub choices: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+    pub picked: bool,
+    pub free: bool,
+    pub pictures: bool,
+    pub window: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    pub selected: bool,
+    /// Its models run on this computer.
+    pub local: bool,
+    /// Its list could not be read, so only the model that was set is here.
+    pub trouble: Option<String>,
+    pub models: Vec<Choice>,
+}
+
+/// What a surface has to draw again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Dirty {
+    /// The chats of the project.
+    pub list: bool,
+    /// Everything around the conversation.
+    pub head: bool,
+    /// All runs of the chat were replaced.
+    pub all: bool,
+    /// This many older runs came in front.
+    pub older: usize,
+    /// These changed in place, or are new at the end.
+    pub changed: BTreeSet<usize>,
+}
+
+/// How many messages can wait behind a run.
+pub const MAX_WAITING: usize = 16;
+
+#[derive(Default)]
+pub struct Desk {
+    ready: bool,
+    no_project: bool,
+    not_started: Option<String>,
+    project: Option<Project>,
+    rows: Vec<Row>,
+    open: Option<SessionId>,
+    /// The first report of the project says which chat to open.
+    opened: bool,
+    /// The messages of the open chat are on their way.
+    loading: bool,
+    /// The run that makes the chat now on screen.
+    making: Option<RunId>,
+    entries: Vec<Entry>,
+    turns: HashMap<RunId, Arc<Turn>>,
+    has_older: bool,
+    asked_older: bool,
+    live: HashMap<RunId, Live>,
+    /// Runs with a hole in what was seen of them.
+    holes: HashSet<RunId>,
+    /// Runs other surfaces started, before their number is known.
+    strangers: VecDeque<(SessionId, String, i64)>,
+    asks: Vec<Ask>,
+    answered: HashSet<Uuid>,
+    questions: HashMap<SessionId, Question>,
+    plans: HashMap<SessionId, Vec<PlanStep>>,
+    notes: HashMap<SessionId, Vec<Note>>,
+    changes: HashMap<RunId, Vec<FileChangeRecord>>,
+    profiles: Vec<ProviderProfile>,
+    lists: HashMap<String, Vec<ProviderModel>>,
+    /// Why a provider did not say which models it has.
+    unlisted: HashMap<String, String>,
+    /// The names kept from the last time a provider was asked, by model.
+    names: HashMap<String, BTreeMap<String, String>>,
+    /// Models chosen for one chat, with their provider.
+    own_models: HashMap<SessionId, (String, String)>,
+    preferences: UiPreferences,
+    mode: Option<Mode>,
+    meters: HashMap<SessionId, ModelUsage>,
+    month: HashMap<String, (u64, Option<u64>)>,
+    projects: Vec<ProjectOverview>,
+    git: Option<GitStatusSnapshot>,
+    notice: Option<Problem>,
+    /// What the notice is about, to try it again.
+    failed: Option<AppCommand>,
+    /// The limits a request keeps to, by provider.
+    limits: HashMap<String, ModelBudget>,
+    dirty: Dirty,
+    /// What the runtime has to do now, in this order.
+    pub out: Vec<Order>,
+}
+
+fn ms(at: time::OffsetDateTime) -> i64 {
+    i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
+}
+
+fn seconds(from: i64, to: i64) -> u32 {
+    u32::try_from((to - from).max(0) / 1000).unwrap_or(u32::MAX)
+}
+
+impl Desk {
+    pub fn take_dirty(&mut self) -> Dirty {
+        std::mem::take(&mut self.dirty)
+    }
+
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
+    /// The first thing to do is to choose a folder.
+    pub fn needs_project(&self) -> bool {
+        self.no_project
+    }
+
+    pub fn not_started(&self) -> Option<&str> {
+        self.not_started.as_deref()
+    }
+
+    pub fn project(&self) -> Option<&Project> {
+        self.project.as_ref()
+    }
+
+    pub fn open(&self) -> Option<SessionId> {
+        self.open
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading
+    }
+
+    /// Whether the open chat has nothing in it yet.
+    pub fn is_home(&self) -> bool {
+        self.entries.is_empty() && !self.loading
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub fn turn(&self, ix: usize) -> Option<Arc<Turn>> {
+        self.turns.get(&self.entries.get(ix)?.run).cloned()
+    }
+
+    pub fn has_older(&self) -> bool {
+        self.has_older
+    }
+
+    pub fn notice(&self) -> Option<&Problem> {
+        self.notice.as_ref()
+    }
+
+    pub fn close_notice(&mut self) {
+        self.dirty.head |= self.notice.take().is_some();
+        self.failed = None;
+    }
+
+    /// Tries again what the notice is about.
+    pub fn retry(&mut self) {
+        if let Some(command) = self.failed.take() {
+            self.out.push(Order::App(command));
+        }
+        self.close_notice();
+    }
+
+    /// Takes the model that was refused for one chat for all of them.
+    pub fn use_everywhere(&mut self) {
+        if let (
+            Some(AppCommand::SetSessionModel {
+                model: Some(model), ..
+            }),
+            Some(profile),
+        ) = (self.failed.take(), self.profile())
+        {
+            let provider_id = profile.id.clone();
+            self.out.push(Order::App(AppCommand::SelectProviderModel {
+                provider_id,
+                model,
+            }));
+        }
+        self.close_notice();
+    }
+
+    pub fn preferences(&self) -> &UiPreferences {
+        &self.preferences
+    }
+
+    /// The chats, pinned ones first, then the newest. Archived ones are left out, and
+    /// so are those that nothing was written to.
+    pub fn rows(&self) -> Vec<&Row> {
+        let works = |row: &Row| self.live.values().any(|live| live.chat == Some(row.id));
+        let mut rows: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| !row.archived && (!row.is_unused() || works(row)))
+            .collect();
+        rows.sort_by_key(|row| (!row.pinned, std::cmp::Reverse(row.updated)));
+        rows
+    }
+
+    /// The chats that were put away, newest first.
+    pub fn archived(&self) -> Vec<&Row> {
+        let mut rows: Vec<_> = self.rows.iter().filter(|row| row.archived).collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.updated));
+        rows
+    }
+
+    /// The projects that were opened before, the open one among them.
+    pub fn projects(&self) -> &[ProjectOverview] {
+        &self.projects
+    }
+
+    /// Whether a run works anywhere in this project.
+    pub fn is_working(&self) -> bool {
+        !self.live.is_empty()
+    }
+
+    pub fn row(&self, chat: SessionId) -> Option<&Row> {
+        self.rows.iter().find(|row| row.id == chat)
+    }
+
+    pub fn title(&self) -> &str {
+        self.open
+            .and_then(|chat| self.row(chat))
+            .map_or("New chat", Row::name)
+    }
+
+    pub fn state(&self, chat: SessionId) -> State {
+        if self.asks.iter().any(|ask| ask.chat == Some(chat))
+            || (self.questions.contains_key(&chat) && self.open != Some(chat))
+        {
+            State::NeedsYou
+        } else if self.live.values().any(|live| live.chat == Some(chat)) {
+            State::Live
+        } else {
+            State::Quiet
+        }
+    }
+
+    /// The run that works in the open chat.
+    pub fn working(&self) -> Option<RunId> {
+        self.entries
+            .iter()
+            .rev()
+            .map(|entry| entry.run)
+            .find(|run| self.live.contains_key(run))
+    }
+
+    /// What the open chat asks first.
+    pub fn ask(&self) -> Option<&Ask> {
+        self.asks
+            .iter()
+            .find(|ask| ask.chat.is_none() || ask.chat == self.open)
+    }
+
+    /// Whether an answer was sent and the runtime has not taken it yet.
+    pub fn answering(&self, ask: &Ask) -> bool {
+        self.answered.contains(&ask.id)
+    }
+
+    /// The first chat, other than the open one, that waits for an answer.
+    pub fn elsewhere(&self) -> Option<&Row> {
+        self.asks
+            .iter()
+            .filter_map(|ask| ask.chat)
+            .find(|chat| Some(*chat) != self.open)
+            .and_then(|chat| self.row(chat))
+    }
+
+    pub fn question(&self) -> Option<&Question> {
+        self.questions.get(&self.open?)
+    }
+
+    /// The stages the agent wrote down for this chat, while there is something left.
+    pub fn plan(&self) -> &[PlanStep] {
+        self.open
+            .and_then(|chat| self.plans.get(&chat))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn notes(&self) -> &[Note] {
+        self.open
+            .and_then(|chat| self.notes.get(&chat))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Tokens in the last request, and how many the model can hold.
+    pub fn meter(&self) -> Option<(u64, Option<u64>)> {
+        let usage = self.meters.get(&self.open?)?;
+        let window = usage
+            .context_window_tokens
+            .filter(|window| *window > 0)
+            .or_else(|| self.listed()?.context_window_tokens)
+            .or_else(|| {
+                let limits = self.limits.get(&self.profile()?.id)?;
+                (Some(limits.model.as_str()) == self.model())
+                    .then_some(limits.usable_context_tokens)
+            });
+        Some((usage.total_tokens, window))
+    }
+
+    /// Tokens this month with the provider in use, and the limit set for it.
+    pub fn month(&self) -> Option<(u64, Option<u64>)> {
+        self.month.get(&self.profile()?.id).copied()
+    }
+
+    /// The branch and how many files are changed.
+    pub fn git(&self) -> Option<(&str, usize)> {
+        let git = self.git.as_ref()?;
+        (git.state == GitViewState::Ready && !git.branch.is_empty())
+            .then_some((git.branch.as_str(), git.files.len()))
+    }
+
+    pub fn mode(&self) -> Option<Mode> {
+        self.mode
+    }
+
+    pub fn profile(&self) -> Option<&ProviderProfile> {
+        self.profiles.iter().find(|profile| profile.selected)
+    }
+
+    /// The model the next message goes to.
+    pub fn model(&self) -> Option<&str> {
+        let profile = self.profile()?;
+        let own = self
+            .open
+            .and_then(|chat| self.own_models.get(&chat))
+            .filter(|(provider, _)| *provider == profile.id)
+            .map(|(_, model)| model.as_str());
+        own.or(Some(profile.model.as_str()))
+            .filter(|model| !model.is_empty())
+    }
+
+    pub fn model_name(&self) -> Option<String> {
+        Some(self.name(&self.profile()?.id, self.model()?))
+    }
+
+    /// The name people know a model by.
+    pub fn name(&self, profile: &str, model: &str) -> String {
+        let endpoint = self
+            .profiles
+            .iter()
+            .find(|known| known.id == profile)
+            .map_or("", |known| known.endpoint.as_str());
+        let name = model_display_name(endpoint, model);
+        if name != model {
+            return name;
+        }
+        self.lists
+            .get(profile)
+            .and_then(|list| list.iter().find(|known| known.id == model))
+            .map(|known| known.label.as_str())
+            .or_else(|| Some(self.names.get(profile)?.get(model)?.as_str()))
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .unwrap_or(model)
+            .trim_end_matches(".gguf")
+            .to_owned()
+    }
+
+    fn listed(&self) -> Option<&ProviderModel> {
+        let model = self.model()?;
+        self.lists
+            .get(&self.profile()?.id)?
+            .iter()
+            .find(|known| known.id == model)
+    }
+
+    pub fn thinking(&self) -> ThinkingMode {
+        self.preferences.thinking
+    }
+
+    /// What can be chosen for the model in use. Empty when it has no such control.
+    pub fn levels(&self) -> Vec<ThinkingMode> {
+        let Some((profile, model)) = self.profile().zip(self.model()) else {
+            return Vec::new();
+        };
+        let levels = match self.listed() {
+            Some(listed) => listed.thinking_levels.clone(),
+            None => known_thinking_levels(&profile.endpoint, model).to_vec(),
+        };
+        if levels.is_empty() {
+            return levels;
+        }
+        let mut all = vec![ThinkingMode::Off];
+        all.extend(
+            levels
+                .into_iter()
+                .filter(|level| *level != ThinkingMode::Off),
+        );
+        all
+    }
+
+    /// The connected providers with their models, the one in use first.
+    pub fn providers(&self) -> Vec<Provider> {
+        let mut all: Vec<_> = self
+            .profiles
+            .iter()
+            // One that was never set up has nothing to choose.
+            .filter(|profile| {
+                let why = self.unlisted.get(&profile.id);
+                profile.selected || !why.is_some_and(|why| why.contains("is not configured"))
+            })
+            .map(|profile| {
+                let current = if profile.selected {
+                    self.model().unwrap_or_default()
+                } else {
+                    profile.model.as_str()
+                };
+                let mut models: Vec<Choice> = self
+                    .lists
+                    .get(&profile.id)
+                    .into_iter()
+                    .flatten()
+                    // Without tools a model cannot do the work.
+                    .filter(|model| model.supports_tools != Some(false))
+                    .map(|model| Choice {
+                        id: model.id.clone(),
+                        name: self.name(&profile.id, &model.id),
+                        picked: profile.selected && model.id == current,
+                        free: model.free == Some(true),
+                        pictures: model.accepts_images == Some(true),
+                        window: model.context_window_tokens,
+                    })
+                    .collect();
+                if !current.is_empty() && models.iter().all(|model| model.id != current) {
+                    models.insert(
+                        0,
+                        Choice {
+                            id: current.to_owned(),
+                            name: self.name(&profile.id, current),
+                            picked: profile.selected,
+                            free: false,
+                            pictures: false,
+                            window: None,
+                        },
+                    );
+                }
+                Provider {
+                    id: profile.id.clone(),
+                    name: profile.label.clone(),
+                    selected: profile.selected,
+                    local: profile.kind == ProviderKind::LocalLlamaCpp,
+                    trouble: self.unlisted.get(&profile.id).map(|why| problem(why).text),
+                    models,
+                }
+            })
+            .collect();
+        all.sort_by_key(|provider| !provider.selected);
+        all
+    }
+
+    // What the person does.
+
+    /// Shows an empty chat. It is made with the first message.
+    pub fn go_home(&mut self) {
+        self.leave();
+        self.open = None;
+        self.loading = false;
+        self.dirty.head = true;
+        self.dirty.list = true;
+    }
+
+    fn leave(&mut self) {
+        self.making = None;
+        self.entries.clear();
+        self.has_older = false;
+        self.asked_older = false;
+        self.changes.clear();
+        let live = &self.live;
+        self.turns.retain(|run, _| live.contains_key(run));
+        self.dirty.all = true;
+    }
+
+    pub fn open_chat(&mut self, chat: SessionId) {
+        if self.open == Some(chat) {
+            return;
+        }
+        self.leave();
+        self.open = Some(chat);
+        self.loading = true;
+        // The runtime sends the stored messages. A run that works shows at once.
+        self.show_live(chat);
+        self.dirty.head = true;
+        self.dirty.list = true;
+        self.out
+            .push(Order::App(AppCommand::SelectSession { session_id: chat }));
+    }
+
+    fn show_live(&mut self, chat: SessionId) {
+        let mut runs: Vec<_> = self
+            .live
+            .iter()
+            .filter(|(run, live)| {
+                live.chat == Some(chat) && self.entries.iter().all(|entry| entry.run != **run)
+            })
+            .map(|(run, live)| (live.began, *run))
+            .collect();
+        runs.sort_unstable();
+        for (_, run) in runs {
+            self.entries.push(self.fresh(run));
+        }
+    }
+
+    fn fresh(&self, run: RunId) -> Entry {
+        Entry {
+            run,
+            message: None,
+            profile: self
+                .profile()
+                .map(|profile| profile.id.clone())
+                .unwrap_or_default(),
+            model: self.model().unwrap_or_default().to_owned(),
+            lost: false,
+        }
+    }
+
+    /// Sends a message. While a run works the text goes into that run, and what the
+    /// run cannot take waits for its end.
+    pub fn send(&mut self, text: &str, now: i64) -> bool {
+        let text = text.trim();
+        if text.is_empty() || !self.ready {
+            return false;
+        }
+        match self.working() {
+            Some(run) => self.add(text, Some(run)),
+            None => {
+                self.start(text, now);
+                true
+            }
+        }
+    }
+
+    /// Keeps a message until the run ends.
+    pub fn send_after(&mut self, text: &str, now: i64) -> bool {
+        let text = text.trim();
+        if self.working().is_none() {
+            return self.send(text, now);
+        }
+        !text.is_empty() && self.add(text, None)
+    }
+
+    fn add(&mut self, text: &str, into: Option<RunId>) -> bool {
+        // A chat that is being made has no place for notes yet.
+        let Some(chat) = self.open else {
+            return false;
+        };
+        let notes = self.notes.entry(chat).or_default();
+        if notes.len() >= MAX_WAITING {
+            return false;
+        }
+        let id = Uuid::new_v4();
+        notes.push(Note {
+            id,
+            text: text.to_owned(),
+            into,
+            given: false,
+        });
+        if let Some(run) = into {
+            self.give_notes(run);
+        }
+        self.dirty.head = true;
+        true
+    }
+
+    /// Hands a run what was added to it. It takes nothing while it waits for an answer.
+    fn give_notes(&mut self, run: RunId) {
+        if self.asks.iter().any(|ask| ask.run == run) {
+            return;
+        }
+        for (&chat, notes) in &mut self.notes {
+            for note in notes {
+                if note.into == Some(run) && !std::mem::replace(&mut note.given, true) {
+                    self.out.push(Order::Steer {
+                        id: note.id,
+                        run,
+                        chat,
+                        text: note.text.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn start(&mut self, text: &str, now: i64) {
+        let (run, task) = (Uuid::new_v4(), Uuid::new_v4());
+        if let Some(chat) = self.open {
+            self.questions.remove(&chat);
+            self.plans.remove(&chat);
+            if let Some(row) = self.rows.iter_mut().find(|row| row.id == chat) {
+                row.updated = now;
+            }
+        } else {
+            self.making = Some(run);
+        }
+        self.notice = None;
+        self.turns.insert(run, Arc::new(Turn::new(text)));
+        self.live.insert(
+            run,
+            Live {
+                task: Some(task),
+                chat: self.open,
+                began: now,
+                follow: Follow::default(),
+            },
+        );
+        let entry = self.fresh(run);
+        self.entries.push(entry);
+        self.dirty.changed.insert(self.entries.len() - 1);
+        self.dirty.head = true;
+        self.dirty.list = true;
+        self.out.push(Order::Send {
+            run,
+            task,
+            chat: self.open,
+            prompt: text.to_owned(),
+        });
+    }
+
+    /// Takes a waiting message back, to edit it.
+    pub fn take_note(&mut self, id: Uuid) -> Option<String> {
+        let notes = self.notes.get_mut(&self.open?)?;
+        let at = notes.iter().position(|note| note.id == id && !note.given)?;
+        self.dirty.head = true;
+        Some(notes.remove(at).text)
+    }
+
+    /// Sends the first waiting message when nothing works.
+    pub fn send_waiting(&mut self, now: i64) {
+        if self.working().is_some() || self.loading {
+            return;
+        }
+        let Some(notes) = self.open.and_then(|chat| self.notes.get_mut(&chat)) else {
+            return;
+        };
+        if let Some(at) = notes.iter().position(|note| note.into.is_none()) {
+            let text = notes.remove(at).text;
+            self.start(&text, now);
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(run_id) = self.working() {
+            self.out.push(Order::App(AppCommand::CancelRun { run_id }));
+        }
+    }
+
+    /// Sends the same message again.
+    pub fn again(&mut self, ix: usize, now: i64) {
+        if self.working().is_some() {
+            return;
+        }
+        let Some(turn) = self.turn(ix) else { return };
+        let prompt = turn.prompt.clone();
+        // A message the runtime never took leaves its place to the new one.
+        if self.entries[ix].lost {
+            let entry = self.entries.remove(ix);
+            self.turns.remove(&entry.run);
+            self.dirty.all = true;
+        }
+        self.start(&prompt, now);
+    }
+
+    pub fn answer(&mut self, ask: Uuid, answer: Option<argentum_domain::ApprovalScope>) {
+        if !self.asks.iter().any(|known| known.id == ask) || !self.answered.insert(ask) {
+            return;
+        }
+        self.dirty.head = true;
+        self.out.push(Order::App(match answer {
+            Some(scope) => AppCommand::ApproveTool {
+                approval_id: ask,
+                scope,
+            },
+            None => AppCommand::RejectTool { approval_id: ask },
+        }));
+    }
+
+    /// A model of the provider in use changes this chat. Any other choice is for every
+    /// chat, because the provider is.
+    pub fn choose_model(&mut self, provider: &str, model: &str) {
+        let same = self.profile().is_some_and(|profile| profile.id == provider);
+        self.out.push(Order::App(match self.open {
+            Some(session_id) if same => AppCommand::SetSessionModel {
+                session_id,
+                model: Some(model.to_owned()),
+            },
+            _ => AppCommand::SelectProviderModel {
+                provider_id: provider.to_owned(),
+                model: model.to_owned(),
+            },
+        }));
+    }
+
+    /// Asks each provider for its models, once.
+    pub fn want_models(&mut self) {
+        for profile in &self.profiles {
+            if !self.lists.contains_key(&profile.id) {
+                self.out.push(Order::App(AppCommand::ListProviderModels {
+                    provider_id: profile.id.clone(),
+                }));
+            }
+        }
+    }
+
+    pub fn choose_thinking(&mut self, mode: ThinkingMode) {
+        self.out
+            .push(Order::App(AppCommand::SetThinkingMode { mode }));
+    }
+
+    pub fn choose_mode(&mut self, mode: Mode) {
+        self.out
+            .push(Order::App(AppCommand::SelectExecutionProfile {
+                profile_id: mode.id().to_owned(),
+            }));
+    }
+
+    pub fn rename(&mut self, session_id: SessionId, title: &str) {
+        let title = title.trim();
+        if !is_unused(title) {
+            self.out.push(Order::App(AppCommand::SetSessionTitle {
+                session_id,
+                title: title.to_owned(),
+            }));
+        }
+    }
+
+    pub fn pin(&mut self, session_id: SessionId, pinned: bool) {
+        self.out.push(Order::App(AppCommand::SetSessionPinned {
+            session_id,
+            pinned,
+        }));
+    }
+
+    pub fn archive(&mut self, session_id: SessionId, archived: bool) {
+        self.out.push(Order::App(AppCommand::SetSessionArchived {
+            session_id,
+            archived,
+        }));
+        if archived && self.open == Some(session_id) {
+            self.go_home();
+        }
+    }
+
+    pub fn want_older(&mut self) {
+        let first = self.entries.iter().find_map(|entry| entry.message);
+        if let (true, false, Some(chat), Some(before)) =
+            (self.has_older, self.asked_older, self.open, first)
+        {
+            self.asked_older = true;
+            self.out.push(Order::Older { chat, before });
+        }
+    }
+
+    pub fn want_lines(&mut self, change: &str) {
+        if let Ok(file_change_id) = change.parse() {
+            self.out
+                .push(Order::App(AppCommand::LoadUnifiedDiff { file_change_id }));
+        }
+    }
+
+    pub fn want_output(&mut self, call: &str) {
+        if let (Some(chat), Ok(call)) = (self.open, call.parse()) {
+            self.out.push(Order::Output { chat, call });
+        }
+    }
+
+    // What the runtime reports.
+
+    pub fn news(&mut self, news: News, now: i64) {
+        match news {
+            News::Names { provider, names } => {
+                self.names.insert(provider, names);
+                self.dirty.head = true;
+            }
+            News::Ready => {
+                self.ready = true;
+                self.no_project = false;
+                self.not_started = None;
+                self.dirty.head = true;
+                for command in [
+                    AppCommand::LoadUiPreferences,
+                    AppCommand::LoadProviderUsage,
+                    AppCommand::RefreshGitStatus,
+                ] {
+                    self.out.push(Order::App(command));
+                }
+            }
+            News::NoProject => {
+                self.no_project = true;
+                self.dirty.head = true;
+            }
+            News::NotStarted(why) => {
+                self.ready = false;
+                self.not_started = Some(why);
+                self.dirty.head = true;
+            }
+            News::Event(event) => self.event(&event, now),
+            News::Gap => {
+                self.holes.extend(self.live.keys().copied());
+                self.read_again();
+            }
+            News::Sending { run, chat } => self.made(run, chat),
+            News::Sent { run, taken, error } => self.sent(run, taken, error, now),
+            News::NotSteered { id, .. } => self.not_given(id),
+            News::Older(page) => self.older(*page),
+            News::Output { call, text } => {
+                let key = crate::turn::Key(call.to_string());
+                for ix in 0..self.entries.len() {
+                    let run = self.entries[ix].run;
+                    let has = self
+                        .turns
+                        .get(&run)
+                        .is_some_and(|turn| turn.steps().iter().any(|(known, _)| *known == key));
+                    if has {
+                        self.change(run, Change::Output(key, text));
+                        break;
+                    }
+                }
+            }
+            News::Failed { order, error } => {
+                if let AppCommand::ApproveTool { approval_id, .. }
+                | AppCommand::RejectTool { approval_id } = *order
+                {
+                    self.answered.remove(&approval_id);
+                }
+                self.dirty.head = true;
+                if let AppCommand::ListProviderModels { provider_id } = *order {
+                    // The menu says it beside the provider.
+                    self.unlisted.insert(provider_id, error);
+                    return;
+                }
+                self.notice = Some(problem(&error));
+                self.failed = Some(*order);
+            }
+            News::NotOpened(why) => {
+                self.notice = Some(Problem {
+                    text: why,
+                    act: None,
+                });
+                self.dirty.head = true;
+            }
+        }
+    }
+
+    fn made(&mut self, run: RunId, chat: SessionId) {
+        if let Some(live) = self.live.get_mut(&run) {
+            live.chat = Some(chat);
+        }
+        if self.making == Some(run) {
+            self.making = None;
+            self.open = Some(chat);
+            self.opened = true;
+            self.dirty.head = true;
+        }
+        self.dirty.list = true;
+    }
+
+    fn sent(&mut self, run: RunId, taken: bool, error: Option<String>, now: i64) {
+        let Some(live) = self.live.get(&run) else {
+            // The runtime says that a run failed before it says why.
+            let failed = self.turns.get(&run).is_some_and(|turn| {
+                turn.phase == Phase::Ended(Outcome::Failed) && turn.problem.is_none()
+            });
+            if let Some(error) = error.filter(|_| failed) {
+                self.set_problem(run, problem(&error));
+            }
+            return;
+        };
+        let (chat, began) = (live.chat, live.began);
+        if let Some(error) = &error {
+            self.set_problem(run, problem(error));
+        }
+        // The runtime reports the end itself. This is for a run it never took, or whose
+        // last report was lost.
+        let outcome = if error.is_some() || !taken {
+            Outcome::Failed
+        } else {
+            Outcome::Done
+        };
+        self.change(run, Change::Ended(outcome, seconds(began, now)));
+        if !taken {
+            if let Some(entry) = self.entries.iter_mut().find(|entry| entry.run == run) {
+                entry.lost = true;
+            }
+        }
+        self.over(run, chat, outcome, now);
+    }
+
+    fn set_problem(&mut self, run: RunId, problem: Problem) {
+        if let Some(turn) = self.turns.get_mut(&run) {
+            Arc::make_mut(turn).problem = Some(problem);
+            self.touch(run);
+        }
+    }
+
+    fn touch(&mut self, run: RunId) {
+        if let Some(ix) = self.entries.iter().rposition(|entry| entry.run == run) {
+            self.dirty.changed.insert(ix);
+        }
+    }
+
+    fn change(&mut self, run: RunId, change: Change) {
+        if let Some(turn) = self.turns.get_mut(&run) {
+            Arc::make_mut(turn).apply(change);
+            self.touch(run);
+        }
+    }
+
+    /// Lets the follower of a run change its turn.
+    fn follow(&mut self, run: RunId, act: impl FnOnce(&mut Follow, &mut Turn)) {
+        if let (Some(live), Some(turn)) = (self.live.get_mut(&run), self.turns.get_mut(&run)) {
+            act(&mut live.follow, Arc::make_mut(turn));
+            self.touch(run);
+        }
+    }
+
+    /// A run that is over: what waited for it goes on.
+    fn over(&mut self, run: RunId, chat: Option<SessionId>, outcome: Outcome, now: i64) {
+        self.live.remove(&run);
+        self.asks.retain(|ask| ask.run != run);
+        self.dirty.head = true;
+        self.dirty.list = true;
+        self.out.push(Order::App(AppCommand::RefreshGitStatus));
+        self.out.push(Order::App(AppCommand::LoadProviderUsage));
+        let Some(chat) = chat else { return };
+        if let Some(row) = self.rows.iter_mut().find(|row| row.id == chat) {
+            row.updated = now;
+        }
+        for note in self.notes.entry(chat).or_default() {
+            if note.into == Some(run) {
+                (note.into, note.given) = (None, false);
+            }
+        }
+        // What was missed of it is stored now.
+        if self.holes.contains(&run) && self.open == Some(chat) {
+            self.read_again();
+        }
+        // A run that did not finish leaves the next message to the person.
+        if outcome == Outcome::Done
+            && self.open == Some(chat)
+            && !self.questions.contains_key(&chat)
+        {
+            self.send_waiting(now);
+        }
+    }
+
+    fn read_again(&mut self) {
+        if let Some(session_id) = self.open {
+            self.out
+                .push(Order::App(AppCommand::SelectSession { session_id }));
+        }
+    }
+
+    /// The run did not take it.
+    fn not_given(&mut self, id: Uuid) {
+        let asks = &self.asks;
+        for note in self.notes.values_mut().flatten() {
+            if note.id == id && asks.iter().any(|ask| Some(ask.run) == note.into) {
+                // It waits for an answer, and takes the message after that.
+                note.given = false;
+                return;
+            }
+        }
+        self.keep_for_later(id);
+    }
+
+    fn keep_for_later(&mut self, id: Uuid) {
+        for note in self.notes.values_mut().flatten() {
+            if note.id == id {
+                (note.into, note.given) = (None, false);
+                self.dirty.head = true;
+            }
+        }
+    }
+
+    fn workspace(&mut self, snapshot: &WorkspaceSnapshot) {
+        let other = self
+            .project
+            .as_ref()
+            .is_some_and(|project| project.id != snapshot.project.id);
+        if other {
+            self.leave();
+            self.open = None;
+            self.opened = false;
+            self.live.clear();
+            self.turns.clear();
+            self.asks.clear();
+            self.git = None;
+        }
+        self.project = Some(snapshot.project.clone());
+        self.rows = snapshot
+            .sessions
+            .iter()
+            .map(|session| Row {
+                id: session.id,
+                title: session.title.clone(),
+                updated: ms(session.updated_at),
+                pinned: session.pinned,
+                archived: session.archived,
+            })
+            .collect();
+        // Another window, a phone or a goal may choose a chat in the runtime. That does
+        // not move this window.
+        if !std::mem::replace(&mut self.opened, true) && self.making.is_none() {
+            self.open = snapshot.active_session_id.filter(|chat| {
+                self.row(*chat)
+                    .is_some_and(|row| !row.archived && !row.is_unused())
+            });
+            self.loading = self.open.is_some();
+        }
+        self.dirty.list = true;
+        self.dirty.head = true;
+    }
+
+    /// Builds the turns of stored messages, in order.
+    fn stored(&mut self, snapshot: &ConversationSnapshot) -> Vec<Entry> {
+        struct Part<'a> {
+            entry: Entry,
+            prompt: String,
+            asked: i64,
+            reply: Option<&'a argentum_domain::ConversationMessage>,
+        }
+        let mut parts: Vec<Part> = Vec::new();
+        for message in &snapshot.messages {
+            let at = match parts
+                .iter()
+                .rposition(|part| part.entry.run == message.run_id)
+            {
+                Some(at) => at,
+                None => {
+                    parts.push(Part {
+                        entry: Entry {
+                            run: message.run_id,
+                            message: Some(message.id),
+                            profile: String::new(),
+                            model: String::new(),
+                            lost: false,
+                        },
+                        prompt: String::new(),
+                        asked: ms(message.created_at),
+                        reply: None,
+                    });
+                    parts.len() - 1
+                }
+            };
+            let part = &mut parts[at];
+            match message.role {
+                ConversationRole::User => {
+                    if !part.prompt.is_empty() {
+                        part.prompt.push_str("\n\n");
+                    }
+                    part.prompt.push_str(strip_attachment_note(&message.text));
+                }
+                ConversationRole::Assistant => {
+                    part.entry.profile.clone_from(&message.profile_id);
+                    part.entry.model.clone_from(&message.model);
+                    part.reply = Some(message);
+                }
+            }
+        }
+        for part in &parts {
+            let run = part.entry.run;
+            let watched = self.turns.contains_key(&run) && !self.holes.contains(&run);
+            if watched || self.live.contains_key(&run) {
+                continue;
+            }
+            self.holes.remove(&run);
+            let traces: Vec<_> = snapshot
+                .tool_traces
+                .iter()
+                .filter(|trace| trace.run_id == run)
+                .collect();
+            let told: Vec<_> = snapshot
+                .steering
+                .iter()
+                .filter(|note| note.run_id == run)
+                .collect();
+            let mut turn = Stored {
+                prompt: &part.prompt,
+                reasoning: part.reply.map_or("", |reply| &reply.reasoning),
+                text: part.reply.map_or("", |reply| &reply.text),
+                traces: &traces,
+                told: &told,
+                outcome: match part.reply.map(|reply| reply.status) {
+                    Some(ConversationMessageStatus::Complete) => Outcome::Done,
+                    Some(ConversationMessageStatus::Failed) => Outcome::Failed,
+                    Some(ConversationMessageStatus::Interrupted) | None => Outcome::Stopped,
+                },
+                seconds: part
+                    .reply
+                    .map_or(0, |reply| seconds(part.asked, ms(reply.created_at))),
+            }
+            .turn();
+            if let Some(changes) = self.changes.get(&run) {
+                record(&mut turn, changes);
+            }
+            self.turns.insert(run, Arc::new(turn));
+        }
+        parts.into_iter().map(|part| part.entry).collect()
+    }
+
+    fn conversation(&mut self, snapshot: &ConversationSnapshot) {
+        let chat = snapshot.session_id;
+        if self.open != Some(chat) {
+            return;
+        }
+        let known: Vec<RunId> = self.entries.iter().map(|entry| entry.run).collect();
+        let lost: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.lost)
+            .cloned()
+            .collect();
+        let loaded = !std::mem::take(&mut self.loading) && !known.is_empty();
+        let mut entries = self.stored(snapshot);
+        // Pages read before this one stay.
+        if loaded {
+            if let Some(first) = entries.first().map(|entry| entry.run) {
+                if let Some(at) = known.iter().position(|run| *run == first) {
+                    entries.splice(0..0, self.entries.drain(..at));
+                }
+            }
+        }
+        self.entries = entries;
+        self.has_older = snapshot.has_older && (!loaded || self.has_older);
+        self.show_live(chat);
+        for entry in lost {
+            if self.entries.iter().all(|known| known.run != entry.run) {
+                self.entries.push(entry);
+            }
+        }
+        if let Some(usage) = usage(snapshot) {
+            self.meters.insert(chat, usage);
+        }
+        // Nothing on screen moves when the last report only confirms what was seen.
+        let same = loaded
+            && self.entries.len() == known.len()
+            && self
+                .entries
+                .iter()
+                .zip(&known)
+                .all(|(entry, run)| entry.run == *run);
+        if same {
+            self.dirty.changed.insert(self.entries.len() - 1);
+        } else {
+            self.dirty.all = true;
+        }
+        self.dirty.head = true;
+        self.out.push(Order::App(AppCommand::LoadSessionChanges {
+            session_id: chat,
+        }));
+    }
+
+    fn older(&mut self, page: ConversationSnapshot) {
+        self.asked_older = false;
+        if self.open != Some(page.session_id) {
+            return;
+        }
+        let mut entries = self.stored(&page);
+        entries.retain(|entry| self.entries.iter().all(|known| known.run != entry.run));
+        self.has_older = page.has_older && !entries.is_empty();
+        self.dirty.older += entries.len();
+        self.entries.splice(0..0, entries);
+        self.dirty.changed = std::mem::take(&mut self.dirty.changed)
+            .into_iter()
+            .map(|ix| ix + self.dirty.older)
+            .collect();
+    }
+
+    /// A run another surface started shows here too.
+    fn adopt(&mut self, run: RunId, now: i64) {
+        if self.live.contains_key(&run) || self.turns.contains_key(&run) {
+            return;
+        }
+        let Some((chat, prompt, began)) = self.strangers.pop_front() else {
+            return;
+        };
+        self.live.insert(
+            run,
+            Live {
+                task: None,
+                chat: Some(chat),
+                began: began.min(now),
+                follow: Follow::default(),
+            },
+        );
+        self.turns
+            .insert(run, Arc::new(Turn::new(strip_attachment_note(&prompt))));
+        if self.open == Some(chat) && !self.loading {
+            let entry = self.fresh(run);
+            self.entries.push(entry);
+            self.dirty.changed.insert(self.entries.len() - 1);
+        }
+        self.dirty.list = true;
+        self.dirty.head = true;
+    }
+
+    fn chat_of(&self, run: RunId) -> Option<SessionId> {
+        self.live.get(&run).and_then(|live| live.chat).or_else(|| {
+            self.entries
+                .iter()
+                .any(|entry| entry.run == run)
+                .then_some(self.open)
+                .flatten()
+        })
+    }
+
+    fn event(&mut self, event: &AppEvent, now: i64) {
+        match event {
+            AppEvent::WorkspaceStateLoaded(snapshot) => self.workspace(snapshot),
+            AppEvent::ConversationSnapshotLoaded(snapshot) => self.conversation(snapshot),
+            AppEvent::SessionMetadataChanged {
+                session_id,
+                title,
+                pinned,
+                archived,
+            } => {
+                if let Some(row) = self.rows.iter_mut().find(|row| row.id == *session_id) {
+                    row.title.clone_from(title);
+                    (row.pinned, row.archived) = (*pinned, *archived);
+                }
+                self.dirty.list = true;
+                self.dirty.head = true;
+            }
+            AppEvent::SessionRowUpdated(row) => {
+                let new = Row {
+                    id: row.id,
+                    title: row.title.clone(),
+                    updated: ms(row.last_activity_at),
+                    pinned: row.pinned,
+                    archived: row.archived,
+                };
+                match self.rows.iter_mut().find(|known| known.id == row.id) {
+                    Some(known) => *known = new,
+                    None => self.rows.push(new),
+                }
+                self.dirty.list = true;
+                self.dirty.head = true;
+            }
+            AppEvent::TaskAccepted(task) => {
+                let own = self.live.values().any(|live| live.task == Some(task.id));
+                if !own {
+                    self.strangers.push_back((
+                        task.session_id,
+                        task.prompt.clone(),
+                        ms(task.created_at),
+                    ));
+                }
+            }
+            AppEvent::RunStatusChanged { run_id, lifecycle } => {
+                self.adopt(*run_id, now);
+                self.lifecycle(*run_id, *lifecycle, now);
+            }
+            AppEvent::RunError {
+                run_id,
+                message,
+                code,
+                ..
+            } => {
+                let coded = code
+                    .as_deref()
+                    .map_or_else(|| message.clone(), |code| format!("{message} [{code}]"));
+                let shown = match problem(&coded) {
+                    known if known.text.contains('[') => problem(message),
+                    known => known,
+                };
+                self.set_problem(*run_id, shown);
+            }
+            AppEvent::AssistantReasoningDelta { run_id, text } => {
+                self.follow(*run_id, |follow, turn| follow.reasoning(turn, text));
+            }
+            AppEvent::AssistantDelta { run_id, text } => {
+                self.follow(*run_id, |follow, turn| follow.text(turn, text));
+            }
+            AppEvent::ToolActivity {
+                run_id,
+                tool_call_id,
+                text,
+            } => {
+                if let Some(live) = self.live.get_mut(run_id) {
+                    live.follow.described(*tool_call_id, text);
+                }
+            }
+            AppEvent::ToolStarted(trace) => {
+                self.follow(trace.run_id, |follow, turn| follow.started(turn, trace));
+            }
+            AppEvent::ToolFinished(trace) => {
+                self.follow(trace.run_id, |follow, turn| follow.finished(turn, trace));
+            }
+            AppEvent::FileChangeRecorded(change) => {
+                if let Some(turn) = self.turns.get_mut(&change.run_id) {
+                    record(Arc::make_mut(turn), [change]);
+                    self.touch(change.run_id);
+                }
+            }
+            AppEvent::SessionChangesLoaded {
+                session_id, files, ..
+            } if self.open == Some(*session_id) => {
+                self.changes.clear();
+                for change in files {
+                    self.changes
+                        .entry(change.run_id)
+                        .or_default()
+                        .push(change.clone());
+                }
+                for ix in 0..self.entries.len() {
+                    let run = self.entries[ix].run;
+                    if let (Some(changes), Some(turn)) =
+                        (self.changes.get(&run), self.turns.get_mut(&run))
+                    {
+                        record(Arc::make_mut(turn), changes);
+                        self.dirty.changed.insert(ix);
+                    }
+                }
+            }
+            AppEvent::UnifiedDiffLoaded(diff) => {
+                let id = diff.file_change_id.to_string();
+                let text = if diff.available {
+                    diff.text.clone()
+                } else {
+                    trouble::plain(&diff.unavailable_reason)
+                };
+                for ix in 0..self.entries.len() {
+                    if let Some(turn) = self.turns.get_mut(&self.entries[ix].run) {
+                        let has = turn.steps().iter().any(|(_, step)| {
+                            matches!(step, crate::turn::Step::Edited { record, .. } if *record == id)
+                        });
+                        if has {
+                            Arc::make_mut(turn).lines(&id, &text);
+                            self.dirty.changed.insert(ix);
+                        }
+                    }
+                }
+            }
+            AppEvent::SteeringChanged(status) => {
+                let id = status.entry_id;
+                match status.lifecycle {
+                    SteeringLifecycle::Pending => {}
+                    SteeringLifecycle::Included => {
+                        let notes = self.notes.entry(status.session_id).or_default();
+                        if let Some(at) = notes.iter().position(|note| note.id == id) {
+                            let text = notes.remove(at).text;
+                            self.follow(status.run_id, |follow, turn| {
+                                follow.told(turn, &id.to_string(), &text);
+                            });
+                            self.dirty.head = true;
+                        }
+                    }
+                    SteeringLifecycle::NotApplied => self.keep_for_later(id),
+                }
+            }
+            AppEvent::ApprovalRequested(request) => {
+                let chat = self.chat_of(request.run_id);
+                if self.asks.iter().all(|ask| ask.id != request.id) {
+                    self.asks.push(Ask::new(request, chat));
+                }
+                self.dirty.head = true;
+                self.dirty.list = true;
+            }
+            AppEvent::ApprovalResolved { approval_id, .. } => {
+                let run = self.asks.iter().find(|ask| ask.id == *approval_id);
+                let run = run.map(|ask| ask.run);
+                self.asks.retain(|ask| ask.id != *approval_id);
+                self.answered.remove(approval_id);
+                if let Some(run) = run {
+                    self.give_notes(run);
+                }
+                self.dirty.head = true;
+                self.dirty.list = true;
+            }
+            AppEvent::QuestionAsked {
+                run_id,
+                question,
+                choices,
+            } => {
+                if let Some(chat) = self.chat_of(*run_id) {
+                    self.questions.insert(
+                        chat,
+                        Question {
+                            text: question.clone(),
+                            choices: choices.clone(),
+                        },
+                    );
+                    self.dirty.head = true;
+                    self.dirty.list = true;
+                }
+            }
+            // The runtime reports its own stages first. Only the agent's plan is one.
+            AppEvent::PlanUpdated { run_id, steps }
+                if steps.iter().all(|step| step.id.starts_with("stage-")) =>
+            {
+                if let Some(chat) = self.chat_of(*run_id) {
+                    self.plans.insert(chat, steps.clone());
+                    self.dirty.head = true;
+                }
+            }
+            AppEvent::ModelUsageUpdated {
+                session_id,
+                run_id,
+                profile_id,
+                model,
+                usage,
+            } => {
+                self.meters.insert(*session_id, usage.clone());
+                if let Some(entry) = self.entries.iter_mut().find(|entry| entry.run == *run_id) {
+                    entry.profile.clone_from(profile_id);
+                    entry.model.clone_from(model);
+                }
+                self.dirty.head = true;
+            }
+            AppEvent::ProviderProfilesSnapshot { profiles } => {
+                self.profiles.clone_from(profiles);
+                self.dirty.head = true;
+            }
+            AppEvent::ProviderModelsSnapshot {
+                provider_id,
+                models,
+                ..
+            } => {
+                self.lists.insert(provider_id.clone(), models.clone());
+                self.unlisted.remove(provider_id);
+                self.dirty.head = true;
+            }
+            AppEvent::SessionModelChanged {
+                session_id,
+                profile_id,
+                model,
+            } => {
+                match model {
+                    Some(model) => {
+                        self.own_models
+                            .insert(*session_id, (profile_id.clone(), model.clone()));
+                    }
+                    None => {
+                        self.own_models.remove(session_id);
+                    }
+                }
+                self.dirty.head = true;
+            }
+            AppEvent::UiPreferencesLoaded { preferences, .. } => {
+                self.preferences = (**preferences).clone();
+                self.dirty.head = true;
+            }
+            AppEvent::ProviderBudgetSnapshot {
+                profile_id, budget, ..
+            } => {
+                match budget {
+                    Some(budget) => self.limits.insert(profile_id.clone(), budget.clone()),
+                    None => self.limits.remove(profile_id),
+                };
+                self.dirty.head = true;
+            }
+            AppEvent::HarnessSnapshotLoaded(snapshot) => {
+                self.mode = Mode::SCALE
+                    .iter()
+                    .chain(&Mode::MORE)
+                    .chain(&[Mode::Custom])
+                    .copied()
+                    .find(|mode| mode.id() == snapshot.selected_execution_profile_id);
+                self.dirty.head = true;
+            }
+            AppEvent::ProviderUsageLoaded { rows, projects, .. } => {
+                self.projects.clone_from(projects);
+                self.month = rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            row.profile_id.clone(),
+                            (row.month_tokens, row.monthly_limit),
+                        )
+                    })
+                    .collect();
+                self.dirty.head = true;
+            }
+            AppEvent::GitStatusLoaded(status) => {
+                self.git = Some(status.clone());
+                self.dirty.head = true;
+            }
+            AppEvent::Error { message, .. } => {
+                let mut notice = problem(message);
+                if self.failed.is_none() {
+                    // Without the order there is nothing to try again.
+                    notice.act = notice.act.filter(|act| *act != Act::TryAgain);
+                }
+                self.notice = Some(notice);
+                self.dirty.head = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn lifecycle(&mut self, run: RunId, lifecycle: TaskLifecycle, now: i64) {
+        let Some(live) = self.live.get(&run) else {
+            return;
+        };
+        let (chat, began) = (live.chat, live.began);
+        let outcome = match lifecycle {
+            TaskLifecycle::Complete => Outcome::Done,
+            TaskLifecycle::Failed => Outcome::Failed,
+            TaskLifecycle::Cancelled | TaskLifecycle::Interrupted => Outcome::Stopped,
+            _ => {
+                let waits = lifecycle == TaskLifecycle::WaitingForApproval;
+                self.change(run, Change::Waiting(waits));
+                return;
+            }
+        };
+        self.change(run, Change::Ended(outcome, seconds(began, now)));
+        self.over(run, chat, outcome, now);
+    }
+}
+
+/// The runtime names a chat after its first message. Until then it has this title.
+pub fn is_unused(title: &str) -> bool {
+    matches!(title.trim(), "" | "New session")
+}
+
+impl Row {
+    pub fn name(&self) -> &str {
+        if self.is_unused() {
+            "New chat"
+        } else {
+            self.title.trim()
+        }
+    }
+
+    /// Nothing was written to it yet.
+    fn is_unused(&self) -> bool {
+        is_unused(&self.title)
+    }
+}
+
+/// The last request of a chat, for the ring.
+fn usage(snapshot: &ConversationSnapshot) -> Option<ModelUsage> {
+    let mut all = snapshot
+        .messages
+        .iter()
+        .rev()
+        .filter_map(|message| message.usage.as_ref());
+    let mut last = all.next()?.clone();
+    if last.context_window_tokens.is_none() {
+        last.context_window_tokens = all.find_map(|usage| usage.context_window_tokens);
+    }
+    Some(last)
+}
+
+/// "now", "5m", "3h", "Mon", "Dec 3": how long ago, at a glance.
+pub fn ago(then: i64, now: i64, offset_seconds: i32) -> String {
+    let minutes = (now - then).max(0) / 60_000;
+    let day = |at: i64| (at / 1000 + i64::from(offset_seconds)).div_euclid(86_400);
+    match (minutes, day(now) - day(then)) {
+        (0, _) => "now".to_owned(),
+        (1..=59, _) => format!("{minutes}m"),
+        (_, 0) => format!("{}h", minutes / 60),
+        (_, days) => {
+            let Ok(date) =
+                time::OffsetDateTime::from_unix_timestamp(then / 1000 + i64::from(offset_seconds))
+            else {
+                return String::new();
+            };
+            if days < 7 {
+                date.weekday().to_string()[..3].to_owned()
+            } else {
+                format!("{} {}", &date.month().to_string()[..3], date.day())
+            }
+        }
+    }
+}
+
+/// The heading a chat stands under.
+pub fn group(row: &Row, now: i64, offset_seconds: i32) -> &'static str {
+    if row.pinned {
+        return "Pinned";
+    }
+    let day = |at: i64| (at / 1000 + i64::from(offset_seconds)).div_euclid(86_400);
+    match day(now) - day(row.updated) {
+        ..=0 => "Today",
+        1 => "Yesterday",
+        2..=6 => "This week",
+        _ => "Earlier",
+    }
+}
+
+#[cfg(test)]
+mod tests;

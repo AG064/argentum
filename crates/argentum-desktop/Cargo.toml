@@ -18,18 +18,52 @@ publish = false
 pictures = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
+argentum-cli = { path = "../argentum-cli" }
+argentum-platform = { path = "../argentum-platform" }
+argentum-runtime = { path = "../argentum-runtime" }
+argentum-store = { path = "../argentum-store" }
 argentum-view = { path = "../argentum-view" }
 # The version GPUI uses, for describing text to screen readers.
 accesskit = "=0.24.1"
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "windows-manifest"] }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+time = "0.3"
 unicode-segmentation = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
 
-[profile.dev.package."*"]
-opt-level = 2
+# Drawing, text and speech have to be fast in every build. The runtime's own crates
+# do not, and they take minutes with optimization.
+[profile.dev.package]
+"*" = { opt-level = 2 }
+argentum-android-inference = { opt-level = 0 }
+argentum-browser = { opt-level = 0 }
+argentum-changes = { opt-level = 0 }
+argentum-cli = { opt-level = 0 }
+argentum-devices = { opt-level = 0 }
+argentum-domain = { opt-level = 0 }
+argentum-execution = { opt-level = 0 }
+argentum-extensions = { opt-level = 0 }
+argentum-gitview = { opt-level = 0 }
+argentum-harness = { opt-level = 0 }
+argentum-import = { opt-level = 0 }
+argentum-lifecycle = { opt-level = 0 }
+argentum-modules = { opt-level = 0 }
+argentum-platform = { opt-level = 0 }
+argentum-providers = { opt-level = 0 }
+argentum-runtime = { opt-level = 0 }
+argentum-security = { opt-level = 0 }
+argentum-store = { opt-level = 0 }
+argentum-tools = { opt-level = 0 }
+argentum-update = { opt-level = 0 }
+argentum-workspaces = { opt-level = 0 }
 
 [profile.dev]
 debug = "line-tables-only"

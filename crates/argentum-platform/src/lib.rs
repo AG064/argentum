@@ -22,6 +22,7 @@ mod android_secret_store;
 mod android_shared_storage;
 mod android_workspace;
 mod authority;
+mod clock;
 mod hardware;
 pub use android_secret_store::AndroidSecretStore;
 pub use android_shared_storage::{
@@ -41,6 +42,7 @@ pub use authority::{
     AuthorityDependentService, PlatformAuthorityBridge, PlatformAuthorityBroker,
     PlatformAuthorityFuture, PlatformAuthorityLease, PlatformCapabilityProbe,
 };
+pub use clock::local_offset_seconds;
 pub use hardware::{detect_hardware, GpuInfo, HardwareInfo};
 
 const MAX_WORKSPACE_CONFIG_BYTES: u64 = 8 * 1024;

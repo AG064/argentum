@@ -302,6 +302,17 @@ impl LongOutputStore {
         Some(page_of(&call.text, offset, length))
     }
 
+    /// What a finished command wrote, for the owner's own view of the chat. Output that
+    /// was not kept is `None`.
+    pub fn call_text(&self, call: Uuid, session: SessionId) -> Option<String> {
+        let handle = call.to_string();
+        let calls = self.calls.lock().ok()?;
+        calls
+            .iter()
+            .find(|kept| kept.handle == handle && kept.session == session)
+            .map(|kept| kept.text.clone())
+    }
+
     /// Drops the turn-only output of a run once the run has ended.
     pub fn forget_run(&self, run_id: RunId) {
         if let Ok(mut outputs) = self.turn_only.lock() {
@@ -436,6 +447,9 @@ mod tests {
         assert_eq!(read(session, false), Some(Err(LongOutputError::NotFound)));
         assert_eq!(read(Uuid::new_v4(), true), None);
         assert_eq!(store.kept_call(&handle, Uuid::new_v4()), None);
+        // The owner's own view reads it whole, and only in its session.
+        assert_eq!(store.call_text(call, session).as_deref(), Some("12 passed"));
+        assert_eq!(store.call_text(call, Uuid::new_v4()), None);
     }
 
     #[test]

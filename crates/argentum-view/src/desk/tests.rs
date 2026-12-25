@@ -1,0 +1,672 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+use argentum_domain::{
+    reply_steps::{step_start, thought_mark, tool_mark},
+    ApprovalRequest, ApprovalScope, Capability, ConversationMessage, SessionSummary, Sha256Digest,
+    SteeringStatus, Task, ToolResultState, ToolTrace,
+};
+use time::OffsetDateTime;
+
+use super::*;
+use crate::turn::{Act, Phase, Step};
+
+const NOW: i64 = 1_798_200_000_000;
+
+fn at(ms: i64) -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(ms / 1000).unwrap()
+}
+
+/// The runtime's side of a project with two chats.
+struct Stage {
+    desk: Desk,
+    project: Project,
+    chats: [SessionId; 2],
+    now: i64,
+}
+
+impl Stage {
+    fn new() -> Self {
+        let project = Project {
+            id: Uuid::new_v4(),
+            name: "argentum".into(),
+            workspace_root: "A:/work".into(),
+            created_at: at(NOW),
+        };
+        let mut stage = Self {
+            desk: Desk::default(),
+            project,
+            chats: [Uuid::new_v4(), Uuid::new_v4()],
+            now: NOW,
+        };
+        stage.desk.news(News::Ready, NOW);
+        stage.workspace(Some(stage.chats[0]));
+        stage.talk(0, Vec::new(), Vec::new());
+        stage.event(AppEvent::ProviderProfilesSnapshot {
+            profiles: vec![
+                profile("cloud", "big", true),
+                profile("local", "small", false),
+            ],
+        });
+        stage.desk.out.clear();
+        stage.desk.take_dirty();
+        stage
+    }
+
+    fn event(&mut self, event: AppEvent) {
+        self.desk.news(News::Event(Box::new(event)), self.now);
+    }
+
+    fn workspace(&mut self, active: Option<SessionId>) {
+        let session = |id, title: &str| SessionSummary {
+            id,
+            title: title.into(),
+            created_at: at(NOW),
+            updated_at: at(NOW),
+            pinned: false,
+            archived: false,
+            files_changed: 0,
+        };
+        let snapshot = WorkspaceSnapshot {
+            project: self.project.clone(),
+            sessions: vec![
+                session(self.chats[0], "First"),
+                session(self.chats[1], "New session"),
+            ],
+            active_session_id: active,
+        };
+        self.event(AppEvent::WorkspaceStateLoaded(snapshot));
+    }
+
+    fn talk(
+        &mut self,
+        chat: usize,
+        messages: Vec<ConversationMessage>,
+        tool_traces: Vec<ToolTrace>,
+    ) {
+        let snapshot = ConversationSnapshot {
+            project_id: self.project.id,
+            session_id: self.chats[chat],
+            messages,
+            tool_traces,
+            steering: Vec::new(),
+            attachments: Vec::new(),
+            usage_totals: Vec::new(),
+            has_older: false,
+        };
+        self.event(AppEvent::ConversationSnapshotLoaded(snapshot));
+    }
+
+    fn message(
+        &self,
+        chat: usize,
+        run: RunId,
+        role: ConversationRole,
+        text: &str,
+    ) -> ConversationMessage {
+        ConversationMessage {
+            id: Uuid::new_v4(),
+            project_id: self.project.id,
+            session_id: self.chats[chat],
+            run_id: run,
+            role,
+            text: text.into(),
+            reasoning: String::new(),
+            usage: None,
+            profile_id: "cloud".into(),
+            model: "big".into(),
+            status: ConversationMessageStatus::Complete,
+            created_at: at(self.now),
+        }
+    }
+
+    /// Sends, and gives the run that was ordered.
+    fn send(&mut self, text: &str) -> RunId {
+        assert!(self.desk.send(text, self.now));
+        let Some(Order::Send { run, .. }) = self
+            .desk
+            .out
+            .iter()
+            .rev()
+            .find(|order| matches!(order, Order::Send { .. }))
+        else {
+            panic!("nothing was sent: {:?}", self.desk.out);
+        };
+        *run
+    }
+
+    fn state(&mut self, run_id: RunId, lifecycle: TaskLifecycle) {
+        self.event(AppEvent::RunStatusChanged { run_id, lifecycle });
+    }
+
+    fn approval(&mut self, run_id: RunId, tool: &str, target: &str, can: Capability) -> Uuid {
+        let id = Uuid::new_v4();
+        self.event(AppEvent::ApprovalRequested(ApprovalRequest {
+            id,
+            run_id,
+            tool_id: tool.into(),
+            action: "Execute explicit shell command".into(),
+            target: target.into(),
+            binding: Sha256Digest("0".into()),
+            reason: "Argentum requested permission to execute explicit shell command.".into(),
+            capabilities: vec![can],
+            scope: ApprovalScope::Once,
+            expires_at: None,
+        }));
+        id
+    }
+}
+
+fn profile(id: &str, model: &str, selected: bool) -> ProviderProfile {
+    ProviderProfile {
+        id: id.into(),
+        label: id.to_uppercase(),
+        kind: argentum_domain::ProviderKind::OpenAiCompatible,
+        endpoint: format!("https://{id}.example/v1/"),
+        model: model.into(),
+        selected,
+    }
+}
+
+fn say(run_id: RunId, text: &str) -> AppEvent {
+    AppEvent::AssistantDelta {
+        run_id,
+        text: text.into(),
+    }
+}
+
+fn think(run_id: RunId, text: String) -> AppEvent {
+    AppEvent::AssistantReasoningDelta { run_id, text }
+}
+
+#[test]
+fn a_message_shows_at_once_and_the_stored_chat_moves_nothing() {
+    let mut stage = Stage::new();
+    let run = stage.send("  Fix the import  ");
+    assert_eq!(stage.desk.turn(0).unwrap().prompt, "Fix the import");
+    assert_eq!(stage.desk.state(stage.chats[0]), State::Live);
+    stage.state(run, TaskLifecycle::Planning);
+    let call = Uuid::new_v4();
+    let trace = |result| ToolTrace {
+        id: call,
+        run_id: run,
+        tool_id: "read_text".into(),
+        summary: "src/import.rs".into(),
+        result,
+        duration_ms: Some(3),
+    };
+    let mark = format!("{}{}", thought_mark(1200), tool_mark(0, &call.to_string()));
+    stage.event(think(run, "Read it".into()));
+    stage.event(think(run, mark.clone()));
+    stage.event(AppEvent::ToolStarted(trace(ToolResultState::Running)));
+    stage.event(AppEvent::ToolFinished(trace(ToolResultState::Succeeded)));
+    stage.event(think(run, step_start(0)));
+    stage.event(say(run, "Done."));
+    let before = stage.desk.turn(0).unwrap();
+    stage.desk.take_dirty();
+    stage.now += 4_000;
+
+    let mut reply = stage.message(0, run, ConversationRole::Assistant, "Done.");
+    reply.reasoning = format!("Read it{mark}{}", step_start(0));
+    let messages = vec![
+        stage.message(0, run, ConversationRole::User, "Fix the import"),
+        reply,
+    ];
+    let traces = vec![trace(ToolResultState::Succeeded)];
+    stage.state(run, TaskLifecycle::Complete);
+    stage.talk(0, messages.clone(), traces.clone());
+    let dirty = stage.desk.take_dirty();
+    assert!(!dirty.all, "the whole chat was drawn again");
+    let watched = stage.desk.turn(0).unwrap();
+    assert_eq!(watched.steps().len(), before.steps().len());
+    assert_eq!(watched.phase, Phase::Ended(Outcome::Done));
+    assert_eq!(watched.seconds, 4);
+    assert_eq!(stage.desk.state(stage.chats[0]), State::Quiet);
+
+    // Opened again it has the same steps, now from what was stored.
+    stage.desk.open_chat(stage.chats[1]);
+    stage.talk(1, Vec::new(), Vec::new());
+    assert!(stage.desk.is_home());
+    stage.desk.open_chat(stage.chats[0]);
+    stage.talk(0, messages, traces);
+    let stored = stage.desk.turn(0).unwrap();
+    let steps =
+        |turn: &Turn| -> Vec<Step> { turn.steps().iter().map(|(_, step)| step.clone()).collect() };
+    assert_eq!(steps(&watched), steps(&stored));
+    assert_eq!(stage.desk.entries()[0].model, "big");
+}
+
+#[test]
+fn the_first_message_makes_a_chat() {
+    let mut stage = Stage::new();
+    stage.desk.go_home();
+    assert_eq!((stage.desk.open(), stage.desk.title()), (None, "New chat"));
+    let run = stage.send("Hello");
+    assert!(matches!(
+        stage.desk.out.last(),
+        Some(Order::Send { chat: None, .. })
+    ));
+    // The runtime reports its own choice of chat in between. That moves nothing.
+    stage.workspace(Some(stage.chats[0]));
+    assert_eq!(stage.desk.open(), None);
+    let chat = stage.chats[1];
+    stage.desk.news(News::Sending { run, chat }, NOW);
+    assert_eq!(stage.desk.open(), Some(chat));
+    assert_eq!(stage.desk.entries().len(), 1);
+    // A phone that opens another chat does not take this one away.
+    stage.workspace(Some(stage.chats[0]));
+    assert_eq!(stage.desk.open(), Some(chat));
+}
+
+#[test]
+fn a_run_goes_on_while_another_chat_is_open() {
+    let mut stage = Stage::new();
+    let run = stage.send("Long work");
+    stage.state(run, TaskLifecycle::Running);
+    stage.event(say(run, "First part."));
+    stage.desk.open_chat(stage.chats[1]);
+    stage.talk(1, Vec::new(), Vec::new());
+    assert!(stage.desk.is_home() && stage.desk.working().is_none());
+    stage.event(say(run, " Second part."));
+    stage.approval(run, "execute_shell", "ls", Capability::ExecuteShell);
+    assert_eq!(stage.desk.state(stage.chats[0]), State::NeedsYou);
+    assert_eq!(stage.desk.ask(), None, "a question from another chat");
+    assert_eq!(stage.desk.elsewhere().unwrap().id, stage.chats[0]);
+
+    stage.desk.open_chat(stage.chats[0]);
+    assert_eq!(
+        stage.desk.working(),
+        Some(run),
+        "the run shows before the chat is read"
+    );
+    let stored = vec![stage.message(0, run, ConversationRole::User, "Long work")];
+    stage.talk(0, stored, Vec::new());
+    assert!(stage.desk.ask().is_some());
+    let turn = stage.desk.turn(0).unwrap();
+    assert!(turn.is_live());
+    assert!(
+        matches!(&turn.steps()[0].1, Step::Said { text, .. } if text == "First part. Second part.")
+    );
+}
+
+#[test]
+fn text_for_a_run_goes_in_or_waits_for_its_end() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    stage.state(run, TaskLifecycle::Running);
+    assert!(stage.desk.send("Also the docs", NOW));
+    let Some(Order::Steer { id, .. }) = stage.desk.out.last().cloned() else {
+        panic!()
+    };
+    let status = |entry_id, lifecycle| {
+        AppEvent::SteeringChanged(SteeringStatus {
+            version: 1,
+            entry_id,
+            project_id: stage.project.id,
+            session_id: stage.chats[0],
+            run_id: run,
+            position: 1,
+            text_bytes: 1,
+            lifecycle,
+            reason: None,
+        })
+    };
+    let included = status(id, SteeringLifecycle::Included);
+    stage.event(included.clone());
+    stage.event(included);
+    assert!(stage.desk.notes().is_empty());
+    let told = stage.desk.turn(0).unwrap();
+    assert_eq!(told.steps().len(), 1);
+    assert!(matches!(&told.steps()[0].1, Step::Told(text) if text == "Also the docs"));
+
+    // The run is too busy for this one, and this one is meant for later.
+    assert!(stage.desk.send("Too late", NOW));
+    let id = stage.desk.notes()[0].id;
+    stage.desk.news(
+        News::NotSteered {
+            id,
+            why: String::new(),
+        },
+        NOW,
+    );
+    assert!(stage.desk.send_after("And then this", NOW));
+    assert!(stage.desk.notes().iter().all(|note| note.into.is_none()));
+    let second = stage.desk.notes()[1].id;
+    assert_eq!(
+        stage.desk.take_note(second).as_deref(),
+        Some("And then this")
+    );
+
+    stage.state(run, TaskLifecycle::Complete);
+    assert!(stage.desk.notes().is_empty());
+    assert_eq!(stage.desk.turn(1).unwrap().prompt, "Too late");
+}
+
+#[test]
+fn a_stopped_run_leaves_the_next_message_to_the_person() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    stage.desk.send_after("Next", NOW);
+    stage.desk.stop();
+    assert!(matches!(
+        stage.desk.out.last(),
+        Some(Order::App(AppCommand::CancelRun { run_id })) if *run_id == run
+    ));
+    stage.state(run, TaskLifecycle::Cancelled);
+    assert_eq!(stage.desk.notes().len(), 1);
+    assert_eq!(stage.desk.entries().len(), 1);
+    stage.desk.send_waiting(NOW);
+    assert_eq!(stage.desk.turn(1).unwrap().prompt, "Next");
+}
+
+#[test]
+fn a_message_the_runtime_refuses_is_not_lost() {
+    let mut stage = Stage::new();
+    let run = stage.send("Hello");
+    let error = Some("no provider is configured".into());
+    stage.desk.news(
+        News::Sent {
+            run,
+            taken: false,
+            error,
+        },
+        NOW,
+    );
+    let turn = stage.desk.turn(0).unwrap();
+    assert_eq!(turn.phase, Phase::Ended(Outcome::Failed));
+    assert_eq!(turn.problem.as_ref().unwrap().act, Some(Act::AddProvider));
+    // Reading the chat again keeps it, because only this window has it.
+    stage.talk(0, Vec::new(), Vec::new());
+    assert_eq!(stage.desk.turn(0).unwrap().prompt, "Hello");
+    stage.desk.again(0, NOW);
+    assert_eq!(stage.desk.entries().len(), 1);
+    assert_ne!(stage.desk.entries()[0].run, run);
+}
+
+#[test]
+fn an_answer_is_sent_once() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    let target = "cargo test\ncwd app; timeout 120000 ms; keeps running in the background past the timeout, up to 30 minutes; environment RUST_LOG";
+    let id = stage.approval(run, "execute_shell", target, Capability::ExecuteShell);
+    let ask = stage.desk.ask().unwrap().clone();
+    assert_eq!(
+        (ask.title.as_str(), ask.what.as_str()),
+        ("Run this command?", "cargo test")
+    );
+    assert_eq!(
+        ask.notes,
+        [
+            "In app",
+            "Keeps running in the background, up to 30 minutes",
+            "Sets RUST_LOG"
+        ]
+    );
+    assert_eq!(ask.always.as_ref().unwrap().scope, ApprovalScope::Action);
+    stage.desk.out.clear();
+    stage.desk.answer(id, Some(ApprovalScope::Action));
+    stage.desk.answer(id, None);
+    assert_eq!(
+        stage.desk.out,
+        [Order::App(AppCommand::ApproveTool {
+            approval_id: id,
+            scope: ApprovalScope::Action,
+        })]
+    );
+    assert!(stage.desk.answering(&ask));
+    stage.event(AppEvent::ApprovalResolved {
+        approval_id: id,
+        approved: true,
+    });
+    assert_eq!(stage.desk.ask(), None);
+}
+
+/// A longer answer must say everything it lets happen.
+#[test]
+fn wide_answers_are_labeled_as_wide() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    for (tool, can, always, wider) in [
+        ("execute_shell", Capability::ExecuteShell, true, 2),
+        ("edit_text", Capability::WriteFiles, false, 2),
+        ("web_fetch", Capability::Network, true, 0),
+        ("argentum_update", Capability::WriteFiles, false, 0),
+        ("desktop_run", Capability::ControlDesktop, false, 2),
+    ] {
+        let id = stage.approval(run, tool, "example.com", can);
+        let ask = stage.desk.ask().unwrap().clone();
+        assert_eq!(
+            (ask.always.is_some(), ask.wider.len()),
+            (always, wider),
+            "{tool}"
+        );
+        for offer in &ask.wider {
+            assert!(offer.covers.starts_with("Every "), "{}", offer.covers);
+            assert!(matches!(
+                offer.scope,
+                ApprovalScope::Run | ApprovalScope::Session
+            ));
+        }
+        if let Some(offer) = &ask.always {
+            assert_eq!(offer.scope, ApprovalScope::Action);
+        }
+        stage.event(AppEvent::ApprovalResolved {
+            approval_id: id,
+            approved: false,
+        });
+    }
+}
+
+#[test]
+fn a_model_of_the_same_provider_is_for_this_chat() {
+    let mut stage = Stage::new();
+    stage.desk.choose_model("cloud", "other");
+    stage.desk.choose_model("local", "small");
+    let chat = stage.chats[0];
+    assert_eq!(
+        stage.desk.out,
+        [
+            Order::App(AppCommand::SetSessionModel {
+                session_id: chat,
+                model: Some("other".into()),
+            }),
+            Order::App(AppCommand::SelectProviderModel {
+                provider_id: "local".into(),
+                model: "small".into(),
+            }),
+        ]
+    );
+    stage.event(AppEvent::SessionModelChanged {
+        session_id: chat,
+        profile_id: "cloud".into(),
+        model: Some("other".into()),
+    });
+    assert_eq!(stage.desk.model(), Some("other"));
+    stage.desk.go_home();
+    assert_eq!(stage.desk.model(), Some("big"));
+    let providers = stage.desk.providers();
+    assert_eq!(providers[0].id, "cloud");
+    assert!(providers[0].models[0].picked && !providers[1].models[0].picked);
+}
+
+#[test]
+fn a_question_waits_for_the_next_message() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    stage.desk.send_after("Unrelated", NOW);
+    stage.event(AppEvent::QuestionAsked {
+        run_id: run,
+        question: "Which one?".into(),
+        choices: vec!["A".into(), "B".into()],
+    });
+    stage.state(run, TaskLifecycle::Complete);
+    assert_eq!(stage.desk.question().unwrap().choices.len(), 2);
+    assert_eq!(
+        stage.desk.notes().len(),
+        1,
+        "a waiting message is not the answer"
+    );
+    stage.send("A");
+    assert_eq!(stage.desk.question(), None);
+}
+
+#[test]
+fn only_the_plan_of_the_agent_shows() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    let step = |id: &str| PlanStep {
+        id: id.into(),
+        title: "x".into(),
+        detail: String::new(),
+        complete: false,
+        blocked: false,
+    };
+    stage.event(AppEvent::PlanUpdated {
+        run_id: run,
+        steps: vec![step("verify")],
+    });
+    assert!(stage.desk.plan().is_empty());
+    stage.event(AppEvent::PlanUpdated {
+        run_id: run,
+        steps: vec![step("stage-1")],
+    });
+    assert_eq!(stage.desk.plan().len(), 1);
+}
+
+#[test]
+fn a_run_from_a_phone_shows_here() {
+    let mut stage = Stage::new();
+    let run = Uuid::new_v4();
+    stage.event(AppEvent::TaskAccepted(Task {
+        id: Uuid::new_v4(),
+        session_id: stage.chats[0],
+        prompt: "From the phone".into(),
+        lifecycle: TaskLifecycle::Queued,
+        created_at: at(NOW),
+    }));
+    stage.state(run, TaskLifecycle::Planning);
+    stage.event(say(run, "Hello"));
+    let turn = stage.desk.turn(0).unwrap();
+    assert_eq!(
+        (turn.prompt.as_str(), turn.steps().len()),
+        ("From the phone", 1)
+    );
+    assert_eq!(stage.desk.working(), Some(run));
+}
+
+#[test]
+fn a_gap_in_the_reports_is_filled_from_what_was_stored() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    stage.event(say(run, "Hel"));
+    stage.desk.news(News::Gap, NOW);
+    stage.event(say(run, "!"));
+    stage.state(run, TaskLifecycle::Complete);
+    let stored = vec![
+        stage.message(0, run, ConversationRole::User, "Work"),
+        stage.message(0, run, ConversationRole::Assistant, "Hello!"),
+    ];
+    stage.talk(0, stored, Vec::new());
+    let turn = stage.desk.turn(0).unwrap();
+    assert!(matches!(&turn.steps()[0].1, Step::Said { text, .. } if text == "Hello!"));
+}
+
+#[test]
+fn older_messages_come_in_front() {
+    let mut stage = Stage::new();
+    let (old, new) = (Uuid::new_v4(), Uuid::new_v4());
+    let page = |stage: &Stage, run, has_older| ConversationSnapshot {
+        project_id: stage.project.id,
+        session_id: stage.chats[0],
+        messages: vec![stage.message(0, run, ConversationRole::User, "Text")],
+        tool_traces: Vec::new(),
+        steering: Vec::new(),
+        attachments: Vec::new(),
+        usage_totals: Vec::new(),
+        has_older,
+    };
+    let last = page(&stage, new, true);
+    stage.event(AppEvent::ConversationSnapshotLoaded(last.clone()));
+    stage.desk.out.clear();
+    stage.desk.want_older();
+    stage.desk.want_older();
+    assert_eq!(stage.desk.out.len(), 1, "one page at a time");
+    stage.desk.take_dirty();
+    let first = page(&stage, old, false);
+    stage.desk.news(News::Older(Box::new(first)), NOW);
+    let dirty = stage.desk.take_dirty();
+    assert_eq!((dirty.older, dirty.all), (1, false));
+    let runs =
+        |desk: &Desk| -> Vec<RunId> { desk.entries().iter().map(|entry| entry.run).collect() };
+    assert_eq!(runs(&stage.desk), [old, new]);
+    assert!(!stage.desk.has_older());
+    // The next report of the last page keeps what was read before it.
+    stage.event(AppEvent::ConversationSnapshotLoaded(last));
+    assert_eq!(runs(&stage.desk), [old, new]);
+    assert!(!stage.desk.has_older());
+}
+
+#[test]
+fn trouble_is_said_in_plain_words() {
+    for (message, act) in [
+        (
+            "provider returned HTTP 401: bad key",
+            Some(Act::AddProvider),
+        ),
+        (
+            "spend_limit_reached: this provider reported 1 tokens",
+            Some(Act::Usage),
+        ),
+        ("provider returned retryable HTTP 503", Some(Act::TryAgain)),
+        ("context_token_capacity_exceeded: x", Some(Act::NewChat)),
+    ] {
+        let problem = problem(message);
+        assert_eq!(problem.act, act, "{message}");
+        assert!(
+            !problem.text.contains('_') && !problem.text.contains("HTTP"),
+            "{}",
+            problem.text
+        );
+    }
+    assert_eq!(
+        problem("context_busy: it works already").text,
+        "It works already."
+    );
+    assert_eq!(problem("").text, "Something went wrong.");
+}
+
+#[test]
+fn time_is_short() {
+    let hour = 3_600_000;
+    assert_eq!(ago(NOW - 20_000, NOW, 0), "now");
+    assert_eq!(ago(NOW - 5 * 60_000, NOW, 0), "5m");
+    let noon = NOW - NOW.rem_euclid(24 * hour) + 12 * hour;
+    assert_eq!(ago(noon - 3 * hour, noon, 0), "3h");
+    assert_eq!(ago(noon - 26 * hour, noon, 0).len(), 3);
+    let row = |days: i64, pinned| Row {
+        id: Uuid::nil(),
+        title: String::new(),
+        updated: noon - days * 24 * hour,
+        pinned,
+        archived: false,
+    };
+    let names: Vec<_> = [0, 1, 4, 30]
+        .map(|days| group(&row(days, false), noon, 0))
+        .to_vec();
+    assert_eq!(names, ["Today", "Yesterday", "This week", "Earlier"]);
+    assert_eq!(group(&row(30, true), noon, 0), "Pinned");
+}
+
+#[test]
+fn a_command_that_is_cut_says_so_in_plain_sight() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    let start = "echo 1\n".repeat(280);
+    let target =
+        format!("{start}echo\n[512 more bytes not shown]\ncwd workspace root; timeout 1 ms");
+    stage.approval(run, "execute_shell", &target, Capability::ExecuteShell);
+    let ask = stage.desk.ask().expect("a question");
+    assert_eq!(ask.what, format!("{start}echo"));
+    assert_eq!(ask.notes, ["Only the start of this command is shown"]);
+    assert_eq!(ask.always, None);
+}

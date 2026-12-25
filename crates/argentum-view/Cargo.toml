@@ -12,9 +12,9 @@ publish = false
 [dependencies]
 argentum-domain.workspace = true
 pulldown-cmark.workspace = true
+time.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 argentum-harness.workspace = true
 argentum-security.workspace = true
-time.workspace = true
-uuid.workspace = true

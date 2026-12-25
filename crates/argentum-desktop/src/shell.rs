@@ -6,28 +6,41 @@
 use std::time::{Duration, Instant};
 
 use argentum_view::{
-    domain::UiPreferences,
-    market::Shelf,
-    settings::{Place, Unit},
-    turn::{Change, Outcome, Turn},
+    access::Mode,
+    desk::{Desk, Order},
+    domain::{ApprovalId, ApprovalScope, RunId, SessionId, UiPreferences},
+    market::{ENGINE, Kind as MarketKind, Shelf},
+    settings::Place,
+    turn::Act,
 };
 use gpui::{
     Anchor, AnimationExt, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable,
-    FontWeight, IntoElement, KeyBinding, MouseButton, Render, Role, SharedString, Stateful,
-    Subscription, Task, Window, WindowControlArea, actions, anchored, deferred, div, point,
-    prelude::*, px, relative, rems,
+    FontWeight, IntoElement, KeyBinding, ListAlignment, ListState, PathPromptOptions, Render, Role,
+    ScrollHandle, SharedString, Subscription, Task, Window, WindowControlArea, actions, anchored,
+    deferred, div, point, prelude::*, px, relative, rems,
 };
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::{
     chat::{Chat, ChatEvent},
     field::{Field, FieldEvent},
-    icons::{icon, icon_alone, icon_at, logo},
-    kit::{Named, Segments, bar, chip, dot, floating, icon_button, live_dot, ring, segments, tip},
+    icons::{icon, icon_alone, logo},
+    kit::{Named, button, dot, floating, icon_button, live_dot, main_button},
     market::{self, At, Market, MarketEvent},
-    sample,
+    sample::Stage,
     settings::{Settings, SettingsEvent},
-    theme::{arrive, theme, trust},
+    theme::{arrive, theme},
 };
+
+mod above;
+mod ask;
+mod composer;
+mod link;
+mod side;
+
+use link::Link;
+pub use link::now_ms;
+use side::{Line, Renaming};
 
 actions!(
     window,
@@ -35,6 +48,7 @@ actions!(
         NewChat,
         ToggleSidebar,
         StopRun,
+        SendAfter,
         NextControl,
         PreviousControl,
         OpenSettings
@@ -46,49 +60,53 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-n", NewChat, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-enter", SendAfter, None),
         KeyBinding::new("escape", StopRun, None),
         KeyBinding::new("tab", NextControl, None),
         KeyBinding::new("shift-tab", PreviousControl, None),
     ]);
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum State {
-    Quiet,
-    Live,
-    NeedsYou,
+/// Where the reports come from.
+pub enum Source {
+    Host(
+        UnboundedSender<Order>,
+        UnboundedReceiver<argentum_view::desk::News>,
+    ),
+    Sample,
 }
 
-pub struct Session {
-    pub title: &'static str,
-    pub group: &'static str,
-    pub when: &'static str,
-    pub state: State,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The one thing that is open over the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
     Models,
-    Always,
+    Modes,
+    /// The wider answers to a question.
+    Wider,
+    Projects,
+    /// The menu of a chat in the list, or of the open one in its title.
+    Chat(SessionId),
+    Title(SessionId),
 }
 
-pub struct Question {
-    pub command: SharedString,
-    pub folder: SharedString,
-    pub network: bool,
-}
+/// The pages that work with the runtime so far.
+const PLACES: [Place; 2] = [Place::Appearance, Place::YourTheme];
 
-const LEVELS: [&str; 5] = ["Off", "Low", "Medium", "High", "Max"];
-/// The stored words for the levels, in the same order.
-const LEVEL_IDS: [&str; 5] = ["off", "low", "medium", "high", "max"];
+/// A question cannot be answered in its first moment, so a click that was meant for
+/// what stood there before does not answer it.
+const SETTLES: Duration = Duration::from_millis(350);
 
-/// What the button of a message takes back.
-#[derive(Clone, Copy)]
+/// What the button of a message does.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Undo {
     Settings,
     Shelf,
     /// A change of the look, by its place among the changes.
     Look(usize),
+    /// Brings a chat back to the list.
+    Archive(SessionId),
+    /// Closes the window although a run works.
+    Close,
 }
 
 struct Toast {
@@ -98,15 +116,44 @@ struct Toast {
 
 pub struct Shell {
     focus: FocusHandle,
+    desk: Desk,
+    link: Link,
+    /// Everything that was handed to the runtime.
+    #[cfg(test)]
+    pub sent: Vec<Order>,
+    hears: Option<Task<()>>,
+    /// Sample runs that go on.
+    playing: Vec<(RunId, Task<()>)>,
+    /// Samples run without pauses.
+    rush: bool,
     chat: Entity<Chat>,
+    /// The chat on screen.
+    shown: Option<SessionId>,
+    /// Names of models, or the stored look, came.
+    renamed: bool,
+    restyled: bool,
+    /// The look was changed here and is not stored yet.
+    resting: Option<Task<()>>,
     field: Entity<Field>,
-    sessions: Vec<Session>,
-    active: Option<usize>,
-    project: SharedString,
+    lines: Vec<Line>,
+    list: ListState,
+    archived: bool,
+    renaming: Option<Renaming>,
     sidebar: bool,
     /// In a small window the sidebar opens over the conversation.
     drawer: bool,
     pub open: Option<Open>,
+    /// What the last press outside closed. The same press must not open it again.
+    closed: Option<Open>,
+    /// Finds a model in a long list.
+    find: Entity<Field>,
+    /// A mode that waits for a clear yes.
+    wanted: Option<Mode>,
+    /// The plan shows all its steps.
+    unfolded: bool,
+    /// The question on screen, and since when.
+    asked: Option<(ApprovalId, Instant)>,
+    asked_scroll: ScrollHandle,
     settings: Entity<Settings>,
     /// The settings fill the window instead of the chat.
     in_settings: bool,
@@ -114,15 +161,11 @@ pub struct Shell {
     market: Entity<Market>,
     /// The Marketplace stands where the chat does.
     in_market: bool,
-    /// What "Always allow" covers, and where.
-    any: bool,
-    place: usize,
-    question: Option<Question>,
-    playing: Option<Task<()>>,
-    started: Option<Instant>,
     toast: Option<Toast>,
     toast_ends: Option<Task<()>>,
-    _watch: [Subscription; 6],
+    leaves: bool,
+    _minutes: Task<()>,
+    _watch: [Subscription; 8],
 }
 
 impl Focusable for Shell {
@@ -132,25 +175,39 @@ impl Focusable for Shell {
 }
 
 impl Shell {
-    pub fn new(look: UiPreferences, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sample = matches!(source, Source::Sample);
         let chat = cx.new(Chat::new);
-        let shelf = cx.new(|_| market::shelf());
-        let settings = cx.new(|cx| Settings::new(look, shelf.clone(), window, cx));
+        let shelf = cx.new(|_| {
+            if sample {
+                market::shelf()
+            } else {
+                Shelf::default()
+            }
+        });
+        let settings =
+            cx.new(|cx| Settings::new(UiPreferences::default(), shelf.clone(), window, cx));
         let market = cx.new(|cx| Market::new(shelf.clone(), window, cx));
         let field = cx.new(|cx| Field::new("Message", "Message Argentum", 9, cx));
+        let find = cx.new(|cx| Field::new("Find a model", "Find a model", 1, cx));
         let watch = [
             cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
                 FieldEvent::Submitted => this.send(window, cx),
                 FieldEvent::Changed => cx.notify(),
             }),
-            cx.subscribe(&chat, |this, _, event, cx| match event {
-                ChatEvent::Said(text) => this.say(text.clone(), None, cx),
+            cx.subscribe_in(&find, window, |this, _, event, window, cx| match event {
+                FieldEvent::Submitted => this.choose_first(window, cx),
+                FieldEvent::Changed => cx.notify(),
+            }),
+            cx.subscribe_in(&chat, window, |this, _, event, window, cx| {
+                this.chat_says(event, window, cx)
             }),
             cx.subscribe_in(
                 &settings,
                 window,
                 |this, _, event, window, cx| match event {
                     SettingsEvent::Close => this.leave_settings(window, cx),
+                    SettingsEvent::Look => this.keep_look(cx),
                     SettingsEvent::Said(text, undo) => {
                         this.say(text.clone(), undo.then_some(Undo::Settings), cx)
                     }
@@ -162,6 +219,7 @@ impl Shell {
                 this.market_says(event, window, cx)
             }),
             cx.observe(&settings, |this, _, cx| this.follow(cx)),
+            cx.observe(&shelf, |this, _, cx| this.follow_shelf(cx)),
             // A button that is gone after it was pressed takes the keyboard with it.
             cx.on_focus_lost(window, |this, window, cx| {
                 let handle = this.place_focus(cx);
@@ -169,56 +227,96 @@ impl Shell {
             }),
         ];
         window.focus(&field.focus_handle(cx), cx);
-        let session = |title, group, when, state| Session {
-            title,
-            group,
-            when,
-            state,
+        // Times such as "5m" go on while nothing happens.
+        let minutes = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(60))
+                    .await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        });
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |this, cx| this.may_close(cx))
+                .unwrap_or(true)
+        });
+        let (link, news) = match source {
+            Source::Host(orders, news) => (Link::Host(orders), Some(news)),
+            Source::Sample => (
+                Link::Stage(Box::new(Stage::new(UiPreferences::default()))),
+                None,
+            ),
         };
         let mut shell = Self {
             focus: cx.focus_handle(),
+            desk: Desk::default(),
+            link,
+            #[cfg(test)]
+            sent: Vec::new(),
+            hears: None,
+            playing: Vec::new(),
+            rush: false,
             chat,
+            shown: None,
+            renamed: false,
+            restyled: false,
+            resting: None,
             field,
-            sessions: vec![
-                session("Release checklist", "Pinned", "2 h", State::Quiet),
-                session("Slow session import", "Today", "Now", State::Quiet),
-                session(
-                    "Retry for the provider check",
-                    "Today",
-                    "12 min",
-                    State::NeedsYou,
-                ),
-                session("Release notes for 0.1.10", "Today", "3 h", State::Quiet),
-                session(
-                    "Why does clippy flag this",
-                    "Yesterday",
-                    "1 d",
-                    State::Quiet,
-                ),
-                session("Voice chunk timing", "Last week", "5 d", State::Quiet),
-                session("Phone pairing over Wi-Fi", "Last week", "6 d", State::Quiet),
-            ],
-            active: None,
-            project: "argentum".into(),
+            lines: Vec::new(),
+            list: ListState::new(0, ListAlignment::Top, px(300.)),
+            archived: false,
+            renaming: None,
             sidebar: true,
             drawer: false,
             open: None,
+            closed: None,
+            find,
+            wanted: None,
+            unfolded: false,
+            asked: None,
+            asked_scroll: ScrollHandle::new(),
             settings,
             in_settings: false,
             shelf,
             market,
             in_market: false,
-            any: false,
-            place: 2,
-            question: None,
-            playing: None,
-            started: None,
             toast: None,
             toast_ends: None,
+            leaves: false,
+            _minutes: minutes,
             _watch: watch,
         };
+        match news {
+            Some(news) => {
+                shell.settings.update(cx, |settings, cx| {
+                    settings.set_places(&PLACES, cx);
+                });
+                shell.chat.update(cx, |chat, _| chat.set_pages(false));
+                shell.listen(news, cx);
+            }
+            None => shell.begin_sample(cx),
+        }
         shell.follow(cx);
         shell
+    }
+
+    fn begin_sample(&mut self, cx: &mut Context<Self>) {
+        if let Link::Stage(stage) = &self.link {
+            let script = stage.start();
+            self.play(None, script, cx);
+        }
+        self.follow_shelf(cx);
+        self.settle(cx);
+        // The window starts with an empty chat.
+        self.show_home(cx);
+    }
+
+    /// Whether the window works with the runtime, so that samples have no place in it.
+    fn connected(&self) -> bool {
+        matches!(self.link, Link::Host(_))
     }
 
     /// Tells the other parts what the settings say.
@@ -229,6 +327,21 @@ impl Shell {
             .update(cx, |market, cx| market.set_worn(worn, cx));
         self.chat.update(cx, |chat, cx| chat.set_speaks(speaks, cx));
         cx.notify();
+    }
+
+    /// The models of this computer come and go with the shelf.
+    fn follow_shelf(&mut self, cx: &mut Context<Self>) {
+        let Link::Stage(stage) = &mut self.link else {
+            return;
+        };
+        let shelf = self.shelf.read(cx);
+        let here = shelf.here(MarketKind::Model).into_iter();
+        let here = here
+            .filter(|model| shelf.is_on(ENGINE) && shelf.have(&model.id).is_some())
+            .map(|model| (model.id.to_string(), model.name.to_string()));
+        let script = stage.set_here(here.collect());
+        self.play(None, script, cx);
+        self.settle(cx);
     }
 
     pub fn show_market(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
@@ -263,9 +376,15 @@ impl Shell {
             }
             MarketEvent::Settings(place) => self.show_settings(Some(*place), window, cx),
             MarketEvent::Chat(model) => {
-                self.choose("models.chat", model, cx);
-                self.show_home(cx);
-                window.focus(&self.field.focus_handle(cx), cx);
+                let provider = self.desk.providers().into_iter().find(|one| one.local);
+                let model = provider
+                    .as_ref()
+                    .and_then(|one| one.models.iter().find(|known| known.name == *model));
+                if let (Some(provider), Some(model)) = (&provider, model) {
+                    self.desk.go_home();
+                    self.desk.choose_model(&provider.id, &model.id);
+                }
+                self.new_chat(window, cx);
             }
             MarketEvent::SearchAddress(address) => self.settings.update(cx, |settings, cx| {
                 settings.set_search_address(address.clone(), cx)
@@ -283,14 +402,23 @@ impl Shell {
         &self.shelf
     }
 
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn desk(&mut self) -> &mut Desk {
+        &mut self.desk
+    }
+
     /// What is here is as it was when the window opened.
     #[cfg(feature = "pictures")]
-    pub fn start_over(&mut self, cx: &mut Context<Self>) {
+    pub fn start_over(&mut self, look: UiPreferences, cx: &mut Context<Self>) {
         self.shelf.update(cx, |shelf, cx| {
             *shelf = market::shelf();
             cx.notify();
         });
         self.toast = None;
+        self.playing.clear();
+        self.desk = Desk::default();
+        self.link = Link::Stage(Box::new(Stage::new(look)));
+        self.begin_sample(cx);
     }
 
     #[cfg(test)]
@@ -340,6 +468,7 @@ impl Shell {
 
     pub fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.in_settings = false;
+        self.store_look(cx);
         let handle = self.place_focus(cx);
         window.focus(&handle, cx);
         cx.notify();
@@ -356,122 +485,256 @@ impl Shell {
         }
     }
 
-    fn model(&self, cx: &App) -> SharedString {
-        let chosen = self.settings.read(cx).book().get("models.chat");
-        chosen.word().to_owned().into()
-    }
-
-    fn level(&self, cx: &App) -> usize {
-        let chosen = self.settings.read(cx).book().get("models.thinking");
-        LEVEL_IDS
-            .iter()
-            .position(|level| *level == chosen.word())
-            .unwrap_or(0)
-    }
-
     fn is_shown(&self, part: &str, cx: &App) -> bool {
         self.settings.read(cx).book().get(part).on()
     }
 
-    fn choose(&mut self, id: &'static str, word: &str, cx: &mut Context<Self>) {
-        self.settings
-            .update(cx, |settings, cx| settings.choose_word(id, word, cx));
-    }
+    // Chats
 
-    pub fn show_session(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.in_market = false;
-        self.active = Some(ix);
-        self.drawer = false;
-        self.playing = None;
-        self.question = None;
-        self.open = None;
-        let turns = if ix == 1 {
-            let (mut turn, changes) = sample::second();
-            changes.into_iter().for_each(|change| turn.apply(change));
-            vec![sample::first(), turn]
-        } else {
-            vec![sample::first()]
-        };
-        let model = self.model(cx);
-        self.chat
-            .update(cx, |chat, cx| chat.show(turns, &model, cx));
+    pub fn show_chat(&mut self, chat: SessionId, cx: &mut Context<Self>) {
+        self.leave_place();
+        self.desk.open_chat(chat);
+        self.settle(cx);
         cx.notify();
     }
 
     pub fn show_home(&mut self, cx: &mut Context<Self>) {
-        self.in_market = false;
-        self.active = None;
-        self.drawer = false;
-        self.playing = None;
-        self.question = None;
-        self.open = None;
+        self.leave_place();
+        self.desk.go_home();
+        self.settle(cx);
         cx.notify();
     }
 
-    /// Stops the sample at a question about a command.
-    #[cfg(any(test, feature = "pictures"))]
-    pub fn show_question(&mut self, cx: &mut Context<Self>) {
-        self.open = None;
+    fn leave_place(&mut self) {
+        self.in_market = false;
         self.drawer = false;
-        self.active = Some(1);
-        self.sessions[1].state = State::NeedsYou;
-        let (mut turn, changes) = sample::second();
-        for change in changes.into_iter().take(sample::AT_QUESTION) {
-            turn.apply(change);
-        }
-        turn.apply(Change::Waiting(true));
-        let model = self.model(cx);
-        self.chat.update(cx, |chat, cx| {
-            chat.show(vec![sample::first(), turn], &model, cx)
-        });
-        self.ask(cx);
+        self.open = None;
+        self.unfolded = false;
     }
 
-    /// Stops the sample while its command runs.
+    fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_settings = false;
+        self.show_home(cx);
+        window.focus(&self.field.focus_handle(cx), cx);
+    }
+
+    /// Works in another folder. The window starts over with what is there.
+    fn show_project(&mut self, folder: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.leave_place();
+        self.desk = Desk::default();
+        self.desk.out.push(Order::Project(folder));
+        self.start_again(cx);
+    }
+
+    fn start_again(&mut self, cx: &mut Context<Self>) {
+        self.chat.update(cx, |chat, cx| chat.show(Vec::new(), cx));
+        self.shown = None;
+        self.sort_chats();
+        self.settle(cx);
+        cx.notify();
+    }
+
+    /// Lets the person choose a folder with the system's own window.
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let folder = match chosen.await {
+                Ok(Ok(Some(folders))) => folders.into_iter().next(),
+                _ => None,
+            };
+            if let Some(folder) = folder {
+                this.update(cx, |this, cx| this.show_project(folder, cx))
+                    .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn chat_says(&mut self, event: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ChatEvent::Said(text) => self.say(text.clone(), None, cx),
+            ChatEvent::Act(row, act) => self.act(*act, Some(*row), window, cx),
+            ChatEvent::Lines(change) => self.desk.want_lines(change),
+            ChatEvent::Output(call) => self.desk.want_output(call),
+            ChatEvent::Older => self.desk.want_older(),
+        }
+        self.settle(cx);
+    }
+
+    fn act(&mut self, act: Act, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        match (act, row) {
+            (Act::TryAgain, None) => self.desk.retry(),
+            (Act::Everywhere, _) => self.desk.use_everywhere(),
+            _ => self.desk.close_notice(),
+        }
+        match act {
+            Act::TryAgain => {
+                if let Some(row) = row {
+                    self.desk.again(row, now_ms());
+                    self.chat.update(cx, |chat, cx| chat.go_to_end(cx));
+                }
+            }
+            Act::Everywhere => {}
+            Act::ChooseModel => self.show_open(Open::Models, window, cx),
+            Act::NewChat => self.new_chat(window, cx),
+            Act::AddProvider => self.show_settings(Some(Place::Models), window, cx),
+            Act::Usage => self.show_settings(Some(Place::Usage), window, cx),
+        }
+        self.settle(cx);
+        cx.notify();
+    }
+
+    /// Whether the button leads somewhere.
+    fn can(&self, act: Act) -> bool {
+        !self.connected() || !matches!(act, Act::AddProvider | Act::Usage)
+    }
+
+    pub fn live(&self) -> bool {
+        self.desk.working().is_some()
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(false, window, cx);
+    }
+
+    /// Sends what is written: now, into the run that works, or after it.
+    fn submit(&mut self, after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.field.read(cx).text().trim().to_owned();
+        if text.is_empty() || !self.desk.ready() {
+            return;
+        }
+        let live = self.live();
+        if !live && self.desk.model().is_none() {
+            // Never another model than the one that was chosen.
+            return self.show_open(Open::Models, window, cx);
+        }
+        let taken = if after {
+            self.desk.send_after(&text, now_ms())
+        } else {
+            self.desk.send(&text, now_ms())
+        };
+        if taken {
+            self.field.update(cx, |field, cx| {
+                field.take(window, cx);
+            });
+            if !live {
+                self.chat.update(cx, |chat, cx| chat.go_to_end(cx));
+            }
+        } else if live && self.desk.open().is_some() {
+            self.say("No more messages can wait for this run".into(), None, cx);
+        }
+        self.settle(cx);
+        cx.notify();
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.desk.stop();
+        self.settle(cx);
+    }
+
+    fn answer(&mut self, scope: Option<ApprovalScope>, cx: &mut Context<Self>) {
+        let Some(ask) = self.desk.ask().map(|ask| ask.id) else {
+            return;
+        };
+        let since = self.asked.filter(|(id, _)| *id == ask);
+        if since.is_none_or(|(_, since)| since.elapsed() < SETTLES) {
+            return;
+        }
+        self.open = None;
+        self.desk.answer(ask, scope);
+        self.settle(cx);
+        cx.notify();
+    }
+
+    // For tests and pictures
+
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn show_session(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Link::Stage(stage) = &self.link {
+            let chat = stage.chat(ix);
+            self.show_chat(chat, cx);
+        }
+    }
+
+    /// Hears a report as if the runtime sent it.
+    #[cfg(feature = "pictures")]
+    pub fn hear_one(&mut self, news: argentum_view::desk::News, cx: &mut Context<Self>) {
+        self.hear(vec![news], cx);
+        cx.notify();
+    }
+
+    /// The window as it starts with the runtime, before any report.
+    #[cfg(feature = "pictures")]
+    pub fn show_start(&mut self, cx: &mut Context<Self>) {
+        self.playing.clear();
+        self.link = Link::Host(tokio::sync::mpsc::unbounded_channel().0);
+        self.desk = Desk::default();
+        self.start_again(cx);
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn show_plan(&mut self) {
+        self.unfolded = true;
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn show_wanted(&mut self, mode: Mode) {
+        self.open = Some(Open::Modes);
+        self.wanted = Some(mode);
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn show_rename(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Link::Stage(stage) = &self.link {
+            let chat = stage.chat(ix);
+            self.open = Some(Open::Chat(chat));
+            self.begin_rename(chat, window, cx);
+        }
+    }
+
+    /// Runs a sample up to its question about a command.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn show_question(&mut self, cx: &mut Context<Self>) {
+        if let Link::Stage(stage) = &mut self.link {
+            stage.rewind();
+        }
+        self.desk.go_home();
+        self.show_session(1, cx);
+        self.rush = true;
+        self.desk.send(crate::sample::ASKED_SECOND, now_ms());
+        self.settle(cx);
+        self.rush = false;
+        self.chat.update(cx, |chat, cx| chat.go_to_end(cx));
+        self.wait_to_answer();
+        cx.notify();
+    }
+
+    /// Runs a sample up to where its command works.
     #[cfg(any(test, feature = "pictures"))]
     pub fn show_live(&mut self, cx: &mut Context<Self>) {
         self.show_question(cx);
-        self.question = None;
-        self.sessions[1].state = State::Live;
-        self.chat.update(cx, |chat, cx| {
-            chat.apply(Change::Waiting(false), cx);
-            let changes = sample::second().1;
-            let from = sample::AT_QUESTION;
-            for change in changes.into_iter().skip(from).take(4) {
-                chat.apply(change, cx);
-            }
-        });
-    }
-
-    fn ask(&mut self, cx: &mut Context<Self>) {
-        self.question = Some(Question {
-            command: "cargo test -p argentum-store import".into(),
-            folder: "A:\\projects\\argentum".into(),
-            network: false,
-        });
-        cx.notify();
-    }
-
-    #[cfg(test)]
-    pub fn asks(&self) -> bool {
-        self.question.is_some()
-    }
-
-    pub fn answer(&mut self, allowed: bool, cx: &mut Context<Self>) {
-        self.question = None;
-        self.open = None;
-        if let Some(ix) = self.active {
-            self.sessions[ix].state = State::Live;
+        if let Link::Stage(stage) = &mut self.link {
+            stage.hold_command();
         }
-        self.chat.update(cx, |chat, cx| {
-            chat.apply(Change::Waiting(false), cx);
-        });
-        if allowed {
-            self.play(sample::AT_QUESTION, cx);
-        } else {
-            self.stop(cx);
-        }
-        cx.notify();
+        self.rush = true;
+        self.answer(Some(ApprovalScope::Once), cx);
+        self.rush = false;
+    }
+
+    /// As if the question had been there for a while.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn wait_to_answer(&mut self) {
+        self.asked = self
+            .desk
+            .ask()
+            .and_then(|ask| Some((ask.id, Instant::now().checked_sub(SETTLES)?)));
     }
 
     fn say(&mut self, text: SharedString, undo: Option<Undo>, cx: &mut Context<Self>) {
@@ -489,388 +752,88 @@ impl Shell {
         cx.notify();
     }
 
-    pub fn live(&self, cx: &App) -> bool {
-        self.active.is_some() && self.chat.read(cx).turns().last().is_some_and(Turn::is_live)
-    }
-
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.field.read(cx).text().trim().is_empty() || self.live(cx) {
-            return;
+    /// Closing ends what works, so the first try only says so.
+    pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.leaves || !self.desk.is_working() {
+            self.store_look(cx);
+            return true;
         }
-        let known = self.settings.read(cx).usable(cx);
-        if !known.iter().any(|one| one.name == self.model(cx)) {
-            // Never another model than the one that was chosen.
-            self.open = Some(Open::Models);
-            return cx.notify();
+        let asked = matches!(&self.toast, Some(toast) if toast.undo == Some(Undo::Close));
+        if !asked {
+            self.say("Closing stops the work".into(), Some(Undo::Close), cx);
         }
-        let text = self.field.update(cx, |field, cx| field.take(window, cx));
-        let model = self.model(cx);
-        if self.active.is_none() {
-            self.active = Some(1);
-            self.chat
-                .update(cx, |chat, cx| chat.show(vec![], &model, cx));
-        }
-        self.chat.update(cx, |chat, cx| {
-            chat.begin(Turn::new(text.trim().to_owned()), &model, cx)
-        });
-        if let Some(ix) = self.active {
-            self.sessions[ix].state = State::Live;
-        }
-        self.started = Some(Instant::now());
-        self.play(0, cx);
-        cx.notify();
-    }
-
-    /// Plays the sample from one event on, with the pauses a model has.
-    fn play(&mut self, from: usize, cx: &mut Context<Self>) {
-        let changes = sample::second().1;
-        self.playing = Some(cx.spawn(async move |this, cx| {
-            for (ix, change) in changes.into_iter().enumerate().skip(from) {
-                let pause = match &change {
-                    Change::Think(..) | Change::CallOutput(..) => 650,
-                    Change::Say(..) => 260,
-                    Change::CallEnded { .. } => 480,
-                    _ => 90,
-                };
-                cx.background_executor()
-                    .timer(Duration::from_millis(pause))
-                    .await;
-                let asks = ix == sample::AT_QUESTION && from != sample::AT_QUESTION;
-                let ends = matches!(change, Change::Ended(..));
-                let next = this.update(cx, |this, cx| {
-                    if asks {
-                        this.chat
-                            .update(cx, |chat, cx| chat.apply(Change::Waiting(true), cx));
-                        if let Some(active) = this.active {
-                            this.sessions[active].state = State::NeedsYou;
-                        }
-                        this.ask(cx);
-                        return;
-                    }
-                    this.chat.update(cx, |chat, cx| chat.apply(change, cx));
-                    if ends && let Some(active) = this.active {
-                        this.sessions[active].state = State::Quiet;
-                        cx.notify();
-                    }
-                });
-                if asks || next.is_err() {
-                    return;
-                }
-            }
-        }));
-    }
-
-    fn stop(&mut self, cx: &mut Context<Self>) {
-        self.playing = None;
-        self.question = None;
-        let seconds = self
-            .started
-            .map_or(38, |started| started.elapsed().as_secs() as u32);
-        self.chat.update(cx, |chat, cx| {
-            chat.apply(Change::Ended(Outcome::Stopped, seconds), cx)
-        });
-        if let Some(ix) = self.active {
-            self.sessions[ix].state = State::Quiet;
-        }
-        cx.notify();
+        asked
     }
 
     pub fn show_sidebar(&mut self, shown: bool, window: &Window) {
         if narrow(window) {
-            self.drawer = shown;
+            self.drawer = shown && !self.is_closed();
         } else {
             self.sidebar = shown;
         }
     }
 
-    fn toggle(&mut self, open: Open, cx: &mut Context<Self>) {
-        self.open = (self.open != Some(open)).then_some(open);
+    // What opens over the window
+
+    fn toggle(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed.take() == Some(open) {
+            return cx.notify();
+        }
+        if self.open == Some(open) {
+            self.dismiss(cx);
+        } else {
+            self.show_open(open, window, cx);
+        }
+    }
+
+    pub fn show_open(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = Some(open);
+        self.renaming = None;
+        self.wanted = None;
+        if open == Open::Models {
+            self.desk.want_models();
+            self.settle(cx);
+            self.find.update(cx, |field, cx| {
+                if !field.text().is_empty() {
+                    field.take(window, cx);
+                }
+            });
+            if self.finds_models() {
+                window.focus(&self.find.focus_handle(cx), cx);
+            }
+        }
         cx.notify();
     }
 
-    // Sidebar
-
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = theme(cx).clone();
-        let mut list = div()
-            .id("sessions")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(8.))
-            .pb(px(12.));
-        let mut group = "";
-        let shown = self.is_shown("shown.sessions", cx);
-        for (ix, session) in self.sessions.iter().enumerate().filter(|_| shown) {
-            if session.group != group {
-                group = session.group;
-                list = list.child(
-                    div()
-                        .pt(look.space(18.))
-                        .pb(look.space(5.))
-                        .px(px(9.))
-                        .text_size(look.size(12.))
-                        .text_color(look.text_3)
-                        .child(group),
-                );
-            }
-            list = list.child(self.session(ix, session, cx));
-        }
-        div()
-            .flex_none()
-            .w(look.sidebar_width)
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(look.sidebar)
-            .border_r_1()
-            .border_color(look.line)
-            .child(
-                div()
-                    .h(px(48.))
-                    .pl(px(16.))
-                    .pr(px(9.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(logo(px(22.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(look.size(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Argentum"),
-                    )
-                    .child(
-                        icon_button("hide", "panel-left", "Hide sidebar", cx).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.show_sidebar(false, window);
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            )
-            .child(self.project(cx))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(look.space(8.))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        self.entry("new", "square-pen", "New chat", Some("Ctrl N"), cx)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_home(cx);
-                                window.focus(&this.field.focus_handle(cx), cx);
-                            })),
-                    )
-                    .when(self.is_shown("shown.command-palette", cx), |list| {
-                        list.child(self.entry("search", "search", "Search", Some("Ctrl K"), cx))
-                    })
-                    .child(
-                        self.entry("market", "boxes", "Marketplace", None, cx)
-                            .aria_selected(self.in_market)
-                            .when(self.in_market, |entry| entry.bg(look.pressed))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_market(At::Home, window, cx);
-                            })),
-                    ),
-            )
-            .child(list)
-            .child(
-                div()
-                    .px(px(8.))
-                    .py(look.space(8.))
-                    .border_t_1()
-                    .border_color(look.line)
-                    .child(self.budget(cx))
-                    .child(
-                        self.entry("settings", "settings", "Settings", Some("Ctrl ,"), cx)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_settings(None, window, cx);
-                            })),
-                    ),
-            )
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.closed = self.open.take();
+        self.renaming = None;
+        self.wanted = None;
+        cx.notify();
     }
 
-    fn project(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = theme(cx);
-        let hover = look.raised;
-        div().px(px(10.)).pt(px(4.)).child(
-            div()
-                .id("project")
-                .role(Role::Button)
-                .named(format!("Project {}", self.project))
-                .tab_index(0)
-                .flex()
-                .items_center()
-                .gap(px(11.))
-                .px(px(11.))
-                .py(look.space(8.))
-                .rounded(look.round(10.))
-                .bg(look.surface)
-                .border_1()
-                .border_color(look.line)
-                .shadow(vec![look.edge()])
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .child(icon("folder", look.silver))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(look.size(13.5))
-                                .line_height(relative(1.3))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(self.project.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .text_size(look.size(12.))
-                                .line_height(relative(1.4))
-                                .text_color(look.text_3)
-                                .child(icon_at("git-branch", px(12.), look.text_3))
-                                .child("main, 3 changed"),
-                        ),
-                )
-                .child(icon_at("chevron-down", px(14.), look.text_3)),
+    /// Something that opens above its button.
+    fn over(&self, panel: impl IntoElement) -> impl IntoElement {
+        deferred(
+            div().absolute().bottom(relative(1.)).left_0().child(
+                anchored()
+                    .anchor(Anchor::BottomLeft)
+                    .offset(point(px(0.), px(-8.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(panel),
+            ),
         )
-    }
-
-    fn entry(
-        &self,
-        id: &'static str,
-        name: &'static str,
-        label: &'static str,
-        keys: Option<&'static str>,
-        cx: &App,
-    ) -> Stateful<Div> {
-        let look = theme(cx);
-        let (hover, pressed) = (look.hover, look.pressed);
-        div()
-            .id(id)
-            .group("entry")
-            .role(Role::Button)
-            .named(label)
-            .tab_index(0)
-            .h(look.space(34.))
-            .px(px(9.))
-            .flex()
-            .items_center()
-            .gap(px(11.))
-            .rounded(look.round(8.))
-            .text_size(look.size(13.5))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .active(move |style| style.bg(pressed))
-            .child(icon(name, look.text_2))
-            .child(div().flex_1().child(label))
-            .children(keys.map(|keys| {
-                div()
-                    .invisible()
-                    .group_hover("entry", |style| style.visible())
-                    .text_size(look.size(11.5))
-                    .text_color(look.text_3)
-                    .child(keys)
-            }))
-    }
-
-    fn session(&self, ix: usize, session: &Session, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = theme(cx);
-        let active = self.active == Some(ix) && !self.in_market;
-        let hover = look.hover;
-        div()
-            .id(("session", ix))
-            .role(Role::Button)
-            .named(session.title)
-            .aria_selected(active)
-            .tab_index(0)
-            .h(look.space(33.))
-            .pl(px(9.))
-            .pr(px(6.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .rounded(look.round(8.))
-            .text_size(look.size(13.5))
-            .text_color(if active { look.text } else { look.text_2 })
-            .cursor_pointer()
-            .when(active, |row| row.bg(look.pressed))
-            .when(!active, |row| row.hover(move |style| style.bg(hover)))
-            .child(div().flex_1().min_w_0().truncate().child(session.title))
-            .child(match session.state {
-                State::Live => live_dot(("dot", ix), cx).into_any_element(),
-                State::NeedsYou => dot(look.warn).into_any_element(),
-                State::Quiet => div()
-                    .pr(px(3.))
-                    .text_size(look.size(11.5))
-                    .text_color(look.text_3)
-                    .child(session.when)
-                    .into_any_element(),
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.show_session(ix, cx)))
-    }
-
-    /// What this month used, next to its limit.
-    fn budget(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = theme(cx);
-        let hover = look.hover;
-        let (used, limit) = self.settings.read(cx).this_month();
-        let short = |tokens: i64| {
-            let shown = Unit::Tokens.show(tokens);
-            shown.replace(" million", "M")
-        };
-        let of = limit.map(|limit| format!("of {}", short(limit)));
-        div()
-            .id("budget")
-            .role(Role::Button)
-            .named(format!(
-                "December, {} tokens {}",
-                short(used),
-                of.clone().unwrap_or_default()
-            ))
-            .tab_index(0)
-            .px(px(9.))
-            .py(look.space(8.))
-            .rounded(look.round(8.))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .child(
-                div()
-                    .pb(px(7.))
-                    .flex()
-                    .justify_between()
-                    .text_size(look.size(12.))
-                    .text_color(look.text_3)
-                    .child("December")
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(4.))
-                            .child(div().text_color(look.text_2).child(short(used)))
-                            .children(of),
-                    ),
-            )
-            .children(
-                limit.map(|limit| bar(used as f32 / limit as f32, look.silver, look.line_strong)),
-            )
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.show_settings(Some(Place::Usage), window, cx);
-            }))
+        .with_priority(2)
     }
 
     // Main
 
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
-        let active = self.active.filter(|_| !self.in_market);
-        let title = active.map(|ix| self.sessions[ix].title);
+        let open = self.desk.open().filter(|_| !self.in_market);
+        let closed = self.is_closed();
+        let title = (open.is_some() && !self.desk.is_home())
+            .then(|| SharedString::from(self.desk.title().to_owned()));
         div()
             .flex_none()
             .h(px(48.))
@@ -879,7 +842,7 @@ impl Shell {
             .items_center()
             .gap(px(6.))
             .window_control_area(WindowControlArea::Drag)
-            .when(!self.sidebar || narrow(window), |row| {
+            .when((!self.sidebar || narrow(window)) && !closed, |row| {
                 row.child(
                     icon_button("show", "panel-left", "Show sidebar", cx).on_click(cx.listener(
                         |this, _, window, cx| {
@@ -898,23 +861,96 @@ impl Shell {
                     .font_weight(FontWeight::MEDIUM)
                     .child(title)
             }))
+            .children(open.filter(|_| !self.desk.is_home()).map(|chat| {
+                let opens = Open::Title(chat);
+                div()
+                    .relative()
+                    .child(icon_button("more", "ellipsis", "More", cx).on_click(
+                        cx.listener(move |this, _, window, cx| this.toggle(opens, window, cx)),
+                    ))
+                    .when(self.open == Some(opens), |slot| {
+                        slot.child(side::under(self.chat_menu(chat, cx)))
+                    })
+            }))
             .child(div().flex_1())
-            .when(active.is_some(), |row| {
-                row.child(icon_button("more", "ellipsis", "More", cx))
-                    .child(icon_button("panel", "panel-right", "Show side panel", cx))
-            })
             .child(window_buttons(window, cx))
+    }
+
+    /// Whether there is no project to work in. The sidebar would have nothing in it.
+    fn is_closed(&self) -> bool {
+        self.desk.needs_project() || self.desk.not_started().is_some()
+    }
+
+    /// While there is no project to work in: why, and what helps.
+    fn closed_project(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = theme(cx).clone();
+        let missing = self.desk.needs_project();
+        let why = self.desk.not_started().map(|why| why.to_owned());
+        let words = why
+            .clone()
+            .or_else(|| missing.then(|| "Choose a folder to work in".to_owned()));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .px(px(24.))
+            .pb(px(56.))
+            .child(logo(px(92.)))
+            .children(words.map(|words| {
+                div()
+                    .id("state")
+                    .role(Role::Status)
+                    .aria_value(words.clone())
+                    .max_w(px(460.))
+                    .pt(look.space(22.))
+                    .text_center()
+                    .text_size(look.size(if missing { 20. } else { 15. }))
+                    .line_height(relative(1.45))
+                    .child(words)
+            }))
+            .when(missing || why.is_some(), |column| {
+                column.child(
+                    div()
+                        .pt(look.space(20.))
+                        .flex()
+                        .gap(px(8.))
+                        .when(why.is_some(), |row| {
+                            row.child(main_button("again", "Try again", cx).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.desk = Desk::default();
+                                    this.desk.out.push(Order::Again);
+                                    this.start_again(cx);
+                                },
+                            )))
+                        })
+                        .child(if missing {
+                            main_button("choose", "Choose a folder", cx)
+                                .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
+                        } else {
+                            button("choose", "Choose another folder", cx)
+                                .h(look.space(34.))
+                                .px(px(16.))
+                                .text_size(look.size(13.5))
+                                .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
+                        }),
+                )
+            })
+            .when(!missing && why.is_none(), |column| {
+                column.child(
+                    div()
+                        .pt(look.space(24.))
+                        .h(look.space(40.))
+                        .child(live_dot("starting", cx)),
+                )
+            })
     }
 
     fn home(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
-        let waiting: Vec<_> = self
-            .sessions
-            .iter()
-            .enumerate()
-            .filter(|(_, session)| session.state == State::NeedsYou || session.group == "Today")
-            .take(3)
-            .collect();
+        let name = self.desk.project().map(|project| project.name.clone());
         div()
             .flex_1()
             .min_h_0()
@@ -929,546 +965,84 @@ impl Shell {
                 div()
                     .pt(look.space(20.))
                     .pb(look.space(26.))
+                    .max_w(look.chat_width)
                     .font_family(look.display.clone())
                     .text_size(look.size(30.))
                     .line_height(relative(1.2))
+                    .text_center()
                     .font_weight(FontWeight(350.))
                     .text_color(look.text)
-                    .child(format!("What should we do in {}?", self.project)),
+                    .child(match name {
+                        Some(name) => format!("What should we do in {name}?"),
+                        None => "What should we do?".to_owned(),
+                    }),
             )
+            .children(self.above(cx))
             .child(self.composer(cx))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(look.chat_width)
-                    .pt(look.space(18.))
-                    .flex()
-                    .flex_col()
-                    .children(waiting.into_iter().map(|(ix, session)| {
-                        let hover = look.hover;
-                        let needs = session.state == State::NeedsYou;
-                        div()
-                            .id(("recent", ix))
-                            .role(Role::Button)
-                            .named(session.title)
-                            .tab_index(0)
-                            .h(look.space(38.))
-                            .px(px(12.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .rounded(look.round(9.))
-                            .text_size(look.size(13.5))
-                            .text_color(look.text_2)
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(hover))
-                            .child(if needs {
-                                dot(look.warn).into_any_element()
-                            } else {
-                                icon("message-circle", look.text_3).into_any_element()
-                            })
-                            .child(div().flex_1().min_w_0().truncate().child(session.title))
-                            .child(
-                                div()
-                                    .text_size(look.size(12.5))
-                                    .text_color(if needs { look.warn } else { look.text_3 })
-                                    .child(if needs { "Needs you" } else { session.when }),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.show_session(ix, cx)))
-                    })),
-            )
+            .child(self.recent(cx))
     }
 
-    fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The chats that need an answer, then the last ones.
+    fn recent(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use argentum_view::desk::State;
         let look = theme(cx).clone();
-        let live = self.live(cx);
-        let ready = !self.field.read(cx).text().trim().is_empty();
-        let send = div()
-            .id("send")
-            .role(Role::Button)
-            .named(if live { "Stop" } else { "Send" })
-            .tab_index(0)
-            .flex_none()
-            .size(look.space(34.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(look.round(10.));
-        let send = if live {
-            let hover = look.accent_hover;
-            send.bg(look.accent)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .child(div().size(px(11.)).rounded(px(3.)).bg(look.accent_text))
-                .tooltip(tip("Stop"))
-                .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-        } else if ready {
-            send.bg(look.text)
-                .cursor_pointer()
-                .hover(|style| style.opacity(0.88))
-                .child(icon_alone("send", px(18.), look.canvas))
-                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-        } else {
-            send.bg(look.pressed)
-                .child(icon_alone("send", px(18.), look.text_3))
-        };
-        let chosen = self.model(cx);
-        let usable = self.settings.read(cx).usable(cx);
-        let mark = usable.iter().find(|one| one.name == chosen);
-        let mark = mark.map(|one| one.mark);
-        let model = if mark.is_some() {
-            chosen
-        } else {
-            "Choose a model".into()
-        };
-        let listens = self
-            .settings
-            .read(cx)
-            .book()
-            .has_module("module.voice-input");
-        let level = self.level(cx);
-        let mode = self.settings.read(cx).mode().label();
-        let ring_shown = self.active.is_some() && self.is_shown("shown.context-meter", cx);
-        div()
-            .w_full()
-            .max_w(look.chat_width)
-            .rounded(look.round(16.))
-            .bg(look.metal(look.surface))
-            .border_1()
-            .border_color(look.line_strong)
-            .shadow(look.floating())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.field.focus_handle(cx), cx);
-                }),
-            )
-            .child(
-                div()
-                    .px(px(17.))
-                    .pt(look.space(14.))
-                    .pb(look.space(8.))
-                    .text_size(look.size(14.5))
-                    .line_height(relative(1.55))
-                    .child(self.field.clone()),
-            )
-            .child(
-                div()
-                    .px(px(8.))
-                    .pb(look.space(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(icon_button("add", "plus", "Add files or context", cx))
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                chip(
-                                    "model",
-                                    mark,
-                                    model,
-                                    (level > 0).then_some(LEVELS[level]),
-                                    true,
-                                    cx,
-                                )
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.toggle(Open::Models, cx)),
-                                ),
-                            )
-                            .when(self.open == Some(Open::Models), |slot| {
-                                slot.child(self.above(self.models(cx)))
-                            }),
-                    )
-                    .child(
-                        chip("mode", Some("shield-check"), mode, None, false, cx).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.show_settings(Some(Place::Permissions), window, cx);
-                            }),
-                        ),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("context")
-                            .role(Role::Meter)
-                            .named("Context")
-                            .aria_numeric_value(31.)
-                            .size(look.space(30.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .tooltip(tip("31k of 128k tokens"))
-                            .when(ring_shown, |slot| slot.child(ring(0.24, px(17.), cx))),
-                    )
-                    .when(listens, |row| {
-                        row.child(icon_button("speak", "mic", "Speak", cx))
-                    })
-                    .child(div().w(px(4.)))
-                    .child(send),
-            )
-    }
-
-    /// Something that opens above its button.
-    fn above(&self, panel: impl IntoElement) -> impl IntoElement {
-        deferred(
-            div().absolute().bottom(relative(1.)).left_0().child(
-                anchored()
-                    .anchor(Anchor::BottomLeft)
-                    .offset(point(px(0.), px(-8.)))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(panel),
-            ),
-        )
-        .with_priority(2)
-    }
-
-    fn models(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = theme(cx).clone();
-        let mut body = div()
-            .id("models")
-            .w(px(340.))
-            .p(px(6.))
-            .text_size(look.size(13.5));
-        let (now, level) = (self.model(cx), self.level(cx));
-        let mut place = SharedString::default();
-        for (ix, one) in self.settings.read(cx).usable(cx).into_iter().enumerate() {
-            if one.place != place {
-                place = one.place;
-                body = body.child(
-                    div()
-                        .px(px(9.))
-                        .pt(look.space(if ix == 0 { 6. } else { 12. }))
-                        .pb(look.space(4.))
-                        .text_size(look.size(12.))
-                        .text_color(look.text_3)
-                        .child(place.clone()),
-                );
-            }
-            let hover = look.hover;
-            let chosen = one.name == now;
-            let model = one.name.clone();
-            body = body.child(
-                div()
-                    .id(("model", ix))
-                    .role(Role::MenuItemRadio)
-                    .named(one.name.clone())
-                    .aria_selected(chosen)
-                    .tab_index(0)
-                    .h(look.space(36.))
-                    .px(px(9.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .rounded(look.round(8.))
-                    .cursor_pointer()
-                    .when(chosen, |row| row.bg(look.hover))
-                    .hover(move |style| style.bg(hover))
-                    .child(icon(one.mark, look.text_2))
-                    .child(div().flex_1().child(one.name))
-                    .child(if chosen {
-                        icon("check", look.text).into_any_element()
-                    } else {
-                        div()
-                            .text_size(look.size(12.))
-                            .text_color(look.text_3)
-                            .child(one.note)
-                            .into_any_element()
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.choose("models.chat", &model, cx);
-                        this.open = None;
-                        cx.notify();
-                    })),
-            );
-        }
-        let levels = div()
-            .mt(look.space(8.))
-            .pt(look.space(9.))
-            .pb(look.space(3.))
-            .px(px(9.))
-            .border_t_1()
-            .border_color(look.line)
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(div().flex_1().text_color(look.text_2).child("Thinking"))
-            .child(segments(
-                "level",
-                &LEVELS,
-                level,
-                &Segments::of(&look),
-                cx.listener(|this, ix: &usize, _, cx| {
-                    this.choose("models.thinking", LEVEL_IDS[*ix], cx);
-                }),
-            ));
-        let body = div()
-            .child(body.child(levels))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.open = None;
-                cx.notify();
-            }));
-        floating("models-open", body, cx)
-    }
-
-    // Question
-
-    fn question(&self, question: &Question, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = theme(cx).clone();
-        let trust = trust::colors();
-        let (hover, line) = (trust.other_hover, trust.line);
-        let network = if question.network {
-            "Network"
-        } else {
-            "No network"
-        };
-        let plain = |id: &'static str, label: &'static str| {
-            let yes = id == "once";
+        let now = now_ms();
+        let mut rows = self.desk.rows();
+        rows.sort_by_key(|row| {
+            let needs = self.desk.state(row.id) == State::NeedsYou;
+            (!needs, std::cmp::Reverse(row.updated))
+        });
+        let rows = rows.into_iter().take(3).map(|row| {
+            let (id, hover) = (row.id, look.hover);
+            let name = SharedString::from(row.name().to_owned());
+            let state = self.desk.state(id);
             div()
-                .id(id)
+                .id(side::key("recent", id))
                 .role(Role::Button)
-                .named(label)
+                .named(name.clone())
                 .tab_index(0)
-                .h(px(34.))
-                .px(px(14.))
+                .h(look.space(38.))
+                .px(px(12.))
                 .flex()
                 .items_center()
-                .justify_center()
-                .bg(if yes { trust.yes } else { trust.other })
-                .text_color(if yes { trust.yes_text } else { trust.text })
-                .font_weight(FontWeight::MEDIUM)
+                .gap(px(10.))
+                .rounded(look.round(9.))
+                .text_size(look.size(13.5))
+                .text_color(look.text_2)
                 .cursor_pointer()
-                .hover(move |style| {
-                    if yes {
-                        style.opacity(0.9)
-                    } else {
-                        style.bg(hover)
-                    }
+                .hover(move |style| style.bg(hover))
+                .child(match state {
+                    State::NeedsYou => dot(look.warn).into_any_element(),
+                    State::Live => live_dot(side::key("recent live", id), cx).into_any_element(),
+                    State::Quiet => icon("message-circle", look.text_3).into_any_element(),
                 })
-        };
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(
+                    div()
+                        .text_size(look.size(12.5))
+                        .text_color(if state == State::NeedsYou {
+                            look.warn
+                        } else {
+                            look.text_3
+                        })
+                        .child(match state {
+                            State::NeedsYou => "Needs you".to_owned(),
+                            State::Live => "Working".to_owned(),
+                            State::Quiet => argentum_view::desk::ago(row.updated, now, offset()),
+                        }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.show_chat(id, cx)))
+        });
         div()
-            .id("question")
-            .role(Role::AlertDialog)
-            .named("Run this command?")
             .w_full()
             .max_w(look.chat_width)
-            .p(px(16.))
-            .rounded(px(14.))
-            .bg(trust.surface)
-            .border_1()
-            .border_color(line)
-            .shadow(look.floating())
-            .text_size(px(13.5))
-            .text_color(trust.text)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(icon_at("shield-check", px(18.), trust.mark))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Run this command?"),
-                    ),
-            )
-            .child(
-                div()
-                    .id("command")
-                    .role(Role::Label)
-                    .aria_value(question.command.clone())
-                    .mt(px(12.))
-                    .px(px(13.))
-                    .py(px(11.))
-                    .rounded(px(9.))
-                    .bg(trust.code)
-                    .font_family(look.mono.clone())
-                    .font_weight(look.mono_weight)
-                    .text_size(px(13.))
-                    .child(question.command.clone()),
-            )
-            .child(
-                div()
-                    .pt(px(11.))
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(16.))
-                    .text_color(trust.text_2)
-                    .child(
-                        div()
-                            .id("folder")
-                            .role(Role::Label)
-                            .aria_value(format!("In {}", question.folder))
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .child(icon_at("folder", px(15.), trust.text_2))
-                            .child(question.folder.clone()),
-                    )
-                    .child(
-                        div()
-                            .id("network")
-                            .role(Role::Label)
-                            .aria_value(network)
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .child(icon_at("globe", px(15.), trust.text_2))
-                            .child(network),
-                    ),
-            )
-            .child(
-                div()
-                    .pt(px(14.))
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        plain("once", "Allow once")
-                            .rounded(px(8.))
-                            .child("Allow once")
-                            .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .gap(px(1.))
-                            .child(
-                                plain("always", "Always allow")
-                                    .rounded_l(px(8.))
-                                    .child("Always allow")
-                                    .on_click(cx.listener(|this, _, _, cx| this.always(cx))),
-                            )
-                            .child(
-                                plain("scope", "Choose what is always allowed")
-                                    .rounded_r(px(8.))
-                                    .px(px(9.))
-                                    .child(icon_alone("chevron-down", px(14.), trust.text_2))
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.toggle(Open::Always, cx)),
-                                    ),
-                            )
-                            .when(self.open == Some(Open::Always), |slot| {
-                                slot.child(self.above(self.scope(question, cx)))
-                            }),
-                    )
-                    .child(
-                        plain("deny", "Deny")
-                            .rounded(px(8.))
-                            .child("Deny")
-                            .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))),
-                    ),
-            )
-            .with_animation("asks", arrive(), |card, time| {
-                card.opacity(time).mt(px(10. * (1. - time)))
-            })
-    }
-
-    fn always(&mut self, cx: &mut Context<Self>) {
-        let what = if self.any {
-            "cargo test"
-        } else {
-            "This command"
-        };
-        let place = ["for this run", "in this chat", "in argentum", "everywhere"][self.place];
-        self.say(format!("{what} is allowed {place}").into(), None, cx);
-        self.answer(true, cx);
-    }
-
-    fn scope(&self, question: &Question, cx: &mut Context<Self>) -> impl IntoElement {
-        let trust = trust::colors();
-        let asks = Segments::asking();
-        let (mono, weight) = (theme(cx).mono.clone(), theme(cx).mono_weight);
-        let covers: SharedString = if self.any {
-            "cargo test \u{2026}".into()
-        } else {
-            question.command.clone()
-        };
-        let body = div()
-            .w(px(372.))
-            .p(px(10.))
+            .pt(look.space(18.))
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .text_size(px(13.))
-            .child(
-                div()
-                    .id("covers")
-                    .role(Role::Label)
-                    .aria_value(covers.clone())
-                    .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(8.))
-                    .bg(trust.code)
-                    .font_family(mono)
-                    .font_weight(weight)
-                    .child(covers),
-            )
-            .child(
-                segments(
-                    "what",
-                    &["This command", "Any cargo test"],
-                    usize::from(self.any),
-                    &asks,
-                    cx.listener(|this, ix: &usize, _, cx| {
-                        this.any = *ix == 1;
-                        cx.notify();
-                    }),
-                )
-                .w_full(),
-            )
-            .child(
-                segments(
-                    "where",
-                    &["Run", "Chat", "Project", "Everywhere"],
-                    self.place,
-                    &asks,
-                    cx.listener(|this, ix: &usize, _, cx| {
-                        this.place = *ix;
-                        cx.notify();
-                    }),
-                )
-                .w_full(),
-            )
-            .child(
-                div()
-                    .id("allow-scope")
-                    .role(Role::Button)
-                    .named("Always allow")
-                    .tab_index(0)
-                    .h(px(34.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .bg(trust.yes)
-                    .text_color(trust.yes_text)
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .child(if self.place == 0 {
-                        "Allow for this run"
-                    } else {
-                        "Always allow"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.always(cx))),
-            )
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.open = None;
-                cx.notify();
-            }));
-        // The question's own colours, not the theme's.
-        div()
-            .rounded(px(12.))
-            .bg(trust.surface)
-            .border_1()
-            .border_color(trust.line)
-            .shadow(theme(cx).floating())
-            .occlude()
-            .child(body)
+            .children(rows)
     }
 
-    fn take_back(&mut self, undo: Undo, cx: &mut Context<Self>) {
+    fn take_back(&mut self, undo: Undo, window: &mut Window, cx: &mut Context<Self>) {
         match undo {
             Undo::Settings => self
                 .settings
@@ -1480,6 +1054,14 @@ impl Shell {
                 shelf.take_back();
                 cx.notify();
             }),
+            Undo::Archive(chat) => {
+                self.desk.archive(chat, false);
+                self.settle(cx);
+            }
+            Undo::Close => {
+                self.leaves = true;
+                window.remove_window();
+            }
         }
     }
 
@@ -1491,7 +1073,14 @@ impl Shell {
             Undo::Settings => self.settings.read(cx).can_take_back(),
             Undo::Shelf => self.shelf.read(cx).can_take_back(),
             Undo::Look(ix) => self.settings.read(cx).is_last_change(*ix),
+            Undo::Archive(chat) => self.desk.row(*chat).is_some_and(|row| row.archived),
+            Undo::Close => true,
         });
+        let word = if undo == Some(Undo::Close) {
+            "Close"
+        } else {
+            "Undo"
+        };
         let body = div()
             .id("toast")
             .role(Role::Status)
@@ -1510,7 +1099,7 @@ impl Shell {
                     div()
                         .id("undo")
                         .role(Role::Button)
-                        .named("Undo")
+                        .named(word)
                         .tab_index(0)
                         .h(look.space(27.))
                         .px(px(10.))
@@ -1521,10 +1110,10 @@ impl Shell {
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover))
-                        .child("Undo")
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .child(word)
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.toast = None;
-                            this.take_back(undo, cx);
+                            this.take_back(undo, window, cx);
                             cx.notify();
                         })),
                 )
@@ -1559,14 +1148,14 @@ impl Shell {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(10.))
-            .children(
-                self.question
-                    .as_ref()
-                    .map(|question| self.question(question, cx)),
-            )
+            .children(self.above(cx))
             .child(self.composer(cx))
     }
+}
+
+/// Seconds between the local time and UTC.
+fn offset() -> i32 {
+    argentum_platform::local_offset_seconds()
 }
 
 /// Too small to show the sidebar beside the conversation.
@@ -1635,19 +1224,28 @@ pub fn window_buttons(window: &Window, cx: &App) -> Div {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
-        let live = self.live(cx);
-        let hint = match (self.active.is_some(), live) {
-            (_, true) => "Add to this run",
-            _ => "Message Argentum",
+        let live = self.live();
+        let hint = if live {
+            "Add to this run"
+        } else {
+            "Message Argentum"
         };
         self.field
             .update(cx, |field, cx| field.set_placeholder(hint, cx));
+        // From now on this question can be read.
+        let ask = self.desk.ask().map(|ask| ask.id);
+        if self.asked.map(|(id, _)| id) != ask {
+            self.asked = ask.map(|id| (id, Instant::now()));
+            self.asked_scroll = ScrollHandle::new();
+        }
         let small = narrow(window);
         let main: AnyElement = if self.in_settings {
             div().into_any_element()
         } else if self.in_market {
             self.market.clone().into_any_element()
-        } else if self.active.is_none() {
+        } else if !self.desk.ready() {
+            self.closed_project(cx).into_any_element()
+        } else if self.desk.is_home() {
             self.home(cx).into_any_element()
         } else {
             div()
@@ -1672,10 +1270,12 @@ impl Render for Shell {
             .font_family(look.ui.clone())
             .text_size(look.size(14.))
             .line_height(rems(1.4))
-            .on_action(cx.listener(|this, _: &NewChat, window, cx| {
-                this.in_settings = false;
-                this.show_home(cx);
-                window.focus(&this.field.focus_handle(cx), cx);
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.closed = None))
+            .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
+            .on_action(cx.listener(|this, _: &SendAfter, window, cx| {
+                if !this.in_settings && !this.in_market {
+                    this.submit(true, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 let shown = if narrow(window) {
@@ -1695,11 +1295,15 @@ impl Render for Shell {
                 if this.in_settings {
                     this.settings
                         .update(cx, |settings, cx| settings.back(window, cx));
-                } else if this.open.take().is_some() || std::mem::take(&mut this.drawer) {
+                } else if this.open.is_some() {
+                    this.dismiss(cx);
+                    let handle = this.place_focus(cx);
+                    window.focus(&handle, cx);
+                } else if std::mem::take(&mut this.drawer) {
                     cx.notify();
                 } else if this.in_market {
                     this.market.update(cx, |market, cx| market.back(window, cx));
-                } else if this.live(cx) {
+                } else if this.live() {
                     this.stop(cx);
                 }
             }))
@@ -1709,17 +1313,17 @@ impl Render for Shell {
                 if self.in_settings {
                     return row.child(self.settings.clone());
                 }
-                row.when(self.sidebar && !small, |row| row.child(self.sidebar(cx)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(self.header(window, cx))
-                            .child(main),
-                    )
+                let shown = self.sidebar && !small && !self.is_closed();
+                row.when(shown, |row| row.child(self.sidebar(cx))).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(self.header(window, cx))
+                        .child(main),
+                )
             })
             .children(self.toast(small, cx))
             .when(self.drawer && small, |row| {

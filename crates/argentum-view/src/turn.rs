@@ -25,6 +25,8 @@ pub enum Outcome {
     Done,
     Failed,
     Stopped,
+    /// It was refused or left out, so nothing happened.
+    Skipped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,7 +34,9 @@ pub enum Look {
     Read,
     List,
     Search,
+    /// One page or address.
     Web,
+    WebSearch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,8 +66,12 @@ pub enum Step {
         added: u32,
         removed: u32,
         diff: String,
+        /// Where the runtime keeps this change, to ask for its lines.
+        record: String,
         outcome: Outcome,
     },
+    /// What the person added while the run worked.
+    Told(String),
     /// Any other tool.
     Used {
         name: String,
@@ -90,6 +98,11 @@ pub enum Change {
     SayEnded(Key),
     CallStarted(Key, Call),
     CallOutput(Key, String),
+    /// All that a command wrote, when it was asked for.
+    Output(Key, String),
+    /// Why a call failed, in place of what is not there.
+    CallNote(Key, String),
+    Told(Key, String),
     CallEnded {
         key: Key,
         outcome: Outcome,
@@ -121,7 +134,40 @@ pub struct Turn {
     pub prompt: String,
     pub phase: Phase,
     pub seconds: u32,
+    /// Why the run ended without an answer.
+    pub problem: Option<Problem>,
     steps: Vec<(Key, Step)>,
+}
+
+/// What went wrong, and what a button can do about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub text: String,
+    pub act: Option<Act>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    TryAgain,
+    ChooseModel,
+    /// Takes the model for every chat.
+    Everywhere,
+    AddProvider,
+    NewChat,
+    Usage,
+}
+
+impl Act {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TryAgain => "Try again",
+            Self::ChooseModel => "Choose a model",
+            Self::Everywhere => "Use in every chat",
+            Self::AddProvider => "Add a provider",
+            Self::NewChat => "New chat",
+            Self::Usage => "Open usage",
+        }
+    }
 }
 
 /// Command output kept for the window. The end is what matters.
@@ -224,6 +270,15 @@ impl Turn {
                     }
                 }
             }
+            Change::Output(key, all) => {
+                if let Some(Step::Ran { output, .. }) = self.find(&key) {
+                    *output = all;
+                }
+            }
+            Change::CallNote(key, note) => self.note(&key, note),
+            Change::Told(key, text) => {
+                self.step(&key, || Step::Told(text));
+            }
             Change::CallEnded {
                 key,
                 outcome: result,
@@ -287,6 +342,7 @@ impl Turn {
                 added: 0,
                 removed: 0,
                 diff: String::new(),
+                record: String::new(),
                 outcome: Outcome::Running,
             },
             Call::Other(name, detail) => Step::Used {
@@ -296,6 +352,62 @@ impl Turn {
             },
         };
         self.steps.push((key, step));
+    }
+
+    fn note(&mut self, key: &Key, note: String) {
+        for (found, step) in &mut self.steps {
+            match step {
+                Step::Looked(all) => {
+                    for one in all.iter_mut().filter(|one| one.key == *key) {
+                        one.what.clone_from(&note);
+                    }
+                }
+                Step::Ran { output: text, .. }
+                | Step::Edited { diff: text, .. }
+                | Step::Used { detail: text, .. }
+                    if found == key && text.is_empty() =>
+                {
+                    text.clone_from(&note);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Ties a recorded change to the first edit of that file that has none yet.
+    /// Returns whether there was one.
+    pub fn record(&mut self, id: &str, name: &str, plus: u32, minus: u32) -> bool {
+        for (_, step) in &mut self.steps {
+            if let Step::Edited {
+                path,
+                added,
+                removed,
+                record,
+                ..
+            } = step
+            {
+                if record == id {
+                    return true;
+                }
+                if record.is_empty() && path == name {
+                    (*added, *removed) = (plus, minus);
+                    id.clone_into(record);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The lines of a recorded change, when they were asked for.
+    pub fn lines(&mut self, id: &str, text: &str) -> bool {
+        self.steps.iter_mut().any(|(_, step)| match step {
+            Step::Edited { diff, record, .. } if record == id => {
+                text.clone_into(diff);
+                true
+            }
+            _ => false,
+        })
     }
 
     fn end(&mut self, key: &Key, result: Outcome, took: Option<u32>) {
@@ -325,13 +437,12 @@ impl Turn {
             added: plus,
             removed: minus,
             diff: text,
+            record: String::new(),
             outcome: Outcome::Running,
         };
         // The first file takes the place the call already has.
         if let Some(step @ Step::Edited { .. }) = self.find(&key) {
-            let same = matches!(step, Step::Edited { path, added: 0, removed: 0, diff, .. } if diff.is_empty() || *path == name)
-                || matches!(step, Step::Edited { path, .. } if *path == name);
-            if same {
+            if matches!(step, Step::Edited { path, .. } if path.is_empty() || *path == name) {
                 *step = fresh;
                 return;
             }
@@ -369,6 +480,7 @@ fn settle(step: &mut Step, result: Outcome) {
             *finished = true;
             Vec::new()
         }
+        Step::Told(_) => Vec::new(),
     };
     for outcome in outcomes {
         if *outcome == Outcome::Running {
@@ -380,7 +492,13 @@ fn settle(step: &mut Step, result: Outcome) {
 /// "Read 3 files, searched once".
 pub fn looked_line(all: &[Looked]) -> String {
     let mut parts = Vec::new();
-    for look in [Look::Read, Look::List, Look::Search, Look::Web] {
+    for look in [
+        Look::Read,
+        Look::List,
+        Look::Search,
+        Look::WebSearch,
+        Look::Web,
+    ] {
         let count = all.iter().filter(|one| one.look == look).count();
         if count == 0 {
             continue;
@@ -392,6 +510,8 @@ pub fn looked_line(all: &[Looked]) -> String {
             (Look::List, n) => format!("listed {n} folders"),
             (Look::Search, 1) => "searched once".to_owned(),
             (Look::Search, n) => format!("searched {n} times"),
+            (Look::WebSearch, 1) => "searched the web".to_owned(),
+            (Look::WebSearch, n) => format!("searched the web {n} times"),
             (Look::Web, 1) => format!("opened {}", short(all, look)),
             (Look::Web, n) => format!("opened {n} pages"),
         });
