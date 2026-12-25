@@ -384,8 +384,9 @@ impl Settings {
                                 })
                                 .child(switch(id, tool.label, on, moved, cx).on_click(
                                     cx.listener(move |this, _, _, cx| {
-                                        if !this.data.switched.remove(id) {
-                                            this.data.switched.insert(id);
+                                        let switched = &mut this.data.edit().switched;
+                                        if !switched.remove(id) {
+                                            switched.insert(id);
                                         }
                                         this.moved = Some(id.into());
                                         cx.notify();

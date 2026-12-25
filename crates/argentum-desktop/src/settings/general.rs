@@ -118,8 +118,9 @@ impl Settings {
                             "Open",
                             cx,
                             move |this, _, cx| {
-                                let project = this.data.projects.remove(ix);
-                                this.data.projects.insert(0, project);
+                                let projects = &mut this.data.edit().projects;
+                                let project = projects.remove(ix);
+                                projects.insert(0, project);
                                 cx.notify();
                             },
                         ))
@@ -172,7 +173,7 @@ impl Settings {
                             name(one.what, None, cx),
                             switch(id.clone(), id, one.on, moved, cx).on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    let one = &mut this.data.imports[ix];
+                                    let one = &mut this.data.edit().imports[ix];
                                     one.on = !one.on;
                                     this.moved = Some(key.clone());
                                     cx.notify();

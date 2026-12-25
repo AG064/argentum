@@ -40,7 +40,7 @@ use crate::{
     shell::{narrow, window_buttons},
     theme::{Theme, arrive, theme},
 };
-use data::Data;
+use data::{Data, Kept};
 pub use look::small_window;
 
 actions!(settings, [Find]);
@@ -124,9 +124,7 @@ pub struct Settings {
     shelf: Entity<Shelf>,
     /// The model of this computer that is loaded.
     running: Option<Text>,
-    data: Data,
-    /// The state before the last removal.
-    before: Option<Data>,
+    data: Kept,
     place: Place,
     /// Which provider its page shows.
     provider: usize,
@@ -203,7 +201,7 @@ impl Settings {
             cx.subscribe(&narrow, |_, _, _, cx| cx.notify()),
             cx.observe(&shelf, |this, _, cx| this.read_shelf(cx)),
         ];
-        let data = Data::default();
+        let data = Kept::new(Data::default());
         let mut book = Book::new(look);
         for (id, value) in [
             ("models.chat", Value::is("DeepSeek V4.1 Flash")),
@@ -223,7 +221,6 @@ impl Settings {
             shelf,
             running: Some("model.qwen3-coder-next".into()),
             data,
-            before: None,
             place: Place::General,
             provider: 0,
             list: true,
@@ -293,6 +290,11 @@ impl Settings {
         let _ = self.book.undo(ix);
         self.apply(cx);
         cx.notify();
+    }
+
+    /// Whether this change is still the last one.
+    pub fn is_last_change(&self, ix: usize) -> bool {
+        self.book.changes().len() == ix + 1
     }
 
     /// The address of the owner's search server, typed in the Marketplace.
@@ -482,17 +484,18 @@ impl Settings {
         cx: &mut Context<Self>,
         act: impl FnOnce(&mut Data),
     ) {
-        self.before = Some(self.data.clone());
-        act(&mut self.data);
+        self.data.remove(act);
         self.say(text, true, cx);
         cx.notify();
     }
 
     pub fn take_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(before) = self.before.take() {
-            self.data = before;
-            cx.notify();
-        }
+        self.data.take_back();
+        cx.notify();
+    }
+
+    pub fn can_take_back(&self) -> bool {
+        self.data.can_take_back()
     }
 
     // Changes
@@ -564,8 +567,9 @@ impl Settings {
     }
 
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        self.data.mode = mode;
-        self.data.switched.clear();
+        let data = self.data.edit();
+        data.mode = mode;
+        data.switched.clear();
         self.asked = None;
         cx.notify();
     }

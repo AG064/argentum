@@ -391,3 +391,21 @@ fn a_module_takes_what_needs_it_along_and_brings_it_back() {
     desk.click("Undo");
     assert!(all.into_iter().all(|id| desk.on(id)));
 }
+
+#[test]
+fn undo_leaves_alone_what_went_off_later() {
+    let mut desk = Desk::new();
+    desk.click("Marketplace");
+    desk.click("Installed, 2 updates");
+    desk.click("Turn MCP servers and skills off");
+    assert!(desk.on("module.web-fetch"));
+    desk.click("Turn Web pages off");
+    desk.click("Undo");
+    assert!(desk.on("extension.external") && desk.on("server.context7"));
+    assert!(!desk.on("module.web-fetch"));
+    // Turned on again by hand, there is nothing left to undo.
+    desk.click("Turn MCP servers and skills off");
+    desk.click("Turn MCP servers and skills on");
+    assert!(desk.spot("Undo").is_none());
+    assert!(desk.on("extension.external") && !desk.on("server.context7"));
+}

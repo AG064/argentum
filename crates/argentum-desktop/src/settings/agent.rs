@@ -183,7 +183,7 @@ impl Settings {
                         cx,
                     ),
                     self.press("compare", "Compare", cx, |this, _, cx| {
-                        this.data.version += 1;
+                        this.data.edit().version += 1;
                         this.say("New instructions are in use", false, cx);
                         cx.notify();
                     }),
@@ -197,7 +197,7 @@ impl Settings {
                 name(format!("Instructions, version {version}"), None, cx),
                 if version > 1 {
                     self.press("older", "Go back", cx, |this, _, cx| {
-                        this.data.version -= 1;
+                        this.data.edit().version -= 1;
                         cx.notify();
                     })
                 } else {
@@ -265,7 +265,7 @@ impl Settings {
                 "Use it",
                 cx,
                 move |this, cx| {
-                    this.data.checks[ix].approved = true;
+                    this.data.edit().checks[ix].approved = true;
                     this.asked = None;
                     cx.notify();
                 },

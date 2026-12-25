@@ -666,6 +666,22 @@ fn approvals_go_one_by_one_by_program_or_by_place() {
 }
 
 #[test]
+fn undo_goes_when_something_else_was_changed_after_it() {
+    let mut desk = Desk::new();
+    let left =
+        |desk: &mut Desk| desk.shell(|shell, _, cx| shell.settings().read(cx).allowed_count());
+    desk.page(Place::Approvals);
+    let all = left(&mut desk);
+    desk.click("Revoke docs.rs");
+    assert!(desk.spot("Undo").is_some());
+    // An undo would now take the new mode back too.
+    desk.page(Place::Permissions);
+    desk.click("Observe");
+    assert!(desk.spot("Undo").is_none());
+    assert_eq!(left(&mut desk), all - 1);
+}
+
+#[test]
 fn a_key_is_never_shown_and_only_saved_by_enter() {
     let mut desk = Desk::new();
     desk.page(Place::Models);
