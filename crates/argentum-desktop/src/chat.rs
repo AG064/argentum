@@ -25,7 +25,7 @@ use gpui::{
 
 use crate::{
     icons::{icon, icon_alone, icon_at},
-    kit::{button, chip, counts, dot, icon_button, live_dot},
+    kit::{Named, button, chip, counts, dot, icon_button, live_dot},
     theme::{Theme, arrive, theme},
     words::{At, Look, Shared, Spot, Words, range_in},
 };
@@ -82,6 +82,12 @@ impl Chat {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
         list.set_follow_mode(FollowMode::Tail);
+        // Text of another size takes other room.
+        cx.observe_global::<Theme>(|this, cx| {
+            this.list.remeasure();
+            cx.notify();
+        })
+        .detach();
         let view = cx.weak_entity();
         list.set_scroll_handler(move |_, _, cx| {
             view.update(cx, |_, cx| cx.notify()).ok();
@@ -490,8 +496,13 @@ impl Chat {
                 .py(theme.space(10.))
                 .rounded(theme.round(16.))
                 .rounded_br(theme.round(5.))
-                .bg(theme.metal(theme.raised))
-                .shadow(theme.resting())
+                .map(|bubble| {
+                    if theme.bubbles {
+                        bubble.bg(theme.metal(theme.raised)).shadow(theme.resting())
+                    } else {
+                        bubble.border_1().border_color(theme.line_strong)
+                    }
+                })
                 .child(Words::new(
                     [ix as u32, PROMPT, 0, 0],
                     turn.prompt.clone(),
@@ -526,7 +537,7 @@ impl Chat {
         let head = div()
             .id(("work", ix))
             .role(Role::DisclosureTriangle)
-            .aria_label(title.clone())
+            .named(title.clone())
             .aria_expanded(open)
             .tab_index(0)
             .flex()
@@ -699,7 +710,7 @@ impl Chat {
         div()
             .id(SharedString::from(format!("step{ix}.{number}")))
             .role(Role::DisclosureTriangle)
-            .aria_label(label)
+            .named(label)
             .aria_expanded(self.open.contains(&(ix, number)))
             .tab_index(0)
             .min_w_0()
@@ -1366,7 +1377,7 @@ impl Render for Chat {
         div()
             .id("chat")
             .role(Role::Log)
-            .aria_label("Conversation")
+            .named("Conversation")
             .key_context("Chat")
             .track_focus(&self.focus)
             .size_full()

@@ -49,6 +49,8 @@ pub struct Theme {
     radius: f32,
     density: f32,
     pub chat_width: Pixels,
+    /// The owner's messages stand on a filled shape.
+    pub bubbles: bool,
     pub sidebar_width: Pixels,
 }
 
@@ -119,6 +121,7 @@ impl Theme {
             radius: f32::from(preferences.radius_percent) / 100.,
             density: preferences.density.scale(),
             chat_width: px(f32::from(preferences.chat_width)),
+            bubbles: preferences.user_bubbles,
             sidebar_width: px(f32::from(preferences.sidebar_width)),
         }
     }

@@ -12,6 +12,7 @@ mod kit;
 #[cfg(feature = "pictures")]
 mod pictures;
 mod sample;
+mod settings;
 mod shell;
 #[cfg(all(test, feature = "pictures"))]
 mod tests;
@@ -26,6 +27,7 @@ pub fn prepare(cx: &mut App, preferences: &UiPreferences) {
     field::bind(cx);
     chat::bind(cx);
     shell::bind(cx);
+    settings::bind(cx);
 }
 
 pub fn options(cx: &App) -> WindowOptions {
@@ -57,7 +59,7 @@ fn main() {
             prepare(cx, &UiPreferences::default());
             let options = options(cx);
             let opened = cx.open_window(options, |window, cx| {
-                cx.new(|cx| shell::Shell::new(window, cx))
+                cx.new(|cx| shell::Shell::new(UiPreferences::default(), window, cx))
             });
             cx.spawn(async move |cx| {
                 if let Err(error) = opened.await {
