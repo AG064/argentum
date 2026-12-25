@@ -21,6 +21,8 @@ use argentum_view::{
     access::{Access, Mode, TOOLS, Tool},
     approvals::Filter,
     domain::UiPreferences,
+    market::{ENGINE, Kind as MarketKind, Shelf, Text, size},
+    palette,
     settings::{Book, By, Hit, Place, Value, search},
 };
 use gpui::{
@@ -34,10 +36,12 @@ use crate::{
     field::{Field, FieldEvent},
     icons::{icon, icon_at},
     kit::{Named, Places, icon_button, input},
+    market::At,
     shell::{narrow, window_buttons},
     theme::{Theme, arrive, theme},
 };
 use data::Data;
+pub use look::small_window;
 
 actions!(settings, [Find]);
 
@@ -52,6 +56,20 @@ pub enum SettingsEvent {
     Close,
     /// Something happened. The second part says whether it can be taken back.
     Said(SharedString, bool),
+    /// A model was removed from the shelf.
+    Removed(SharedString),
+    /// Something that is added, turned on or removed in the Marketplace.
+    Market(At),
+}
+
+const SEARCH_ADDRESS: &str = "web.search-address";
+
+/// A model that can be chosen.
+pub struct Usable {
+    pub place: SharedString,
+    pub mark: &'static str,
+    pub name: SharedString,
+    pub note: SharedString,
 }
 
 /// What a list, a picker or a field belongs to.
@@ -102,6 +120,10 @@ enum Drag {
 pub struct Settings {
     focus: FocusHandle,
     book: Book,
+    /// What was added to Argentum, and what of it is on.
+    shelf: Entity<Shelf>,
+    /// The model of this computer that is loaded.
+    running: Option<Text>,
     data: Data,
     /// The state before the last removal.
     before: Option<Data>,
@@ -136,7 +158,7 @@ pub struct Settings {
     week: bool,
     /// The day under the pointer.
     day: Option<usize>,
-    _watch: [Subscription; 2],
+    _watch: [Subscription; 3],
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -161,7 +183,12 @@ const fn page_icon(place: Place) -> &'static str {
 }
 
 impl Settings {
-    pub fn new(look: UiPreferences, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        look: UiPreferences,
+        shelf: Entity<Shelf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let find = cx.new(|cx| Field::new("Find a setting", "Find a setting", 1, cx));
         let narrow = cx.new(|cx| Field::new("Search", "Search", 1, cx));
         let watch = [
@@ -174,16 +201,15 @@ impl Settings {
                 FieldEvent::Submitted => window.focus_next(cx),
             }),
             cx.subscribe(&narrow, |_, _, _, cx| cx.notify()),
+            cx.observe(&shelf, |this, _, cx| this.read_shelf(cx)),
         ];
         let data = Data::default();
         let mut book = Book::new(look);
-        book.set_modules(data.modules.iter().copied().collect());
         for (id, value) in [
             ("models.chat", Value::is("DeepSeek V4.1 Flash")),
             ("models.planning", Value::is("DeepSeek V4.1 Pro")),
             ("models.name-chats", Value::On(true)),
             ("voice.name", Value::is("Warden Titan")),
-            ("local.on", Value::On(true)),
             ("devices.remote", Value::On(true)),
         ] {
             let loaded = book.load(id, value);
@@ -191,9 +217,11 @@ impl Settings {
         }
         let _ = book.set("models.compact", Value::Amount(Some(75)), By::Agent);
         let _ = book.set("usage.refresh", Value::is("60"), By::Owner);
-        Self {
+        let mut settings = Self {
             focus: cx.focus_handle(),
             book,
+            shelf,
+            running: Some("model.qwen3-coder-next".into()),
             data,
             before: None,
             place: Place::General,
@@ -221,7 +249,78 @@ impl Settings {
             week: false,
             day: None,
             _watch: watch,
+        };
+        settings.read_shelf(cx);
+        settings
+    }
+
+    /// What belongs to a module is there while the module is on.
+    fn read_shelf(&mut self, cx: &mut Context<Self>) {
+        let shelf = self.shelf.read(cx);
+        let modules = shelf.modules().flat_map(|id| {
+            let variant = shelf.have(id).map(|have| format!("{id}/{}", have.variant));
+            [Some(id.to_owned()), variant].into_iter().flatten()
+        });
+        self.book.set_modules(modules.collect());
+        let themes = shelf.here(argentum_view::market::Kind::Theme);
+        let themes = themes.into_iter().filter_map(|theme| {
+            let [background, text, accent] = theme.colors?;
+            let colors = palette::theme(background, text, accent);
+            Some((theme.name.to_string(), colors))
+        });
+        self.book.set_themes(themes.collect());
+        if let Some(running) = &self.running
+            && (shelf.have(running).is_none() || !shelf.is_on(ENGINE))
+        {
+            self.running = None;
         }
+        if !self.book.has_place(self.place) {
+            self.place = self.place.parent().unwrap_or(Place::General);
+        }
+        cx.notify();
+    }
+
+    /// Puts an added theme on. Returns the place of the change, to take it back.
+    pub fn wear(&mut self, name: &str, cx: &mut Context<Self>) -> Option<usize> {
+        let colors = self.book.theme_colors(name).cloned()?;
+        let worn = self.book.set_colors(colors, By::Owner).is_ok();
+        self.apply(cx);
+        cx.notify();
+        worn.then(|| self.book.changes().len() - 1)
+    }
+
+    pub fn undo_change(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let _ = self.book.undo(ix);
+        self.apply(cx);
+        cx.notify();
+    }
+
+    /// The address of the owner's search server, typed in the Marketplace.
+    pub fn set_search_address(&mut self, address: String, cx: &mut Context<Self>) {
+        self.set(SEARCH_ADDRESS, Value::Is(address), cx);
+    }
+
+    /// The models that can be used: where one runs, its icon, its name and its room.
+    pub fn usable(&self, cx: &App) -> Vec<Usable> {
+        let hosted = self.data.providers.iter().flat_map(|provider| {
+            provider.models.iter().map(|(model, room)| Usable {
+                place: provider.name.into(),
+                mark: "server",
+                name: (*model).into(),
+                note: (*room).into(),
+            })
+        });
+        let shelf = self.shelf.read(cx);
+        let here = shelf.here(MarketKind::Model).into_iter();
+        let here = here
+            .filter(|model| shelf.is_on(ENGINE) && shelf.have(&model.id).is_some())
+            .map(|model| Usable {
+                place: "This computer".into(),
+                mark: "cpu",
+                name: model.name.clone().into(),
+                note: size(shelf.chosen(model).bytes.unwrap_or_default()).into(),
+            });
+        hosted.chain(here).collect()
     }
 
     pub fn book(&self) -> &Book {
@@ -254,7 +353,7 @@ impl Settings {
             ..UiPreferences::default()
         };
         self.show(Place::General, window, cx);
-        *self = Self::new(look, window, cx);
+        *self = Self::new(look, self.shelf.clone(), window, cx);
     }
 
     #[cfg(feature = "pictures")]
@@ -407,6 +506,14 @@ impl Settings {
         if id.starts_with("look.") {
             self.apply(cx);
         }
+        if id == SEARCH_ADDRESS && self.refused.is_none() {
+            // The search has nothing to ask without it.
+            let there = !self.book.get(id).word().is_empty();
+            self.shelf.update(cx, |shelf, cx| {
+                shelf.answer("module.web-search", "searxng", there);
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 
@@ -429,7 +536,7 @@ impl Settings {
 
     fn is_on(&self, tool: &Tool) -> bool {
         let usual = if tool.module {
-            self.data.modules.contains(tool.id) && self.data.mode != Mode::Conversation
+            self.book.has_module(tool.id) && self.data.mode != Mode::Conversation
         } else {
             self.data.mode.access(tool.area) != Access::Off
                 || (self.data.mode == Mode::Verification && tool.id == "verification.runner")
@@ -444,8 +551,16 @@ impl Settings {
             && !matches!(self.data.mode, Mode::FullAccess | Mode::Developer)
     }
 
-    fn tools_on(&self) -> usize {
-        TOOLS.iter().filter(|tool| self.is_on(tool)).count()
+    fn tools_count(&self) -> String {
+        let on = self.tools_here().filter(|tool| self.is_on(tool)).count();
+        format!("{on} of {} on", self.tools_here().count())
+    }
+
+    /// The tools there are. Those of a module come with it.
+    fn tools_here(&self) -> impl Iterator<Item = &'static Tool> {
+        TOOLS
+            .iter()
+            .filter(|tool| !tool.module || self.book.has_module(tool.id))
     }
 
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
@@ -467,7 +582,7 @@ impl Settings {
         self.from = window.focused(cx);
         self.open = Some(key);
         if let Key::Setting(id) = key
-            && self.is_long(id, window)
+            && self.is_long(id, window, cx)
         {
             // Typing finds an entry at once.
             window.focus(&self.narrow.focus_handle(cx), cx);
@@ -787,6 +902,14 @@ impl Settings {
                 }
             }
         }
+        let text = text.trim().to_owned();
+        let more = self.opens(
+            Some("boxes"),
+            "Search the Marketplace".into(),
+            None,
+            cx,
+            move |_, _, cx| cx.emit(SettingsEvent::Market(At::Search(text.clone()))),
+        );
         let title = match count {
             0 => "Nothing found".into(),
             1 => "1 result".into(),
@@ -805,6 +928,7 @@ impl Settings {
             );
             body.push(self.section_with(place.label(), Some(open), rows, cx));
         }
+        body.push(self.section("", vec![more], cx));
         (title, body)
     }
 

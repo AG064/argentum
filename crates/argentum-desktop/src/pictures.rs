@@ -12,14 +12,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use argentum_view::{domain::UiPreferences, settings::Place, turn::Turn};
+use argentum_view::{domain::UiPreferences, market::Kind, settings::Place, turn::Turn};
 use gpui::{
     AppContext, AsyncApp, Bounds, Context, Pixels, Size, Window, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
 };
 
 use crate::{
-    icons, prepare, sample,
+    icons,
+    market::{At, Market},
+    prepare, sample,
     shell::{Open, Shell},
     theme::Theme,
 };
@@ -200,7 +202,102 @@ fn pages(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
 
 const TALL: (f32, f32) = (1280., 1100.);
 
+fn market(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_market(At::Home, window, cx);
+}
+
+/// Opens a place in the Marketplace and does something there.
+fn at(
+    shell: &mut Shell,
+    at: At,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+    act: impl FnOnce(&mut Market, &mut Window, &mut Context<Market>),
+) {
+    shell.show_market(at, window, cx);
+    shell
+        .market()
+        .clone()
+        .update(cx, |market, cx| act(market, window, cx));
+}
+
+macro_rules! place {
+    ($name:ident, $at:expr) => {
+        place!($name, $at, |_, _, _| {});
+    };
+    ($name:ident, $at:expr, $act:expr) => {
+        fn $name(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+            at(shell, $at, window, cx, $act);
+        }
+    };
+}
+
+place!(get_models, At::Kind(Kind::Model));
+place!(get_themes, At::Kind(Kind::Theme));
+place!(get_servers, At::Kind(Kind::Server));
+place!(installed, At::Home, |market, _, cx| market
+    .show_installed(cx));
+place!(web_search, At::Item("module.web-search".into()));
+place!(github, At::Item("server.github".into()));
+place!(a_skill, At::Item("skill.webapp-testing".into()));
+place!(a_model, At::Item("model.qwen3.5-9b".into()));
+place!(a_theme, At::Item("theme.rose-pine".into()));
+place!(engine, At::Item("local-models".into()));
+place!(
+    turn_on,
+    At::Item("server.github".into()),
+    |market, window, cx| { market.turn_on("server.github", "remote", window, cx) }
+);
+place!(
+    turn_on_control,
+    At::Item("desktop.control".into()),
+    |market, window, cx| { market.turn_on("desktop.control", "built-in", window, cx) }
+);
+place!(new_access, At::Home, |market, window, cx| {
+    market.show_installed(cx);
+    market.update(&"skill.webapp-testing".into(), window, cx)
+});
+place!(add_own, At::Home, |market, window, cx| market
+    .add_own(window, cx));
+place!(loading, At::Kind(Kind::Model), |market, _, cx| {
+    market.start("model.qwen3.5-9b", cx);
+    market.load_some("model.qwen3.5-9b", cx);
+});
+place!(finds, At::Search("web".into()));
+place!(finds_models, At::Search("oss".into()), |market, _, cx| {
+    market.search_hub(cx)
+});
+
 const SCENES: &[Scene] = &[
+    scene("get-home", "argentum", 1., TALL, market),
+    scene("get-home-light", "silver", 1., TALL, market),
+    scene("get-models", "argentum", 1., WIDE, get_models),
+    scene("get-themes", "argentum", 1., WIDE, get_themes),
+    scene("get-servers", "argentum", 1., WIDE, get_servers),
+    scene("get-here", "argentum", 1., TALL, installed),
+    scene("get-here-light", "silver", 1., TALL, installed),
+    scene("get-web", "argentum", 1., TALL, web_search),
+    scene("get-github", "argentum", 1., TALL, github),
+    scene("get-github-light", "silver", 1., TALL, github),
+    scene("get-skill", "argentum", 1., WIDE, a_skill),
+    scene("get-model", "argentum", 1., WIDE, a_model),
+    scene("get-theme", "argentum", 1., WIDE, a_theme),
+    scene("get-engine", "argentum", 1., WIDE, engine),
+    scene("get-ask", "argentum", 1., WIDE, turn_on),
+    scene("get-ask-light", "silver", 1., WIDE, turn_on),
+    scene("get-control", "argentum", 1., WIDE, turn_on_control),
+    scene("get-update", "argentum", 1., WIDE, new_access),
+    scene("get-own", "argentum", 1., WIDE, add_own),
+    scene("get-loading", "argentum", 1., WIDE, loading),
+    scene("get-finds", "argentum", 1., WIDE, finds),
+    scene("get-hub", "argentum", 1., WIDE, finds_models),
+    scene("get-small-home", "argentum", 1., (520., 900.), market),
+    scene("get-small-here", "silver", 1., (520., 900.), installed),
+    scene("get-small-item", "argentum", 1., (520., 900.), github),
+    scene("get-small-ask", "argentum", 1., (520., 700.), turn_on),
+    scene("get-125-home", "argentum", 1.25, (1100., 760.), market),
+    scene("get-150-item", "silver", 1.5, (1000., 660.), web_search),
+    scene("get-200-ask", "argentum", 2., (940., 500.), turn_on),
     scene("set-general", "argentum", 1., WIDE, general),
     scene("set-projects", "argentum", 1., WIDE, projects),
     scene("set-bring", "argentum", 1., WIDE, bring_in),
@@ -369,6 +466,7 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
         });
         window.update(cx, |shell, window, cx| {
             shell.leave_settings(window, cx);
+            shell.start_over(cx);
             shell.settings().clone().update(cx, |settings, cx| {
                 settings.start_over(scene.preset, window, cx)
             });
@@ -428,10 +526,13 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
             };
             println!("screen reader: {found} {name}");
         }
-        // The same for every settings page, one file each.
-        for scene in SCENES.iter().filter(|scene| scene.name.starts_with("set-")) {
+        // The same for every page of the settings and the Marketplace, one file each.
+        let pages = ["set-", "get-"];
+        let is_page = |scene: &&Scene| pages.iter().any(|page| scene.name.starts_with(page));
+        for scene in SCENES.iter().filter(is_page) {
             window.update(cx, |shell, window, cx| {
                 shell.leave_settings(window, cx);
+                shell.start_over(cx);
                 shell.settings().clone().update(cx, |settings, cx| {
                     settings.start_over("argentum", window, cx)
                 });

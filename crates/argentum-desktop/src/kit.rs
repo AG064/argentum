@@ -85,13 +85,24 @@ pub fn chip(
 }
 
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let label = label.into();
+    button_for(id, label.clone(), label, cx)
+}
+
+/// A button among others with the same word, so its name says what it is for.
+pub fn button_for(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    name: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = theme(cx);
     let label = label.into();
     let (hover, pressed, focus) = (theme.hover, theme.pressed, theme.accent_ink);
     div()
         .id(id)
         .role(Role::Button)
-        .named(label.clone())
+        .named(name)
         .tab_index(0)
         .flex_none()
         .flex()
@@ -138,6 +149,30 @@ pub fn main_button(
         .cursor_pointer()
         .hover(|style| style.opacity(0.88))
         .focus_visible(move |style| style.border_2().border_color(focus))
+        .child(label)
+}
+
+/// A button that is only a word.
+pub fn quiet(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let theme = theme(cx);
+    let label = label.into();
+    let (hover, text, focus) = (theme.hover, theme.text, theme.accent_ink);
+    div()
+        .id(id)
+        .role(Role::Button)
+        .named(label.clone())
+        .tab_index(0)
+        .flex_none()
+        .h(theme.space(28.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .rounded(theme.round(7.))
+        .text_size(theme.size(12.5))
+        .text_color(theme.text_2)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover).text_color(text))
+        .focus_visible(move |style| style.border_1().border_color(focus))
         .child(label)
 }
 
@@ -432,7 +467,6 @@ pub fn switch(
         })
 }
 
-/// Where controls stand that are dragged.
 /// A control's name, for a screen reader and for the tests, which press it by name.
 pub trait Named: Sized {
     fn named(self, name: impl Into<SharedString>) -> Self;
@@ -466,6 +500,7 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+/// Where controls stand that are dragged.
 pub type Places = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
 
 /// Remembers where its parent stands.
@@ -664,6 +699,79 @@ pub fn panel(rows: Vec<AnyElement>, cx: &App) -> Div {
                 .when(ix > 0, |row| row.border_t_1().border_color(line))
                 .child(row)
         }))
+}
+
+/// A whole row of a panel that can be pressed.
+pub fn pressable(label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let theme = theme(cx);
+    let label = label.into();
+    let (hover, pressed, focus) = (theme.hover, theme.pressed, theme.accent_ink);
+    let id = SharedString::from(format!("row {label}"));
+    div()
+        .id(id.clone())
+        .group(id.clone())
+        .relative()
+        .role(Role::Button)
+        .named(label)
+        .tab_index(0)
+        .w_full()
+        .min_h(theme.space(50.))
+        .px(px(16.))
+        .py(theme.space(9.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .rounded(theme.round(11.))
+        .text_size(theme.size(13.5))
+        .line_height(relative(1.4))
+        .cursor_pointer()
+        .focus_visible(move |style| style.border_1().border_color(focus))
+        // Stands inside the panel, so its corners never meet the panel's.
+        .child(
+            div()
+                .absolute()
+                .inset(px(4.))
+                .rounded(theme.round(8.))
+                .group_hover(id.clone(), move |style| style.bg(hover))
+                .id("over")
+                .group_active(id, move |style| style.bg(pressed)),
+        )
+}
+
+/// A titled part of a page.
+pub fn section(
+    title: impl Into<SharedString>,
+    right: Option<AnyElement>,
+    body: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    let theme = theme(cx);
+    let title = title.into();
+    div()
+        .pt(theme.space(if title.is_empty() { 20. } else { 26. }))
+        .when(!title.is_empty(), |section| {
+            section.child(
+                div()
+                    .pb(theme.space(8.))
+                    .px(px(2.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(theme.size(12.5))
+                    .text_color(theme.text_2)
+                    .child(
+                        div()
+                            .id(title.clone())
+                            .role(Role::Heading)
+                            .named(title.clone())
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .children(right),
+            )
+        })
+        .child(body)
+        .into_any_element()
 }
 
 /// A label on the left and a control on the right. In a small window the control goes

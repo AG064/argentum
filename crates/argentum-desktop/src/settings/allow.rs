@@ -4,7 +4,7 @@
 //! Permissions: what each mode lets happen, every tool, and what was always allowed.
 
 use argentum_view::{
-    access::{Access, Area, Mode, TOOLS},
+    access::{Access, Area, Mode},
     approvals::{Allowed, Filter, Kind, Line, ago, groups},
     settings::Place,
 };
@@ -129,7 +129,7 @@ impl Settings {
                 self.go(
                     None,
                     "Every tool",
-                    Some(format!("{} of {} on", self.tools_on(), TOOLS.len()).into()),
+                    Some(self.tools_count().into()),
                     Place::Tools,
                     cx,
                 ),
@@ -347,7 +347,7 @@ impl Settings {
     pub(super) fn tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
         let mut names: Vec<&'static str> = Vec::new();
-        for tool in TOOLS {
+        for tool in self.tools_here() {
             if !names.contains(&tool.group) {
                 names.push(tool.group);
             }
@@ -355,8 +355,8 @@ impl Settings {
         names
             .into_iter()
             .map(|group| {
-                let rows = TOOLS
-                    .iter()
+                let rows = self
+                    .tools_here()
                     .filter(|tool| tool.group == group)
                     .map(|tool| {
                         let id = tool.id;

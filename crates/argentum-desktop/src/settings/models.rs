@@ -3,17 +3,21 @@
 
 //! Models: which one does what, providers, and models on this computer.
 
-use argentum_view::settings::{Place, Unit};
+use argentum_view::{
+    market::{By, ENGINE, Kind as MarketKind, Text, size},
+    settings::{Place, Unit},
+};
 use gpui::{AnyElement, Context, IntoElement, Role, SharedString, Window, div, prelude::*, px};
 
 use super::{
-    Key, Settings,
+    Key, Settings, SettingsEvent,
     data::{HOSTED, Provider, TESTED},
     rows::Stands,
 };
 use crate::{
     icons::icon,
     kit::{bar, icon_button, input, name, row},
+    market::At,
     theme::theme,
 };
 
@@ -29,13 +33,7 @@ impl Settings {
             .enumerate()
             .map(|(ix, provider)| self.provider_row(ix, provider, cx))
             .collect();
-        let running = self.data.local.iter().find(|model| model.running);
-        let local = if self.book.get("local.on").on() {
-            running.map(|model| model.name.into())
-        } else {
-            Some("Off".into())
-        };
-        providers.push(self.go(Some("cpu"), "This computer", local, Place::LocalModels, cx));
+        providers.push(self.this_computer(cx));
         providers.push(self.go(Some("plus"), "Add a provider", None, Place::AddProvider, cx));
         let mut sections = Vec::new();
         sections.extend(self.group(Place::Models, "For each task", Vec::new(), cx));
@@ -305,28 +303,58 @@ impl Settings {
         Ok(())
     }
 
+    /// Opens the local models, or the module that brings them.
+    fn this_computer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shelf = self.shelf.read(cx);
+        if shelf.is_on(ENGINE) {
+            let running = self.running.as_ref().and_then(|id| shelf.find(id));
+            let running = running.map(|model| model.name.clone().into());
+            return self.go(
+                Some("cpu"),
+                "This computer",
+                running,
+                Place::LocalModels,
+                cx,
+            );
+        }
+        let state = if shelf.have(ENGINE).is_some() {
+            "Off"
+        } else {
+            "Not set up"
+        };
+        self.opens(
+            Some("cpu"),
+            "This computer".into(),
+            Some(state.into()),
+            cx,
+            |_, _, cx| cx.emit(SettingsEvent::Market(At::Item(ENGINE.into()))),
+        )
+    }
+
     pub(super) fn local_models(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
-        let on = self.book.get("local.on").on();
-        let mut sections = Vec::new();
-        let engine = if on {
-            vec![self.fact("llama.cpp", "Version b7412", cx)]
-        } else {
-            Vec::new()
-        };
-        sections.extend(self.group(Place::LocalModels, "Engine", engine, cx));
-        if !on {
-            return sections;
-        }
-        let models = self
-            .data
-            .local
-            .iter()
-            .enumerate()
-            .map(|(ix, model)| {
-                let (called, running) = (model.name, model.running);
+        let shelf = self.shelf.read(cx);
+        let version = shelf.have(ENGINE).map(|have| have.version.clone());
+        let here: Vec<(Text, SharedString, SharedString)> = shelf
+            .here(MarketKind::Model)
+            .into_iter()
+            .filter(|model| shelf.have(&model.id).is_some())
+            .map(|model| {
+                let bytes = shelf.chosen(model).bytes.unwrap_or_default();
+                (
+                    model.id.clone(),
+                    model.name.clone().into(),
+                    size(bytes).into(),
+                )
+            })
+            .collect();
+        let mut models: Vec<AnyElement> = here
+            .into_iter()
+            .map(|(id, called, bytes)| {
+                let running = self.running.as_ref() == Some(&id);
+                let gone = id.clone();
                 row(
-                    name(called, Some(model.size.into()), cx),
+                    name(called.clone(), Some(bytes), cx),
                     div()
                         .flex()
                         .items_center()
@@ -346,31 +374,46 @@ impl Settings {
                             cx,
                             move |this, _, cx| {
                                 // The graphics memory holds one.
-                                for (other, model) in this.data.local.iter_mut().enumerate() {
-                                    model.running = other == ix && !running;
-                                }
+                                this.running = (!running).then(|| id.clone());
                                 cx.notify();
                             },
                         ))
                         .child(self.bin(
                             format!("delete {called}"),
-                            format!("Delete {called}"),
+                            format!("Remove {called}"),
                             cx,
                             move |this, _, cx| {
-                                this.remove(format!("{called} deleted"), cx, |data| {
-                                    data.local.remove(ix);
+                                let removed = this.shelf.update(cx, |shelf, cx| {
+                                    cx.notify();
+                                    shelf.remove(&gone, By::Owner)
                                 });
+                                if removed.is_ok() {
+                                    let text = format!("{called} removed").into();
+                                    cx.emit(SettingsEvent::Removed(text));
+                                }
                             },
                         )),
                     cx,
                 )
                 .into_any_element()
             })
-            .collect::<Vec<_>>();
-        if !models.is_empty() {
-            sections.insert(0, self.section("Models", models, cx));
-            sections.swap(0, 1);
-        }
+            .collect();
+        models.push(self.opens(
+            Some("plus"),
+            "Get more models".into(),
+            None,
+            cx,
+            |_, _, cx| cx.emit(SettingsEvent::Market(At::Kind(MarketKind::Model))),
+        ));
+        let mut sections = vec![self.section("Models", models, cx)];
+        let engine = self.opens(
+            None,
+            "llama.cpp".into(),
+            version.map(Into::into),
+            cx,
+            |_, _, cx| cx.emit(SettingsEvent::Market(At::Item(ENGINE.into()))),
+        );
+        sections.extend(self.group(Place::LocalModels, "Engine", vec![engine], cx));
         sections.extend(self.group(Place::LocalModels, "Fine tuning", Vec::new(), cx));
         let key = Key::HuggingFace;
         let token = if let Some(field) = self.is_typing(key) {

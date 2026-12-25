@@ -7,18 +7,21 @@ use std::collections::BTreeMap;
 
 use argentum_view::{
     domain::{UI_COLOR_TOKENS, UI_PRESETS, UiColor, UiPreferences},
+    market::Kind as MarketKind,
     palette::{from_hsv, hex, readings, theme as made_of, to_hsv},
     settings::{By, Place, SETTINGS, Value},
 };
 use gpui::{
-    AnyElement, Context, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent, Rgba, Role,
-    SharedString, div, linear_color_stop, linear_gradient, prelude::*, px, relative,
+    AnyElement, Context, ElementId, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent,
+    Pixels, Rgba, Role, SharedString, div, linear_color_stop, linear_gradient, prelude::*, px,
+    relative,
 };
 
-use super::{Drag, Key, Settings};
+use super::{Drag, Key, Settings, SettingsEvent};
 use crate::{
     icons::{icon_alone, icon_at},
     kit::{Named, Segments, below, floating, input, name, panel, remember, row, segments},
+    market::At,
     theme::{Theme, theme},
 };
 
@@ -98,7 +101,7 @@ fn of(value: u32) -> UiColor {
 }
 
 /// The window, small, in a theme's own colours.
-fn small_window(look: &Theme, round: gpui::Pixels) -> impl IntoElement {
+pub fn small_window(look: &Theme, round: Pixels, height: Pixels) -> impl IntoElement {
     let line = |width: f32, color: Hsla| {
         div()
             .h(px(3.))
@@ -107,7 +110,7 @@ fn small_window(look: &Theme, round: gpui::Pixels) -> impl IntoElement {
             .bg(color)
     };
     div()
-        .h(px(82.))
+        .h(height)
         .w_full()
         .flex()
         .overflow_hidden()
@@ -166,8 +169,7 @@ fn small_window(look: &Theme, round: gpui::Pixels) -> impl IntoElement {
 
 impl Settings {
     pub(super) fn appearance(&self, small: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let own = !self.book.look().colors.is_empty();
-        let mut sections = vec![self.themes(own, small, cx)];
+        let mut sections = vec![self.themes(small, cx)];
         sections.extend(self.group(Place::Appearance, "Text and space", Vec::new(), cx));
         sections.extend(self.group(Place::Appearance, "Fonts", Vec::new(), cx));
         let shown = self.go(
@@ -181,13 +183,12 @@ impl Settings {
         sections
     }
 
-    fn themes(&self, own: bool, small: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn themes(&self, small: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
-        let chosen = if own {
-            None
-        } else {
-            Some(self.book.look().preset.clone())
-        };
+        let colored = !self.book.look().colors.is_empty();
+        let added = self.book.added_theme();
+        let own = colored && added.is_none();
+        let chosen = (!colored).then(|| self.book.look().preset.clone());
         let mut tiles: Vec<AnyElement> = Vec::new();
         for preset in UI_PRESETS {
             let id = preset.id;
@@ -204,6 +205,21 @@ impl Settings {
                     .into_any_element(),
             );
         }
+        for (name, colors) in self.book.themes() {
+            let theirs = Theme::new(&UiPreferences {
+                colors: colors.clone(),
+                ..self.book.look().clone()
+            });
+            let label = SharedString::from(name.clone());
+            let wanted = label.clone();
+            tiles.push(
+                self.tile(label.clone(), label, added == Some(name), &theirs, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.wear(&wanted, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         if own {
             tiles.push(
                 self.tile("own", "Yours", true, &look, cx)
@@ -213,7 +229,7 @@ impl Settings {
                     .into_any_element(),
             );
         }
-        let columns = if small { 3 } else { tiles.len() as u16 };
+        let columns = if small { 3 } else { tiles.len().min(6) as u16 };
         let tiles = div()
             .id("themes")
             .role(Role::RadioGroup)
@@ -229,6 +245,9 @@ impl Settings {
             vec![
                 tiles,
                 self.go(None, "Your theme", None, Place::YourTheme, cx),
+                self.opens(None, "More themes".into(), None, cx, |_, _, cx| {
+                    cx.emit(SettingsEvent::Market(At::Kind(MarketKind::Theme)))
+                }),
             ],
             cx,
         )
@@ -236,19 +255,20 @@ impl Settings {
 
     fn tile(
         &self,
-        id: &'static str,
-        label: &'static str,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
         chosen: bool,
         theirs: &Theme,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let look = theme(cx);
+        let label = label.into();
         let (edge, hover, focus) = (look.line, look.text_3, look.accent_ink);
         let round = look.round(9.);
         div()
             .id(id)
             .role(Role::RadioButton)
-            .named(label)
+            .named(label.clone())
             .aria_toggled(chosen.into())
             .tab_index(0)
             .min_w_0()
@@ -272,7 +292,7 @@ impl Settings {
                             .when(!chosen, |frame| {
                                 frame.hover(move |style| style.border_color(hover))
                             })
-                            .child(small_window(theirs, round)),
+                            .child(small_window(theirs, round, px(82.))),
                     ),
             )
             .focus_visible(move |style| style.rounded(round).bg(focus.opacity(0.25)))
@@ -280,6 +300,7 @@ impl Settings {
                 div()
                     .pt(px(5.))
                     .text_center()
+                    .truncate()
                     .text_size(look.size(12.5))
                     .text_color(if chosen { look.text } else { look.text_2 })
                     .when(chosen, |label| label.font_weight(FontWeight::MEDIUM))

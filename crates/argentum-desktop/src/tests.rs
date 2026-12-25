@@ -28,6 +28,8 @@ use crate::{
     words::At,
 };
 
+mod market;
+
 struct Desk {
     cx: HeadlessAppContext,
     window: WindowHandle<Shell>,

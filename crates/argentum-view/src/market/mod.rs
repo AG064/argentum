@@ -48,6 +48,17 @@ impl Kind {
         }
     }
 
+    /// What one of them is called.
+    pub const fn one(self) -> &'static str {
+        match self {
+            Self::Module => "Module",
+            Self::Server => "MCP server",
+            Self::Skill => "Skill",
+            Self::Model => "Model",
+            Self::Theme => "Theme",
+        }
+    }
+
     /// Models and themes are chosen where they are used. The others run or do not.
     pub fn has_switch(self) -> bool {
         matches!(self, Self::Module | Self::Server | Self::Skill)
@@ -119,6 +130,23 @@ pub struct Need {
     pub example: Text,
     /// Never shown again after it was typed.
     pub secret: bool,
+}
+
+impl Need {
+    /// Whether what was typed can be what is asked for.
+    pub fn accepts(&self, text: &str) -> bool {
+        let text = text.trim();
+        let plain = !text.is_empty() && !text.contains(|c: char| c.is_control() || c == ' ');
+        plain
+            && match self.example.split_once("://") {
+                Some(("https", _)) => host(text).is_some(),
+                Some((scheme, _)) => text
+                    .strip_prefix(scheme)
+                    .and_then(|rest| rest.strip_prefix("://"))
+                    .is_some_and(|rest| !rest.is_empty()),
+                None => true,
+            }
+    }
 }
 
 /// How a model runs with the memory of this computer. The runtime works it out.
@@ -194,6 +222,8 @@ pub struct Item {
     pub colors: Option<[UiColor; 3]>,
     /// Added by the owner, so nobody else describes it.
     pub own: bool,
+    /// Found on another site and not in the list of the program.
+    pub found: bool,
 }
 
 impl Item {
@@ -238,6 +268,8 @@ pub struct Have {
     pub agreed: Vec<Entry>,
     /// The variants whose key or address is saved.
     pub answered: Vec<Text>,
+    /// The variants that are downloaded.
+    pub ready: Vec<Text>,
     pub update: Option<Release>,
 }
 
@@ -246,6 +278,8 @@ pub struct Loading {
     pub variant: Text,
     pub done: u64,
     pub total: u64,
+    /// Set where this replaces an older version.
+    pub release: Option<Release>,
 }
 
 impl Loading {
@@ -294,6 +328,8 @@ pub struct Shelf {
     items: Vec<Item>,
     have: BTreeMap<Text, Have>,
     loading: BTreeMap<Text, Loading>,
+    /// The state before the last removal, or before a module took others along.
+    before: Option<(Vec<Item>, BTreeMap<Text, Have>)>,
 }
 
 impl Shelf {
@@ -357,7 +393,7 @@ impl Shelf {
     pub fn suggested(&self, signs: &[Sign]) -> Vec<&Item> {
         self.items
             .iter()
-            .filter(|item| self.have(&item.id).is_none())
+            .filter(|item| self.have(&item.id).is_none() && !item.found)
             .filter(|item| {
                 item.suits
                     .as_ref()
@@ -373,6 +409,7 @@ impl Shelf {
             .items
             .iter()
             .filter(|item| kind.is_none_or(|kind| item.kind == kind))
+            .filter(|item| !item.found || self.have(&item.id).is_some())
             .filter_map(|item| {
                 let variants: Vec<&str> = item.variants.iter().map(|one| &*one.name).collect();
                 let around = format!(
@@ -409,6 +446,7 @@ impl Shelf {
                 variant: variant.id,
                 done: 0,
                 total,
+                release: None,
             };
             self.loading.insert(id, started);
         } else {
@@ -417,23 +455,31 @@ impl Shelf {
         Ok(())
     }
 
+    /// Something is here. Where another variant runs, that one goes on until the owner
+    /// turns this one on.
     fn put(&mut self, id: Text, variant: &Variant) {
-        let old = self.have.remove(&id);
-        let same = old.as_ref().is_some_and(|old| old.variant == variant.id);
-        let (agreed, answered, on) =
-            old.map_or_else(Default::default, |old| (old.agreed, old.answered, old.on));
-        self.have.insert(
-            id,
-            Have {
-                variant: variant.id.clone(),
-                version: variant.version.clone(),
-                // Another variant is another thing to agree to.
-                on: on && same,
-                agreed: if same { agreed } else { Vec::new() },
-                answered,
-                update: None,
-            },
-        );
+        let runs = self.find(&id).is_some_and(|item| item.kind.has_switch());
+        match self.have.get_mut(&id) {
+            Some(have) if runs => {
+                if !have.ready.contains(&variant.id) {
+                    have.ready.push(variant.id.clone());
+                }
+            }
+            _ => {
+                self.have.insert(
+                    id,
+                    Have {
+                        variant: variant.id.clone(),
+                        version: variant.version.clone(),
+                        on: false,
+                        agreed: Vec::new(),
+                        answered: Vec::new(),
+                        ready: vec![variant.id.clone()],
+                        update: None,
+                    },
+                );
+            }
+        }
     }
 
     /// More of a download is here. True when it was the last part, checked.
@@ -445,8 +491,12 @@ impl Shelf {
         if loading.done < loading.total {
             return false;
         }
-        let variant = loading.variant.clone();
+        let (variant, release) = (loading.variant.clone(), loading.release.take());
         self.loading.remove(id);
+        if let Some(release) = release {
+            self.replace(id, release);
+            return true;
+        }
         let found = self.find(id).and_then(|item| {
             let variant = item.variant(&variant)?.clone();
             Some((item.id.clone(), variant))
@@ -486,6 +536,11 @@ impl Shelf {
         })
     }
 
+    pub fn is_ready(&self, id: &str, variant: &str) -> bool {
+        self.have(id)
+            .is_some_and(|have| have.ready.iter().any(|one| one == variant))
+    }
+
     pub fn is_answered(&self, id: &str, variant: &str) -> bool {
         self.have(id)
             .is_some_and(|have| have.answered.iter().any(|one| one == variant))
@@ -521,8 +576,7 @@ impl Shelf {
         if now.need.is_some() && !answered {
             return Err(Refused::Missing);
         }
-        let here = self.have(&review.item);
-        if variant.bytes.is_some() && here.is_none_or(|have| have.variant != variant.id) {
+        if variant.bytes.is_some() && !self.is_ready(&review.item, &variant.id) {
             return Err(Refused::NotHere);
         }
         let (id, parent, variant) = (item.id.clone(), item.parent.clone(), variant.clone());
@@ -537,10 +591,13 @@ impl Shelf {
                 have.agreed = first.access;
             }
         }
-        if here_is_other(self.have(&id), &variant) {
-            self.put(id.clone(), &variant);
-        }
+        self.put(id.clone(), &variant);
         if let Some(have) = self.have.get_mut(&id) {
+            if have.variant != variant.id {
+                have.variant = variant.id.clone();
+                have.version = variant.version;
+                have.update = None;
+            }
             have.on = true;
             have.agreed = now.access;
             if variant.need.is_some() && !have.answered.contains(&variant.id) {
@@ -550,19 +607,38 @@ impl Shelf {
         Ok(())
     }
 
-    /// Turns an item off, and with a module everything that works through it.
-    pub fn turn_off(&mut self, id: &str) {
+    /// Notes that a key was saved, or removed. Without it the item cannot run.
+    pub fn answer(&mut self, id: &str, variant: &str, saved: bool) {
+        if let Some(have) = self.have.get_mut(id) {
+            have.answered.retain(|one| one != variant);
+            if saved {
+                have.answered.push(variant.to_owned().into());
+            } else if have.variant == variant {
+                have.on = false;
+            }
+        }
+    }
+
+    /// Turns an item off, and with a module everything that works through it. Returns
+    /// how many others went off with it, which can be taken back.
+    pub fn turn_off(&mut self, id: &str) -> usize {
         let through: Vec<Text> = self
             .items
             .iter()
             .filter(|item| item.id == id || item.parent.as_deref() == Some(id))
             .map(|item| item.id.clone())
             .collect();
+        let others = through.iter().filter(|one| *one != id && self.is_on(one));
+        let others = others.count();
+        if others > 0 {
+            self.before = Some((self.items.clone(), self.have.clone()));
+        }
         for id in through {
             if let Some(have) = self.have.get_mut(&id) {
                 have.on = false;
             }
         }
+        others
     }
 
     // Updates
@@ -614,19 +690,44 @@ impl Shelf {
             .is_some_and(|review| review.compared.new.is_empty())
     }
 
-    /// Puts an update in. One that reaches more needs its review read first, and the
-    /// old version keeps working until then.
+    /// Gets an update. One that reaches more needs its review read first. The old
+    /// version keeps working until the new one is here.
     pub fn update(&mut self, id: &str, read: Option<&Review>, by: By) -> Result<(), Refused> {
         let id = self.known(id, by)?.id.clone();
         let now = self.update_review(&id).ok_or(Refused::Unknown)?;
         if !now.compared.new.is_empty() && read != Some(&now) {
             return Err(Refused::Access);
         }
-        let have = self.have.get_mut(&id).ok_or(Refused::Unknown)?;
-        let release = have.update.take().ok_or(Refused::Unknown)?;
+        let have = self.have(&id).ok_or(Refused::Unknown)?;
+        let release = have.update.clone().ok_or(Refused::Unknown)?;
+        if let Some(total) = release.bytes {
+            let started = Loading {
+                variant: have.variant.clone(),
+                done: 0,
+                total,
+                release: Some(release),
+            };
+            self.loading.insert(id, started);
+        } else {
+            self.replace(&id, release);
+        }
+        Ok(())
+    }
+
+    /// The new version is here. What it reaches was read before it was fetched.
+    fn replace(&mut self, id: &str, release: Release) {
+        let Some(have) = self.have.get_mut(id) else {
+            return;
+        };
+        // One that was found meanwhile waits for its own yes.
+        if have.update.as_ref() == Some(&release) {
+            have.update = None;
+        }
         have.version = release.version.clone();
+        let mut access = release.access.clone();
+        access.sort_by_key(|entry| entry.area);
         if !have.agreed.is_empty() {
-            have.agreed = now.access;
+            have.agreed = access;
         }
         let variant = have.variant.clone();
         let item = self.items.iter_mut().find(|item| item.id == id);
@@ -637,20 +738,38 @@ impl Shelf {
             variant.bytes = release.bytes;
             variant.access = release.access;
         }
-        Ok(())
     }
 
     /// Removes an item with its key. An item of the owner's own is gone with it.
     pub fn remove(&mut self, id: &str, by: By) -> Result<(), Refused> {
         let item = self.known(id, by)?;
         let own = item.own;
+        let before = Some((self.items.clone(), self.have.clone()));
         self.turn_off(id);
+        self.before = before;
         self.have.remove(id);
         self.loading.remove(id);
         if own {
             self.items.retain(|item| item.id != id);
         }
         Ok(())
+    }
+
+    /// Puts back what the last removal or module took. Files are kept until then.
+    pub fn take_back(&mut self) {
+        if let Some((items, have)) = self.before.take() {
+            self.items = items;
+            self.have = have;
+        }
+    }
+
+    /// Adds what another site listed, so it has a page and can be got.
+    pub fn list(&mut self, items: Vec<Item>) {
+        for item in items {
+            if self.find(&item.id).is_none() {
+                self.items.push(item);
+            }
+        }
     }
 
     // The owner's own
@@ -706,10 +825,6 @@ impl Shelf {
     }
 }
 
-fn here_is_other(have: Option<&Have>, variant: &Variant) -> bool {
-    have.is_none_or(|have| have.variant != variant.id)
-}
-
 fn own(kind: Kind, name: &str, of: &str, source: &str) -> Item {
     let mut letters = name.chars().filter(|letter| letter.is_alphanumeric());
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
@@ -734,6 +849,7 @@ fn own(kind: Kind, name: &str, of: &str, source: &str) -> Item {
         suits: None,
         colors: None,
         own: true,
+        found: false,
     }
 }
 

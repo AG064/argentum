@@ -15,7 +15,12 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 The following selected Lucide assets are derived from Feather and also retain
-their upstream MIT terms: search.svg, server.svg, and square.svg.
+their upstream MIT terms: arrow-down.svg, arrow-left.svg, arrow-up.svg,
+check.svg, chevron-down.svg, chevron-left.svg, chevron-right.svg, clock.svg,
+database.svg, ellipsis.svg, external-link.svg, key.svg, maximize.svg,
+minus.svg, monitor.svg, moon.svg, panel-left.svg, phone.svg, plus.svg,
+search.svg, server.svg, square.svg, terminal.svg, trash.svg,
+triangle-alert.svg, and x.svg.
 
 Copyright (c) 2013-present Cole Bemis
 

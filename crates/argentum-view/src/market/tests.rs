@@ -183,6 +183,32 @@ fn nothing_is_on_before_its_access_was_read_and_its_key_is_there() {
     turn_on(&mut shelf, id, "brave");
     assert_eq!(shelf.have(id).unwrap().variant, "brave");
     assert!(shelf.is_answered(id, "tavily"));
+
+    // Without its key it does not run.
+    shelf.answer(id, "brave", false);
+    assert!(!shelf.is_on(id) && !shelf.is_agreed(id));
+}
+
+#[test]
+fn another_variant_waits_beside_the_one_that_runs() {
+    let mut shelf = shelf();
+    let id = "server.github";
+    turn_on(&mut shelf, id, "remote");
+    shelf.get(id, "windows-x64", By::Owner).unwrap();
+    assert!(shelf.arrived(id, u64::MAX));
+    assert!(shelf.is_on(id) && shelf.have(id).unwrap().variant == "remote");
+    turn_on(&mut shelf, id, "windows-x64");
+    let have = shelf.have(id).unwrap();
+    assert!(have.on && have.variant == "windows-x64" && have.version == "2.4.2");
+
+    // Another size of a model takes the place of the first.
+    let id = "model.qwen3.5-4b";
+    for size in ["Q3_K_M", "Q4_K_M"] {
+        shelf.get(id, size, By::Owner).unwrap();
+        assert!(shelf.arrived(id, u64::MAX));
+        let have = shelf.have(id).unwrap();
+        assert_eq!((have.variant.as_ref(), have.ready.len()), (size, 1));
+    }
 }
 
 #[test]
@@ -208,8 +234,11 @@ fn a_server_brings_its_module_and_goes_with_it() {
     shelf.turn_on(&review, false, By::Owner).unwrap();
     assert!(shelf.is_on(parent) && shelf.is_on("server.context7"));
     assert_eq!(shelf.modules().collect::<Vec<_>>(), [parent]);
-    shelf.turn_off(parent);
+    assert_eq!(shelf.turn_off(parent), 1);
     assert!(!shelf.is_on("server.context7"));
+    shelf.take_back();
+    assert!(shelf.is_on(parent) && shelf.is_on("server.context7"));
+    shelf.turn_off(parent);
     // On its own the module brings no server back.
     turn_on(&mut shelf, parent, "built-in");
     assert!(!shelf.is_on("server.context7"));
@@ -247,6 +276,32 @@ fn an_update_that_reaches_more_waits_for_its_review() {
 }
 
 #[test]
+fn the_old_version_works_until_the_new_one_is_here() {
+    let mut shelf = shelf();
+    let id = "local-models";
+    shelf.get(id, "vulkan-x64", By::Owner).unwrap();
+    shelf.arrived(id, u64::MAX);
+    turn_on(&mut shelf, id, "vulkan-x64");
+    let access = shelf.have(id).unwrap().agreed.clone();
+    let release = |version: &'static str| Release {
+        version: version.into(),
+        bytes: Some(100),
+        access: access.clone(),
+    };
+    shelf.offer(id, release("b2"));
+    shelf.update(id, None, By::Owner).unwrap();
+    assert!(!shelf.arrived(id, 50));
+    let have = shelf.have(id).unwrap();
+    assert!(have.on && have.version == "b12650" && have.update.is_some());
+    // A newer one that turns up meanwhile is not taken for the one that was read.
+    shelf.offer(id, release("b3"));
+    assert!(shelf.arrived(id, 50));
+    let have = shelf.have(id).unwrap();
+    assert!(have.on && have.version == "b2");
+    assert_eq!(have.update.as_ref().unwrap().version, "b3");
+}
+
+#[test]
 fn asking_less_often_counts_as_more_access() {
     let asked = [entry(Area::Tools, "Write", true)];
     let free = [entry(Area::Tools, "Write", false)];
@@ -280,7 +335,7 @@ fn search_finds_by_name_purpose_and_maker() {
     assert_eq!(names("github", None)[0], "GitHub");
     assert!(names("tavily", None).contains(&"Web search".to_owned()));
     assert_eq!(names("web s", None)[0], "Web search");
-    assert_eq!(names("dark", Some(Kind::Theme)).len(), 4);
+    assert_eq!(names("dark", Some(Kind::Theme)).len(), 6);
     assert!(names("zzz", None).is_empty());
     assert!(names("", None).is_empty());
 }
@@ -348,6 +403,22 @@ fn removing_forgets_the_key_and_the_yes() {
     assert!(!shelf.is_answered(id, "remote"));
     assert!(shelf.review(id, "remote").unwrap().need.is_some());
     assert!(shelf.find(id).is_some());
+    shelf.take_back();
+    assert!(shelf.is_on(id) && shelf.is_answered(id, "remote"));
+}
+
+#[test]
+fn what_another_site_lists_shows_only_there_until_it_is_here() {
+    let mut shelf = shelf();
+    let mut other = shelf.find("model.qwen3.5-4b").unwrap().clone();
+    other.id = "found.devstral".into();
+    other.name = "Devstral Small 2".into();
+    other.found = true;
+    shelf.list(vec![other.clone(), other]);
+    assert!(shelf.search("devstral", None).is_empty());
+    shelf.get("found.devstral", "Q4_K_M", By::Owner).unwrap();
+    shelf.arrived("found.devstral", u64::MAX);
+    assert_eq!(shelf.search("devstral", None).len(), 1);
 }
 
 #[test]
@@ -369,4 +440,30 @@ fn sizes_are_short() {
     ] {
         assert_eq!(size(bytes), text);
     }
+}
+
+#[test]
+fn a_key_or_an_address_has_its_form() {
+    let shelf = shelf();
+    let need = |id: &str, variant: &str| {
+        let item = shelf.find(id).unwrap();
+        item.variant(variant).unwrap().need.clone().unwrap()
+    };
+    let server = need("module.web-search", "searxng");
+    assert!(
+        server.accepts("https://search.example.com") && server.accepts("http://localhost:8080")
+    );
+    for wrong in [
+        "",
+        "search",
+        "http://search.example.com",
+        "https://me:secret@example.com",
+    ] {
+        assert!(!server.accepts(wrong), "{wrong}");
+    }
+    let database = need("server.postgres", "pypi");
+    assert!(database.accepts("postgres://localhost/shop"));
+    assert!(!database.accepts("postgres://") && !database.accepts("shop"));
+    let key = need("module.web-search", "brave");
+    assert!(key.accepts("anything") && !key.accepts("two words") && !key.accepts(" "));
 }
