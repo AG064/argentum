@@ -1,0 +1,1416 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! The conversation: messages, the work of each run, and answers.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    rc::Rc,
+    time::Duration,
+};
+
+use argentum_view::{
+    code,
+    markdown::{Align, Block, Rich, blocks},
+    turn::{Change, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
+};
+use gpui::{
+    AnimationExt, AnyElement, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
+    FollowMode, FontWeight, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Role, SharedString, Stateful,
+    Task, Window, actions, div, linear_color_stop, linear_gradient, list, point, prelude::*, px,
+    relative,
+};
+
+use crate::{
+    icons::{icon, icon_alone, icon_at},
+    kit::{button, chip, counts, dot, icon_button, live_dot},
+    theme::{Theme, arrive, theme},
+    words::{At, Look, Shared, Spot, Words, range_in},
+};
+
+actions!(chat, [CopySelected, SelectEverything, ClearSelected]);
+
+pub fn bind(cx: &mut gpui::App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-c", CopySelected, Some("Chat")),
+        KeyBinding::new("ctrl-insert", CopySelected, Some("Chat")),
+        KeyBinding::new("ctrl-a", SelectEverything, Some("Chat")),
+        KeyBinding::new("escape", ClearSelected, Some("Chat")),
+    ]);
+}
+
+pub enum ChatEvent {
+    Said(SharedString),
+}
+
+/// Address of the prompt. Steps follow it.
+const PROMPT: u32 = 0;
+
+type Parsed = (usize, Rc<Vec<Block>>);
+
+pub struct Chat {
+    turns: Vec<Turn>,
+    /// Who answered, shown with the time.
+    models: Vec<SharedString>,
+    list: ListState,
+    focus: FocusHandle,
+    pub selection: Shared,
+    /// Steps opened by hand, as message and step.
+    open: HashSet<(usize, usize)>,
+    /// Work opened or folded by hand. Otherwise it is open while the run works.
+    folded: HashMap<usize, bool>,
+    parsed: HashMap<(usize, usize), Parsed>,
+    copied: Option<SharedString>,
+    /// Where the pointer holds the scrollbar, from the top of its handle.
+    grab: Option<Pixels>,
+    /// Scrolls on while a selection is dragged past the edge.
+    pull: Option<Task<()>>,
+    drawn: HashSet<(usize, usize)>,
+}
+
+impl EventEmitter<ChatEvent> for Chat {}
+
+impl Focusable for Chat {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Chat {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let list = ListState::new(0, ListAlignment::Bottom, px(600.));
+        list.set_follow_mode(FollowMode::Tail);
+        let view = cx.weak_entity();
+        list.set_scroll_handler(move |_, _, cx| {
+            view.update(cx, |_, cx| cx.notify()).ok();
+        });
+        Self {
+            turns: Vec::new(),
+            models: Vec::new(),
+            list,
+            focus: cx.focus_handle(),
+            selection: Shared::default(),
+            open: HashSet::new(),
+            folded: HashMap::new(),
+            parsed: HashMap::new(),
+            copied: None,
+            grab: None,
+            pull: None,
+            drawn: HashSet::new(),
+        }
+    }
+
+    pub fn show(&mut self, turns: Vec<Turn>, model: &str, cx: &mut Context<Self>) {
+        self.models = vec![SharedString::from(model.to_owned()); turns.len()];
+        self.drawn = turns
+            .iter()
+            .enumerate()
+            .flat_map(|(ix, turn)| (0..turn.steps().len()).map(move |step| (ix, step)))
+            .collect();
+        self.turns = turns;
+        self.open.clear();
+        self.folded.clear();
+        self.parsed.clear();
+        self.selection.borrow_mut().clear();
+        self.list.reset(self.turns.len());
+        cx.notify();
+    }
+
+    pub fn begin(&mut self, turn: Turn, model: &str, cx: &mut Context<Self>) {
+        self.begin_quietly(turn, model, cx);
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.list.scroll_to_end();
+    }
+
+    /// Adds a message without moving the reader, as when it comes from elsewhere.
+    pub fn begin_quietly(&mut self, turn: Turn, model: &str, cx: &mut Context<Self>) {
+        self.turns.push(turn);
+        self.models.push(model.to_owned().into());
+        let at = self.list.item_count();
+        self.list.splice(at..at, 1);
+        cx.notify();
+    }
+
+    pub fn apply(&mut self, change: Change, cx: &mut Context<Self>) {
+        if let Some(turn) = self.turns.last_mut() {
+            turn.apply(change);
+            let last = self.turns.len() - 1;
+            self.list.remeasure_items(last..last + 1);
+            cx.notify();
+        }
+    }
+
+    pub fn turns(&self) -> &[Turn] {
+        &self.turns
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        let mut last = None;
+        self.texts(|at, text, _| {
+            last = Some(Spot {
+                at,
+                offset: text.len(),
+            })
+        });
+        if let Some(last) = last {
+            self.selection.borrow_mut().select_all(last);
+            cx.notify();
+        }
+    }
+
+    /// Opens the work of one message with every step in it.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn open_all(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.folded.insert(ix, true);
+        self.open
+            .extend((0..self.turns[ix].steps().len()).map(|step| (ix, step)));
+        self.list.remeasure_items(ix..ix + 1);
+        cx.notify();
+    }
+
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    fn blocks(&mut self, turn: usize, step: usize, text: &str) -> Rc<Vec<Block>> {
+        // Text only grows, so its length says whether it changed.
+        if let Some((len, blocks)) = self.parsed.get(&(turn, step))
+            && *len == text.len()
+        {
+            return blocks.clone();
+        }
+        let blocks = Rc::new(blocks(text));
+        self.parsed
+            .insert((turn, step), (text.len(), blocks.clone()));
+        blocks
+    }
+
+    fn work_open(&self, ix: usize) -> bool {
+        self.folded
+            .get(&ix)
+            .copied()
+            .unwrap_or_else(|| self.turns[ix].is_live())
+    }
+
+    /// Every text of the conversation with its address, in reading order. The screen
+    /// uses the same addresses, so copying gives what is selected.
+    fn texts(&self, mut each: impl FnMut(At, &str, usize)) {
+        for (ix, turn) in self.turns.iter().enumerate() {
+            each([ix as u32, PROMPT, 0, 0], &turn.prompt, 1);
+            let answer = turn.answer();
+            let open = self.work_open(ix);
+            for (number, (_, step)) in turn.steps().iter().enumerate() {
+                if !open && answer != Some(number) {
+                    continue;
+                }
+                let at = |block: u32, cell: u32| [ix as u32, number as u32 + 1, block, cell];
+                let expanded = self.open.contains(&(ix, number));
+                match step {
+                    Step::Said { text, .. } => {
+                        for (block, one) in blocks(text).iter().enumerate() {
+                            for (cell, text) in one.texts().into_iter().enumerate() {
+                                each(at(block as u32, cell as u32), text, one.columns());
+                            }
+                        }
+                    }
+                    Step::Thought { text, .. } if expanded => each(at(0, 0), text, 1),
+                    Step::Ran {
+                        command, output, ..
+                    } => {
+                        each(at(0, 0), command, 1);
+                        if expanded {
+                            each(at(1, 0), output.trim_end(), 1);
+                        }
+                    }
+                    Step::Edited { diff, .. } if expanded => each(at(1, 0), diff, 1),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        let (from, to) = self.selection.borrow().ends()?;
+        let mut out = String::new();
+        let mut last: Option<At> = None;
+        self.texts(|at, text, columns| {
+            let inside = range_in(from, to, at, text.len());
+            // An empty cell inside the selection still keeps its column.
+            if inside.is_none() && !(columns > 1 && at > from.at && at < to.at) {
+                return;
+            }
+            if let Some(last) = last {
+                out.push_str(if last[..3] == at[..3] {
+                    if (at[3] as usize).is_multiple_of(columns) {
+                        "\n"
+                    } else {
+                        "\t"
+                    }
+                } else {
+                    "\n\n"
+                });
+            }
+            out.push_str(inside.map_or("", |range| &text[range]));
+            last = Some(at);
+        });
+        (!out.is_empty()).then_some(out)
+    }
+
+    fn copy(&mut self, id: impl Into<SharedString>, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = Some(id.into());
+        cx.emit(ChatEvent::Said("Copied".into()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1400))
+                .await;
+            this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn copy_button(&self, id: String, text: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = SharedString::from(id);
+        let done = self.copied.as_ref() == Some(&id);
+        let name = if done { "check" } else { "copy" };
+        icon_button(id.clone(), name, "Copy", cx).on_click(cx.listener(move |this, _, _, cx| {
+            this.copy(id.clone(), text.clone(), cx);
+        }))
+    }
+
+    fn toggle(&mut self, turn: usize, step: usize, cx: &mut Context<Self>) {
+        if !self.open.remove(&(turn, step)) {
+            self.open.insert((turn, step));
+        }
+        self.list.pause_following_tail();
+        self.list.remeasure_items(turn..turn + 1);
+        cx.notify();
+    }
+
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.selection
+            .borrow_mut()
+            .press(event.position, event.click_count, event.modifiers.shift);
+        cx.notify();
+    }
+
+    fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if let Some(grab) = self.grab {
+            self.scroll_handle_to(event.position.y - grab);
+            cx.notify();
+            return;
+        }
+        if self.selection.borrow_mut().drag(event.position) {
+            cx.notify();
+        }
+        let view = self.list.viewport_bounds();
+        let past = (event.position.y - view.bottom()).max(px(0.))
+            - (view.top() - event.position.y).max(px(0.));
+        self.pull = (self.selection.borrow().dragging && past != px(0.)).then(|| {
+            let position = event.position;
+            cx.spawn(async move |this, cx| {
+                let next = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.list.scroll_by(past * 0.25);
+                    this.selection.borrow_mut().drag(position);
+                    cx.notify();
+                };
+                while this.update(cx, next).is_ok() {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(16))
+                        .await;
+                }
+            })
+        });
+    }
+
+    fn release(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pull = None;
+        if self.grab.take().is_some() {
+            self.list.scrollbar_drag_ended();
+            cx.notify();
+            return;
+        }
+        let link = self.selection.borrow_mut().release(event.position);
+        // Only http and https links reach this point.
+        if let Some(link) = link {
+            cx.open_url(&link);
+        }
+    }
+
+    /// The top and height of the scrollbar's handle, when there is more than fits.
+    fn handle(&self) -> Option<(Pixels, Pixels)> {
+        let view = self.list.viewport_bounds().size.height;
+        let more = self.list.max_offset_for_scrollbar().y;
+        if more <= px(1.) || view <= px(0.) {
+            return None;
+        }
+        let height = (view * (view / (view + more))).max(px(36.));
+        let part = (-self.list.scroll_px_offset_for_scrollbar().y / more).clamp(0., 1.);
+        Some(((view - height) * part, height))
+    }
+
+    fn scroll_handle_to(&self, top: Pixels) {
+        let Some((_, height)) = self.handle() else {
+            return;
+        };
+        let view = self.list.viewport_bounds();
+        let room = view.size.height - height;
+        let part = ((top - view.top()) / room).clamp(0., 1.);
+        let more = self.list.max_offset_for_scrollbar().y;
+        self.list
+            .set_offset_from_scrollbar(point(px(0.), -more * part));
+    }
+
+    fn scrollbar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (top, height) = self.handle()?;
+        let color = theme(cx).text_3;
+        let held = self.grab.is_some();
+        Some(
+            div()
+                .absolute()
+                .top(top)
+                .right(px(2.))
+                .w(px(12.))
+                .h(height)
+                .id("scrollbar")
+                .group("handle")
+                .py(px(2.))
+                .flex()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        let view = this.list.viewport_bounds();
+                        this.grab = Some(event.position.y - view.top() - top);
+                        this.list.scrollbar_drag_started();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .h_full()
+                        .w(px(5.))
+                        .rounded_full()
+                        .bg(color.opacity(if held { 0.8 } else { 0.35 }))
+                        .group_hover("handle", move |style| style.bg(color.opacity(0.7))),
+                ),
+        )
+    }
+
+    /// Back to the newest message, shown only when it is out of sight.
+    fn latest(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.list.is_following_tail() || self.list.is_scrolled_to_end() != Some(false) {
+            return None;
+        }
+        let look = theme(cx);
+        Some(
+            div()
+                .absolute()
+                .bottom(px(10.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    icon_button("latest", "arrow-down", "Go to the latest message", cx)
+                        .size(px(34.))
+                        .rounded_full()
+                        .bg(look.overlay)
+                        .border_1()
+                        .border_color(look.line_strong)
+                        .shadow(look.floating())
+                        .occlude()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.list.set_follow_mode(FollowMode::Tail);
+                            this.list.scroll_to_end();
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
+    fn turn(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let turn = self.turns[ix].clone();
+        let space = theme(cx).space(26.);
+        let width = theme(cx).chat_width;
+        let answer = turn.answer();
+        let mut column = div()
+            .w_full()
+            .max_w(width)
+            .flex()
+            .flex_col()
+            .gap(theme(cx).space(14.))
+            .child(self.prompt(ix, &turn, cx));
+        let has_work = turn
+            .steps()
+            .iter()
+            .enumerate()
+            .any(|(number, _)| Some(number) != answer);
+        if has_work || turn.is_live() {
+            column = column.child(self.work(ix, &turn, answer, cx));
+        }
+        if let Some(number) = answer
+            && let Step::Said { text, .. } = &turn.steps()[number].1
+        {
+            column = column
+                .child(self.prose(ix, number, text, cx))
+                .children(self.files(ix, &turn, cx))
+                .child(self.footer(ix, &turn, text, cx));
+        }
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .px(px(24.))
+            .pb(space)
+            .when(ix == 0, |row| row.pt(space))
+            .child(column)
+            .into_any_element()
+    }
+
+    fn prompt(&self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Div {
+        let theme = theme(cx);
+        div().w_full().flex().justify_end().child(
+            div()
+                .max_w(relative(0.82))
+                .px(px(15.))
+                .py(theme.space(10.))
+                .rounded(theme.round(16.))
+                .rounded_br(theme.round(5.))
+                .bg(theme.metal(theme.raised))
+                .shadow(theme.resting())
+                .child(Words::new(
+                    [ix as u32, PROMPT, 0, 0],
+                    turn.prompt.clone(),
+                    &self.selection,
+                )),
+        )
+    }
+
+    fn work(
+        &mut self,
+        ix: usize,
+        turn: &Turn,
+        answer: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open = self.work_open(ix);
+        let (added, removed) = turn.changed();
+        let look = theme(cx).clone();
+        let title = match turn.phase {
+            Phase::Working => "Working".to_owned(),
+            Phase::Waiting => "Waiting for you".to_owned(),
+            Phase::Ended(Outcome::Stopped) => format!("Stopped after {}", took(turn.seconds)),
+            Phase::Ended(Outcome::Failed) => format!("Failed after {}", took(turn.seconds)),
+            Phase::Ended(_) => format!("Worked for {}", took(turn.seconds)),
+        };
+        let mark = match turn.phase {
+            Phase::Working => live_dot(("live", ix), cx).into_any_element(),
+            Phase::Waiting => dot(look.warn).into_any_element(),
+            Phase::Ended(Outcome::Failed) => icon("triangle-alert", look.danger).into_any_element(),
+            _ => icon("workflow", look.text_3).into_any_element(),
+        };
+        let head = div()
+            .id(("work", ix))
+            .role(Role::DisclosureTriangle)
+            .aria_label(title.clone())
+            .aria_expanded(open)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .h(look.space(30.))
+            .ml(px(-6.))
+            .px(px(6.))
+            .rounded(look.round(8.))
+            .cursor_pointer()
+            .hover(|style| style.bg(look.hover))
+            .child(mark)
+            .child(
+                div()
+                    .text_size(look.size(13.5))
+                    .text_color(look.text_2)
+                    .child(title),
+            )
+            .child(counts(added, removed, cx))
+            .child(icon_at(
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                px(14.),
+                look.text_3,
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let open = this.work_open(ix);
+                this.folded.insert(ix, !open);
+                this.list.pause_following_tail();
+                this.list.remeasure_items(ix..ix + 1);
+                cx.notify();
+            }));
+        let mut body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(div().flex().child(head));
+        if open {
+            let last = turn.steps().len().saturating_sub(1);
+            for (number, (key, step)) in turn.steps().iter().enumerate() {
+                if Some(number) == answer {
+                    continue;
+                }
+                let row = self.step(ix, number, step, number == last && !turn.is_live(), cx);
+                // A step arrives once. Drawing it again must not play it again.
+                let new = turn.is_live() && !self.drawn.contains(&(ix, number));
+                body = body.child(if new {
+                    let id = SharedString::from(format!("new{ix}/{}", key.0));
+                    row.with_animation(id, arrive(), |row, time| {
+                        row.opacity(time).pt(px(8. * (1. - time)))
+                    })
+                    .into_any_element()
+                } else {
+                    row.into_any_element()
+                });
+            }
+        }
+        body
+    }
+
+    /// One step: its icon on a line that runs through the whole work, then what it did.
+    fn step(
+        &mut self,
+        ix: usize,
+        number: usize,
+        step: &Step,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let look = theme(cx).clone();
+        let name = match step {
+            Step::Thought { .. } | Step::Said { .. } => "dot",
+            Step::Looked(all) if all.iter().any(|one| one.look == Looking::Web) => "globe",
+            Step::Looked(all) if all.iter().any(|one| one.look != Looking::Search) => "file",
+            Step::Looked(_) => "search",
+            Step::Ran { .. } => "terminal",
+            Step::Edited { .. } => "file-diff",
+            Step::Used { .. } => "boxes",
+        };
+        let failed = matches!(
+            step,
+            Step::Ran {
+                outcome: Outcome::Failed,
+                ..
+            } | Step::Edited {
+                outcome: Outcome::Failed,
+                ..
+            } | Step::Used {
+                outcome: Outcome::Failed,
+                ..
+            }
+        );
+        // One line runs from the mark of the run through every step.
+        let line = || div().w(px(1.)).bg(look.line_strong);
+        let rail = div()
+            .flex_none()
+            .w(px(16.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(line().h((look.space(28.) - px(20.)) / 2. + px(1.)))
+            .child(
+                div()
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_alone(
+                        name,
+                        px(15.),
+                        if failed { look.danger } else { look.text_3 },
+                    )),
+            )
+            .when(!last, |rail| rail.child(line().flex_1()));
+        let body = match step {
+            Step::Said { text, .. } => div()
+                .py(look.space(3.))
+                .child(self.prose(ix, number, text, cx)),
+            Step::Thought { text, seconds } => self.thought(ix, number, text, *seconds, cx),
+            Step::Looked(all) => self.looked(ix, number, all, cx),
+            Step::Ran {
+                command,
+                output,
+                outcome,
+                seconds,
+            } => self.ran(ix, number, command, output, (*outcome, *seconds), cx),
+            Step::Edited {
+                path,
+                added,
+                removed,
+                diff,
+                ..
+            } => self.edited(ix, number, path, (*added, *removed), diff, cx),
+            Step::Used { name, detail, .. } => div()
+                .h(look.space(28.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(look.size(13.5))
+                .text_color(look.text_2)
+                .child(name.clone())
+                .child(
+                    div()
+                        .text_color(look.text_3)
+                        .truncate()
+                        .child(detail.clone()),
+                ),
+        };
+        div()
+            .w_full()
+            .flex()
+            .gap(px(11.))
+            .child(rail)
+            .child(body.flex_1().min_w_0().pb(look.space(4.)))
+    }
+
+    /// The first line of a step that opens.
+    fn opener(
+        &self,
+        ix: usize,
+        number: usize,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let look = theme(cx);
+        let hover = look.hover;
+        div()
+            .id(SharedString::from(format!("step{ix}.{number}")))
+            .role(Role::DisclosureTriangle)
+            .aria_label(label)
+            .aria_expanded(self.open.contains(&(ix, number)))
+            .tab_index(0)
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(look.space(28.))
+            .ml(px(-6.))
+            .px(px(6.))
+            .rounded(look.round(7.))
+            .text_size(look.size(13.5))
+            .text_color(look.text_2)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, number, cx)))
+    }
+
+    fn arrow(&self, ix: usize, number: usize, look: &Theme) -> impl IntoElement + use<> {
+        let open = self.open.contains(&(ix, number));
+        icon_at(
+            if open {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            px(13.),
+            look.text_3,
+        )
+    }
+
+    fn thought(
+        &self,
+        ix: usize,
+        number: usize,
+        text: &str,
+        seconds: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let look = theme(cx).clone();
+        let label = match seconds {
+            Some(0) => "Thought".to_owned(),
+            Some(seconds) => format!("Thought for {}", took(seconds)),
+            None => "Thinking".to_owned(),
+        };
+        // While it thinks, the thought itself shows. Then it folds into one line.
+        let open = seconds.is_none() || self.open.contains(&(ix, number));
+        div()
+            .child(
+                div().flex().child(
+                    self.opener(ix, number, label.clone(), cx)
+                        .text_color(look.text_3)
+                        .child(label)
+                        .child(self.arrow(ix, number, &look)),
+                ),
+            )
+            .when(open, |body| {
+                body.child(
+                    div()
+                        .pb(look.space(6.))
+                        .text_size(look.size(13.))
+                        .line_height(relative(1.55))
+                        .text_color(look.text_2)
+                        .child(Words::new(
+                            [ix as u32, number as u32 + 1, 0, 0],
+                            text.to_owned(),
+                            &self.selection,
+                        )),
+                )
+            })
+    }
+
+    fn looked(&self, ix: usize, number: usize, all: &[Looked], cx: &mut Context<Self>) -> Div {
+        let look = theme(cx).clone();
+        let label = looked_line(all);
+        let open = self.open.contains(&(ix, number));
+        div()
+            .child(
+                div().flex().child(
+                    self.opener(ix, number, label.clone(), cx)
+                        .child(label)
+                        .child(self.arrow(ix, number, &look)),
+                ),
+            )
+            .when(open, |body| {
+                body.children(all.iter().map(|one| {
+                    div()
+                        .h(look.space(24.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .font_family(look.mono.clone())
+                        .font_weight(look.mono_weight)
+                        .text_size(look.size(12.5))
+                        .text_color(if one.outcome == Outcome::Failed {
+                            look.danger
+                        } else {
+                            look.text_3
+                        })
+                        .child(icon_at(
+                            match one.look {
+                                Looking::Read => "file",
+                                Looking::List => "folder",
+                                Looking::Search => "search",
+                                Looking::Web => "globe",
+                            },
+                            px(13.),
+                            look.text_3,
+                        ))
+                        .child(div().truncate().child(one.what.clone()))
+                }))
+            })
+    }
+
+    fn ran(
+        &self,
+        ix: usize,
+        number: usize,
+        command: &str,
+        output: &str,
+        (outcome, seconds): (Outcome, Option<u32>),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let look = theme(cx).clone();
+        let at = |block| [ix as u32, number as u32 + 1, block, 0];
+        let running = outcome == Outcome::Running;
+        let open = self.open.contains(&(ix, number));
+        let output = output.trim_end();
+        // A command that works shows its last lines, so it is clear what it does.
+        let tail = {
+            let skip = output.lines().count().saturating_sub(3);
+            output.lines().skip(skip).collect::<Vec<_>>().join("\n")
+        };
+        let state = match outcome {
+            Outcome::Failed => Some(("Failed".to_owned(), look.danger)),
+            Outcome::Stopped => Some(("Stopped".to_owned(), look.text_3)),
+            Outcome::Done => seconds
+                .filter(|seconds| *seconds > 0)
+                .map(|seconds| (took(seconds), look.text_3)),
+            Outcome::Running => None,
+        };
+        let shell = |body: Div| {
+            body.mt(look.space(2.))
+                .mb(look.space(6.))
+                .px(px(13.))
+                .py(look.space(9.))
+                .rounded(look.round(9.))
+                .bg(look.code_bg)
+                .border_1()
+                .border_color(look.line)
+                .font_family(look.mono.clone())
+                .font_weight(look.mono_weight)
+                .text_size(look.size(12.5))
+                .line_height(relative(1.6))
+                .text_color(look.text_2)
+        };
+        div()
+            .child(
+                div().flex().child(
+                    self.opener(ix, number, format!("Ran {command}"), cx)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(look.mono.clone())
+                                .font_weight(look.mono_weight)
+                                .text_size(look.size(12.5))
+                                .text_color(look.text)
+                                .child(command.to_owned()),
+                        )
+                        .children(state.map(|(text, color)| {
+                            div()
+                                .flex_none()
+                                .text_size(look.size(12.))
+                                .text_color(color)
+                                .child(text)
+                        }))
+                        .child(self.arrow(ix, number, &look)),
+                ),
+            )
+            .when(running && !open && !tail.is_empty(), |body| {
+                body.child(shell(div()).text_color(look.text_3).child(tail))
+            })
+            .when(open, |body| {
+                body.child(
+                    shell(div())
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(8.))
+                                .text_color(look.text)
+                                .child(div().text_color(look.accent_ink).child(">"))
+                                .child(Words::new(at(0), command.to_owned(), &self.selection)),
+                        )
+                        .when(!output.is_empty(), |body| {
+                            body.child(Words::new(at(1), output.to_owned(), &self.selection))
+                        }),
+                )
+            })
+    }
+
+    fn edited(
+        &self,
+        ix: usize,
+        number: usize,
+        path: &str,
+        (added, removed): (u32, u32),
+        diff: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let look = theme(cx).clone();
+        let open = self.open.contains(&(ix, number));
+        div()
+            .child(
+                div().flex().child(
+                    self.opener(ix, number, format!("Changed {path}"), cx)
+                        .child(file_name(path, &look))
+                        .child(counts(added, removed, cx))
+                        .child(self.arrow(ix, number, &look)),
+                ),
+            )
+            .when(open && !diff.is_empty(), |body| {
+                body.child(div().mt(look.space(2.)).mb(look.space(6.)).child(self.code(
+                    [ix as u32, number as u32 + 1, 1, 0],
+                    "diff",
+                    diff,
+                    cx,
+                )))
+            })
+    }
+
+    fn prose(&mut self, ix: usize, number: usize, text: &str, cx: &mut Context<Self>) -> Div {
+        let blocks = self.blocks(ix, number, text);
+        let look = theme(cx).clone();
+        let mut body = div().w_full().min_w_0().flex().flex_col();
+        for (place, block) in blocks.iter().enumerate() {
+            let at = [ix as u32, number as u32 + 1, place as u32, 0];
+            let list = matches!(block, Block::Item { .. });
+            let after_list = place > 0 && matches!(blocks[place - 1], Block::Item { .. });
+            let gap = match block {
+                _ if place == 0 => 0.,
+                Block::Item { .. } if after_list => 5.,
+                Block::Heading(..) => 20.,
+                _ if list => 9.,
+                _ => 13.,
+            };
+            body = body.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .pt(look.space(gap))
+                    .child(self.block(at, block, cx)),
+            );
+        }
+        body
+    }
+
+    fn block(&self, at: At, block: &Block, cx: &mut Context<Self>) -> AnyElement {
+        let look = theme(cx).clone();
+        let words = |rich: &Rich, cx: &gpui::App| Words::rich(at, rich, &self.selection, cx);
+        match block {
+            Block::Text(text) => words(text, cx).into_any_element(),
+            Block::Heading(level, text) => div()
+                .id(SharedString::from(format!("h{at:?}")))
+                .role(Role::Heading)
+                .aria_level(usize::from(*level))
+                .text_size(look.size(match level {
+                    1 => 20.,
+                    2 => 17.,
+                    _ => 15.,
+                }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(relative(1.35))
+                .child(words(text, cx))
+                .into_any_element(),
+            Block::Item {
+                depth,
+                marker,
+                task,
+                text,
+            } => {
+                let mark = match task {
+                    Some(true) => icon_at("check", px(15.), look.ok).into_any_element(),
+                    Some(false) => div()
+                        .size(px(13.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(look.line_strong)
+                        .into_any_element(),
+                    None if marker.is_empty() => div()
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(look.text_3)
+                        .into_any_element(),
+                    None => div()
+                        .text_color(look.text_3)
+                        .child(marker.clone())
+                        .into_any_element(),
+                };
+                div()
+                    .w_full()
+                    .flex()
+                    .pl(px(f32::from(*depth) * 22.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(24.))
+                            .h(look.size(14.) * 1.62)
+                            .flex()
+                            .items_center()
+                            .child(mark),
+                    )
+                    .child(div().flex_1().min_w_0().child(words(text, cx)))
+                    .into_any_element()
+            }
+            Block::Quote(text) => div()
+                .pl(px(14.))
+                .border_l_2()
+                .border_color(look.line_strong)
+                .text_color(look.text_2)
+                .child(words(text, cx))
+                .into_any_element(),
+            Block::Code { lang, text } => self.code(at, lang, text, cx).into_any_element(),
+            Block::Table { align, head, rows } => {
+                self.table(at, align, head, rows, cx).into_any_element()
+            }
+            Block::Rule => div().h(px(1.)).w_full().bg(look.line).into_any_element(),
+        }
+    }
+
+    /// Code in its frame: the language, a copy button, and colours.
+    fn code(&self, at: At, lang: &str, text: &str, cx: &mut Context<Self>) -> Div {
+        let look = theme(cx).clone();
+        let diff = lang == "diff";
+        let color = |kind: code::Kind| match kind {
+            code::Kind::Word => look.accent_ink,
+            code::Kind::Text => look.add,
+            code::Kind::Number => look.warn,
+            code::Kind::Note => look.text_3,
+            code::Kind::Name => look.text,
+            code::Kind::Type => look.silver,
+            code::Kind::Add => look.add,
+            code::Kind::Remove => look.remove,
+        };
+        let looks = code::parts(lang, text)
+            .into_iter()
+            .map(|(range, kind)| {
+                let part = Look {
+                    color: Some(color(kind)),
+                    italic: kind == code::Kind::Note && !diff,
+                    line: match kind {
+                        code::Kind::Add => Some(look.add_bg),
+                        code::Kind::Remove => Some(look.remove_bg),
+                        _ => None,
+                    },
+                    ..Look::default()
+                };
+                (range, part)
+            })
+            .collect();
+        let id = format!("code{at:?}");
+        let base = if diff { look.text_3 } else { look.text_2 };
+        self.frame(
+            id.clone(),
+            icon_at(
+                if diff { "file-diff" } else { "terminal" },
+                px(14.),
+                look.text_3,
+            ),
+            if diff {
+                "Changes".into()
+            } else {
+                code::label(lang)
+            },
+            text.to_owned(),
+            cx,
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("scroll{id}")))
+                .overflow_x_scroll()
+                .px(px(14.))
+                .py(look.space(11.))
+                .font_family(look.mono.clone())
+                .font_weight(look.mono_weight)
+                .text_size(look.size(12.5))
+                .line_height(relative(1.65))
+                .text_color(base)
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .child(Words::new(at, text.to_owned(), &self.selection).looks(looks)),
+                ),
+        )
+    }
+
+    fn frame(
+        &self,
+        id: String,
+        mark: impl IntoElement,
+        label: String,
+        copy: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let look = theme(cx).clone();
+        div()
+            .w_full()
+            .min_w_0()
+            .rounded(look.round(11.))
+            .bg(look.code_bg)
+            .border_1()
+            .border_color(look.line)
+            .shadow(look.resting())
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(look.space(34.))
+                    .pl(px(13.))
+                    .pr(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .bg(look.hover)
+                    .rounded_t(look.round(11.) - px(1.))
+                    .border_b_1()
+                    .border_color(look.line)
+                    .text_size(look.size(12.))
+                    .text_color(look.text_2)
+                    .child(mark)
+                    .child(div().flex_1().child(label))
+                    .child(
+                        self.copy_button(format!("copy{id}"), copy, cx)
+                            .size(px(26.)),
+                    ),
+            )
+    }
+
+    fn table(
+        &self,
+        at: At,
+        align: &[Align],
+        head: &[Rich],
+        rows: &[Vec<Rich>],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let look = theme(cx).clone();
+        // A column is as wide as its longest cell asks, within reason.
+        let weights: Vec<f32> = (0..head.len())
+            .map(|column| {
+                std::iter::once(&head[column])
+                    .chain(rows.iter().filter_map(|row| row.get(column)))
+                    .map(|cell| cell.text.chars().count())
+                    .max()
+                    .unwrap_or(1)
+                    .clamp(6, 48) as f32
+            })
+            .collect();
+        let row = |number: usize, cells: &[Rich], cx: &gpui::App| {
+            div()
+                .w_full()
+                .flex()
+                .children(cells.iter().enumerate().map(|(column, cell)| {
+                    let place = [at[0], at[1], at[2], (number * head.len() + column) as u32];
+                    div()
+                        .flex_grow(weights[column])
+                        .flex_basis(px(weights[column] * 7.))
+                        .min_w_0()
+                        .px(px(14.))
+                        .py(look.space(8.))
+                        .flex()
+                        .map(|cell| match align.get(column) {
+                            Some(Align::End) => cell.justify_end(),
+                            Some(Align::Center) => cell.justify_center(),
+                            _ => cell,
+                        })
+                        .child(Words::rich(place, cell, &self.selection, cx))
+                }))
+        };
+        let copy = std::iter::once(head)
+            .chain(rows.iter().map(Vec::as_slice))
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let id = SharedString::from(format!("copytable{at:?}"));
+        let body = div()
+            .group("table")
+            .relative()
+            .w_full()
+            .rounded(look.round(11.))
+            .bg(look.code_bg)
+            .border_1()
+            .border_color(look.line)
+            .shadow(look.resting())
+            .overflow_hidden()
+            .text_size(look.size(13.5))
+            .child(
+                row(0, head, cx)
+                    .bg(look.hover)
+                    .rounded_t(look.round(11.) - px(1.))
+                    .border_b_1()
+                    .border_color(look.line)
+                    .text_size(look.size(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(look.text_2),
+            )
+            .children(rows.iter().enumerate().map(|(number, cells)| {
+                row(number + 1, cells, cx)
+                    .when(number > 0, |row| row.border_t_1().border_color(look.line))
+            }));
+        body.child(
+            div()
+                .absolute()
+                .top(px(3.))
+                .right(px(3.))
+                .rounded(look.round(8.))
+                .bg(look.raised)
+                .invisible()
+                .group_hover("table", |style| style.visible())
+                .child(self.copy_button(id.to_string(), copy, cx).size(px(26.))),
+        )
+    }
+
+    /// The files a run changed, after its answer.
+    fn files(&self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
+        let look = theme(cx).clone();
+        let files: Vec<_> = turn
+            .steps()
+            .iter()
+            .filter_map(|(_, step)| match step {
+                Step::Edited {
+                    path,
+                    added,
+                    removed,
+                    outcome: Outcome::Done,
+                    ..
+                } => Some((path.clone(), *added, *removed)),
+                _ => None,
+            })
+            .collect();
+        if files.is_empty() {
+            return None;
+        }
+        let (added, removed) = turn.changed();
+        let title = match files.len() {
+            1 => "1 file changed".to_owned(),
+            count => format!("{count} files changed"),
+        };
+        Some(
+            div()
+                .w_full()
+                .rounded(look.round(12.))
+                .bg(look.metal(look.surface))
+                .border_1()
+                .border_color(look.line)
+                .shadow(look.resting())
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h(look.space(44.))
+                        .pl(px(14.))
+                        .pr(px(7.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(icon("file-diff", look.text_2))
+                        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                        .child(counts(added, removed, cx))
+                        .child(div().flex_1())
+                        .child(chip(("undo", ix), Some("undo"), "Undo", None, false, cx))
+                        .child(button(("review", ix), "Review", cx)),
+                )
+                .children(files.into_iter().map(|(path, added, removed)| {
+                    div()
+                        .h(look.space(34.))
+                        .px(px(14.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .border_t_1()
+                        .border_color(look.line)
+                        .text_size(look.size(13.))
+                        .child(div().flex_1().min_w_0().child(file_name(&path, &look)))
+                        .child(counts(added, removed, cx))
+                })),
+        )
+    }
+
+    fn footer(&self, ix: usize, turn: &Turn, text: &str, cx: &mut Context<Self>) -> Div {
+        let look = theme(cx).clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .ml(px(-7.))
+            .child(self.copy_button(format!("copyturn{ix}"), text.to_owned(), cx))
+            .child(icon_button(("speak", ix), "volume", "Read aloud", cx))
+            .child(icon_button(("again", ix), "refresh", "Try again", cx))
+            .child(icon_button(
+                ("branch", ix),
+                "git-branch",
+                "Continue in a new chat",
+                cx,
+            ))
+            .child(
+                div()
+                    .pl(px(8.))
+                    .text_size(look.size(12.))
+                    .text_color(look.text_3)
+                    .child(format!("{}, {}", self.models[ix], took(turn.seconds))),
+            )
+    }
+}
+
+/// The name of a file first, then where it is.
+fn file_name(path: &str, look: &Theme) -> Div {
+    let file = Path::new(path);
+    let name = file
+        .file_name()
+        .map_or(path.to_owned(), |name| name.to_string_lossy().into_owned());
+    let folder = file
+        .parent()
+        .map(|folder| folder.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    div()
+        .min_w_0()
+        .flex()
+        .items_baseline()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_none()
+                .text_size(look.size(13.5))
+                .text_color(look.text)
+                .child(name),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(look.size(12.))
+                .text_color(look.text_3)
+                .child(folder),
+        )
+}
+
+impl Render for Chat {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.selection.borrow_mut().start_frame();
+        let look = theme(cx);
+        let (text, size, color) = (look.ui.clone(), look.size(14.), look.text);
+        let canvas = look.canvas;
+        let last = self.turns.len().checked_sub(1);
+        // When a run ends its steps have all arrived.
+        if let Some(last) = last
+            && !self.turns[last].is_live()
+        {
+            let steps = self.turns[last].steps().len();
+            self.drawn.extend((0..steps).map(|step| (last, step)));
+        }
+        div()
+            .id("chat")
+            .role(Role::Log)
+            .aria_label("Conversation")
+            .key_context("Chat")
+            .track_focus(&self.focus)
+            .size_full()
+            .font_family(text)
+            .text_size(size)
+            .line_height(relative(1.62))
+            .text_color(color)
+            .on_action(
+                cx.listener(|this, _: &CopySelected, _, cx| match this.selected_text() {
+                    Some(text) => this.copy("selection", text, cx),
+                    None => cx.propagate(),
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SelectEverything, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &ClearSelected, _, cx| {
+                if this.selection.borrow_mut().clear() {
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .on_mouse_move(cx.listener(Self::drag))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
+            .relative()
+            .child(list(self.list.clone(), cx.processor(Self::turn)).size_full())
+            // Messages fade at the edges instead of being cut.
+            .child(fade(canvas, true))
+            .child(fade(canvas, false))
+            .children(self.scrollbar(cx))
+            .children(self.latest(cx))
+    }
+}
+
+fn fade(canvas: gpui::Hsla, top: bool) -> Div {
+    let edge = div().absolute().left_0().right_0().h(px(22.));
+    let (edge, angle) = if top {
+        (edge.top_0(), 180.)
+    } else {
+        (edge.bottom_0(), 0.)
+    };
+    edge.bg(linear_gradient(
+        angle,
+        linear_color_stop(canvas, 0.),
+        linear_color_stop(canvas.opacity(0.), 1.),
+    ))
+}
