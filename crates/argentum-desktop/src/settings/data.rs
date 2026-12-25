@@ -23,13 +23,6 @@ pub struct Provider {
 }
 
 #[derive(Clone)]
-pub struct LocalModel {
-    pub name: &'static str,
-    pub size: &'static str,
-    pub running: bool,
-}
-
-#[derive(Clone)]
 pub struct Import {
     pub app: &'static str,
     pub what: &'static str,
@@ -48,10 +41,8 @@ pub struct Data {
     pub mode: Mode,
     /// Tools that differ from what the mode turns on.
     pub switched: BTreeSet<&'static str>,
-    pub modules: BTreeSet<&'static str>,
     pub allowed: Vec<Allowed>,
     pub providers: Vec<Provider>,
-    pub local: Vec<LocalModel>,
     pub token: bool,
     pub memory: Vec<String>,
     pub corrections: Vec<String>,
@@ -137,12 +128,6 @@ impl Default for Data {
         Self {
             mode: Mode::Automatic,
             switched: BTreeSet::new(),
-            modules: BTreeSet::from([
-                "module.web-search",
-                "module.web-fetch",
-                "module.read-aloud",
-                "module.images",
-            ]),
             allowed: vec![
                 allow(&Where::Chat, command, "git", "git diff --stat", 0, 6),
                 allow(&here, command, "cargo", "cargo test \u{2026}", 0, 42),
@@ -181,18 +166,6 @@ impl Default for Data {
                     models: vec![("Claude Opus 5.6", "1M context")],
                     used: 1_200_000,
                     limit: None,
-                },
-            ],
-            local: vec![
-                LocalModel {
-                    name: "Qwen3 Coder Next",
-                    size: "28.4 GB",
-                    running: true,
-                },
-                LocalModel {
-                    name: "Gemma 4 12B",
-                    size: "7.6 GB",
-                    running: false,
                 },
             ],
             token: false,

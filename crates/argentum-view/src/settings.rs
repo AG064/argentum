@@ -9,7 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::words::{rank, terms};
+use crate::{
+    market::ENGINE,
+    words::{rank, terms},
+};
 use argentum_domain::{
     run_budget::{
         DEFAULT_COMPACT_PERCENT, DEFAULT_MAX_SECONDS, DEFAULT_MAX_TOKENS, MAX_COMPACT_PERCENT,
@@ -141,6 +144,15 @@ impl Place {
             }
             Self::Tools | Self::Approvals => Some(Self::Permissions),
             Self::Sources | Self::Prices | Self::ToolLimits => Some(Self::Usage),
+        }
+    }
+
+    /// The module a page belongs to. The page is there while the module is on.
+    pub fn module(self) -> Option<&'static str> {
+        match self {
+            Self::Voice => Some("module.read-aloud"),
+            Self::LocalModels => Some(ENGINE),
+            _ => None,
         }
     }
 
@@ -365,7 +377,7 @@ const LEVELS: Kind = Kind::Choice(&[
     ("high", "High"),
     ("max", "Max"),
 ]);
-const LOCAL: &str = "local.on";
+const LOCAL: &str = ENGINE;
 const BAR: &str = "shown.status-bar";
 const SW: Kind = Kind::Switch;
 
@@ -679,16 +691,6 @@ pub const SETTINGS: &[Setting] = &[
     .needs("module.images"),
     // Local models
     setting(
-        LOCAL,
-        LocalModels,
-        "Engine",
-        "Run models on this computer",
-        "backend llama.cpp",
-        SW,
-    )
-    .owner()
-    .project(),
-    setting(
         "local.preset",
         LocalModels,
         "Engine",
@@ -786,7 +788,7 @@ pub const SETTINGS: &[Setting] = &[
     .note("Receives the words that are searched for")
     .owner()
     .project()
-    .needs("module.web-search"),
+    .needs("module.web-search/searxng"),
     setting(
         "web.local-addresses",
         Agent,
@@ -1231,7 +1233,9 @@ const KEPT_CHANGES: usize = 100;
 pub struct Book {
     look: UiPreferences,
     values: BTreeMap<&'static str, Value>,
-    modules: Vec<&'static str>,
+    modules: Vec<String>,
+    /// Themes that were added, with their colours.
+    themes: Vec<(String, BTreeMap<String, String>)>,
     changes: Vec<Change>,
 }
 
@@ -1252,8 +1256,38 @@ impl Book {
     }
 
     /// The modules that are on. Settings of the others are not shown.
-    pub fn set_modules(&mut self, modules: Vec<&'static str>) {
+    pub fn set_modules(&mut self, modules: Vec<String>) {
         self.modules = modules;
+    }
+
+    pub fn has_module(&self, id: &str) -> bool {
+        self.modules.iter().any(|module| module == id)
+    }
+
+    /// The themes that were added, so that their colours have a name.
+    pub fn set_themes(&mut self, themes: Vec<(String, BTreeMap<String, String>)>) {
+        self.themes = themes;
+    }
+
+    pub fn themes(&self) -> &[(String, BTreeMap<String, String>)] {
+        &self.themes
+    }
+
+    pub fn theme_colors(&self, name: &str) -> Option<&BTreeMap<String, String>> {
+        let theme = self.themes.iter().find(|(known, _)| known == name);
+        theme.map(|(_, colors)| colors)
+    }
+
+    /// The added theme whose colours are in use.
+    pub fn added_theme(&self) -> Option<&str> {
+        let is = |colors: &BTreeMap<String, String>| *colors == self.look.colors;
+        let theme = self.themes.iter().find(|(_, colors)| is(colors));
+        theme.map(|(name, _)| name.as_str())
+    }
+
+    /// Whether a page is there: some belong to a module.
+    pub fn has_place(&self, place: Place) -> bool {
+        place.module().is_none_or(|module| self.has_module(module))
     }
 
     /// Fills in a stored value. Not a change.
@@ -1276,7 +1310,7 @@ impl Book {
     pub fn is_shown(&self, setting: &Setting) -> bool {
         setting.needs.is_none_or(|id| match find(id) {
             Some(needed) => self.get(needed.id).on() && self.is_shown(needed),
-            None => self.modules.contains(&id),
+            None => self.has_module(id),
         })
     }
 
@@ -1307,8 +1341,8 @@ impl Book {
         } else {
             Before::Value(setting.id, old.clone())
         };
-        let from = if id == "look.theme" && !self.look.colors.is_empty() {
-            "Yours".to_owned()
+        let from = if id == "look.theme" {
+            self.theme_name()
         } else {
             setting.show(&old)
         };
@@ -1343,7 +1377,7 @@ impl Book {
                 theme.show(&Value::is(&self.look.preset))
             })
         } else {
-            "Yours".to_owned()
+            self.added_theme().unwrap_or("Yours").to_owned()
         }
     }
 
@@ -1449,7 +1483,7 @@ pub fn search(text: &str, book: &Book) -> Vec<Hit> {
     let mut found: Vec<(usize, usize, Hit)> = Vec::new();
     for (ix, place) in Place::PAGES.iter().chain(&Place::INSIDE).enumerate() {
         // A provider is found under its own name, not under "Provider".
-        if *place == Place::Provider {
+        if *place == Place::Provider || !book.has_place(*place) {
             continue;
         }
         if let Some(rank) = rank(place.label(), place.words()) {
@@ -1478,6 +1512,7 @@ pub fn search(text: &str, book: &Book) -> Vec<Hit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::market::catalog;
     use argentum_domain::{
         usage_refresh::{DEFAULT_REFRESH_MINUTES, REFRESH_CHOICES},
         usage_settings::StatusBarItem,
@@ -1515,7 +1550,11 @@ mod tests {
             };
             assert_eq!(SETTINGS.iter().filter(same).count(), 1, "{}", setting.id);
             if let Some(needs) = setting.needs {
-                assert!(needs.starts_with("module.") || find(needs).is_some());
+                let (id, variant) = needs.split_once('/').unwrap_or((needs, ""));
+                let is_module = catalog().iter().any(|item| {
+                    item.id == id && (variant.is_empty() || item.variant(variant).is_some())
+                });
+                assert!(is_module || find(needs).is_some(), "{needs}");
             }
         }
         for place in Place::INSIDE {
@@ -1603,7 +1642,7 @@ mod tests {
         let mut book = Book::default();
         for setting in SETTINGS {
             let owner = setting.who == Who::Owner;
-            let guarded = ["usage.run-", "tools.", "devices.", "local.on", "web."]
+            let guarded = ["usage.run-", "tools.", "devices.", "web."]
                 .iter()
                 .any(|start| setting.id.starts_with(start));
             assert_eq!(owner, guarded, "{}", setting.id);
@@ -1662,11 +1701,12 @@ mod tests {
         assert_eq!(first("memory", &book), "Memory");
         assert_eq!(first("revoke", &book), "Always allowed");
         assert_eq!(first("compact context", &book), "models.compact");
-        assert_eq!(first("llama.cpp", &book), "Local models");
         assert_eq!(first("nothing like this", &book), "");
-        // The voice settings wait for their module.
-        assert_eq!(first("pitch", &book), "Voice");
-        book.set_modules(vec!["module.read-aloud"]);
+        // What belongs to a module waits for it.
+        assert_eq!(first("pitch", &book), "");
+        assert_eq!(first("llama.cpp", &book), "");
+        book.set_modules(vec!["module.read-aloud".to_owned(), ENGINE.to_owned()]);
         assert_eq!(first("pitch", &book), "voice.pitch");
+        assert_eq!(first("llama.cpp", &book), "Local models");
     }
 }

@@ -51,7 +51,7 @@ impl Settings {
                 cx,
             ),
         ];
-        if self.data.modules.contains("module.read-aloud") {
+        if self.book.has_place(Place::Voice) {
             let voice = self.book.get("voice.name").word().to_owned();
             rows.push(self.go(None, "Voice", Some(voice.into()), Place::Voice, cx));
         }

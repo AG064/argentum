@@ -51,6 +51,8 @@ const PROMPT: u32 = 0;
 type Parsed = (usize, Rc<Vec<Block>>);
 
 pub struct Chat {
+    /// Answers can be read aloud.
+    speaks: bool,
     turns: Vec<Turn>,
     /// Who answered, shown with the time.
     models: Vec<SharedString>,
@@ -93,6 +95,7 @@ impl Chat {
             view.update(cx, |_, cx| cx.notify()).ok();
         });
         Self {
+            speaks: false,
             turns: Vec::new(),
             models: Vec::new(),
             list,
@@ -105,6 +108,13 @@ impl Chat {
             grab: None,
             pull: None,
             drawn: HashSet::new(),
+        }
+    }
+
+    pub fn set_speaks(&mut self, speaks: bool, cx: &mut Context<Self>) {
+        if self.speaks != speaks {
+            self.speaks = speaks;
+            cx.notify();
         }
     }
 
@@ -1310,7 +1320,9 @@ impl Chat {
             .gap(px(2.))
             .ml(px(-7.))
             .child(self.copy_button(format!("copyturn{ix}"), text.to_owned(), cx))
-            .child(icon_button(("speak", ix), "volume", "Read aloud", cx))
+            .when(self.speaks, |row| {
+                row.child(icon_button(("speak", ix), "volume", "Read aloud", cx))
+            })
             .child(icon_button(("again", ix), "refresh", "Try again", cx))
             .child(icon_button(
                 ("branch", ix),

@@ -61,6 +61,7 @@ fn item(
         suits: None,
         colors: None,
         own: false,
+        found: false,
     }
 }
 
@@ -750,6 +751,30 @@ fn themes() -> Vec<Item> {
             "https://github.com/dracula/dracula-theme",
             [0x282A36, 0xF8F8F2, 0xBD93F9],
             "dark purple",
+        ),
+        theme(
+            "theme.tokyo-night",
+            "Tokyo Night",
+            "Enkia",
+            "https://github.com/enkia/tokyo-night-vscode-theme",
+            [0x1A1B26, 0xC0CAF5, 0x7AA2F7],
+            "dark blue",
+        ),
+        theme(
+            "theme.gruvbox",
+            "Gruvbox",
+            "Pavel Pertsev",
+            "https://github.com/morhetz/gruvbox",
+            [0x282828, 0xEBDBB2, 0xFE8019],
+            "dark warm orange retro",
+        ),
+        theme(
+            "theme.catppuccin-latte",
+            "Catppuccin Latte",
+            "Catppuccin",
+            "https://github.com/catppuccin/catppuccin",
+            [0xEFF1F5, 0x4C4F69, 0x8839EF],
+            "light purple pastel",
         ),
         theme(
             "theme.solarized-light",

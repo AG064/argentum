@@ -18,7 +18,6 @@ macro_rules! icons {
             }
         }
 
-        #[cfg(test)]
         const NAMES: &[&str] = &[$($name),*];
     };
 }
@@ -26,6 +25,7 @@ macro_rules! icons {
 icons![
     "arrow-down",
     "arrow-left",
+    "arrow-right-left",
     "arrow-up",
     "book-open",
     "boxes",
@@ -47,6 +47,8 @@ icons![
     "gauge",
     "git-branch",
     "globe",
+    "graduation-cap",
+    "image",
     "key",
     "list-checks",
     "maximize",
@@ -55,6 +57,7 @@ icons![
     "minus",
     "monitor",
     "moon",
+    "mouse-pointer",
     "node",
     "palette",
     "panel-left",
@@ -81,6 +84,7 @@ icons![
     "triangle-alert",
     "undo",
     "volume",
+    "webhook",
     "workflow",
     "x",
 ];
@@ -99,6 +103,11 @@ impl AssetSource for Assets {
     fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
         Ok(Vec::new())
     }
+}
+
+/// The icon of a name that comes from a list.
+pub fn known(name: &str) -> Option<&'static str> {
+    NAMES.iter().find(|known| **known == name).copied()
 }
 
 /// An icon at the size used beside text.

@@ -16,7 +16,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::theme::theme;
+use crate::theme::{theme, trust};
 
 actions!(
     field,
@@ -118,6 +118,8 @@ pub struct Field {
     max_lines: usize,
     /// Never drawn, copied or read out.
     secret: bool,
+    /// Stands in a question, which has its own fixed colours.
+    asking: bool,
     lines: Rc<Vec<WrappedLine>>,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
@@ -158,6 +160,7 @@ impl Field {
             marked: None,
             max_lines,
             secret: false,
+            asking: false,
             lines: Rc::default(),
             bounds: Bounds::default(),
             line_height: px(20.),
@@ -177,6 +180,16 @@ impl Field {
     pub fn secret(mut self) -> Self {
         self.secret = true;
         self
+    }
+
+    /// Uses the colours of a question instead of the theme's.
+    pub fn asking(mut self) -> Self {
+        self.asking = true;
+        self
+    }
+
+    pub fn label(&self) -> SharedString {
+        self.label.clone()
     }
 
     pub fn text(&self) -> &str {
@@ -673,7 +686,11 @@ fn runs(field: &Field, window: &Window, cx: &App) -> (SharedString, Vec<TextRun>
     let style = window.text_style();
     if field.text.is_empty() {
         let mut run = style.to_run(field.placeholder.len());
-        run.color = theme(cx).text_3;
+        run.color = if field.asking {
+            trust::colors().text_2.opacity(0.75)
+        } else {
+            theme(cx).text_3
+        };
         return (field.placeholder.clone(), vec![run]);
     }
     let marked = field.marked.clone().unwrap_or(0..0);
@@ -771,8 +788,12 @@ impl Element for FieldText {
             .map(|lines| lines.into_vec())
             .unwrap_or_default();
         let lines = Rc::new(lines);
-        let selected = theme(cx).selected();
-        let caret_color = theme(cx).accent_ink;
+        let (selected, caret_color) = if self.0.read(cx).asking {
+            let trust = trust::colors();
+            (trust.text.opacity(0.24), trust.text)
+        } else {
+            (theme(cx).selected(), theme(cx).accent_ink)
+        };
         let focused = self.0.read(cx).focus.is_focused(window);
         self.0.update(cx, |field, _| {
             let empty = field.text.is_empty();

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use argentum_view::{
     domain::UiPreferences,
+    market::Shelf,
     settings::{Place, Unit},
     turn::{Change, Outcome, Turn},
 };
@@ -22,6 +23,7 @@ use crate::{
     field::{Field, FieldEvent},
     icons::{icon, icon_alone, icon_at, logo},
     kit::{Named, Segments, bar, chip, dot, floating, icon_button, live_dot, ring, segments, tip},
+    market::{self, At, Market, MarketEvent},
     sample,
     settings::{Settings, SettingsEvent},
     theme::{arrive, theme, trust},
@@ -76,21 +78,22 @@ pub struct Question {
     pub network: bool,
 }
 
-const MODELS: [(&str, &str, &str, &str); 5] = [
-    ("DeepSeek", "server", "DeepSeek V4.1 Flash", "1M context"),
-    ("DeepSeek", "server", "DeepSeek V4.1 Pro", "1M context"),
-    ("Anthropic", "server", "Claude Opus 5.6", "1M context"),
-    ("This computer", "cpu", "Qwen3 Coder Next", "256k context"),
-    ("This computer", "cpu", "Gemma 4 12B", "128k context"),
-];
 const LEVELS: [&str; 5] = ["Off", "Low", "Medium", "High", "Max"];
 /// The stored words for the levels, in the same order.
 const LEVEL_IDS: [&str; 5] = ["off", "low", "medium", "high", "max"];
 
+/// What the button of a message takes back.
+#[derive(Clone, Copy)]
+enum Undo {
+    Settings,
+    Shelf,
+    /// A change of the look, by its place among the changes.
+    Look(usize),
+}
+
 struct Toast {
     text: SharedString,
-    /// Offers to take back what the settings removed.
-    undo: bool,
+    undo: Option<Undo>,
 }
 
 pub struct Shell {
@@ -107,6 +110,10 @@ pub struct Shell {
     settings: Entity<Settings>,
     /// The settings fill the window instead of the chat.
     in_settings: bool,
+    shelf: Entity<Shelf>,
+    market: Entity<Market>,
+    /// The Marketplace stands where the chat does.
+    in_market: bool,
     /// What "Always allow" covers, and where.
     any: bool,
     place: usize,
@@ -115,7 +122,7 @@ pub struct Shell {
     started: Option<Instant>,
     toast: Option<Toast>,
     toast_ends: Option<Task<()>>,
-    _watch: [Subscription; 4],
+    _watch: [Subscription; 6],
 }
 
 impl Focusable for Shell {
@@ -127,7 +134,9 @@ impl Focusable for Shell {
 impl Shell {
     pub fn new(look: UiPreferences, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(Chat::new);
-        let settings = cx.new(|cx| Settings::new(look, window, cx));
+        let shelf = cx.new(|_| market::shelf());
+        let settings = cx.new(|cx| Settings::new(look, shelf.clone(), window, cx));
+        let market = cx.new(|cx| Market::new(shelf.clone(), window, cx));
         let field = cx.new(|cx| Field::new("Message", "Message Argentum", 9, cx));
         let watch = [
             cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
@@ -135,17 +144,29 @@ impl Shell {
                 FieldEvent::Changed => cx.notify(),
             }),
             cx.subscribe(&chat, |this, _, event, cx| match event {
-                ChatEvent::Said(text) => this.say(text.clone(), false, cx),
+                ChatEvent::Said(text) => this.say(text.clone(), None, cx),
             }),
             cx.subscribe_in(
                 &settings,
                 window,
                 |this, _, event, window, cx| match event {
                     SettingsEvent::Close => this.leave_settings(window, cx),
-                    SettingsEvent::Said(text, undo) => this.say(text.clone(), *undo, cx),
+                    SettingsEvent::Said(text, undo) => {
+                        this.say(text.clone(), undo.then_some(Undo::Settings), cx)
+                    }
+                    SettingsEvent::Removed(text) => this.say(text.clone(), Some(Undo::Shelf), cx),
+                    SettingsEvent::Market(at) => this.show_market(at.clone(), window, cx),
                 },
             ),
-            cx.observe(&settings, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&market, window, |this, _, event, window, cx| {
+                this.market_says(event, window, cx)
+            }),
+            cx.observe(&settings, |this, _, cx| this.follow(cx)),
+            // A button that is gone after it was pressed takes the keyboard with it.
+            cx.on_focus_lost(window, |this, window, cx| {
+                let handle = this.place_focus(cx);
+                window.focus(&handle, cx);
+            }),
         ];
         window.focus(&field.focus_handle(cx), cx);
         let session = |title, group, when, state| Session {
@@ -154,7 +175,7 @@ impl Shell {
             when,
             state,
         };
-        Self {
+        let mut shell = Self {
             focus: cx.focus_handle(),
             chat,
             field,
@@ -184,6 +205,9 @@ impl Shell {
             open: None,
             settings,
             in_settings: false,
+            shelf,
+            market,
+            in_market: false,
             any: false,
             place: 2,
             question: None,
@@ -192,7 +216,86 @@ impl Shell {
             toast: None,
             toast_ends: None,
             _watch: watch,
+        };
+        shell.follow(cx);
+        shell
+    }
+
+    /// Tells the other parts what the settings say.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let book = self.settings.read(cx).book();
+        let (worn, speaks) = (book.theme_name(), book.has_module("module.read-aloud"));
+        self.market
+            .update(cx, |market, cx| market.set_worn(worn, cx));
+        self.chat.update(cx, |chat, cx| chat.set_speaks(speaks, cx));
+        cx.notify();
+    }
+
+    pub fn show_market(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_settings = false;
+        self.in_market = true;
+        self.open = None;
+        self.drawer = false;
+        self.market
+            .update(cx, |market, cx| market.open(at, window, cx));
+        cx.notify();
+    }
+
+    fn market_says(&mut self, event: &MarketEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            MarketEvent::Close => {
+                self.in_market = false;
+                window.focus(&self.field.focus_handle(cx), cx);
+                cx.notify();
+            }
+            MarketEvent::Said(text) => self.say(text.clone(), None, cx),
+            MarketEvent::Removed(text) => self.say(text.clone(), Some(Undo::Shelf), cx),
+            MarketEvent::Wear(name) => {
+                let worn = self
+                    .settings
+                    .update(cx, |settings, cx| settings.wear(name, cx));
+                match worn {
+                    Some(ix) => {
+                        self.say(format!("{name} is in use").into(), Some(Undo::Look(ix)), cx)
+                    }
+                    None => self.say(format!("{name} cannot be used").into(), None, cx),
+                }
+            }
+            MarketEvent::Settings(place) => self.show_settings(Some(*place), window, cx),
+            MarketEvent::Chat(model) => {
+                self.choose("models.chat", model, cx);
+                self.show_home(cx);
+                window.focus(&self.field.focus_handle(cx), cx);
+            }
+            MarketEvent::SearchAddress(address) => self.settings.update(cx, |settings, cx| {
+                settings.set_search_address(address.clone(), cx)
+            }),
         }
+    }
+
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn market(&self) -> &Entity<Market> {
+        &self.market
+    }
+
+    #[cfg(test)]
+    pub fn shelf(&self) -> &Entity<Shelf> {
+        &self.shelf
+    }
+
+    /// What is here is as it was when the window opened.
+    #[cfg(feature = "pictures")]
+    pub fn start_over(&mut self, cx: &mut Context<Self>) {
+        self.shelf.update(cx, |shelf, cx| {
+            *shelf = market::shelf();
+            cx.notify();
+        });
+        self.toast = None;
+    }
+
+    #[cfg(test)]
+    pub fn is_in_market(&self) -> bool {
+        self.in_market && !self.in_settings
     }
 
     #[cfg(any(test, feature = "pictures"))]
@@ -237,16 +340,25 @@ impl Shell {
 
     pub fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.in_settings = false;
-        window.focus(&self.field.focus_handle(cx), cx);
+        let handle = self.place_focus(cx);
+        window.focus(&handle, cx);
         cx.notify();
     }
 
-    fn model(&self, cx: &App) -> usize {
+    /// What has the keyboard when nothing else does.
+    fn place_focus(&self, cx: &App) -> FocusHandle {
+        if self.in_settings {
+            self.settings.focus_handle(cx)
+        } else if self.in_market {
+            self.market.focus_handle(cx)
+        } else {
+            self.field.focus_handle(cx)
+        }
+    }
+
+    fn model(&self, cx: &App) -> SharedString {
         let chosen = self.settings.read(cx).book().get("models.chat");
-        MODELS
-            .iter()
-            .position(|(_, _, model, _)| *model == chosen.word())
-            .unwrap_or(0)
+        chosen.word().to_owned().into()
     }
 
     fn level(&self, cx: &App) -> usize {
@@ -267,6 +379,7 @@ impl Shell {
     }
 
     pub fn show_session(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.in_market = false;
         self.active = Some(ix);
         self.drawer = false;
         self.playing = None;
@@ -279,12 +392,14 @@ impl Shell {
         } else {
             vec![sample::first()]
         };
-        let model = MODELS[self.model(cx)].2;
-        self.chat.update(cx, |chat, cx| chat.show(turns, model, cx));
+        let model = self.model(cx);
+        self.chat
+            .update(cx, |chat, cx| chat.show(turns, &model, cx));
         cx.notify();
     }
 
     pub fn show_home(&mut self, cx: &mut Context<Self>) {
+        self.in_market = false;
         self.active = None;
         self.drawer = false;
         self.playing = None;
@@ -305,9 +420,9 @@ impl Shell {
             turn.apply(change);
         }
         turn.apply(Change::Waiting(true));
-        let model = MODELS[self.model(cx)].2;
+        let model = self.model(cx);
         self.chat.update(cx, |chat, cx| {
-            chat.show(vec![sample::first(), turn], model, cx)
+            chat.show(vec![sample::first(), turn], &model, cx)
         });
         self.ask(cx);
     }
@@ -359,10 +474,10 @@ impl Shell {
         cx.notify();
     }
 
-    fn say(&mut self, text: SharedString, undo: bool, cx: &mut Context<Self>) {
+    fn say(&mut self, text: SharedString, undo: Option<Undo>, cx: &mut Context<Self>) {
         self.toast = Some(Toast { text, undo });
         // Long enough to read it and reach the button.
-        let shown = Duration::from_millis(if undo { 7000 } else { 2200 });
+        let shown = Duration::from_millis(if undo.is_some() { 7000 } else { 2200 });
         self.toast_ends = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(shown).await;
             this.update(cx, |this, cx| {
@@ -382,15 +497,21 @@ impl Shell {
         if self.field.read(cx).text().trim().is_empty() || self.live(cx) {
             return;
         }
+        let known = self.settings.read(cx).usable(cx);
+        if !known.iter().any(|one| one.name == self.model(cx)) {
+            // Never another model than the one that was chosen.
+            self.open = Some(Open::Models);
+            return cx.notify();
+        }
         let text = self.field.update(cx, |field, cx| field.take(window, cx));
-        let model = MODELS[self.model(cx)].2;
+        let model = self.model(cx);
         if self.active.is_none() {
             self.active = Some(1);
             self.chat
-                .update(cx, |chat, cx| chat.show(vec![], model, cx));
+                .update(cx, |chat, cx| chat.show(vec![], &model, cx));
         }
         self.chat.update(cx, |chat, cx| {
-            chat.begin(Turn::new(text.trim().to_owned()), model, cx)
+            chat.begin(Turn::new(text.trim().to_owned()), &model, cx)
         });
         if let Some(ix) = self.active {
             self.sessions[ix].state = State::Live;
@@ -547,7 +668,14 @@ impl Shell {
                     .when(self.is_shown("shown.command-palette", cx), |list| {
                         list.child(self.entry("search", "search", "Search", Some("Ctrl K"), cx))
                     })
-                    .child(self.entry("market", "boxes", "Marketplace", None, cx)),
+                    .child(
+                        self.entry("market", "boxes", "Marketplace", None, cx)
+                            .aria_selected(self.in_market)
+                            .when(self.in_market, |entry| entry.bg(look.pressed))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_market(At::Home, window, cx);
+                            })),
+                    ),
             )
             .child(list)
             .child(
@@ -655,7 +783,7 @@ impl Shell {
 
     fn session(&self, ix: usize, session: &Session, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx);
-        let active = self.active == Some(ix);
+        let active = self.active == Some(ix) && !self.in_market;
         let hover = look.hover;
         div()
             .id(("session", ix))
@@ -741,7 +869,8 @@ impl Shell {
 
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
-        let title = self.active.map(|ix| self.sessions[ix].title);
+        let active = self.active.filter(|_| !self.in_market);
+        let title = active.map(|ix| self.sessions[ix].title);
         div()
             .flex_none()
             .h(px(48.))
@@ -770,7 +899,7 @@ impl Shell {
                     .child(title)
             }))
             .child(div().flex_1())
-            .when(self.active.is_some(), |row| {
+            .when(active.is_some(), |row| {
                 row.child(icon_button("more", "ellipsis", "More", cx))
                     .child(icon_button("panel", "panel-right", "Show side panel", cx))
             })
@@ -883,7 +1012,20 @@ impl Shell {
             send.bg(look.pressed)
                 .child(icon_alone("send", px(18.), look.text_3))
         };
-        let (_, place, model, _) = MODELS[self.model(cx)];
+        let chosen = self.model(cx);
+        let usable = self.settings.read(cx).usable(cx);
+        let mark = usable.iter().find(|one| one.name == chosen);
+        let mark = mark.map(|one| one.mark);
+        let model = if mark.is_some() {
+            chosen
+        } else {
+            "Choose a model".into()
+        };
+        let listens = self
+            .settings
+            .read(cx)
+            .book()
+            .has_module("module.voice-input");
         let level = self.level(cx);
         let mode = self.settings.read(cx).mode().label();
         let ring_shown = self.active.is_some() && self.is_shown("shown.context-meter", cx);
@@ -924,7 +1066,7 @@ impl Shell {
                             .child(
                                 chip(
                                     "model",
-                                    Some(place),
+                                    mark,
                                     model,
                                     (level > 0).then_some(LEVELS[level]),
                                     true,
@@ -959,7 +1101,9 @@ impl Shell {
                             .tooltip(tip("31k of 128k tokens"))
                             .when(ring_shown, |slot| slot.child(ring(0.24, px(17.), cx))),
                     )
-                    .child(icon_button("speak", "mic", "Speak", cx))
+                    .when(listens, |row| {
+                        row.child(icon_button("speak", "mic", "Speak", cx))
+                    })
                     .child(div().w(px(4.)))
                     .child(send),
             )
@@ -987,10 +1131,10 @@ impl Shell {
             .p(px(6.))
             .text_size(look.size(13.5));
         let (now, level) = (self.model(cx), self.level(cx));
-        let mut place = "";
-        for (ix, (name, mark, model, context)) in MODELS.iter().enumerate() {
-            if *name != place {
-                place = name;
+        let mut place = SharedString::default();
+        for (ix, one) in self.settings.read(cx).usable(cx).into_iter().enumerate() {
+            if one.place != place {
+                place = one.place;
                 body = body.child(
                     div()
                         .px(px(9.))
@@ -998,16 +1142,17 @@ impl Shell {
                         .pb(look.space(4.))
                         .text_size(look.size(12.))
                         .text_color(look.text_3)
-                        .child(*name),
+                        .child(place.clone()),
                 );
             }
             let hover = look.hover;
-            let chosen = ix == now;
+            let chosen = one.name == now;
+            let model = one.name.clone();
             body = body.child(
                 div()
                     .id(("model", ix))
                     .role(Role::MenuItemRadio)
-                    .named(*model)
+                    .named(one.name.clone())
                     .aria_selected(chosen)
                     .tab_index(0)
                     .h(look.space(36.))
@@ -1019,19 +1164,19 @@ impl Shell {
                     .cursor_pointer()
                     .when(chosen, |row| row.bg(look.hover))
                     .hover(move |style| style.bg(hover))
-                    .child(icon(mark, look.text_2))
-                    .child(div().flex_1().child(*model))
+                    .child(icon(one.mark, look.text_2))
+                    .child(div().flex_1().child(one.name))
                     .child(if chosen {
                         icon("check", look.text).into_any_element()
                     } else {
                         div()
                             .text_size(look.size(12.))
                             .text_color(look.text_3)
-                            .child(*context)
+                            .child(one.note)
                             .into_any_element()
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.choose("models.chat", MODELS[ix].2, cx);
+                        this.choose("models.chat", &model, cx);
                         this.open = None;
                         cx.notify();
                     })),
@@ -1227,7 +1372,7 @@ impl Shell {
             "This command"
         };
         let place = ["for this run", "in this chat", "in argentum", "everywhere"][self.place];
-        self.say(format!("{what} is allowed {place}").into(), false, cx);
+        self.say(format!("{what} is allowed {place}").into(), None, cx);
         self.answer(true, cx);
     }
 
@@ -1323,6 +1468,21 @@ impl Shell {
             .child(body)
     }
 
+    fn take_back(&mut self, undo: Undo, cx: &mut Context<Self>) {
+        match undo {
+            Undo::Settings => self
+                .settings
+                .update(cx, |settings, cx| settings.take_back(cx)),
+            Undo::Look(ix) => self
+                .settings
+                .update(cx, |settings, cx| settings.undo_change(ix, cx)),
+            Undo::Shelf => self.shelf.update(cx, |shelf, cx| {
+                shelf.take_back();
+                cx.notify();
+            }),
+        }
+    }
+
     fn toast(&self, small: bool, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let look = theme(cx).clone();
         let toast = self.toast.as_ref()?;
@@ -1331,14 +1491,14 @@ impl Shell {
             .role(Role::Status)
             .named(toast.text.clone())
             .pl(px(15.))
-            .pr(px(if toast.undo { 6. } else { 15. }))
+            .pr(px(if toast.undo.is_some() { 6. } else { 15. }))
             .h(look.space(38.))
             .flex()
             .items_center()
             .gap(px(12.))
             .text_size(look.size(13.))
             .child(toast.text.clone())
-            .when(toast.undo, |body| {
+            .when_some(toast.undo, |body, undo| {
                 let hover = look.pressed;
                 body.child(
                     div()
@@ -1356,10 +1516,9 @@ impl Shell {
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover))
                         .child("Undo")
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.toast = None;
-                            this.settings
-                                .update(cx, |settings, cx| settings.take_back(cx));
+                            this.take_back(undo, cx);
                             cx.notify();
                         })),
                 )
@@ -1480,6 +1639,8 @@ impl Render for Shell {
         let small = narrow(window);
         let main: AnyElement = if self.in_settings {
             div().into_any_element()
+        } else if self.in_market {
+            self.market.clone().into_any_element()
         } else if self.active.is_none() {
             self.home(cx).into_any_element()
         } else {
@@ -1530,6 +1691,8 @@ impl Render for Shell {
                         .update(cx, |settings, cx| settings.back(window, cx));
                 } else if this.open.take().is_some() || std::mem::take(&mut this.drawer) {
                     cx.notify();
+                } else if this.in_market {
+                    this.market.update(cx, |market, cx| market.back(window, cx));
                 } else if this.live(cx) {
                     this.stop(cx);
                 }

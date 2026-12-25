@@ -9,6 +9,7 @@ mod chat;
 mod field;
 mod icons;
 mod kit;
+mod market;
 #[cfg(feature = "pictures")]
 mod pictures;
 mod sample;
@@ -28,6 +29,7 @@ pub fn prepare(cx: &mut App, preferences: &UiPreferences) {
     chat::bind(cx);
     shell::bind(cx);
     settings::bind(cx);
+    market::bind(cx);
 }
 
 pub fn options(cx: &App) -> WindowOptions {

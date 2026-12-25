@@ -3,11 +3,11 @@
 
 //! One row for one setting, whatever its kind, and the rows that are not settings.
 
+use argentum_view::market::{ENGINE, Kind as MarketKind};
 use argentum_view::settings::{Kind, Place, Reach, Refused, SETTINGS, Setting, Unit, Value, find};
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Role, SharedString, Window, div, prelude::*, px, relative,
-    uniform_list,
+    AnyElement, App, Context, Div, Entity, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    Pixels, Role, SharedString, Window, div, prelude::*, px, uniform_list,
 };
 
 use super::{Drag, Key, Settings, data::VOICES};
@@ -15,8 +15,8 @@ use crate::{
     field::Field,
     icons::{icon, icon_at},
     kit::{
-        Named, Segments, below, button, floating, icon_button, input, name, panel, part_at, row,
-        segments, select, slider, switch,
+        Named, Segments, below, button, floating, icon_button, input, name, panel, part_at,
+        pressable, quiet, row, section, segments, select, slider, switch,
     },
     theme::{family, theme},
 };
@@ -84,32 +84,7 @@ impl Settings {
         rows: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let look = theme(cx);
-        div()
-            .pt(look.space(if title.is_empty() { 20. } else { 26. }))
-            .when(!title.is_empty(), |section| {
-                section.child(
-                    div()
-                        .pb(look.space(8.))
-                        .px(px(2.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_size(look.size(12.5))
-                        .text_color(look.text_2)
-                        .child(
-                            div()
-                                .id(title)
-                                .role(Role::Heading)
-                                .named(title)
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(title),
-                        )
-                        .children(right),
-                )
-            })
-            .child(panel(rows, cx))
-            .into_any_element()
+        section(title, right, panel(rows, cx), cx)
     }
 
     /// The project a group counts for, beside its title.
@@ -215,7 +190,7 @@ impl Settings {
                     self.picker(setting, &value, list, cx)
                 }
             }
-            Kind::Pick { .. } => self.picker(setting, &value, self.choices(setting), cx),
+            Kind::Pick { .. } => self.picker(setting, &value, self.choices(setting, cx), cx),
             Kind::Amount { min, max, unit, .. } => {
                 let slides = matches!(unit, Unit::Percent | Unit::Pixels | Unit::Step);
                 if let (true, Some(amount)) = (slides, value.amount()) {
@@ -613,7 +588,7 @@ impl Settings {
 
     // Lists
 
-    fn choices(&self, setting: &Setting) -> Vec<Choice> {
+    fn choices(&self, setting: &Setting, cx: &App) -> Vec<Choice> {
         let mut list: Vec<Choice> = match setting.id {
             _ if setting.is_font() => {
                 let default = setting.default();
@@ -630,17 +605,17 @@ impl Settings {
                 .map(|(voice, language)| Choice::new(voice, language))
                 .collect(),
             _ => {
+                let shelf = self.shelf.read(cx);
+                let models = shelf.here(MarketKind::Model).into_iter();
+                let local = models
+                    .filter(|model| shelf.is_on(ENGINE) && shelf.have(&model.id).is_some())
+                    .map(|model| Choice::new(&model.name, "This computer"));
                 let hosted = self.data.providers.iter().flat_map(|provider| {
                     provider
                         .models
                         .iter()
                         .map(|(model, _)| Choice::new(model, provider.name))
                 });
-                let local = self
-                    .data
-                    .local
-                    .iter()
-                    .map(|model| Choice::new(model.name, "This computer"));
                 hosted.chain(local).collect()
             }
         };
@@ -658,14 +633,14 @@ impl Settings {
     }
 
     /// Whether the list of a setting is long enough to have a search.
-    pub fn is_long(&mut self, id: &str, window: &Window) -> bool {
+    pub fn is_long(&mut self, id: &str, window: &Window, cx: &App) -> bool {
         let Some(setting) = find(id).filter(|one| matches!(one.kind, Kind::Pick { .. })) else {
             return false;
         };
         if setting.is_font() {
             self.read_fonts(window);
         }
-        self.choices(setting).len() > SHORT
+        self.choices(setting, cx).len() > SHORT
     }
 
     fn read_fonts(&mut self, window: &Window) {
@@ -887,39 +862,7 @@ impl Settings {
         cx: &Context<Self>,
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<Div> {
-        let look = theme(cx);
-        let (hover, pressed, focus) = (look.hover, look.pressed, look.accent_ink);
-        let id = SharedString::from(format!("row {label}"));
-        div()
-            .id(id.clone())
-            .group(id.clone())
-            .relative()
-            .role(Role::Button)
-            .named(label)
-            .tab_index(0)
-            .w_full()
-            .min_h(look.space(50.))
-            .px(px(16.))
-            .py(look.space(9.))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .rounded(look.round(11.))
-            .text_size(look.size(13.5))
-            .line_height(relative(1.4))
-            .cursor_pointer()
-            .focus_visible(move |style| style.border_1().border_color(focus))
-            // Stands inside the panel, so its corners never meet the panel's.
-            .child(
-                div()
-                    .absolute()
-                    .inset(px(4.))
-                    .rounded(look.round(8.))
-                    .group_hover(id.clone(), move |style| style.bg(hover))
-                    .id("over")
-                    .group_active(id, move |style| style.bg(pressed)),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
+        pressable(label, cx).on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
     }
 
     /// Opens a page in the browser.
@@ -980,26 +923,7 @@ impl Settings {
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        let look = theme(cx);
-        let label = label.into();
-        let (hover, text, focus) = (look.hover, look.text, look.accent_ink);
-        div()
-            .id(id.into())
-            .role(Role::Button)
-            .named(label.clone())
-            .tab_index(0)
-            .flex_none()
-            .h(look.space(28.))
-            .px(px(9.))
-            .flex()
-            .items_center()
-            .rounded(look.round(7.))
-            .text_size(look.size(12.5))
-            .text_color(look.text_2)
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover).text_color(text))
-            .focus_visible(move |style| style.border_1().border_color(focus))
-            .child(label)
+        quiet(id.into(), label, cx)
             .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
             .into_any_element()
     }
