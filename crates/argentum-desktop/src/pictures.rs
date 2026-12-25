@@ -12,7 +12,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use argentum_view::{domain::UiPreferences, market::Kind, settings::Place, turn::Turn};
+use argentum_view::{
+    access::Mode,
+    desk::News,
+    domain::{AppEvent, TaskLifecycle, UiPreferences},
+    market::Kind,
+    settings::Place,
+};
 use gpui::{
     AppContext, AsyncApp, Bounds, Context, Pixels, Size, Window, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
@@ -21,7 +27,7 @@ use gpui::{
 use crate::{
     icons,
     market::{At, Market},
-    prepare, sample,
+    prepare,
     shell::{Open, Shell},
     theme::Theme,
 };
@@ -73,14 +79,39 @@ fn question(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_question(cx);
 }
 
-fn scope(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
-    shell.show_question(cx);
-    shell.open = Some(Open::Always);
+/// A command that is longer than its box.
+fn long_question(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    use argentum_view::domain::{ApprovalRequest, ApprovalScope, Capability, Sha256Digest};
+    shell.show_live(cx);
+    let run_id = shell.desk().working().expect("a run that works");
+    let lines = (1..=24).map(|ix| format!("Copy-Item logs\\day-{ix}.txt backup\\day-{ix}.txt\n"));
+    let lines: String = lines.collect();
+    let request = ApprovalRequest {
+        id: Default::default(),
+        run_id,
+        tool_id: "execute_shell".into(),
+        action: "Execute explicit shell command".into(),
+        target: format!(
+            "{lines}\n[512 more bytes not shown]\ncwd tools; timeout 120000 ms; environment RUST_LOG"
+        ),
+        binding: Sha256Digest(String::new()),
+        reason: "Argentum requested permission to execute explicit shell command.".into(),
+        capabilities: vec![Capability::ExecuteShell],
+        scope: ApprovalScope::Once,
+        expires_at: None,
+    };
+    event(shell, AppEvent::ApprovalRequested(request), cx);
+    shell.wait_to_answer();
 }
 
-fn models(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+fn scope(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_question(cx);
+    shell.open = Some(Open::Wider);
+}
+
+fn models(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     shell.show_home(cx);
-    shell.open = Some(Open::Models);
+    shell.show_open(Open::Models, window, cx);
 }
 
 fn live(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
@@ -114,6 +145,143 @@ fn typed(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
             cx,
         )
     });
+}
+
+fn modes(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_home(cx);
+    shell.show_open(Open::Modes, window, cx);
+}
+
+/// One provider gave no list, and says why.
+fn models_trouble(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    models(shell, window, cx);
+    let order = Box::new(argentum_view::domain::AppCommand::ListProviderModels {
+        provider_id: "anthropic".into(),
+    });
+    let error = "provider returned HTTP 401".into();
+    shell.hear_one(News::Failed { order, error }, cx);
+}
+
+fn full_mode(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_home(cx);
+    shell.show_wanted(Mode::FullAccess);
+}
+
+fn projects_menu(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_home(cx);
+    shell.show_open(Open::Projects, window, cx);
+}
+
+fn chat_menu(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    let chat = shell.desk().open().expect("an open chat");
+    shell.show_open(Open::Chat(chat), window, cx);
+}
+
+fn title_menu(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    let chat = shell.desk().open().expect("an open chat");
+    shell.show_open(Open::Title(chat), window, cx);
+}
+
+fn rename(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_rename(1, window, cx);
+}
+
+fn event(shell: &mut Shell, event: AppEvent, cx: &mut Context<Shell>) {
+    shell.hear_one(News::Event(Box::new(event)), cx);
+}
+
+/// A run with a plan, and messages that wait for it.
+fn waits(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    let run_id = shell.desk().working().expect("a run that works");
+    let titles = [
+        ("Find where the rows are written", true),
+        ("Report progress from the loop", true),
+        ("Add a test for uneven batches", false),
+        ("Run the tests of the store", false),
+    ];
+    let steps =
+        titles
+            .iter()
+            .enumerate()
+            .map(|(ix, (title, complete))| argentum_view::domain::PlanStep {
+                id: format!("stage-{ix}"),
+                title: (*title).into(),
+                detail: String::new(),
+                complete: *complete,
+                blocked: false,
+            });
+    let steps = steps.collect();
+    event(shell, AppEvent::PlanUpdated { run_id, steps }, cx);
+    let now = crate::shell::now_ms();
+    shell
+        .desk()
+        .send("Use rows, not percent, for small files", now);
+    shell
+        .desk()
+        .send_after("Then write the release note for this", now);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
+fn plan(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    waits(shell, window, cx);
+    shell.show_plan();
+}
+
+fn asks_back(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    let run_id = shell.desk().working().expect("a run that works");
+    let question = AppEvent::QuestionAsked {
+        run_id,
+        question: "Two tables hold old sessions. Which one should the import read?".into(),
+        choices: vec!["sessions_v1".into(), "archive".into(), "Both".into()],
+    };
+    event(shell, question, cx);
+    let lifecycle = TaskLifecycle::Complete;
+    event(shell, AppEvent::RunStatusChanged { run_id, lifecycle }, cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
+fn failed(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    let run = shell.desk().working().expect("a run that works");
+    let error = Some("provider returned retryable HTTP 429".into());
+    let taken = true;
+    shell.hear_one(News::Sent { run, taken, error }, cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
+fn notice(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    let chat = shell.desk().open().expect("an open chat");
+    shell.desk().choose_model("anthropic", "claude-sonnet");
+    let order = Box::new(argentum_view::domain::AppCommand::SetSessionModel {
+        session_id: chat,
+        model: Some("claude-sonnet".into()),
+    });
+    let error = "that model has no known context window as large as the selected model's limits";
+    let error = error.into();
+    shell.hear_one(News::Failed { order, error }, cx);
+}
+
+fn starts(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_start(cx);
+}
+
+fn no_project(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_start(cx);
+    shell.hear_one(News::NoProject, cx);
+}
+
+fn not_started(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_start(cx);
+    shell.hear_one(
+        News::NotStarted("Argentum is already open. Close it and try again.".into()),
+        cx,
+    );
 }
 
 /// Opens a page of the settings.
@@ -370,6 +538,32 @@ const SCENES: &[Scene] = &[
         (940., 500.),
         permissions,
     ),
+    scene("menu-modes", "argentum", 1., WIDE, modes),
+    scene("menu-modes-light", "silver", 1., WIDE, modes),
+    scene("menu-trouble", "argentum", 1., WIDE, models_trouble),
+    scene("menu-full", "argentum", 1., WIDE, full_mode),
+    scene("menu-full-light", "silver", 1., WIDE, full_mode),
+    scene("menu-projects", "argentum", 1., WIDE, projects_menu),
+    scene("menu-chat", "argentum", 1., WIDE, chat_menu),
+    scene("menu-chat-light", "silver", 1., WIDE, chat_menu),
+    scene("menu-title", "argentum", 1., WIDE, title_menu),
+    scene("rename-dark", "argentum", 1., WIDE, rename),
+    scene("waits-dark", "argentum", 1., WIDE, waits),
+    scene("waits-light", "silver", 1., WIDE, waits),
+    scene("waits-150", "argentum", 1.5, (1100., 660.), waits),
+    scene("waits-small", "silver", 1., (520., 760.), waits),
+    scene("plan-dark", "argentum", 1., WIDE, plan),
+    scene("plan-light", "silver", 1., WIDE, plan),
+    scene("asks-dark", "argentum", 1., WIDE, asks_back),
+    scene("asks-light", "silver", 1., WIDE, asks_back),
+    scene("failed-dark", "argentum", 1., WIDE, failed),
+    scene("failed-light", "silver", 1., WIDE, failed),
+    scene("notice-dark", "argentum", 1., WIDE, notice),
+    scene("notice-light", "silver", 1., WIDE, notice),
+    scene("start-dark", "argentum", 1., WIDE, starts),
+    scene("start-none", "argentum", 1., WIDE, no_project),
+    scene("start-none-light", "silver", 1., WIDE, no_project),
+    scene("start-failed", "argentum", 1., WIDE, not_started),
     scene("home-dark", "argentum", 1., WIDE, home),
     scene("home-light", "silver", 1., WIDE, home),
     scene("chat-dark", "argentum", 1., WIDE, chat),
@@ -381,6 +575,14 @@ const SCENES: &[Scene] = &[
     scene("live-light", "silver", 1., WIDE, live),
     scene("question-dark", "argentum", 1., WIDE, question),
     scene("question-light", "silver", 1., WIDE, question),
+    scene("question-long", "argentum", 1., WIDE, long_question),
+    scene(
+        "question-long-150",
+        "silver",
+        1.5,
+        (1100., 660.),
+        long_question,
+    ),
     scene("scope-dark", "argentum", 1., WIDE, scope),
     scene("models-dark", "argentum", 1., WIDE, models),
     scene("models-light", "silver", 1., WIDE, models),
@@ -419,6 +621,13 @@ pub fn asked() -> bool {
     true
 }
 
+fn look(preset: &str) -> UiPreferences {
+    UiPreferences {
+        preset: preset.into(),
+        ..UiPreferences::default()
+    }
+}
+
 fn title() -> String {
     format!("Argentum pictures {}", std::process::id())
 }
@@ -445,7 +654,7 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
     let window: WindowHandle<Shell> = cx
         .update(|cx| {
             cx.open_window(hidden(size(px(1280.), px(840.))), |window, cx| {
-                cx.new(|cx| Shell::new(UiPreferences::default(), window, cx))
+                cx.new(|cx| Shell::new(crate::shell::Source::Sample, window, cx))
             })
         })
         .await?;
@@ -458,15 +667,11 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
             continue;
         }
         cx.update(|cx| {
-            let preferences = UiPreferences {
-                preset: scene.preset.into(),
-                ..UiPreferences::default()
-            };
-            cx.set_global(Theme::new(&preferences));
+            cx.set_global(Theme::new(&look(scene.preset)));
         });
         window.update(cx, |shell, window, cx| {
             shell.leave_settings(window, cx);
-            shell.start_over(cx);
+            shell.start_over(look(scene.preset), cx);
             shell.settings().clone().update(cx, |settings, cx| {
                 settings.start_over(scene.preset, window, cx)
             });
@@ -532,7 +737,7 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
         for scene in SCENES.iter().filter(is_page) {
             window.update(cx, |shell, window, cx| {
                 shell.leave_settings(window, cx);
-                shell.start_over(cx);
+                shell.start_over(look("argentum"), cx);
                 shell.settings().clone().update(cx, |settings, cx| {
                     settings.start_over("argentum", window, cx)
                 });
@@ -562,11 +767,10 @@ fn speed(window: WindowHandle<Shell>, cx: &mut AsyncApp) -> gpui::Result<()> {
     let before = win::memory();
     let start = Instant::now();
     window.update(cx, |shell, _, cx| {
-        shell.show_session(1, cx);
-        let turns: Vec<Turn> = (0..5000).map(|_| sample::first()).collect();
-        shell
-            .chat()
-            .update(cx, |chat, cx| chat.show(turns, "DeepSeek V4.1 Flash", cx));
+        shell.show_session(0, cx);
+        let first = shell.chat().read(cx).turns()[0].clone();
+        let turns: Vec<_> = (0..5000).map(|_| (first.clone(), "Model".into())).collect();
+        shell.chat().update(cx, |chat, cx| chat.show(turns, cx));
     })?;
     frame(window, cx)?;
     println!("10,000 messages open in {:?}", start.elapsed());

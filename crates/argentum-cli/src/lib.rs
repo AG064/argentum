@@ -2500,6 +2500,15 @@ impl LocalCommandHandle {
         Ok(self.runtime.conversation_page_before(session, before)?)
     }
 
+    /// What a finished command wrote, while it is kept in memory.
+    pub fn command_output(
+        &self,
+        session: argentum_domain::SessionId,
+        call: argentum_domain::ToolCallId,
+    ) -> Option<String> {
+        self.runtime.command_output(session, call)
+    }
+
     /// One file attached to a stored message, for its larger preview.
     pub fn message_attachment_content(
         &self,

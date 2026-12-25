@@ -172,14 +172,17 @@ impl Settings {
         let mut sections = vec![self.themes(small, cx)];
         sections.extend(self.group(Place::Appearance, "Text and space", Vec::new(), cx));
         sections.extend(self.group(Place::Appearance, "Fonts", Vec::new(), cx));
-        let shown = self.go(
-            None,
-            "What is shown",
-            self.set_shown().map(Into::into),
-            Place::Shown,
-            cx,
-        );
-        sections.extend(self.group(Place::Appearance, "Layout", vec![shown], cx));
+        let shown = self.book.has_place(Place::Shown).then(|| {
+            self.go(
+                None,
+                "What is shown",
+                self.set_shown().map(Into::into),
+                Place::Shown,
+                cx,
+            )
+        });
+        let shown = shown.into_iter().collect();
+        sections.extend(self.group(Place::Appearance, "Layout", shown, cx));
         sections
     }
 
@@ -240,17 +243,19 @@ impl Settings {
             .gap(px(if small { 10. } else { 8. }))
             .children(tiles)
             .into_any_element();
-        self.section(
-            "Theme",
-            vec![
-                tiles,
-                self.go(None, "Your theme", None, Place::YourTheme, cx),
+        let mut rows = vec![
+            tiles,
+            self.go(None, "Your theme", None, Place::YourTheme, cx),
+        ];
+        // More of them stand in the Marketplace, which goes with the other pages.
+        if self.book.has_place(Place::General) {
+            rows.push(
                 self.opens(None, "More themes".into(), None, cx, |_, _, cx| {
                     cx.emit(SettingsEvent::Market(At::Kind(MarketKind::Theme)))
                 }),
-            ],
-            cx,
-        )
+            );
+        }
+        self.section("Theme", rows, cx)
     }
 
     fn tile(

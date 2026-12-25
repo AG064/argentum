@@ -2456,6 +2456,16 @@ impl RuntimeService {
             .conversation_page_before(self.project_id, session_id, before)?)
     }
 
+    /// What a finished command of a session wrote, for the owner's own view. It is
+    /// kept in memory only, so there is none after a restart.
+    pub fn command_output(
+        &self,
+        session_id: SessionId,
+        call: argentum_domain::ToolCallId,
+    ) -> Option<String> {
+        self.long_output.call_text(call, session_id)
+    }
+
     /// One file attached to a stored message of a session, for its larger
     /// preview. Nothing when the message has no such file.
     pub fn message_attachment_content(

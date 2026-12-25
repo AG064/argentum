@@ -7,13 +7,14 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
 use argentum_view::{
     code,
     markdown::{Align, Block, Rich, blocks},
-    turn::{Change, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
+    turn::{Act, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
 };
 use gpui::{
     AnimationExt, AnyElement, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
@@ -25,7 +26,7 @@ use gpui::{
 
 use crate::{
     icons::{icon, icon_alone, icon_at},
-    kit::{Named, button, chip, counts, dot, icon_button, live_dot},
+    kit::{Named, button, counts, dot, icon_button, live_dot},
     theme::{Theme, arrive, theme},
     words::{At, Look, Shared, Spot, Words, range_in},
 };
@@ -43,24 +44,39 @@ pub fn bind(cx: &mut gpui::App) {
 
 pub enum ChatEvent {
     Said(SharedString),
+    /// A button of one run was pressed.
+    Act(usize, Act),
+    /// The lines of a change are to be seen, or what a command wrote.
+    Lines(String),
+    Output(String),
+    /// The first message is close, so what stood before it is wanted.
+    Older,
 }
 
 /// Address of the prompt. Steps follow it.
 const PROMPT: u32 = 0;
+/// Address of the first run of a chat. Older ones come before it, so an address stays
+/// the same when they arrive.
+pub const FIRST: u32 = 1 << 30;
 
 type Parsed = (usize, Rc<Vec<Block>>);
 
 pub struct Chat {
     /// Answers can be read aloud.
     speaks: bool,
-    turns: Vec<Turn>,
+    turns: Vec<Arc<Turn>>,
     /// Who answered, shown with the time.
     models: Vec<SharedString>,
+    /// The address of the first one.
+    first: usize,
     list: ListState,
     focus: FocusHandle,
     pub selection: Shared,
     /// Steps opened by hand, as message and step.
     open: HashSet<(usize, usize)>,
+    /// Commands whose output was asked for.
+    asked: HashSet<(usize, usize)>,
+    pages: bool,
     /// Work opened or folded by hand. Otherwise it is open while the run works.
     folded: HashMap<usize, bool>,
     parsed: HashMap<(usize, usize), Parsed>,
@@ -70,6 +86,8 @@ pub struct Chat {
     /// Scrolls on while a selection is dragged past the edge.
     pull: Option<Task<()>>,
     drawn: HashSet<(usize, usize)>,
+    /// Other messages stand here than before, and they may not fill the window.
+    fresh: bool,
 }
 
 impl EventEmitter<ChatEvent> for Chat {}
@@ -91,23 +109,34 @@ impl Chat {
         })
         .detach();
         let view = cx.weak_entity();
-        list.set_scroll_handler(move |_, _, cx| {
-            view.update(cx, |_, cx| cx.notify()).ok();
+        list.set_scroll_handler(move |event, _, cx| {
+            let top = event.visible_range.start < 4;
+            view.update(cx, |_, cx| {
+                if top {
+                    cx.emit(ChatEvent::Older);
+                }
+                cx.notify();
+            })
+            .ok();
         });
         Self {
             speaks: false,
             turns: Vec::new(),
             models: Vec::new(),
+            first: FIRST as usize,
             list,
             focus: cx.focus_handle(),
             selection: Shared::default(),
             open: HashSet::new(),
+            asked: HashSet::new(),
+            pages: true,
             folded: HashMap::new(),
             parsed: HashMap::new(),
             copied: None,
             grab: None,
             pull: None,
             drawn: HashSet::new(),
+            fresh: false,
         }
     }
 
@@ -118,47 +147,87 @@ impl Chat {
         }
     }
 
-    pub fn show(&mut self, turns: Vec<Turn>, model: &str, cx: &mut Context<Self>) {
-        self.models = vec![SharedString::from(model.to_owned()); turns.len()];
-        self.drawn = turns
-            .iter()
-            .enumerate()
-            .flat_map(|(ix, turn)| (0..turn.steps().len()).map(move |step| (ix, step)))
-            .collect();
-        self.turns = turns;
+    /// Shows another chat, from its end.
+    pub fn show(&mut self, turns: Vec<(Arc<Turn>, SharedString)>, cx: &mut Context<Self>) {
+        self.first = FIRST as usize;
+        (self.turns, self.models) = turns.into_iter().unzip();
+        self.drawn.clear();
+        self.settled(0..self.turns.len());
         self.open.clear();
+        self.asked.clear();
         self.folded.clear();
         self.parsed.clear();
         self.selection.borrow_mut().clear();
         self.list.reset(self.turns.len());
-        cx.notify();
+        self.go_to_end(cx);
+        self.fresh = true;
     }
 
-    pub fn begin(&mut self, turn: Turn, model: &str, cx: &mut Context<Self>) {
-        self.begin_quietly(turn, model, cx);
-        self.list.set_follow_mode(FollowMode::Tail);
-        self.list.scroll_to_end();
+    pub fn len(&self) -> usize {
+        self.turns.len()
     }
 
-    /// Adds a message without moving the reader, as when it comes from elsewhere.
-    pub fn begin_quietly(&mut self, turn: Turn, model: &str, cx: &mut Context<Self>) {
-        self.turns.push(turn);
-        self.models.push(model.to_owned().into());
-        let at = self.list.item_count();
-        self.list.splice(at..at, 1);
-        cx.notify();
-    }
-
-    pub fn apply(&mut self, change: Change, cx: &mut Context<Self>) {
-        if let Some(turn) = self.turns.last_mut() {
-            turn.apply(change);
-            let last = self.turns.len() - 1;
-            self.list.remeasure_items(last..last + 1);
-            cx.notify();
+    /// The same runs again, some of them changed. The place in the chat stays.
+    pub fn replace(&mut self, turns: Vec<(Arc<Turn>, SharedString)>, cx: &mut Context<Self>) {
+        for (ix, (turn, model)) in turns.into_iter().enumerate() {
+            if !Arc::ptr_eq(&self.turns[ix], &turn) || self.models[ix] != model {
+                self.set(ix, turn, model, cx);
+            }
         }
     }
 
-    pub fn turns(&self) -> &[Turn] {
+    /// Whether problems can lead to pages of the settings.
+    pub fn set_pages(&mut self, pages: bool) {
+        self.pages = pages;
+    }
+
+    /// These steps were there before, so they do not arrive.
+    fn settled(&mut self, rows: std::ops::Range<usize>) {
+        for row in rows {
+            let steps = self.turns[row].steps().len();
+            let address = self.first + row;
+            self.drawn.extend((0..steps).map(|step| (address, step)));
+        }
+    }
+
+    /// Puts older runs in front. What is read stays where it is.
+    pub fn older(&mut self, turns: Vec<(Arc<Turn>, SharedString)>, cx: &mut Context<Self>) {
+        let count = turns.len();
+        self.first -= count;
+        let (turns, models): (Vec<_>, Vec<_>) = turns.into_iter().unzip();
+        self.turns.splice(0..0, turns);
+        self.models.splice(0..0, models);
+        self.settled(0..count);
+        self.list.splice(0..0, count);
+        self.fresh = count > 0;
+        cx.notify();
+    }
+
+    /// Changes one run in place, or adds it at the end without moving the reader.
+    pub fn set(&mut self, ix: usize, turn: Arc<Turn>, model: SharedString, cx: &mut Context<Self>) {
+        if ix < self.turns.len() {
+            if self.turns[ix].is_live() && !turn.is_live() {
+                self.settled(ix..ix + 1);
+            }
+            self.turns[ix] = turn;
+            self.models[ix] = model;
+            self.list.remeasure_items(ix..ix + 1);
+        } else {
+            self.turns.push(turn);
+            self.models.push(model);
+            self.list.splice(ix..ix, 1);
+        }
+        cx.notify();
+    }
+
+    pub fn go_to_end(&mut self, cx: &mut Context<Self>) {
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.list.scroll_to_end();
+        cx.notify();
+    }
+
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn turns(&self) -> &[Arc<Turn>] {
         &self.turns
     }
 
@@ -178,12 +247,14 @@ impl Chat {
 
     /// Opens the work of one message with every step in it.
     #[cfg(any(test, feature = "pictures"))]
-    pub fn open_all(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub fn open_all(&mut self, row: usize, cx: &mut Context<Self>) {
+        let ix = self.first + row;
         self.folded.insert(ix, true);
-        self.open
-            .extend((0..self.turns[ix].steps().len()).map(|step| (ix, step)));
-        self.list.remeasure_items(ix..ix + 1);
-        cx.notify();
+        for step in 0..self.turns[row].steps().len() {
+            if !self.open.contains(&(ix, step)) {
+                self.toggle(ix, step, cx);
+            }
+        }
     }
 
     #[cfg(any(test, feature = "pictures"))]
@@ -208,13 +279,14 @@ impl Chat {
         self.folded
             .get(&ix)
             .copied()
-            .unwrap_or_else(|| self.turns[ix].is_live())
+            .unwrap_or_else(|| self.turns[ix - self.first].is_live())
     }
 
     /// Every text of the conversation with its address, in reading order. The screen
     /// uses the same addresses, so copying gives what is selected.
     fn texts(&self, mut each: impl FnMut(At, &str, usize)) {
-        for (ix, turn) in self.turns.iter().enumerate() {
+        for (row, turn) in self.turns.iter().enumerate() {
+            let ix = self.first + row;
             each([ix as u32, PROMPT, 0, 0], &turn.prompt, 1);
             let answer = turn.answer();
             let open = self.work_open(ix);
@@ -242,6 +314,7 @@ impl Chat {
                         }
                     }
                     Step::Edited { diff, .. } if expanded => each(at(1, 0), diff, 1),
+                    Step::Told(text) => each(at(0, 0), text, 1),
                     _ => {}
                 }
             }
@@ -305,10 +378,39 @@ impl Chat {
     fn toggle(&mut self, turn: usize, step: usize, cx: &mut Context<Self>) {
         if !self.open.remove(&(turn, step)) {
             self.open.insert((turn, step));
+            self.want(turn, step, cx);
         }
         self.list.pause_following_tail();
-        self.list.remeasure_items(turn..turn + 1);
+        self.remeasure(turn);
         cx.notify();
+    }
+
+    fn remeasure(&self, turn: usize) {
+        let row = turn - self.first;
+        self.list.remeasure_items(row..row + 1);
+    }
+
+    /// Asks for what an opened step shows, when it is not here yet.
+    fn want(&mut self, turn: usize, step: usize, cx: &mut Context<Self>) {
+        match self.turns[turn - self.first].steps().get(step) {
+            Some((_, Step::Edited { diff, record, .. }))
+                if diff.is_empty() && !record.is_empty() =>
+            {
+                cx.emit(ChatEvent::Lines(record.clone()));
+            }
+            Some((
+                key,
+                Step::Ran {
+                    output, outcome, ..
+                },
+            )) if output.is_empty()
+                && !matches!(outcome, Outcome::Running | Outcome::Skipped)
+                && self.asked.insert((turn, step)) =>
+            {
+                cx.emit(ChatEvent::Output(key.0.clone()));
+            }
+            _ => {}
+        }
     }
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -458,8 +560,9 @@ impl Chat {
         )
     }
 
-    fn turn(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let turn = self.turns[ix].clone();
+    fn turn(&mut self, row: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let turn = self.turns[row].clone();
+        let ix = self.first + row;
         let space = theme(cx).space(26.);
         let width = theme(cx).chat_width;
         let answer = turn.answer();
@@ -478,13 +581,19 @@ impl Chat {
         if has_work || turn.is_live() {
             column = column.child(self.work(ix, &turn, answer, cx));
         }
-        if let Some(number) = answer
-            && let Step::Said { text, .. } = &turn.steps()[number].1
-        {
+        let text = answer.and_then(|number| match &turn.steps()[number].1 {
+            Step::Said { text, .. } => Some((number, text)),
+            _ => None,
+        });
+        if let Some((number, text)) = text {
+            column = column.child(self.prose(ix, number, text, cx));
+        }
+        if !turn.is_live() {
+            let last = row + 1 == self.turns.len();
             column = column
-                .child(self.prose(ix, number, text, cx))
-                .children(self.files(ix, &turn, cx))
-                .child(self.footer(ix, &turn, text, cx));
+                .children(self.files(&turn, cx))
+                .children(self.problem(row, &turn, cx))
+                .child(self.footer(row, &turn, text.map(|(_, text)| text.as_str()), last, cx));
         }
         div()
             .w_full()
@@ -492,7 +601,6 @@ impl Chat {
             .justify_center()
             .px(px(24.))
             .pb(space)
-            .when(ix == 0, |row| row.pt(space))
             .child(column)
             .into_any_element()
     }
@@ -534,9 +642,18 @@ impl Chat {
         let title = match turn.phase {
             Phase::Working => "Working".to_owned(),
             Phase::Waiting => "Waiting for you".to_owned(),
-            Phase::Ended(Outcome::Stopped) => format!("Stopped after {}", took(turn.seconds)),
-            Phase::Ended(Outcome::Failed) => format!("Failed after {}", took(turn.seconds)),
-            Phase::Ended(_) => format!("Worked for {}", took(turn.seconds)),
+            Phase::Ended(outcome) => {
+                // Nobody asks how much less than a second it was.
+                let (at_once, after) = match outcome {
+                    Outcome::Stopped => ("Stopped", "Stopped after"),
+                    Outcome::Failed => ("Failed", "Failed after"),
+                    _ => ("Done", "Worked for"),
+                };
+                match turn.seconds {
+                    0 => at_once.to_owned(),
+                    seconds => format!("{after} {}", took(seconds)),
+                }
+            }
         };
         let mark = match turn.phase {
             Phase::Working => live_dot(("live", ix), cx).into_any_element(),
@@ -580,7 +697,7 @@ impl Chat {
                 let open = this.work_open(ix);
                 this.folded.insert(ix, !open);
                 this.list.pause_following_tail();
-                this.list.remeasure_items(ix..ix + 1);
+                this.remeasure(ix);
                 cx.notify();
             }));
         let mut body = div()
@@ -623,7 +740,14 @@ impl Chat {
         let look = theme(cx).clone();
         let name = match step {
             Step::Thought { .. } | Step::Said { .. } => "dot",
-            Step::Looked(all) if all.iter().any(|one| one.look == Looking::Web) => "globe",
+            Step::Told(_) => "message-circle",
+            Step::Looked(all)
+                if all
+                    .iter()
+                    .any(|one| matches!(one.look, Looking::Web | Looking::WebSearch)) =>
+            {
+                "globe"
+            }
             Step::Looked(all) if all.iter().any(|one| one.look != Looking::Search) => "file",
             Step::Looked(_) => "search",
             Step::Ran { .. } => "terminal",
@@ -682,22 +806,37 @@ impl Chat {
                 added,
                 removed,
                 diff,
+                outcome,
                 ..
-            } => self.edited(ix, number, path, (*added, *removed), diff, cx),
-            Step::Used { name, detail, .. } => div()
+            } => self.edited(ix, number, path, (*added, *removed), (diff, *outcome), cx),
+            Step::Told(text) => div()
+                .py(look.space(3.))
+                .text_color(look.text)
+                .child(Words::new(
+                    [ix as u32, number as u32 + 1, 0, 0],
+                    text.clone(),
+                    &self.selection,
+                )),
+            Step::Used {
+                name,
+                detail,
+                outcome,
+            } => div()
                 .h(look.space(28.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .text_size(look.size(13.5))
                 .text_color(look.text_2)
-                .child(name.clone())
+                .child(div().flex_none().child(name.clone()))
                 .child(
                     div()
+                        .min_w_0()
                         .text_color(look.text_3)
                         .truncate()
                         .child(detail.clone()),
-                ),
+                )
+                .children(ending(*outcome, &look)),
         };
         div()
             .w_full()
@@ -824,7 +963,7 @@ impl Chat {
                                 Looking::Read => "file",
                                 Looking::List => "folder",
                                 Looking::Search => "search",
-                                Looking::Web => "globe",
+                                Looking::Web | Looking::WebSearch => "globe",
                             },
                             px(13.),
                             look.text_3,
@@ -853,14 +992,9 @@ impl Chat {
             let skip = output.lines().count().saturating_sub(3);
             output.lines().skip(skip).collect::<Vec<_>>().join("\n")
         };
-        let state = match outcome {
-            Outcome::Failed => Some(("Failed".to_owned(), look.danger)),
-            Outcome::Stopped => Some(("Stopped".to_owned(), look.text_3)),
-            Outcome::Done => seconds
-                .filter(|seconds| *seconds > 0)
-                .map(|seconds| (took(seconds), look.text_3)),
-            Outcome::Running => None,
-        };
+        let time = seconds
+            .filter(|seconds| *seconds > 0 && outcome == Outcome::Done)
+            .map(|seconds| end_word(took(seconds), look.text_3, &look));
         let shell = |body: Div| {
             body.mt(look.space(2.))
                 .mb(look.space(6.))
@@ -890,13 +1024,8 @@ impl Chat {
                                 .text_color(look.text)
                                 .child(command.to_owned()),
                         )
-                        .children(state.map(|(text, color)| {
-                            div()
-                                .flex_none()
-                                .text_size(look.size(12.))
-                                .text_color(color)
-                                .child(text)
-                        }))
+                        .children(ending(outcome, &look))
+                        .children(time)
                         .child(self.arrow(ix, number, &look)),
                 ),
             )
@@ -916,7 +1045,13 @@ impl Chat {
                         )
                         .when(!output.is_empty(), |body| {
                             body.child(Words::new(at(1), output.to_owned(), &self.selection))
-                        }),
+                        })
+                        .when(
+                            output.is_empty() && self.asked.contains(&(ix, number)),
+                            |body| {
+                                body.child(div().text_color(look.text_3).child("No output kept"))
+                            },
+                        ),
                 )
             })
     }
@@ -927,7 +1062,7 @@ impl Chat {
         number: usize,
         path: &str,
         (added, removed): (u32, u32),
-        diff: &str,
+        (diff, outcome): (&str, Outcome),
         cx: &mut Context<Self>,
     ) -> Div {
         let look = theme(cx).clone();
@@ -938,6 +1073,7 @@ impl Chat {
                     self.opener(ix, number, format!("Changed {path}"), cx)
                         .child(file_name(path, &look))
                         .child(counts(added, removed, cx))
+                        .children(ending(outcome, &look))
                         .child(self.arrow(ix, number, &look)),
                 ),
             )
@@ -1248,7 +1384,7 @@ impl Chat {
     }
 
     /// The files a run changed, after its answer.
-    fn files(&self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
+    fn files(&self, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
         let look = theme(cx).clone();
         let files: Vec<_> = turn
             .steps()
@@ -1291,10 +1427,7 @@ impl Chat {
                         .gap(px(10.))
                         .child(icon("file-diff", look.text_2))
                         .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                        .child(counts(added, removed, cx))
-                        .child(div().flex_1())
-                        .child(chip(("undo", ix), Some("undo"), "Undo", None, false, cx))
-                        .child(button(("review", ix), "Review", cx)),
+                        .child(counts(added, removed, cx)),
                 )
                 .children(files.into_iter().map(|(path, added, removed)| {
                     div()
@@ -1312,32 +1445,112 @@ impl Chat {
         )
     }
 
-    fn footer(&self, ix: usize, turn: &Turn, text: &str, cx: &mut Context<Self>) -> Div {
+    /// Why there is no answer, and the button that helps.
+    fn problem(&self, row: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
         let look = theme(cx).clone();
+        let problem = turn.problem.as_ref()?;
+        let act = problem
+            .act
+            .filter(|act| self.pages || !matches!(act, Act::AddProvider | Act::Usage));
+        Some(
+            div()
+                .w_full()
+                .min_h(look.space(44.))
+                .pl(px(14.))
+                .pr(px(7.))
+                .py(look.space(7.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(look.round(12.))
+                .bg(look.metal(look.surface))
+                .border_1()
+                .border_color(look.line)
+                .shadow(look.resting())
+                .child(icon("triangle-alert", look.danger))
+                .child(
+                    div()
+                        .id(("problem", row))
+                        .role(Role::Status)
+                        .aria_value(problem.text.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(relative(1.45))
+                        .child(problem.text.clone()),
+                )
+                .children(act.map(|act| {
+                    button(("act", row), act.label(), cx)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Act(row, act))))
+                })),
+        )
+    }
+
+    fn footer(
+        &self,
+        row: usize,
+        turn: &Turn,
+        text: Option<&str>,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let look = theme(cx).clone();
+        // The button beside the problem already does it.
+        let again = last
+            && turn
+                .problem
+                .as_ref()
+                .is_none_or(|problem| problem.act != Some(Act::TryAgain));
+        let ix = self.first + row;
         div()
             .flex()
             .items_center()
             .gap(px(2.))
             .ml(px(-7.))
-            .child(self.copy_button(format!("copyturn{ix}"), text.to_owned(), cx))
-            .when(self.speaks, |row| {
+            .children(
+                text.map(|text| self.copy_button(format!("copyturn{ix}"), text.to_owned(), cx)),
+            )
+            .when(self.speaks && text.is_some(), |row| {
                 row.child(icon_button(("speak", ix), "volume", "Read aloud", cx))
             })
-            .child(icon_button(("again", ix), "refresh", "Try again", cx))
-            .child(icon_button(
-                ("branch", ix),
-                "git-branch",
-                "Continue in a new chat",
-                cx,
-            ))
-            .child(
-                div()
-                    .pl(px(8.))
-                    .text_size(look.size(12.))
-                    .text_color(look.text_3)
-                    .child(format!("{}, {}", self.models[ix], took(turn.seconds))),
-            )
+            .when(again, |line| {
+                line.child(
+                    icon_button(("again", ix), "refresh", "Try again", cx).on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Act(row, Act::TryAgain))),
+                    ),
+                )
+            })
+            .when(text.is_some() && !self.models[row].is_empty(), |line| {
+                line.child(
+                    div()
+                        .pl(px(8.))
+                        .text_size(look.size(12.))
+                        .text_color(look.text_3)
+                        .child(match turn.seconds {
+                            0 => self.models[row].clone(),
+                            seconds => format!("{}, {}", self.models[row], took(seconds)).into(),
+                        }),
+                )
+            })
     }
+}
+
+fn end_word(word: String, color: gpui::Hsla, look: &Theme) -> Div {
+    div()
+        .flex_none()
+        .text_size(look.size(12.))
+        .text_color(color)
+        .child(word)
+}
+
+/// How a step ended, when it did not simply work.
+fn ending(outcome: Outcome, look: &Theme) -> Option<Div> {
+    let (word, color) = match outcome {
+        Outcome::Failed => ("Failed", look.danger),
+        Outcome::Stopped => ("Stopped", look.text_3),
+        Outcome::Skipped => ("Not run", look.text_3),
+        Outcome::Running | Outcome::Done => return None,
+    };
+    Some(end_word(word.to_owned(), color, look))
 }
 
 /// The name of a file first, then where it is.
@@ -1373,18 +1586,18 @@ fn file_name(path: &str, look: &Theme) -> Div {
 }
 
 impl Render for Chat {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.selection.borrow_mut().start_frame();
         let look = theme(cx);
         let (text, size, color) = (look.ui.clone(), look.size(14.), look.text);
-        let canvas = look.canvas;
-        let last = self.turns.len().checked_sub(1);
-        // When a run ends its steps have all arrived.
-        if let Some(last) = last
-            && !self.turns[last].is_live()
-        {
-            let steps = self.turns[last].steps().len();
-            self.drawn.extend((0..steps).map(|step| (last, step)));
+        let (canvas, space) = (look.canvas, look.space(26.));
+        if std::mem::take(&mut self.fresh) {
+            // Without anything to scroll there is no way to ask for what stood before.
+            cx.defer_in(window, |this, _, cx| {
+                if this.list.max_offset_for_scrollbar().y <= px(0.) {
+                    cx.emit(ChatEvent::Older);
+                }
+            });
         }
         div()
             .id("chat")
@@ -1415,7 +1628,12 @@ impl Render for Chat {
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
             .relative()
-            .child(list(self.list.clone(), cx.processor(Self::turn)).size_full())
+            .child(
+                list(self.list.clone(), cx.processor(Self::turn))
+                    .size_full()
+                    // Not at the first run, which moves down when older ones arrive.
+                    .pt(space),
+            )
             // Messages fade at the edges instead of being cut.
             .child(fade(canvas, true))
             .child(fade(canvas, false))

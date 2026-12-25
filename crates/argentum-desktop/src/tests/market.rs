@@ -25,8 +25,9 @@ impl Desk {
         });
     }
 
+    /// The model the next message goes to.
     fn chosen(&mut self) -> String {
-        self.setting("models.chat").word().to_owned()
+        self.shell(|shell, _, _| shell.desk().model_name().unwrap_or_default())
     }
 
     fn accent(&mut self) -> gpui::Hsla {
@@ -44,7 +45,7 @@ impl Desk {
         self.event(gpui::KeyUpEvent { keystroke });
     }
 
-    fn sees(&self, name: &str) -> bool {
+    pub(super) fn sees(&self, name: &str) -> bool {
         self.spot(name).is_some()
     }
 }
@@ -282,7 +283,7 @@ fn a_model_comes_and_chats_and_no_other_takes_its_place() {
     desk.types("hello");
     desk.keys("enter");
     assert_eq!(desk.written(), "hello");
-    assert_eq!(desk.chosen(), "Qwen3.5 9B");
+    assert_eq!(desk.chosen(), "");
     assert!(desk.sees("Claude Opus 5.6"), "the choice is open");
     desk.click("Claude Opus 5.6");
     desk.keys("escape");

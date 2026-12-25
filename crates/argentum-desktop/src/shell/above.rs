@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! What stands above the message box while there is something: a problem, the plan,
+//! messages that wait, and questions.
+
+use argentum_view::desk::Note;
+
+use super::*;
+use crate::{kit::quiet, theme::Theme};
+
+impl Shell {
+    pub(super) fn above(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let look = theme(cx).clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.extend(self.notice(&look, cx).map(IntoElement::into_any_element));
+        rows.extend(self.elsewhere(&look, cx).map(IntoElement::into_any_element));
+        rows.extend(self.plan(&look, cx).map(IntoElement::into_any_element));
+        let notes = self.desk.notes();
+        rows.extend(
+            notes
+                .iter()
+                .enumerate()
+                .map(|(ix, note)| self.note(ix, note, &look, cx).into_any_element()),
+        );
+        let mut all: Vec<AnyElement> = Vec::new();
+        if !rows.is_empty() {
+            all.push(
+                div()
+                    .w_full()
+                    .max_w(look.chat_width)
+                    .mb(px(8.))
+                    .rounded(look.round(12.))
+                    .bg(look.metal(look.surface))
+                    .border_1()
+                    .border_color(look.line)
+                    .shadow(look.resting())
+                    .text_size(look.size(13.))
+                    .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                        div()
+                            .w_full()
+                            .when(ix > 0, |slot| slot.border_t_1().border_color(look.line))
+                            .child(row)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if let Some(ask) = self.desk.ask() {
+            all.push(self.question(ask, cx).into_any_element());
+        } else if let Some(asks) = self.asks_back(&look, cx) {
+            all.push(asks.into_any_element());
+        }
+        all
+    }
+
+    fn bar(&self, look: &Theme) -> Div {
+        div()
+            .w_full()
+            .min_h(look.space(40.))
+            .pl(px(13.))
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+    }
+
+    fn notice(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let notice = self.desk.notice()?;
+        let act = notice.act.filter(|act| self.can(*act));
+        Some(
+            self.bar(look)
+                .child(icon("triangle-alert", look.danger))
+                .child(
+                    div()
+                        .id("notice")
+                        .role(Role::Alert)
+                        .aria_value(notice.text.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .py(look.space(9.))
+                        .line_height(relative(1.45))
+                        .child(notice.text.clone()),
+                )
+                .children(act.map(|act| {
+                    button("notice act", act.label(), cx).on_click(
+                        cx.listener(move |this, _, window, cx| this.act(act, None, window, cx)),
+                    )
+                }))
+                .child(
+                    icon_button("close notice", "x", "Close", cx).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.desk.close_notice();
+                            this.settle(cx);
+                        },
+                    )),
+                ),
+        )
+    }
+
+    /// Another chat that needs an answer, when the list does not show it.
+    fn elsewhere(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.sidebar {
+            return None;
+        }
+        let row = self.desk.elsewhere()?;
+        let (chat, name) = (row.id, row.name().to_owned());
+        Some(
+            self.bar(look)
+                .child(dot(look.warn))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("{name} needs you")),
+                )
+                .child(
+                    button("elsewhere", "Open", cx)
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_chat(chat, cx))),
+                ),
+        )
+    }
+
+    /// The plan as one line, which opens to all its steps.
+    fn plan(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let plan = self.desk.plan();
+        let first = plan.iter().position(|step| !step.complete);
+        let now = first.or(plan.len().checked_sub(1))?;
+        let open = self.unfolded;
+        let words = format!("Step {} of {}: {}", now + 1, plan.len(), plan[now].title);
+        let hover = look.hover;
+        let live = self.live();
+        let steps = plan.iter().enumerate().map(|(ix, step)| {
+            let here = ix == now && !step.complete;
+            let color = if step.complete {
+                look.text_3
+            } else if here {
+                look.text
+            } else {
+                look.text_2
+            };
+            div()
+                .id(("step", ix))
+                .role(Role::ListItem)
+                .aria_value(step.title.clone())
+                .aria_description(match (step.complete, step.blocked) {
+                    (true, _) => "Done",
+                    (_, true) => "Blocked",
+                    _ if here => "Now",
+                    _ => "Later",
+                })
+                .flex()
+                .gap(px(10.))
+                .py(look.space(4.))
+                .line_height(relative(1.45))
+                .text_color(color)
+                .child(
+                    // Beside the first line, also when the title takes several.
+                    div()
+                        .flex_none()
+                        .h(look.size(13. * 1.45))
+                        .flex()
+                        .items_center()
+                        .child(if step.complete {
+                            icon("check", look.text_3).into_any_element()
+                        } else {
+                            dot(if step.blocked {
+                                look.warn
+                            } else if here && live {
+                                look.accent
+                            } else {
+                                look.line_strong
+                            })
+                            .into_any_element()
+                        }),
+                )
+                .child(div().flex_1().min_w_0().child(step.title.clone()))
+        });
+        Some(
+            div()
+                .w_full()
+                .child(
+                    self.bar(look)
+                        .id("plan")
+                        .role(Role::Button)
+                        .named(format!("Plan. {words}"))
+                        .aria_expanded(open)
+                        .tab_index(0)
+                        .pr(px(13.))
+                        .rounded(look.round(11.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .child(icon("list-checks", look.text_2))
+                        .child(div().flex_1().min_w_0().truncate().child(if open {
+                            "Plan".to_owned()
+                        } else {
+                            words
+                        }))
+                        .child(crate::icons::icon_at(
+                            if open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            px(14.),
+                            look.text_3,
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.unfolded = !this.unfolded;
+                            cx.notify();
+                        })),
+                )
+                .when(open, |slot| {
+                    slot.child(
+                        div()
+                            .id("steps")
+                            .role(Role::List)
+                            .max_h(px(260.))
+                            .overflow_y_scroll()
+                            .px(px(13.))
+                            .pb(look.space(9.))
+                            .children(steps),
+                    )
+                }),
+        )
+    }
+
+    /// A message that was not sent yet.
+    fn note(
+        &self,
+        ix: usize,
+        note: &Note,
+        look: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (id, joins, ours) = (note.id, note.into.is_some(), !note.given);
+        let first = self
+            .desk
+            .notes()
+            .iter()
+            .position(|note| note.into.is_none())
+            == Some(ix);
+        self.bar(look)
+            .child(icon(
+                if joins { "message-circle" } else { "clock" },
+                look.text_3,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(note.text.lines().next().unwrap_or_default().to_owned()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(look.size(12.))
+                    .text_color(look.text_3)
+                    .when(!ours, |word| word.pr(px(7.)))
+                    .child(if joins {
+                        "At the next step"
+                    } else {
+                        "After this run"
+                    }),
+            )
+            .when(!joins && first && !self.live(), |row| {
+                row.child(quiet("send note", "Send now", cx).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.desk.send_waiting(now_ms());
+                        this.chat.update(cx, |chat, cx| chat.go_to_end(cx));
+                        this.settle(cx);
+                    },
+                )))
+            })
+            .when(ours, |row| {
+                row.child(
+                    icon_button(("edit note", ix), "pencil", "Edit", cx).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            // What is being written is not lost for it.
+                            if !this.field.read(cx).text().trim().is_empty() {
+                                this.say("Send or clear what is written first".into(), None, cx);
+                                return;
+                            }
+                            if let Some(text) = this.desk.take_note(id) {
+                                this.field
+                                    .update(cx, |field, cx| field.put(&text, window, cx));
+                                window.focus(&this.field.focus_handle(cx), cx);
+                            }
+                            this.settle(cx);
+                        },
+                    )),
+                )
+                .child(
+                    icon_button(("remove note", ix), "x", "Remove", cx).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.desk.take_note(id);
+                            this.settle(cx);
+                        },
+                    )),
+                )
+            })
+    }
+
+    /// The agent asks something, with answers to choose from. The message box takes
+    /// any other answer.
+    fn asks_back(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let question = self.desk.question()?;
+        if self.live() {
+            return None;
+        }
+        Some(
+            div()
+                .id("agent asks")
+                .role(Role::Group)
+                .named(question.text.clone())
+                .w_full()
+                .max_w(look.chat_width)
+                .mb(px(10.))
+                .p(px(15.))
+                .rounded(look.round(14.))
+                .bg(look.metal(look.surface))
+                .border_1()
+                .border_color(look.line_strong)
+                .shadow(look.resting())
+                .child(
+                    div()
+                        .line_height(relative(1.5))
+                        .text_size(look.size(14.))
+                        .child(question.text.clone()),
+                )
+                .when(!question.choices.is_empty(), |card| {
+                    card.child(
+                        div()
+                            .pt(look.space(12.))
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.))
+                            .children(question.choices.iter().enumerate().map(|(ix, choice)| {
+                                let text = choice.clone();
+                                button(("choice", ix), choice.clone(), cx).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if this.desk.send(&text, now_ms()) {
+                                            this.chat.update(cx, |chat, cx| chat.go_to_end(cx));
+                                        }
+                                        this.settle(cx);
+                                    },
+                                ))
+                            })),
+                    )
+                }),
+        )
+    }
+}

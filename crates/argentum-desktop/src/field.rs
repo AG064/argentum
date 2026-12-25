@@ -207,6 +207,13 @@ impl Field {
         self.moved(window, cx);
     }
 
+    /// Replaces everything and puts the caret at its end.
+    pub fn put(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        self.fill(text, window, cx);
+        self.selected = text.len()..text.len();
+        self.changed(window, cx);
+    }
+
     /// What is drawn: the text, or a dot for each letter of a secret.
     fn shown(&self) -> SharedString {
         if self.secret {

@@ -1203,6 +1203,45 @@ pub fn look_patch(id: &str, value: &Value) -> Option<UiPatch> {
     Some(patch)
 }
 
+/// What turns one look into another, or nothing when they are the same.
+pub fn look_change(from: &UiPreferences, to: &UiPreferences) -> Option<UiPatch> {
+    let mut patch = UiPatch::default();
+    if from.preset != to.preset {
+        // A new preset starts without colours of its own, so all of them follow it.
+        patch.preset = Some(to.preset.clone());
+        let all = to.colors.iter();
+        patch.colors = all.map(|(k, v)| (k.clone(), Some(v.clone()))).collect();
+    } else {
+        for (token, color) in &to.colors {
+            if from.colors.get(token) != Some(color) {
+                patch.colors.insert(token.clone(), Some(color.clone()));
+            }
+        }
+        for token in from.colors.keys().filter(|t| !to.colors.contains_key(*t)) {
+            patch.colors.insert(token.clone(), None);
+        }
+    }
+    macro_rules! differs {
+        ($($field:ident),* $(,)?) => {
+            $(if from.$field != to.$field { patch.$field = Some(to.$field.clone()); })*
+        };
+    }
+    differs!(
+        font_percent,
+        radius_percent,
+        density,
+        font_ui,
+        font_mono,
+        sidebar_width,
+        panel_width,
+        chat_width,
+        panel_side,
+        user_bubbles,
+        reduced_motion,
+    );
+    (patch != UiPatch::default()).then_some(patch)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
     Owner,
@@ -1234,6 +1273,8 @@ pub struct Book {
     look: UiPreferences,
     values: BTreeMap<&'static str, Value>,
     modules: Vec<String>,
+    /// Only these pages are there, when it is not empty.
+    places: Vec<Place>,
     /// Themes that were added, with their colours.
     themes: Vec<(String, BTreeMap<String, String>)>,
     changes: Vec<Change>,
@@ -1287,7 +1328,18 @@ impl Book {
 
     /// Whether a page is there: some belong to a module.
     pub fn has_place(&self, place: Place) -> bool {
-        place.module().is_none_or(|module| self.has_module(module))
+        (self.places.is_empty() || self.places.contains(&place))
+            && place.module().is_none_or(|module| self.has_module(module))
+    }
+
+    /// Leaves out every page but these.
+    pub fn set_places(&mut self, places: &[Place]) {
+        self.places = places.to_vec();
+    }
+
+    /// The look as it is stored. Not a change.
+    pub fn set_look(&mut self, look: UiPreferences) {
+        self.look = look;
     }
 
     /// Fills in a stored value. Not a change.
@@ -1491,7 +1543,7 @@ pub fn search(text: &str, book: &Book) -> Vec<Hit> {
         }
     }
     for (ix, setting) in SETTINGS.iter().enumerate() {
-        if !book.is_shown(setting) {
+        if !book.is_shown(setting) || !book.has_place(setting.place) {
             continue;
         }
         let around = format!(
@@ -1686,6 +1738,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_look_is_stored_as_what_differs() {
+        let from = UiPreferences::default();
+        assert_eq!(look_change(&from, &from), None);
+        let mut to = from.clone();
+        to.font_percent = 110;
+        for (token, color) in [("accent", "#2F8F7B"), ("accent-text", "#000000")] {
+            to.colors.insert(token.into(), color.into());
+        }
+        let there = look_change(&from, &to).expect("a change");
+        assert_eq!(there.preset, None);
+        assert_eq!(from.with_patch(&there), Ok(to.clone()));
+        let back = look_change(&to, &from).expect("a change");
+        assert_eq!(to.with_patch(&back), Ok(from.clone()));
+
+        // Another preset drops the colours, so the ones that stay are named.
+        let mut other = to.clone();
+        other.preset = "graphite".into();
+        let patch = look_change(&to, &other).expect("a change");
+        assert_eq!(patch.colors.len(), 2);
+        assert_eq!(to.with_patch(&patch), Ok(other));
+    }
+
+    #[test]
+    fn pages_that_are_left_out_are_not_found_either() {
+        let mut book = Book::default();
+        book.set_places(&[Place::Appearance, Place::YourTheme]);
+        assert!(book.has_place(Place::Appearance) && !book.has_place(Place::Models));
+        assert!(!search("font", &book).is_empty());
+        assert!(search("compact context", &book).is_empty());
+        assert!(search("memory", &book).is_empty());
     }
 
     #[test]

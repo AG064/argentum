@@ -1,155 +1,900 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! A conversation used for pictures, tests and `--sample`.
+//! A stand-in for the runtime, for pictures, tests and `--sample`. It takes the same
+//! orders and sends the same reports, so the window cannot tell the difference.
 
-use argentum_view::turn::{Call, Change, Key, Look, Outcome, Turn};
+use std::collections::HashMap;
+
+use argentum_view::{
+    access::Mode,
+    desk::{News, Order},
+    domain::{
+        AppCommand, AppEvent, ApprovalRequest, ApprovalScope, Capability, ConversationMessage,
+        ConversationMessageStatus, ConversationRole, ConversationSnapshot, FileChangeKind,
+        FileChangeOrigin, FileChangeRecord, GitFileStatus, GitStatusSnapshot, GitViewState,
+        HarnessSnapshot, ModelUsage, Project, ProjectOverview, ProviderCatalogSource, ProviderKind,
+        ProviderModel, ProviderProfile, ProviderUsageRow, RunId, SessionId, SessionSummary,
+        Sha256Digest, Task, TaskId, TaskLifecycle, ThinkingMode, ToolResultState, ToolTrace,
+        UiChangeSource, UiPreferences, UnifiedDiffSnapshot, WorkspaceSnapshot,
+        reply_steps::{step_start, thought_mark, tool_mark},
+    },
+};
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
 
 pub const FIRST: &str = "Every row was committed on its own. I put the inserts in one transaction and added a `busy_timeout`, so readers wait instead of failing.\n\n```rust\nlet tx = connection.transaction()?;\nfor row in rows {\n    insert_session(&tx, &row)?; // one commit for all rows\n}\ntx.commit()?;\n```\n\n| Step | Before | After |\n|---|---:|---:|\n| Import, 40,000 rows | 94 s | 2.1 s |\n| Lookup | 3 ms | 3 ms |\n\nThe existing tests pass. See the [SQLite docs](https://www.sqlite.org/lang_transaction.html) for why this matters.";
 
-pub const LAST: &str = "The import now shows a progress bar, and a new test proves that the number never goes back.\n\n- Progress comes from the insert loop, every 200 rows.\n- The bar holds its last value while the transaction commits.";
+const LAST: &str = "The import now shows a progress bar, and a new test proves that the number never goes back.\n\n- Progress comes from the insert loop, every 200 rows.\n- The bar holds its last value while the transaction commits.";
 
-fn key(name: &str) -> Key {
-    Key::new(name)
+const ASKED_FIRST: &str =
+    "Importing old sessions takes a minute and a half. Find out why and fix it.";
+pub const ASKED_SECOND: &str =
+    "Good. Show progress while it runs, and add a test that the number never goes backwards.";
+
+/// The provider of the models on this computer.
+const HERE: &str = "llama-cpp";
+
+type Edit = (&'static str, u32, u32, &'static str);
+
+/// What a model does in one request, in order.
+#[derive(Clone, Copy)]
+enum Beat {
+    Think(&'static str, u64),
+    Say(&'static str),
+    Read(&'static str),
+    Search(&'static str),
+    Edit(&'static [Edit]),
+    /// The command, what it writes, and how long it works.
+    Run(&'static str, &'static str, u64),
+    /// The next request to the model.
+    Next,
 }
 
-fn end(name: &str, outcome: Outcome, seconds: u32) -> Change {
-    Change::CallEnded {
-        key: key(name),
-        outcome,
-        seconds: Some(seconds),
-    }
-}
+const FIRST_RUN: &[Beat] = &[
+    Beat::Think(
+        "The import reads quickly, so the time must go into writing. Each insert may open its own transaction.",
+        6_000,
+    ),
+    Beat::Read("crates/argentum-store/src/import.rs"),
+    Beat::Search("transaction("),
+    Beat::Next,
+    Beat::Edit(&[(
+        "crates/argentum-store/src/import.rs",
+        42,
+        11,
+        "@@ -41,7 +41,9 @@ pub fn import_sessions(rows: &[Row]) -> Result<()> {\n     let connection = open()?;\n-    for row in rows {\n-        insert_session(&connection, row)?;\n-    }\n+    let tx = connection.transaction()?;\n+    for row in rows {\n+        insert_session(&tx, row)?;\n+    }\n+    tx.commit()?;\n     Ok(())",
+    )]),
+    Beat::Next,
+    Beat::Run(
+        "cargo test -p argentum-store",
+        "running 218 tests\ntest result: ok. 218 passed; 0 failed; finished in 21.40s",
+        48_000,
+    ),
+    Beat::Next,
+    Beat::Say(FIRST),
+];
 
-fn edited(name: &str, path: &str, added: u32, removed: u32, diff: &str) -> Change {
-    Change::Edited {
-        key: key(name),
-        path: path.into(),
-        added,
-        removed,
-        diff: diff.into(),
-    }
-}
-
-pub fn first() -> Turn {
-    let mut turn =
-        Turn::new("Importing old sessions takes a minute and a half. Find out why and fix it.");
-    let diff = "@@ -41,7 +41,9 @@ pub fn import_sessions(rows: &[Row]) -> Result<()> {\n     let connection = open()?;\n-    for row in rows {\n-        insert_session(&connection, row)?;\n-    }\n+    let tx = connection.transaction()?;\n+    for row in rows {\n+        insert_session(&tx, row)?;\n+    }\n+    tx.commit()?;\n     Ok(())";
-    for change in [
-        Change::Think(key("t1"), "The import reads quickly, so the time must go into writing. Each insert may open its own transaction.".into()),
-        Change::ThinkEnded(key("t1"), 6),
-        Change::CallStarted(key("a1"), Call::Look(Look::Read, "crates/argentum-store/src/import.rs".into())),
-        end("a1", Outcome::Done, 0),
-        Change::CallStarted(key("a2"), Call::Look(Look::Search, "transaction(".into())),
-        end("a2", Outcome::Done, 0),
-        Change::CallStarted(key("a3"), Call::Edit("crates/argentum-store/src/import.rs".into())),
-        edited("a3", "crates/argentum-store/src/import.rs", 42, 11, diff),
-        end("a3", Outcome::Done, 1),
-        Change::CallStarted(key("a4"), Call::Run("cargo test -p argentum-store".into())),
-        Change::CallOutput(key("a4"), "running 218 tests\ntest result: ok. 218 passed; 0 failed; finished in 21.40s".into()),
-        end("a4", Outcome::Done, 48),
-        Change::Say(key("s9"), FIRST.into()),
-        Change::Ended(Outcome::Done, 125),
-    ] {
-        turn.apply(change);
-    }
-    turn
-}
-
-/// The second run, event by event, so a window can play it.
-pub fn second() -> (Turn, Vec<Change>) {
-    let turn = Turn::new(
-        "Good. Show progress while it runs, and add a test that the number never goes backwards.",
-    );
-    let changes = vec![
-        Change::Think(
-            key("t1"),
-            "The insert loop is the only place that knows how many rows are done. ".into(),
-        ),
-        Change::Think(
-            key("t1"),
-            "Reporting every row would be slow, so every 200 rows is enough.".into(),
-        ),
-        Change::ThinkEnded(key("t1"), 4),
-        Change::Say(
-            key("s1"),
-            "The insert loop is the only place that knows how far it is. ".into(),
-        ),
-        Change::Say(key("s1"), "I will report from there.".into()),
-        Change::SayEnded(key("s1")),
-        Change::CallStarted(
-            key("b1"),
-            Call::Look(Look::Read, "crates/argentum-store/src/import.rs".into()),
-        ),
-        end("b1", Outcome::Done, 0),
-        Change::CallStarted(
-            key("b2"),
-            Call::Look(Look::Read, "crates/argentum-store/src/progress.rs".into()),
-        ),
-        end("b2", Outcome::Done, 0),
-        Change::CallStarted(key("b3"), Call::Look(Look::Search, "fn report".into())),
-        end("b3", Outcome::Done, 0),
-        Change::CallStarted(
-            key("b4"),
-            Call::Edit("crates/argentum-store/src/import.rs".into()),
-        ),
-        edited(
-            "b4",
+const SECOND_RUN: &[Beat] = &[
+    Beat::Think(
+        "The insert loop is the only place that knows how many rows are done. Reporting every row would be slow, so every 200 rows is enough.",
+        4_000,
+    ),
+    Beat::Say(
+        "The insert loop is the only place that knows how far it is. I will report from there.",
+    ),
+    Beat::Read("crates/argentum-store/src/import.rs"),
+    Beat::Read("crates/argentum-store/src/progress.rs"),
+    Beat::Search("fn report"),
+    Beat::Next,
+    Beat::Edit(&[
+        (
             "crates/argentum-store/src/import.rs",
             24,
             6,
             "@@ -48,6 +48,12 @@\n     for (done, row) in rows.iter().enumerate() {\n         insert_session(&tx, row)?;\n+        if done % 200 == 0 {\n+            progress.report(done);\n+        }\n     }",
         ),
-        edited(
-            "b4",
+        (
             "crates/argentum-store/src/progress.rs",
             11,
             2,
             "@@ -3,4 +3,9 @@\n pub struct Progress {\n-    value: usize,\n+    value: AtomicUsize,\n }",
         ),
-        end("b4", Outcome::Done, 1),
-        Change::Say(
-            key("s2"),
-            "Now a test that feeds rows in uneven batches ".into(),
-        ),
-        Change::Say(
-            key("s2"),
-            "and checks that the number never goes down.".into(),
-        ),
-        Change::SayEnded(key("s2")),
-        Change::CallStarted(
-            key("b5"),
-            Call::Edit("crates/argentum-store/tests/import_tests.rs".into()),
-        ),
-        edited(
-            "b5",
-            "crates/argentum-store/tests/import_tests.rs",
-            38,
-            0,
-            "@@ -0,0 +1,4 @@\n+#[test]\n+fn progress_never_goes_back() {\n+    let seen = import_in(&[1, 700, 3]);\n+}",
-        ),
-        end("b5", Outcome::Done, 1),
-        Change::CallStarted(
-            key("b6"),
-            Call::Run("cargo test -p argentum-store import".into()),
-        ),
-        Change::CallOutput(key("b6"), "   Compiling argentum-store v0.1.10\n".into()),
-        Change::CallOutput(key("b6"), "    Finished `test` profile in 9.81s\n".into()),
-        Change::CallOutput(
-            key("b6"),
-            "test import_tests::progress_never_goes_back ... ok\n".into(),
-        ),
-        Change::CallOutput(key("b6"), "test result: ok. 14 passed; 0 failed".into()),
-        end("b6", Outcome::Done, 21),
-        Change::Say(key("s3"), "The import now shows a progress bar, ".into()),
-        Change::Say(
-            key("s3"),
-            LAST["The import now shows a progress bar, ".len()..].into(),
-        ),
-        Change::Ended(Outcome::Done, 72),
-    ];
-    (turn, changes)
+    ]),
+    Beat::Next,
+    Beat::Say(
+        "Now a test that feeds rows in uneven batches and checks that the number never goes down.",
+    ),
+    Beat::Edit(&[(
+        "crates/argentum-store/tests/import_tests.rs",
+        38,
+        0,
+        "@@ -0,0 +1,4 @@\n+#[test]\n+fn progress_never_goes_back() {\n+    let seen = import_in(&[1, 700, 3]);\n+}",
+    )]),
+    Beat::Next,
+    Beat::Run(
+        "cargo test -p argentum-store import",
+        "   Compiling argentum-store v0.1.10\n    Finished `test` profile in 9.81s\ntest import_tests::progress_never_goes_back ... ok\ntest result: ok. 14 passed; 0 failed",
+        21_000,
+    ),
+    Beat::Next,
+    Beat::Say(LAST),
+];
+
+/// The start of a run up to its command, for a picture of work that goes on.
+const WORKING_RUN: &[Beat] = &[Beat::Run("cargo test -p argentum-store import", "", 21_000)];
+
+/// A chat with everything a person and an agent said in it.
+struct Chat {
+    id: SessionId,
+    title: String,
+    age: Duration,
+    pinned: bool,
+    archived: bool,
+    messages: Vec<ConversationMessage>,
+    traces: Vec<ToolTrace>,
+    files: Vec<FileChangeRecord>,
 }
 
-/// Changes to apply so that the run stops at its question about a command.
-pub const AT_QUESTION: usize = 22;
+/// A run that goes on after its question is answered.
+struct Held {
+    ask: Uuid,
+    chat: usize,
+    run: RunId,
+    rest: Vec<(u64, AppEvent)>,
+}
+
+pub struct Stage {
+    now: OffsetDateTime,
+    project: Project,
+    chats: Vec<Chat>,
+    diffs: HashMap<Uuid, (&'static str, &'static str)>,
+    outputs: HashMap<Uuid, &'static str>,
+    profiles: Vec<ProviderProfile>,
+    here: Vec<(String, String)>,
+    preferences: UiPreferences,
+    mode: Mode,
+    held: Vec<Held>,
+}
+
+/// What comes back, each after a pause in milliseconds.
+pub type Script = Vec<(u64, News)>;
+
+fn at_once(event: AppEvent) -> (u64, News) {
+    (0, News::Event(Box::new(event)))
+}
+
+fn profile(id: &str, label: &str, model: &str, selected: bool) -> ProviderProfile {
+    ProviderProfile {
+        id: id.into(),
+        label: label.into(),
+        kind: if id == HERE {
+            ProviderKind::LocalLlamaCpp
+        } else {
+            ProviderKind::OpenAiCompatible
+        },
+        endpoint: format!("https://{id}.example/v1/"),
+        model: model.into(),
+        selected,
+    }
+}
+
+fn model(id: &str, label: &str, window: u64) -> ProviderModel {
+    ProviderModel {
+        id: id.into(),
+        label: label.into(),
+        context_window_tokens: Some(window),
+        thinking_levels: vec![ThinkingMode::Low, ThinkingMode::High, ThinkingMode::Max],
+        accepts_images: Some(id.contains("claude")),
+        release_date: None,
+        canonical_id: None,
+        maximum_output_tokens: None,
+        free: None,
+        supports_tools: Some(true),
+    }
+}
+
+impl Stage {
+    pub fn new(look: UiPreferences) -> Self {
+        let now = OffsetDateTime::now_utc();
+        let chat = |title: &str, hours, pinned| Chat {
+            id: Uuid::new_v4(),
+            title: title.into(),
+            age: Duration::minutes(hours),
+            pinned,
+            archived: false,
+            messages: Vec::new(),
+            traces: Vec::new(),
+            files: Vec::new(),
+        };
+        let mut stage = Self {
+            now,
+            project: Project {
+                id: Uuid::new_v4(),
+                name: "argentum".into(),
+                workspace_root: "A:\\projects\\argentum".into(),
+                created_at: now,
+            },
+            chats: vec![
+                chat("Release checklist", 5 * 24 * 60, true),
+                chat("Slow session import", 0, false),
+                chat("Retry for the provider check", 12, false),
+                chat("Release notes for 0.1.10", 34, false),
+                chat("Why does clippy flag this", 52, false),
+                chat("Voice chunk timing", 9 * 24 * 60, false),
+                chat("Phone pairing over Wi-Fi", 12 * 24 * 60, false),
+            ],
+            diffs: HashMap::new(),
+            outputs: HashMap::new(),
+            profiles: vec![
+                profile("deepseek", "DeepSeek", "deepseek-flash", true),
+                profile("anthropic", "Anthropic", "claude-sonnet", false),
+            ],
+            here: Vec::new(),
+            preferences: UiPreferences {
+                thinking: ThinkingMode::High,
+                ..look
+            },
+            mode: Mode::Guided,
+            held: Vec::new(),
+        };
+        for chat in 0..stage.chats.len() {
+            stage.store(chat, ASKED_FIRST, FIRST_RUN, 125);
+        }
+        stage.store(1, ASKED_SECOND, SECOND_RUN, 72);
+        stage
+    }
+
+    /// Everything the runtime reports when a project opens.
+    pub fn start(&self) -> Script {
+        vec![
+            at_once(self.workspace(self.chats[1].id)),
+            at_once(self.conversation(1)),
+            at_once(AppEvent::ProviderProfilesSnapshot {
+                profiles: self.profiles.clone(),
+            }),
+            at_once(self.harness()),
+            at_once(self.models("deepseek".into())),
+            (0, News::Ready),
+        ]
+    }
+
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn chat(&self, ix: usize) -> SessionId {
+        self.chats[ix].id
+    }
+
+    /// Takes the second run out of its chat, so that it can be played.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn rewind(&mut self) {
+        let chat = &mut self.chats[1];
+        chat.messages.truncate(2);
+        let run = chat.messages[0].run_id;
+        chat.traces.retain(|trace| trace.run_id == run);
+        chat.files.retain(|file| file.run_id == run);
+    }
+
+    fn workspace(&self, active: SessionId) -> AppEvent {
+        AppEvent::WorkspaceStateLoaded(WorkspaceSnapshot {
+            project: self.project.clone(),
+            sessions: self
+                .chats
+                .iter()
+                .map(|chat| SessionSummary {
+                    id: chat.id,
+                    title: chat.title.clone(),
+                    created_at: self.now - chat.age,
+                    updated_at: self.now - chat.age,
+                    pinned: chat.pinned,
+                    archived: chat.archived,
+                    files_changed: 0,
+                })
+                .collect(),
+            active_session_id: Some(active),
+        })
+    }
+
+    fn conversation(&self, ix: usize) -> AppEvent {
+        AppEvent::ConversationSnapshotLoaded(self.stored(&self.chats[ix]))
+    }
+
+    fn stored(&self, chat: &Chat) -> ConversationSnapshot {
+        ConversationSnapshot {
+            project_id: self.project.id,
+            session_id: chat.id,
+            messages: chat.messages.clone(),
+            tool_traces: chat.traces.clone(),
+            steering: Vec::new(),
+            attachments: Vec::new(),
+            usage_totals: Vec::new(),
+            has_older: false,
+        }
+    }
+
+    fn harness(&self) -> AppEvent {
+        AppEvent::HarnessSnapshotLoaded(HarnessSnapshot {
+            diagnostics: None,
+            local_backend: None,
+            modules: Vec::new(),
+            selected_profile_id: String::new(),
+            profiles: Vec::new(),
+            selected_execution_profile_id: self.mode.id().into(),
+            execution_profiles: Vec::new(),
+            capabilities: Vec::new(),
+            surfaces: Vec::new(),
+        })
+    }
+
+    fn preferences(&self) -> AppEvent {
+        AppEvent::UiPreferencesLoaded {
+            preferences: Box::new(self.preferences.clone()),
+            source: UiChangeSource::User,
+            summary: String::new(),
+            undo: None,
+        }
+    }
+
+    fn place(&self, chat: SessionId) -> Option<usize> {
+        self.chats.iter().position(|known| known.id == chat)
+    }
+
+    fn usage(&self) -> ModelUsage {
+        ModelUsage {
+            input_tokens: 29_800,
+            output_tokens: 1_200,
+            total_tokens: 31_000,
+            reasoning_tokens: None,
+            cached_input_tokens: None,
+            context_window_tokens: Some(128_000),
+            turn_total: None,
+        }
+    }
+
+    /// Everything a run reports, and what stays of it. Commands stop at their question.
+    fn play(
+        &mut self,
+        chat: usize,
+        run: RunId,
+        beats: &[Beat],
+        ask: bool,
+    ) -> (Vec<(u64, AppEvent)>, Option<Held>) {
+        let chat_id = self.chats[chat].id;
+        let mut out: Vec<(u64, AppEvent)> = Vec::new();
+        let mut held = None;
+        let (mut reasoning, mut text) = (String::new(), String::new());
+        for beat in beats {
+            let think = |out: &mut Vec<(u64, AppEvent)>, pause, more: String, all: &mut String| {
+                all.push_str(&more);
+                out.push((
+                    pause,
+                    AppEvent::AssistantReasoningDelta {
+                        run_id: run,
+                        text: more,
+                    },
+                ));
+            };
+            let (tool, summary, pause, took) = match *beat {
+                Beat::Next => {
+                    think(&mut out, 90, step_start(text.len()), &mut reasoning);
+                    continue;
+                }
+                Beat::Think(words, took) => {
+                    for part in words.split_inclusive(". ") {
+                        think(&mut out, 650, part.into(), &mut reasoning);
+                    }
+                    think(&mut out, 90, thought_mark(took), &mut reasoning);
+                    continue;
+                }
+                Beat::Say(words) => {
+                    for part in words.split_inclusive("\n\n") {
+                        text.push_str(part);
+                        out.push((
+                            260,
+                            AppEvent::AssistantDelta {
+                                run_id: run,
+                                text: part.into(),
+                            },
+                        ));
+                    }
+                    continue;
+                }
+                Beat::Read(path) => ("read_text", path.to_owned(), 120, 12),
+                Beat::Search(what) => ("search_text", what.to_owned(), 180, 30),
+                Beat::Edit(edits) => {
+                    let lines: Vec<_> = edits
+                        .iter()
+                        .map(|(path, ..)| format!("Modify {path:?}"))
+                        .collect();
+                    ("edit_text", lines.join("\n"), 480, 900)
+                }
+                Beat::Run(command, _, took) => ("execute_shell", command.to_owned(), 1_900, took),
+            };
+            let call = Uuid::new_v4();
+            think(
+                &mut out,
+                90,
+                tool_mark(text.len(), &call.to_string()),
+                &mut reasoning,
+            );
+            let mut trace = ToolTrace {
+                id: call,
+                run_id: run,
+                tool_id: tool.into(),
+                summary,
+                result: ToolResultState::Running,
+                duration_ms: None,
+            };
+            if let (Beat::Run(command, ..), true) = (beat, ask) {
+                let id = Uuid::new_v4();
+                let waits = TaskLifecycle::WaitingForApproval;
+                out.push((
+                    90,
+                    AppEvent::RunStatusChanged {
+                        run_id: run,
+                        lifecycle: waits,
+                    },
+                ));
+                out.push((0, AppEvent::ApprovalRequested(question(id, run, command))));
+                held = Some((id, out.len()));
+            }
+            out.push((90, AppEvent::ToolStarted(trace.clone())));
+            if let Beat::Edit(edits) = beat {
+                for &(path, additions, removals, diff) in *edits {
+                    let id = Uuid::new_v4();
+                    self.diffs.insert(id, (path, diff));
+                    let file = FileChangeRecord {
+                        id,
+                        change_set_id: run,
+                        project_id: self.project.id,
+                        session_id: chat_id,
+                        run_id: run,
+                        revision: 1,
+                        relative_path: path.into(),
+                        kind: FileChangeKind::Modified,
+                        origin: FileChangeOrigin::ToolCall,
+                        before: None,
+                        after: None,
+                        additions,
+                        removals,
+                        line_count_availability: Default::default(),
+                        restored_from: None,
+                        created_at: self.now,
+                    };
+                    self.chats[chat].files.push(file.clone());
+                    out.push((0, AppEvent::FileChangeRecorded(file)));
+                }
+                trace.summary = trace.summary.replace("Modify", "Modified");
+            }
+            if let Beat::Run(_, output, _) = beat {
+                self.outputs.insert(call, output);
+            }
+            trace.result = ToolResultState::Succeeded;
+            trace.duration_ms = Some(took);
+            out.push((pause, AppEvent::ToolFinished(trace.clone())));
+            self.chats[chat].traces.push(trace);
+        }
+        let held = held.map(|(ask, at)| Held {
+            ask,
+            chat,
+            run,
+            rest: out.split_off(at),
+        });
+        self.remember(chat, run, ConversationRole::Assistant, text, reasoning);
+        (out, held)
+    }
+
+    fn remember(
+        &mut self,
+        chat: usize,
+        run: RunId,
+        role: ConversationRole,
+        text: String,
+        reasoning: String,
+    ) {
+        let usage = (role == ConversationRole::Assistant).then(|| self.usage());
+        let project_id = self.project.id;
+        let chat = &mut self.chats[chat];
+        chat.messages.push(ConversationMessage {
+            id: Uuid::new_v4(),
+            project_id,
+            session_id: chat.id,
+            run_id: run,
+            role,
+            text,
+            reasoning,
+            usage,
+            profile_id: "deepseek".into(),
+            model: "deepseek-flash".into(),
+            status: ConversationMessageStatus::Complete,
+            created_at: self.now - chat.age,
+        });
+    }
+
+    fn store(&mut self, chat: usize, prompt: &str, beats: &[Beat], seconds: i64) {
+        let run = Uuid::new_v4();
+        self.remember(
+            chat,
+            run,
+            ConversationRole::User,
+            prompt.into(),
+            String::new(),
+        );
+        self.play(chat, run, beats, false);
+        if let [.., asked, reply] = &mut self.chats[chat].messages[..] {
+            asked.created_at = reply.created_at - Duration::seconds(seconds);
+        }
+    }
+
+    fn end(&self, chat: usize, run: RunId, script: &mut Script) {
+        script.push(at_once(AppEvent::ModelUsageUpdated {
+            session_id: self.chats[chat].id,
+            run_id: run,
+            profile_id: "deepseek".into(),
+            model: "deepseek-flash".into(),
+            usage: self.usage(),
+        }));
+        script.push((
+            260,
+            News::Event(Box::new(AppEvent::RunStatusChanged {
+                run_id: run,
+                lifecycle: TaskLifecycle::Complete,
+            })),
+        ));
+        script.push(at_once(self.conversation(chat)));
+        script.push((
+            0,
+            News::Sent {
+                run,
+                taken: true,
+                error: None,
+            },
+        ));
+    }
+
+    fn send(&mut self, run: RunId, task: TaskId, chat: Option<SessionId>, prompt: &str) -> Script {
+        let mut script = Script::new();
+        let chat = match chat.and_then(|chat| self.place(chat)) {
+            Some(chat) => chat,
+            None => {
+                self.chats.push(Chat {
+                    id: Uuid::new_v4(),
+                    title: "Show progress".into(),
+                    age: Duration::ZERO,
+                    pinned: false,
+                    archived: false,
+                    messages: Vec::new(),
+                    traces: Vec::new(),
+                    files: Vec::new(),
+                });
+                let chat = self.chats.len() - 1;
+                script.push(at_once(self.workspace(self.chats[chat].id)));
+                script.push((
+                    0,
+                    News::Sending {
+                        run,
+                        chat: self.chats[chat].id,
+                    },
+                ));
+                chat
+            }
+        };
+        script.push(at_once(AppEvent::TaskAccepted(Task {
+            id: task,
+            session_id: self.chats[chat].id,
+            prompt: prompt.into(),
+            lifecycle: TaskLifecycle::Queued,
+            created_at: self.now,
+        })));
+        script.push(at_once(AppEvent::RunStatusChanged {
+            run_id: run,
+            lifecycle: TaskLifecycle::Planning,
+        }));
+        self.remember(
+            chat,
+            run,
+            ConversationRole::User,
+            prompt.into(),
+            String::new(),
+        );
+        let (events, held) = self.play(chat, run, SECOND_RUN, true);
+        script.extend(later(events));
+        if held.is_none() {
+            self.end(chat, run, &mut script);
+        }
+        self.held.extend(held);
+        script
+    }
+
+    /// Goes on with the command only, for a picture of a run that works.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn hold_command(&mut self) {
+        for held in &mut self.held {
+            held.rest.truncate(WORKING_RUN.len());
+        }
+    }
+
+    fn answered(&mut self, ask: Uuid, approved: bool) -> Script {
+        let Some(held) = self.held.iter().position(|held| held.ask == ask) else {
+            return Script::new();
+        };
+        let held = self.held.remove(held);
+        let run_id = held.run;
+        let mut script = vec![at_once(AppEvent::ApprovalResolved {
+            approval_id: ask,
+            approved,
+        })];
+        if approved {
+            script.push(at_once(AppEvent::RunStatusChanged {
+                run_id,
+                lifecycle: TaskLifecycle::Running,
+            }));
+            let whole = held.rest.len() > WORKING_RUN.len();
+            script.extend(later(held.rest));
+            if whole {
+                self.end(held.chat, run_id, &mut script);
+            }
+        } else {
+            script.push(at_once(AppEvent::RunStatusChanged {
+                run_id,
+                lifecycle: TaskLifecycle::Cancelled,
+            }));
+        }
+        script
+    }
+
+    /// Whether this order ends what is being played.
+    pub fn stops(order: &Order) -> bool {
+        matches!(order, Order::App(AppCommand::CancelRun { .. }))
+    }
+
+    /// The run an order is about.
+    pub fn run_of(&self, order: &Order) -> Option<RunId> {
+        match order {
+            Order::Send { run, .. } => Some(*run),
+            Order::App(AppCommand::CancelRun { run_id }) => Some(*run_id),
+            Order::App(
+                AppCommand::ApproveTool { approval_id, .. }
+                | AppCommand::RejectTool { approval_id },
+            ) => {
+                let held = self.held.iter().find(|held| held.ask == *approval_id);
+                held.map(|held| held.run)
+            }
+            _ => None,
+        }
+    }
+
+    /// The models of this computer, as their ID and name.
+    pub fn set_here(&mut self, here: Vec<(String, String)>) -> Script {
+        let used = self
+            .profiles
+            .iter()
+            .find(|one| one.id == HERE && one.selected);
+        let used = used.map(|one| one.model.clone());
+        let used = used.filter(|used| here.iter().any(|(id, _)| id == used));
+        self.profiles.retain(|profile| profile.id != HERE);
+        if let Some((first, _)) = here.first() {
+            let model = used.as_ref().unwrap_or(first);
+            self.profiles
+                .push(profile(HERE, "This computer", model, used.is_some()));
+        }
+        self.here = here;
+        vec![
+            at_once(AppEvent::ProviderProfilesSnapshot {
+                profiles: self.profiles.clone(),
+            }),
+            at_once(self.models(HERE.to_owned())),
+        ]
+    }
+
+    pub fn order(&mut self, order: Order) -> Script {
+        let command = match order {
+            Order::Send {
+                run,
+                task,
+                chat,
+                prompt,
+            } => return self.send(run, task, chat, &prompt),
+            Order::Output { call, .. } => {
+                let text = self.outputs.get(&call).copied().unwrap_or_default().into();
+                return vec![(0, News::Output { call, text })];
+            }
+            Order::App(command) => command,
+            _ => return Script::new(),
+        };
+        let mut events = Vec::new();
+        match command {
+            AppCommand::LoadUiPreferences => events.push(self.preferences()),
+            AppCommand::SetThinkingMode { mode } => {
+                self.preferences.thinking = mode;
+                events.push(self.preferences());
+            }
+            AppCommand::UpdateUiPreferences { patch } => {
+                if let Ok(changed) = self.preferences.with_patch(&patch) {
+                    self.preferences = changed;
+                }
+                events.push(self.preferences());
+            }
+            AppCommand::LoadProviderUsage => events.push(self.month()),
+            AppCommand::RefreshGitStatus => events.push(git()),
+            AppCommand::SelectSession { session_id } => {
+                events.extend(self.place(session_id).map(|chat| self.conversation(chat)));
+            }
+            AppCommand::LoadSessionChanges { session_id } => {
+                if let Some(chat) = self.place(session_id) {
+                    events.push(AppEvent::SessionChangesLoaded {
+                        session_id,
+                        files: self.chats[chat].files.clone(),
+                        truncated: false,
+                    });
+                }
+            }
+            AppCommand::LoadUnifiedDiff { file_change_id } => {
+                if let Some((path, text)) = self.diffs.get(&file_change_id) {
+                    events.push(AppEvent::UnifiedDiffLoaded(UnifiedDiffSnapshot {
+                        file_change_id,
+                        relative_path: (*path).into(),
+                        text: (*text).into(),
+                        line_count: text.lines().count() as u32,
+                        byte_count: text.len() as u64,
+                        truncated: false,
+                        available: true,
+                        unavailable_reason: String::new(),
+                    }));
+                }
+            }
+            AppCommand::ListProviderModels { provider_id } => events.push(self.models(provider_id)),
+            AppCommand::SetSessionModel { session_id, model } => {
+                let selected = self.profiles.iter().find(|profile| profile.selected);
+                events.push(AppEvent::SessionModelChanged {
+                    session_id,
+                    profile_id: selected.map(|one| one.id.clone()).unwrap_or_default(),
+                    model,
+                });
+            }
+            AppCommand::SelectProviderModel { provider_id, model } => {
+                for profile in &mut self.profiles {
+                    profile.selected = profile.id == provider_id;
+                    if profile.selected {
+                        profile.model.clone_from(&model);
+                    }
+                }
+                events.push(AppEvent::ProviderProfilesSnapshot {
+                    profiles: self.profiles.clone(),
+                });
+            }
+            AppCommand::SelectExecutionProfile { profile_id } => {
+                let all = Mode::SCALE.into_iter().chain(Mode::MORE);
+                self.mode = all
+                    .into_iter()
+                    .find(|mode| mode.id() == profile_id)
+                    .unwrap_or(self.mode);
+                events.push(self.harness());
+            }
+            AppCommand::SetSessionPinned { session_id, pinned } => {
+                events.extend(self.about(session_id, |chat| chat.pinned = pinned));
+            }
+            AppCommand::SetSessionArchived {
+                session_id,
+                archived,
+            } => events.extend(self.about(session_id, |chat| chat.archived = archived)),
+            AppCommand::SetSessionTitle { session_id, title } => {
+                events.extend(self.about(session_id, |chat| chat.title = title));
+            }
+            AppCommand::ApproveTool { approval_id, .. } => return self.answered(approval_id, true),
+            AppCommand::RejectTool { approval_id } => return self.answered(approval_id, false),
+            AppCommand::CancelRun { run_id } => {
+                self.held.retain(|held| held.run != run_id);
+                events.push(AppEvent::RunStatusChanged {
+                    run_id,
+                    lifecycle: TaskLifecycle::Cancelled,
+                });
+            }
+            _ => {}
+        }
+        events.into_iter().map(at_once).collect()
+    }
+
+    fn about(&mut self, chat: SessionId, change: impl FnOnce(&mut Chat)) -> Option<AppEvent> {
+        let chat = self.place(chat)?;
+        let chat = &mut self.chats[chat];
+        change(chat);
+        Some(AppEvent::SessionMetadataChanged {
+            session_id: chat.id,
+            title: chat.title.clone(),
+            pinned: chat.pinned,
+            archived: chat.archived,
+        })
+    }
+
+    fn models(&self, provider_id: String) -> AppEvent {
+        let models = match provider_id.as_str() {
+            "deepseek" => vec![
+                model("deepseek-flash", "DeepSeek V4.1 Flash", 128_000),
+                model("deepseek-pro", "DeepSeek V4.1 Pro", 128_000),
+            ],
+            "anthropic" => vec![
+                model("claude-opus", "Claude Opus 5.6", 1_000_000),
+                model("claude-sonnet", "Claude Sonnet 5.6", 1_000_000),
+            ],
+            _ => {
+                let here = self.here.iter();
+                here.map(|(id, name)| model(id, name, 65_536)).collect()
+            }
+        };
+        AppEvent::ProviderModelsSnapshot {
+            provider_id,
+            selected_model: String::new(),
+            models,
+            source: ProviderCatalogSource::Live,
+        }
+    }
+
+    fn month(&self) -> AppEvent {
+        let row = |profile_id: &str, month_tokens, monthly_limit| ProviderUsageRow {
+            profile_id: profile_id.into(),
+            turns: 212,
+            input_tokens: month_tokens,
+            output_tokens: 0,
+            total_tokens: month_tokens,
+            compaction_tokens: 0,
+            month_tokens,
+            monthly_limit,
+            rate_limits: None,
+        };
+        let project = |name: &str, folder: &str, current| ProjectOverview {
+            name: name.into(),
+            workspace_root: folder.into(),
+            sessions: 7,
+            last_activity: None,
+            input_tokens: 0,
+            output_tokens: 0,
+            current,
+        };
+        AppEvent::ProviderUsageLoaded {
+            rows: vec![row("deepseek", 12_400_000, Some(40_000_000))],
+            daily: Vec::new(),
+            projects: vec![
+                project("argentum", "A:\\projects\\argentum", true),
+                project("website", "A:\\projects\\website", false),
+                project("notes", "A:\\projects\\notes", false),
+            ],
+        }
+    }
+}
+
+fn later(events: Vec<(u64, AppEvent)>) -> impl Iterator<Item = (u64, News)> {
+    events
+        .into_iter()
+        .map(|(pause, event)| (pause, News::Event(Box::new(event))))
+}
+
+fn question(id: Uuid, run_id: RunId, command: &str) -> ApprovalRequest {
+    ApprovalRequest {
+        id,
+        run_id,
+        tool_id: "execute_shell".into(),
+        action: "Execute explicit shell command".into(),
+        target: format!("{command}\ncwd workspace root; timeout 120000 ms; environment none"),
+        binding: Sha256Digest(String::new()),
+        reason: "Argentum requested permission to execute explicit shell command.".into(),
+        capabilities: vec![Capability::ExecuteShell],
+        scope: ApprovalScope::Once,
+        expires_at: None,
+    }
+}
+
+fn git() -> AppEvent {
+    let file = |path: &str| GitFileStatus {
+        path: path.into(),
+        status: "M".into(),
+    };
+    AppEvent::GitStatusLoaded(GitStatusSnapshot {
+        state: GitViewState::Ready,
+        message: String::new(),
+        branch: "main".into(),
+        files: ["import.rs", "progress.rs", "import_tests.rs"]
+            .map(file)
+            .into(),
+        truncated: false,
+    })
+}

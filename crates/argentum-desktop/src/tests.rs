@@ -8,7 +8,6 @@
 use std::{sync::Arc, time::Duration};
 
 use argentum_view::{
-    domain::UiPreferences,
     settings::{Place, Value},
     turn::{Change, Key, Step, Turn},
 };
@@ -20,15 +19,18 @@ use gpui::{
 };
 
 use crate::{
+    chat::FIRST,
     icons,
     kit::SPOTS,
-    prepare, sample,
-    shell::Shell,
+    prepare,
+    shell::{Shell, Source},
     theme::{Theme, theme},
     words::At,
 };
 
+mod chats;
 mod market;
+mod whole;
 
 struct Desk {
     cx: HeadlessAppContext,
@@ -37,15 +39,19 @@ struct Desk {
 
 impl Desk {
     fn new() -> Self {
+        Self::with(Source::Sample)
+    }
+
+    fn with(source: Source) -> Self {
         let text = gpui_platform::current_platform(true).text_system();
         let mut cx = HeadlessAppContext::with_asset_source(text, Arc::new(icons::Assets));
         cx.update(|cx| {
-            prepare(cx, &UiPreferences::default());
+            prepare(cx, &Default::default());
             cx.set_reduce_motion(true);
         });
         let window = cx
             .open_window(size(px(1280.), px(840.)), |window, cx| {
-                cx.new(|cx| Shell::new(UiPreferences::default(), window, cx))
+                cx.new(|cx| Shell::new(source, window, cx))
             })
             .expect("a window");
         let mut desk = Self { cx, window };
@@ -241,7 +247,10 @@ impl Desk {
             });
             window.refresh();
         });
-        sample::first().answer().expect("an answer") as u32 + 1
+        self.shell(|shell, _, cx| {
+            let answer = shell.chat().read(cx).turns()[0].answer();
+            answer.expect("an answer") as u32 + 1
+        })
     }
 }
 
@@ -250,8 +259,8 @@ fn text_is_selected_across_paragraph_code_and_table() {
     let mut desk = Desk::new();
     let step = desk.answer();
     let text = "Every row was committed on its own.";
-    let from = desk.letter([0, step, 0, 0], text.find("committed").unwrap());
-    let to = desk.letter([0, step, 2, 5], "2.1".len());
+    let from = desk.letter([FIRST, step, 0, 0], text.find("committed").unwrap());
+    let to = desk.letter([FIRST, step, 2, 5], "2.1".len());
     desk.press(from, 1);
     desk.drag(to);
     desk.release(to);
@@ -273,7 +282,7 @@ fn text_is_selected_across_paragraph_code_and_table() {
 fn a_selection_works_backwards_by_word_and_by_block() {
     let mut desk = Desk::new();
     let step = desk.answer();
-    let at = [0, step, 0, 0];
+    let at = [FIRST, step, 0, 0];
     let (row, own) = (desk.letter(at, 6), desk.letter(at, 34));
     desk.press(own, 1);
     desk.drag(row);
@@ -298,7 +307,7 @@ fn a_selection_works_backwards_by_word_and_by_block() {
 fn everything_selects_and_folded_work_stays_out() {
     let mut desk = Desk::new();
     let step = desk.answer();
-    let place = desk.letter([0, step, 0, 0], 3);
+    let place = desk.letter([FIRST, step, 0, 0], 3);
     desk.press(place, 1);
     desk.release(place);
     desk.keys("ctrl-a");
@@ -385,7 +394,7 @@ fn enter_sends_shift_enter_does_not() {
     desk.keys("enter");
     assert_eq!(desk.written(), "");
     let (prompt, live) = desk.shell(|shell, _, cx| {
-        let live = shell.live(cx);
+        let live = shell.live();
         (shell.chat().read(cx).turns()[0].prompt.clone(), live)
     });
     assert_eq!(prompt, "Show progress");
@@ -411,7 +420,7 @@ fn a_run_shows_each_step_once_and_stops_at_its_question() {
         let (now, asks, live) = desk.shell(|shell, _, cx| {
             let turn = shell.chat().read(cx).turns()[0].clone();
             let keys: Vec<Key> = turn.steps().iter().map(|(key, _)| key.clone()).collect();
-            (keys, shell.asks(), turn.is_live())
+            (keys, shell.desk().ask().is_some(), turn.is_live())
         });
         assert_eq!(now[..before.len()], before[..], "a drawn step moved");
         let mut unique = now.clone();
@@ -429,7 +438,8 @@ fn a_run_shows_each_step_once_and_stops_at_its_question() {
             });
             assert!(!ran, "the command ran before the answer");
             allowed = true;
-            desk.shell(|shell, _, cx| shell.answer(true, cx));
+            desk.shell(|shell, _, _| shell.wait_to_answer());
+            desk.click("Allow once");
         }
         if !live {
             break;
@@ -446,12 +456,13 @@ fn a_run_shows_each_step_once_and_stops_at_its_question() {
 #[test]
 fn a_session_of_ten_thousand_messages_opens_scrolls_and_keeps_its_place() {
     let mut desk = Desk::new();
-    let turns: Vec<Turn> = (0..5000).map(|_| sample::first()).collect();
     desk.shell(|shell, _, cx| {
         shell.show_session(0, cx);
-        shell
-            .chat()
-            .update(cx, |chat, cx| chat.show(turns, "Model", cx));
+        shell.chat().update(cx, |chat, cx| {
+            let first = chat.turns()[0].clone();
+            let turns = (0..5000).map(|_| (first.clone(), "Model".into()));
+            chat.show(turns.collect(), cx);
+        });
     });
     let top = |desk: &mut Desk| {
         desk.shell(|shell, _, cx| shell.chat().read(cx).list().logical_scroll_top())
@@ -467,8 +478,9 @@ fn a_session_of_ten_thousand_messages_opens_scrolls_and_keeps_its_place() {
     // New text at the end must not move someone who reads above.
     desk.shell(|shell, _, cx| {
         shell.chat().update(cx, |chat, cx| {
-            chat.begin_quietly(Turn::new("Next"), "Model", cx);
-            chat.apply(Change::Say(Key::new("s"), "Text ".repeat(300)), cx);
+            let mut turn = Turn::new("Next");
+            turn.apply(Change::Say(Key::new("s"), "Text ".repeat(300)));
+            chat.set(5000, Arc::new(turn), "Model".into(), cx);
         });
     });
     let now = top(&mut desk);
@@ -735,10 +747,12 @@ fn colours_that_cannot_be_read_are_refused() {
 #[test]
 fn the_chat_follows_the_models_and_the_parts_that_are_set() {
     let mut desk = Desk::new();
+    desk.shell(|shell, _, cx| shell.show_session(0, cx));
+    assert!(desk.spot("Context").is_some());
     desk.page(Place::Shown);
     desk.click("Minimal");
     desk.keys("escape escape");
-    assert!(desk.spot("Search").is_none());
+    assert!(desk.spot("Context").is_none());
     desk.keys("ctrl-,");
     desk.click("Models");
     desk.click("Low");

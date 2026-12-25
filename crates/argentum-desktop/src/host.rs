@@ -1,0 +1,645 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! The runtime behind the window, on threads of its own.
+//!
+//! The window sends [`Order`]s and gets [`News`]. Nothing here waits for the window,
+//! and the window waits for nothing here.
+
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::Arc,
+    task::Poll,
+    thread::JoinHandle,
+    time::Duration,
+};
+
+use argentum_cli::{CommandHost, HostConfig, HostError, LocalCommandHandle};
+use argentum_platform::{AppPaths, check_workspace_folder};
+use argentum_runtime::{
+    RuntimeError, SteeringSubmission, SubmissionTarget, TaskSubmission, TaskSubmissionResult,
+};
+use argentum_store::{Store, StoreError};
+use argentum_view::{
+    desk::{News, Order, is_unused},
+    domain::{AppCommand, AppEvent, ProjectId, SessionId},
+};
+use tokio::{
+    sync::{
+        broadcast::{
+            Receiver,
+            error::{RecvError, TryRecvError},
+        },
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+        oneshot,
+    },
+    task::JoinSet,
+};
+
+#[cfg(test)]
+pub mod tests;
+
+/// Between two tries to add to a run that is busy.
+const AGAIN: Duration = Duration::from_millis(150);
+const CLOSED: &str = "Argentum is closing";
+
+/// Where the data and the first project come from.
+pub enum Source {
+    /// The owner's own data, and the project that was open last.
+    Own,
+    /// A test's own.
+    #[cfg(test)]
+    Given(Box<dyn Fn(&Path) -> HostConfig + Send>, Option<PathBuf>),
+}
+
+impl Source {
+    fn first(&self) -> Result<Option<PathBuf>, String> {
+        match self {
+            Self::Own => {
+                if let Some(folder) = std::env::var_os("ARGENTUM_WORKSPACE") {
+                    return Ok(Some(folder.into()));
+                }
+                AppPaths::discover()
+                    .and_then(|paths| paths.load_workspace())
+                    .map_err(|_| "The last project could not be read.".to_owned())
+            }
+            #[cfg(test)]
+            Self::Given(_, folder) => Ok(folder.clone()),
+        }
+    }
+
+    fn config(&self, folder: &Path) -> Result<HostConfig, String> {
+        match self {
+            Self::Own => HostConfig::discover(folder).map_err(|error| why_not(&error)),
+            #[cfg(test)]
+            Self::Given(config, _) => Ok(config(folder)),
+        }
+    }
+
+    fn remember(&self, folder: &Path) {
+        if matches!(self, Self::Own)
+            && let Err(error) = AppPaths::discover().and_then(|paths| paths.save_workspace(folder))
+        {
+            eprintln!("The project is open, but it is not remembered: {error}");
+        }
+    }
+}
+
+pub struct Host {
+    orders: UnboundedSender<Order>,
+    /// Gone once the host has to end.
+    open: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// What the window asks for, until the host is closed. The window may keep its end for
+/// longer, so this does not wait for that.
+struct Orders {
+    from_window: UnboundedReceiver<Order>,
+    open: Option<oneshot::Receiver<()>>,
+}
+
+impl Orders {
+    /// The next order. What was asked before the end is still done.
+    async fn recv(&mut self) -> Option<Order> {
+        if let Some(open) = &mut self.open {
+            tokio::select! {
+                biased;
+                order = self.from_window.recv() => return order,
+                _ = open => self.from_window.close(),
+            }
+            self.open = None;
+        }
+        self.from_window.recv().await
+    }
+}
+
+impl Host {
+    pub fn start(source: Source) -> (Self, UnboundedReceiver<News>) {
+        let (orders, from_window) = unbounded_channel();
+        let (to_window, news) = unbounded_channel();
+        let (open, closed) = oneshot::channel();
+        let from_window = Orders {
+            from_window,
+            open: Some(closed),
+        };
+        let failed = to_window.clone();
+        let thread = std::thread::Builder::new()
+            .name("argentum-host".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .thread_name("argentum-work")
+                    .build();
+                match runtime {
+                    Ok(runtime) => runtime.block_on(serve(source, from_window, to_window)),
+                    Err(error) => {
+                        let _ = to_window.send(News::NotStarted(error.to_string()));
+                    }
+                }
+            });
+        if let Err(error) = &thread {
+            let _ = failed.send(News::NotStarted(error.to_string()));
+        }
+        let host = Self {
+            orders,
+            open: Some(open),
+            thread: thread.ok(),
+        };
+        (host, news)
+    }
+
+    pub fn orders(&self) -> UnboundedSender<Order> {
+        self.orders.clone()
+    }
+
+    /// Stops what runs, writes it down and waits for it.
+    pub fn close(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        self.open = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// What ends the work in one project.
+enum Next {
+    Project(PathBuf),
+    Close,
+}
+
+async fn serve(source: Source, mut orders: Orders, news: UnboundedSender<News>) {
+    let mut open: Option<PathBuf> = None;
+    let mut next = match source.first() {
+        Ok(folder) => folder,
+        Err(why) => {
+            let _ = news.send(News::NotStarted(why));
+            None
+        }
+    };
+    let mut told = false;
+    loop {
+        let Some(folder) = next.take() else {
+            if !std::mem::replace(&mut told, true) {
+                let _ = news.send(News::NoProject);
+            }
+            match project(&mut orders, None).await {
+                Some(folder) => {
+                    next = Some(folder);
+                    continue;
+                }
+                None => return,
+            }
+        };
+        let host = match start(&source, &folder, open.as_deref()).await {
+            Ok(host) => host,
+            Err(why) => {
+                let _ = news.send(match &open {
+                    // The project that was open comes back, with the reason.
+                    Some(_) => {
+                        News::NotOpened(format!("{} could not be opened. {why}", name(&folder)))
+                    }
+                    None => News::NotStarted(why),
+                });
+                next = open.take();
+                if next.is_none() {
+                    match project(&mut orders, Some(&folder)).await {
+                        Some(folder) => next = Some(folder),
+                        None => return,
+                    }
+                }
+                continue;
+            }
+        };
+        source.remember(&folder);
+        open = Some(folder);
+        match work(host, &mut orders, &news).await {
+            Next::Project(folder) => next = Some(folder),
+            Next::Close => return,
+        }
+    }
+}
+
+fn name(folder: &Path) -> String {
+    folder
+        .file_name()
+        .unwrap_or(folder.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Waits for a folder, or for the word to try the last one again. Other orders have
+/// nothing to act on.
+async fn project(orders: &mut Orders, last: Option<&Path>) -> Option<PathBuf> {
+    loop {
+        match (orders.recv().await?, last) {
+            (Order::Project(folder), _) => return Some(folder),
+            (Order::Again, Some(folder)) => return Some(folder.to_path_buf()),
+            _ => {}
+        }
+    }
+}
+
+fn why_not(error: &HostError) -> String {
+    match error {
+        HostError::Store(StoreError::HostOwnershipLive) => {
+            "Argentum is already open. Close it and try again.".to_owned()
+        }
+        HostError::Store(StoreError::HostRecoveryRequired) => {
+            "Argentum did not close cleanly, and its data needs a check first.".to_owned()
+        }
+        HostError::Store(_) => "The saved data could not be read. Nothing was changed.".to_owned(),
+        other => argentum_view::desk::problem(&other.to_string()).text,
+    }
+}
+
+async fn start(
+    source: &Source,
+    folder: &Path,
+    before: Option<&Path>,
+) -> Result<CommandHost, String> {
+    let folder =
+        check_workspace_folder(folder).map_err(|_| "The folder is not there.".to_owned())?;
+    let mut config = source.config(&folder)?;
+    if let Some(before) = before {
+        // A folder opened for the first time starts with the providers and modules of
+        // the one before it. Approvals are never copied.
+        config = config.with_setup_from(before);
+    }
+    if let Some(database) = config.database.clone().filter(|path| path.exists()) {
+        // Work that was cut off is written down as such. Nothing is done again.
+        let recovered =
+            tokio::task::spawn_blocking(move || Store::recover_after_unclean_exit(&database)).await;
+        match recovered {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => return Err(why_not(&HostError::Store(error))),
+            Err(_) => return Err("The saved data could not be checked.".to_owned()),
+        }
+    }
+    CommandHost::start_composed(config)
+        .await
+        .map_err(|error| why_not(&error))
+}
+
+/// Works in one project until another is chosen or the window closes.
+async fn work(mut host: CommandHost, orders: &mut Orders, news: &UnboundedSender<News>) -> Next {
+    host.ask_beside_applications(&tokio::runtime::Handle::current());
+    let observer = host.lifecycle_observer();
+    let (own, after) = unbounded_channel();
+    let relay = tokio::spawn(relay(host.subscribe(), after, news.clone(), move || {
+        observer.publish_ui_state().is_ok()
+    }));
+    if let Err(error) = host.lifecycle_observer().publish_ui_state() {
+        let _ = news.send(News::Failed {
+            order: Box::new(AppCommand::ListProviderProfiles),
+            error: error.to_string(),
+        });
+    }
+    let local = host.local_handle();
+    for profile in local.provider_profiles().unwrap_or_default() {
+        let names = local.model_labels(&profile).unwrap_or_default();
+        if !names.is_empty() {
+            let _ = news.send(News::Names {
+                provider: profile.id,
+                names,
+            });
+        }
+    }
+    let _ = news.send(News::Ready);
+
+    let desk = Arc::new(Desk {
+        local: host.local_handle(),
+        folder: host.workspace_root().to_path_buf(),
+        project: host
+            .workspace_snapshot()
+            .map(|snapshot| snapshot.project.id)
+            .unwrap_or_default(),
+        news: own,
+    });
+    let mut tasks = JoinSet::new();
+    let (lane, mut line) = unbounded_channel::<Order>();
+    let next = {
+        // What depends on order goes through one lane.
+        let ordered = async {
+            let mut runs = JoinSet::new();
+            while let Some(order) = line.recv().await {
+                desk.in_order(order, &mut runs).await;
+                while runs.try_join_next().is_some() {}
+            }
+            runs
+        };
+        let taken = async {
+            let next = loop {
+                match orders.recv().await {
+                    Some(Order::Project(folder)) => break Next::Project(folder),
+                    Some(order) if in_order(&order) => {
+                        let _ = lane.send(order);
+                    }
+                    Some(order) => {
+                        let desk = desk.clone();
+                        tasks.spawn(async move { desk.beside(order).await });
+                        while tasks.try_join_next().is_some() {}
+                    }
+                    None => break Next::Close,
+                }
+            };
+            // Runs end first, so nothing below waits for them.
+            let _ = host.request_shutdown();
+            drop(lane);
+            next
+        };
+        let (next, mut runs) = tokio::join!(taken, ordered);
+        while runs.join_next().await.is_some() {}
+        next
+    };
+    while tasks.join_next().await.is_some() {}
+    let mut wait = Duration::from_millis(25);
+    while host.shutdown().await.is_err() {
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(1));
+    }
+    relay.abort();
+    next
+}
+
+/// Hands every report to the window. After a gap the runtime says everything again.
+///
+/// What an order came to is told after everything the runtime said before it. Else a
+/// run would seem to be over before its last report.
+async fn relay(
+    mut events: Receiver<AppEvent>,
+    mut after: UnboundedReceiver<News>,
+    news: UnboundedSender<News>,
+    again: impl Fn() -> bool,
+) {
+    let gap = || {
+        let _ = news.send(News::Gap);
+        again();
+    };
+    let tell = |event| drop(news.send(News::Event(Box::new(event))));
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(event) => tell(event),
+                Err(RecvError::Lagged(_)) => gap(),
+                Err(RecvError::Closed) => return,
+            },
+            Some(own) = after.recv() => {
+                loop {
+                    match events.try_recv() {
+                        Ok(event) => tell(event),
+                        Err(TryRecvError::Lagged(_)) => gap(),
+                        Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    }
+                }
+                let _ = news.send(own);
+            }
+        }
+    }
+}
+
+/// A message has to see the chat, the model and the permissions chosen before it.
+fn in_order(order: &Order) -> bool {
+    matches!(
+        order,
+        Order::Send { .. }
+            | Order::App(
+                AppCommand::SelectSession { .. }
+                    | AppCommand::SetSessionModel { .. }
+                    | AppCommand::SelectProviderModel { .. }
+                    | AppCommand::SelectProviderProfile { .. }
+                    | AppCommand::SetThinkingMode { .. }
+                    | AppCommand::UpdateUiPreferences { .. }
+                    | AppCommand::SelectExecutionProfile { .. }
+                    | AppCommand::SetSessionTitle { .. }
+                    | AppCommand::SetSessionPinned { .. }
+                    | AppCommand::SetSessionArchived { .. }
+            )
+    )
+}
+
+type Submission = Pin<Box<dyn Future<Output = TaskSubmissionResult> + Send>>;
+
+/// One project's runtime, as the orders see it.
+struct Desk {
+    local: LocalCommandHandle,
+    folder: PathBuf,
+    project: ProjectId,
+    news: UnboundedSender<News>,
+}
+
+impl Desk {
+    fn say(&self, news: News) {
+        let _ = self.news.send(news);
+    }
+
+    async fn app(&self, command: AppCommand) {
+        if let Err(error) = self.local.dispatch(command.clone()).await {
+            self.say(News::Failed {
+                order: Box::new(command),
+                error: error.to_string(),
+            });
+        }
+    }
+
+    fn target(&self, chat: SessionId) -> SubmissionTarget {
+        SubmissionTarget {
+            project_id: self.project,
+            session_id: chat,
+            workspace: self.folder.clone(),
+        }
+    }
+
+    async fn in_order(self: &Arc<Self>, order: Order, runs: &mut JoinSet<()>) {
+        let (run, task, chat, prompt) = match order {
+            Order::Send {
+                run,
+                task,
+                chat,
+                prompt,
+            } => (run, task, chat, prompt),
+            Order::App(command) => {
+                if let AppCommand::SetSessionArchived {
+                    session_id,
+                    archived: true,
+                } = command
+                {
+                    self.step_aside(session_id).await;
+                }
+                return self.app(command).await;
+            }
+            _ => return,
+        };
+        let refused = |error: String| News::Sent {
+            run,
+            taken: false,
+            error: Some(error),
+        };
+        let made = match chat {
+            Some(chat) => Ok(chat),
+            None => self.new_chat().await,
+        };
+        let chat = match made {
+            Ok(made) => {
+                if chat.is_none() {
+                    self.say(News::Sending { run, chat: made });
+                }
+                made
+            }
+            Err(error) => return self.say(refused(error)),
+        };
+        let submit = || TaskSubmission {
+            id: task,
+            run_id: run,
+            target: self.target(chat),
+            prompt: prompt.clone(),
+            skill: None,
+            answer_contract: None,
+        };
+        let mut started = self.submit(submit()).await;
+        let elsewhere = |result: &TaskSubmissionResult| {
+            !result.admitted && matches!(result.result, Err(RuntimeError::SubmissionTargetChanged))
+        };
+        if matches!(&started, Ok(result) if elsewhere(result)) {
+            // Another window or a phone had opened another chat.
+            if let Err(error) = self
+                .local
+                .dispatch(AppCommand::SelectSession { session_id: chat })
+                .await
+            {
+                return self.say(refused(error.to_string()));
+            }
+            started = self.submit(submit()).await;
+        }
+        match started {
+            Ok(result) => self.say(ended(result)),
+            Err(run) => {
+                let desk = self.clone();
+                runs.spawn(async move { desk.say(ended(run.await)) });
+            }
+        }
+    }
+
+    /// The runtime decides at the first step whether it takes a message, and in which
+    /// chat. After that the run goes on beside the lane, and another chat can open.
+    async fn submit(&self, task: TaskSubmission) -> Result<TaskSubmissionResult, Submission> {
+        let local = self.local.clone();
+        let mut run: Submission = Box::pin(async move { local.submit_bound_task(task).await });
+        let first = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+        match first {
+            Poll::Ready(result) => Ok(result),
+            Poll::Pending => Err(run),
+        }
+    }
+
+    /// The runtime puts no chat away that is selected.
+    async fn step_aside(&self, chat: SessionId) {
+        let selected = self
+            .local
+            .workspace_snapshot()
+            .is_ok_and(|snapshot| snapshot.active_session_id == Some(chat));
+        if selected {
+            // If this fails, putting the chat away says why.
+            let _ = self.new_chat().await;
+        }
+    }
+
+    /// Selects a chat nothing was written to, and makes one if there is none.
+    async fn new_chat(&self) -> Result<SessionId, String> {
+        let known = self
+            .local
+            .workspace_snapshot()
+            .map_err(|error| error.to_string())?;
+        let unused = known
+            .sessions
+            .iter()
+            .find(|session| !session.archived && is_unused(&session.title));
+        self.local
+            .dispatch(unused.map_or(AppCommand::NewSession, |session| {
+                AppCommand::SelectSession {
+                    session_id: session.id,
+                }
+            }))
+            .await
+            .map_err(|error| error.to_string())?;
+        self.local
+            .workspace_snapshot()
+            .map_err(|error| error.to_string())?
+            .active_session_id
+            .ok_or_else(|| "the new chat was not made".to_owned())
+    }
+
+    async fn beside(self: Arc<Self>, order: Order) {
+        match order {
+            Order::App(command) => self.app(command).await,
+            Order::Steer {
+                id,
+                run,
+                chat,
+                text,
+            } => {
+                loop {
+                    let sent = self.local.steer_active_run(SteeringSubmission {
+                        id,
+                        run_id: run,
+                        target: self.target(chat),
+                        text: text.clone(),
+                    });
+                    match sent {
+                        Ok(_) => break,
+                        // The run takes it when its step is over, or it ends.
+                        Err(HostError::Runtime(RuntimeError::SteeringBusy(_))) => {
+                            tokio::time::sleep(AGAIN).await;
+                        }
+                        Err(error) => {
+                            self.say(News::NotSteered {
+                                id,
+                                why: error.to_string(),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+            Order::Older { chat, before } => {
+                let local = self.local.clone();
+                let page = tokio::task::spawn_blocking(move || {
+                    local.conversation_page_before(chat, before)
+                });
+                if let Ok(Ok(page)) = page.await {
+                    self.say(News::Older(Box::new(page)));
+                }
+            }
+            Order::Output { chat, call } => {
+                let text = self.local.command_output(chat, call).unwrap_or_default();
+                self.say(News::Output { call, text });
+            }
+            Order::Send { .. } | Order::Project(_) | Order::Again => {}
+        }
+    }
+}
+
+fn ended(result: TaskSubmissionResult) -> News {
+    let error = result.result.err().map(|error| error.to_string());
+    News::Sent {
+        run: result.run_id,
+        taken: result.admitted,
+        error: if result.admitted {
+            error
+        } else {
+            error.or_else(|| Some(CLOSED.to_owned()))
+        },
+    }
+}

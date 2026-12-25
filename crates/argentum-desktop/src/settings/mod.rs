@@ -21,7 +21,7 @@ use argentum_view::{
     access::{Access, Mode, TOOLS, Tool},
     approvals::Filter,
     domain::UiPreferences,
-    market::{ENGINE, Kind as MarketKind, Shelf, Text, size},
+    market::{ENGINE, Shelf, Text},
     palette,
     settings::{Book, By, Hit, Place, Value, search},
 };
@@ -45,6 +45,19 @@ pub use look::small_window;
 
 actions!(settings, [Find]);
 
+/// What a mode lets happen without asking. Empty for the careful ones.
+pub const fn mode_warning(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Developer => {
+            "Commands, network and other apps run without asking. Files stay in the project."
+        }
+        Mode::FullAccess => {
+            "Commands, network and other apps run without asking, on the whole computer."
+        }
+        _ => "",
+    }
+}
+
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-f", Find, Some("Settings")),
@@ -54,6 +67,8 @@ pub fn bind(cx: &mut App) {
 
 pub enum SettingsEvent {
     Close,
+    /// The look was changed here.
+    Look,
     /// Something happened. The second part says whether it can be taken back.
     Said(SharedString, bool),
     /// A model was removed from the shelf.
@@ -63,14 +78,6 @@ pub enum SettingsEvent {
 }
 
 const SEARCH_ADDRESS: &str = "web.search-address";
-
-/// A model that can be chosen.
-pub struct Usable {
-    pub place: SharedString,
-    pub mark: &'static str,
-    pub name: SharedString,
-    pub note: SharedString,
-}
 
 /// What a list, a picker or a field belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -302,44 +309,35 @@ impl Settings {
         self.set(SEARCH_ADDRESS, Value::Is(address), cx);
     }
 
-    /// The models that can be used: where one runs, its icon, its name and its room.
-    pub fn usable(&self, cx: &App) -> Vec<Usable> {
-        let hosted = self.data.providers.iter().flat_map(|provider| {
-            provider.models.iter().map(|(model, room)| Usable {
-                place: provider.name.into(),
-                mark: "server",
-                name: (*model).into(),
-                note: (*room).into(),
-            })
-        });
-        let shelf = self.shelf.read(cx);
-        let here = shelf.here(MarketKind::Model).into_iter();
-        let here = here
-            .filter(|model| shelf.is_on(ENGINE) && shelf.have(&model.id).is_some())
-            .map(|model| Usable {
-                place: "This computer".into(),
-                mark: "cpu",
-                name: model.name.clone().into(),
-                note: size(shelf.chosen(model).bytes.unwrap_or_default()).into(),
-            });
-        hosted.chain(here).collect()
-    }
-
     pub fn book(&self) -> &Book {
         &self.book
     }
 
+    /// Only these pages are there.
+    pub fn set_places(&mut self, places: &[Place], cx: &mut Context<Self>) {
+        self.book.set_places(places);
+        if let Some(first) = places.first() {
+            self.place = *first;
+        }
+        cx.notify();
+    }
+
+    /// The look as it is stored.
+    pub fn wear_stored(&mut self, look: UiPreferences, cx: &mut Context<Self>) {
+        if self.book.look() != &look {
+            self.book.set_look(look);
+            self.draw_look(cx);
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
     pub fn mode(&self) -> Mode {
         if self.is_custom() {
             Mode::Custom
         } else {
             self.data.mode
         }
-    }
-
-    pub fn this_month(&self) -> (i64, Option<i64>) {
-        let provider = self.data.providers.first();
-        provider.map_or((0, None), |one| (one.used, one.limit))
     }
 
     #[cfg(any(test, feature = "pictures"))]
@@ -525,13 +523,14 @@ impl Settings {
         self.data.allowed.len()
     }
 
-    /// A choice made somewhere else, such as above the message box.
-    pub fn choose_word(&mut self, id: &'static str, word: &str, cx: &mut Context<Self>) {
-        self.set(id, Value::is(word), cx);
+    /// The look that is set now is to be shown and stored.
+    fn apply(&self, cx: &mut Context<Self>) {
+        self.draw_look(cx);
+        cx.emit(SettingsEvent::Look);
     }
 
-    /// Shows the look that is set, in every window at once.
-    fn apply(&self, cx: &mut Context<Self>) {
+    /// Shows the look in every window at once.
+    fn draw_look(&self, cx: &mut Context<Self>) {
         cx.set_global(Theme::new(self.book.look()));
         cx.set_reduce_motion(self.book.look().reduced_motion);
         cx.refresh_windows();
@@ -791,45 +790,56 @@ impl Settings {
                     .flex()
                     .flex_col()
                     .gap(px(1.))
-                    .children(Place::PAGES.into_iter().map(|page| {
-                        let chosen = !finding && !full && self.place.page() == page;
-                        let (hover, pressed) = (look.hover, look.pressed);
-                        let focus = look.accent_ink;
-                        div()
-                            .id(page.label())
-                            .role(Role::Tab)
-                            .named(page.label())
-                            .aria_selected(chosen)
-                            .tab_index(0)
-                            .flex_none()
-                            .h(look.space(35.))
-                            .px(px(9.))
-                            .flex()
-                            .items_center()
-                            .gap(px(11.))
-                            .rounded(look.round(8.))
-                            .text_size(look.size(13.5))
-                            .cursor_pointer()
-                            .when(chosen, |row| row.bg(pressed))
-                            .when(!chosen, |row| row.hover(move |style| style.bg(hover)))
-                            .focus_visible(move |style| style.border_1().border_color(focus))
-                            .child(icon(
-                                page_icon(page),
-                                if chosen { look.text } else { look.text_2 },
-                            ))
-                            .child(
+                    .children(
+                        Place::PAGES
+                            .into_iter()
+                            .filter(|page| self.book.has_place(*page))
+                            .map(|page| {
+                                let chosen = !finding && !full && self.place.page() == page;
+                                let (hover, pressed) = (look.hover, look.pressed);
+                                let focus = look.accent_ink;
                                 div()
-                                    .flex_1()
-                                    .text_color(if chosen { look.text } else { look.text_2 })
-                                    .child(page.label()),
-                            )
-                            .when(full, |row| {
-                                row.child(icon_at("chevron-right", px(14.), look.text_3))
-                            })
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| this.show(page, window, cx)),
-                            )
-                    })),
+                                    .id(page.label())
+                                    .role(Role::Tab)
+                                    .named(page.label())
+                                    .aria_selected(chosen)
+                                    .tab_index(0)
+                                    .flex_none()
+                                    .h(look.space(35.))
+                                    .px(px(9.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(11.))
+                                    .rounded(look.round(8.))
+                                    .text_size(look.size(13.5))
+                                    .cursor_pointer()
+                                    .when(chosen, |row| row.bg(pressed))
+                                    .when(!chosen, |row| row.hover(move |style| style.bg(hover)))
+                                    .focus_visible(move |style| {
+                                        style.border_1().border_color(focus)
+                                    })
+                                    .child(icon(
+                                        page_icon(page),
+                                        if chosen { look.text } else { look.text_2 },
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_color(if chosen {
+                                                look.text
+                                            } else {
+                                                look.text_2
+                                            })
+                                            .child(page.label()),
+                                    )
+                                    .when(full, |row| {
+                                        row.child(icon_at("chevron-right", px(14.), look.text_3))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.show(page, window, cx)
+                                    }))
+                            }),
+                    ),
             )
     }
 

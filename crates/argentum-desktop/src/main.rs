@@ -7,6 +7,7 @@
 
 mod chat;
 mod field;
+mod host;
 mod icons;
 mod kit;
 mod market;
@@ -55,13 +56,22 @@ fn main() {
     if pictures::asked() {
         return;
     }
+    // Samples need no data, no provider and no network.
+    let sample = std::env::args().any(|arg| arg == "--sample");
+    let (host, source) = if sample {
+        (None, shell::Source::Sample)
+    } else {
+        let (host, news) = host::Host::start(host::Source::Own);
+        let source = shell::Source::Host(host.orders(), news);
+        (Some(host), source)
+    };
     gpui_platform::application()
         .with_assets(icons::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             prepare(cx, &UiPreferences::default());
             let options = options(cx);
             let opened = cx.open_window(options, |window, cx| {
-                cx.new(|cx| shell::Shell::new(UiPreferences::default(), window, cx))
+                cx.new(|cx| shell::Shell::new(source, window, cx))
             });
             cx.spawn(async move |cx| {
                 if let Err(error) = opened.await {
@@ -78,4 +88,8 @@ fn main() {
             .detach();
             cx.activate(true);
         });
+    // The window is gone. Runs end and are written down before the program does.
+    if let Some(host) = host {
+        host.close();
+    }
 }
