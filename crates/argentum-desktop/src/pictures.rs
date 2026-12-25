@@ -428,6 +428,22 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
             };
             println!("screen reader: {found} {name}");
         }
+        // The same for every settings page, one file each.
+        for scene in SCENES.iter().filter(|scene| scene.name.starts_with("set-")) {
+            window.update(cx, |shell, window, cx| {
+                shell.leave_settings(window, cx);
+                shell.settings().clone().update(cx, |settings, cx| {
+                    settings.start_over("argentum", window, cx)
+                });
+                (scene.set)(shell, window, cx)
+            })?;
+            frame(window, cx)?;
+            frame(window, cx)?;
+            let tree = window
+                .update(cx, |_, window, _| window.debug_a11y_tree_json())?
+                .unwrap_or_default();
+            std::fs::write(folder.join(format!("tree-{}.json", scene.name)), &tree)?;
+        }
     }
     println!("window shown: {}", win::shown(&title()));
     Ok(())
