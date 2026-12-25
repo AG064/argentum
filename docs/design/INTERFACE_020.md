@@ -3,8 +3,9 @@
 
 # The 0.2.0 interface
 
-Status: proposal, 2026-12-25. No interface code for it exists yet. The toolkit is
-a recommendation that step 1 must prove before anything is built on it.
+Status: in progress, 2026-12-25. The direction is approved. Step 1 is under way in
+`crates/argentum-desktop`, a window with sample conversations that is not part of
+any release and not connected to the runtime yet.
 
 Read with: `ROADMAP.md` (0.2.0 list), `docs/design/MODULE_CATEGORIES.md`
 (Marketplace rules), `docs/ARGENTUM_DESIGN_SYSTEM.md`, `docs/WORKING_STREAM.md`,
@@ -248,6 +249,17 @@ link or picture.
 Hosting on GitHub Pages is prepared but off. Turning it on is the owner's
 decision. `ag064.eu/argentum` can link to it or serve the same files.
 
+### What stays from the 0.1 look
+
+The first browser mockup was calmer than today's app but also flatter. The window
+brings back what made the current look good:
+
+- The metal logo and the question on the start page.
+- Frames for code and tables, with the language, a copy button and colours.
+- Light from above on raised surfaces, and soft shadows under what floats.
+- Red means one thing: something runs, or a line was removed. Selected text is silver.
+- New steps glide in once. Nothing else moves except the mark of a running task.
+
 ## Replacing Slint
 
 "Native" can mean two things. Drawing with the system's own controls would need a
@@ -257,7 +269,8 @@ does.
 
 | Option | For | Against |
 | --- | --- | --- |
-| **GPUI 0.3 with gpui-base** | Built for a text-heavy desktop app. Text selection across blocks, long lists, input methods, screen reader support through AccessKit, headless tests. Apache-2.0 | Changes often before 1.0. Needs a newer Rust than the pinned 1.98.0. No supported Android. Open issues for screen readers and right-to-left text |
+| **GPUI 0.3** | Built for a text-heavy desktop app. Text selection across blocks, long lists, input methods, screen reader support through AccessKit, headless tests. Apache-2.0 | Changes often before 1.0. Needs a newer Rust than the pinned 1.98.0 (1.101.0 works, 1.99.1 does not). No supported Android. Open issues for screen readers and right-to-left text |
+| Everything ourselves | Fewest packages | Window handling, text shaping, input methods, screen reader support and drawing for two systems would be our work, for years, before the first feature |
 | egui | Simple and mature | Redrawn as a whole each frame, harder to give this look and text quality |
 | Xilem and Masonry | Good design, strong text and accessibility base | Still early, few finished controls |
 | iced | Stable model | Weaker rich text and accessibility |
@@ -265,13 +278,18 @@ does.
 
 Recommended:
 
-- **Windows and Linux:** GPUI, with gpui-base for behaviour and our own look.
+- **Windows and Linux:** GPUI for the window, text and drawing. Every control, layout
+  and colour is ours. No component kit: it would add packages and someone else's look.
 - **Android:** Jetpack Compose over the same Rust core. It gives system text
   selection with two handles, TalkBack and the system keyboard, which are on the
   0.2.0 list.
 - **Shared:** a new crate, `argentum-view`, with no toolkit in it.
 
 The cost: two sets of screens to draw. The shared crate keeps that to drawing only.
+
+Packages on Windows, counted the same way: the whole new window needs 259, Slint alone
+258. Of the names in the new window, 60 are not in today's app. A component kit would
+have added about 45 more.
 
 ### `argentum-view`
 
@@ -315,6 +333,18 @@ time. Its pictures and texts change with steps 3 to 7.
 | Build | Rust upgrade passes all current tests, licences pass `cargo deny`, and build time is acceptable |
 | Graphics | Works without a dedicated graphics card, and says so plainly when it cannot |
 
+State on 2026-12-25, on one Windows computer:
+
+| Gate | State |
+| --- | --- |
+| Text | Passed in tests: paragraphs, code and tables, forwards, backwards, by word and block |
+| Input | Russian, Estonian, joined emoji and an input method pass in tests. Not tried by hand with a real keyboard layout |
+| Screen reader | The tree Windows gets holds messages, steps, buttons and the whole question. Not listened to with Narrator |
+| Tests | Passed. Pictures come from a window that is never shown, clicks and keys from tests with their own clipboard |
+| Speed | Optimized build, three runs: 10,000 messages open in 24 to 31 ms, a frame while scrolling takes 1.8 ms to prepare and 3.5 ms at most, 96 to 99 MB. The first frame comes 34 to 134 ms after the window is asked for. Not yet compared with 0.1.10 on the same computer |
+| Build | Licences, sources and advisories pass. The newer Rust is used only in `crates/argentum-desktop`; the workspace stays on 1.98.0 until step 6 |
+| Graphics | Not checked without a dedicated card |
+
 If text, input or screen reader fails and cannot be fixed within the step, the
 second choice is Xilem, and the shared crate is unaffected.
 
@@ -343,8 +373,8 @@ language server diagnostics and undo for tools are the first to move to 0.2.1.
 - **GPUI changes.** Pin exact versions and keep GPUI types out of `argentum-view`.
 - **Two interfaces for a while.** No new features go into Slint after step 2, only
   fixes.
-- **New dependencies.** gpui-kit's own lock file lists about 1,230 packages. We take
-  only its base layer, and step 1 counts what we really add.
+- **New dependencies.** GPUI brings 60 packages the current app does not have, and
+  Slint's go away in step 6. No component kit.
 - **Agent changes settings.** The list says who may change what, and the runtime
   refuses the rest. This change gets a security review.
 - **Wider approvals.** A rule that matches more than the owner expects is worse than
