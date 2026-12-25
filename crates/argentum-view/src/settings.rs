@@ -1,0 +1,1668 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! Every setting, once. The settings pages, their search, the CLI, Android and the
+//! agent read this list, so a setting has one name, one range and one owner.
+//!
+//! The list says who may change what. It grants nothing: the runtime checks each
+//! change again.
+
+use std::collections::BTreeMap;
+
+use argentum_domain::{
+    run_budget::{
+        DEFAULT_COMPACT_PERCENT, DEFAULT_MAX_SECONDS, DEFAULT_MAX_TOKENS, MAX_COMPACT_PERCENT,
+        MAX_MAX_SECONDS, MAX_MAX_TOKENS, MIN_COMPACT_PERCENT, MIN_MAX_SECONDS, MIN_MAX_TOKENS,
+    },
+    tool_limits::{
+        READ_LINES_MAX, READ_LINES_MIN, SEARCH_FILES_MAX, SEARCH_FILES_MIN, WRITE_BYTES_MAX,
+        WRITE_BYTES_MIN,
+    },
+    UiDensity, UiPanelSide, UiPatch, UiPreferences, UI_CHAT_WIDTH_RANGE, UI_FONT_PERCENT_RANGE,
+    UI_RADIUS_PERCENT_RANGE,
+};
+
+/// A page, or a page inside one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    General,
+    Appearance,
+    Models,
+    Agent,
+    Permissions,
+    Usage,
+    Devices,
+    Projects,
+    BringIn,
+    Changes,
+    Diagnostics,
+    About,
+    YourTheme,
+    Shown,
+    Provider,
+    AddProvider,
+    LocalModels,
+    Instructions,
+    Memory,
+    Corrections,
+    Checks,
+    Voice,
+    Tools,
+    Approvals,
+    Sources,
+    Prices,
+    ToolLimits,
+}
+
+impl Place {
+    /// The pages of the first level, in order.
+    pub const PAGES: [Self; 7] = [
+        Self::General,
+        Self::Appearance,
+        Self::Models,
+        Self::Agent,
+        Self::Permissions,
+        Self::Usage,
+        Self::Devices,
+    ];
+
+    pub const INSIDE: [Self; 20] = [
+        Self::Projects,
+        Self::BringIn,
+        Self::Changes,
+        Self::Diagnostics,
+        Self::About,
+        Self::YourTheme,
+        Self::Shown,
+        Self::Provider,
+        Self::AddProvider,
+        Self::LocalModels,
+        Self::Instructions,
+        Self::Memory,
+        Self::Corrections,
+        Self::Checks,
+        Self::Voice,
+        Self::Tools,
+        Self::Approvals,
+        Self::Sources,
+        Self::Prices,
+        Self::ToolLimits,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Models => "Models",
+            Self::Agent => "Agent",
+            Self::Permissions => "Permissions",
+            Self::Usage => "Usage and limits",
+            Self::Devices => "Devices",
+            Self::Projects => "Projects",
+            Self::BringIn => "Bring in from another app",
+            Self::Changes => "Recent changes",
+            Self::Diagnostics => "Diagnostics",
+            Self::About => "About",
+            Self::YourTheme => "Your theme",
+            Self::Shown => "What is shown",
+            Self::Provider => "Provider",
+            Self::AddProvider => "Add a provider",
+            Self::LocalModels => "Local models",
+            Self::Instructions => "Instructions",
+            Self::Memory => "Memory",
+            Self::Corrections => "Corrections",
+            Self::Checks => "Checks",
+            Self::Voice => "Voice",
+            Self::Tools => "Every tool",
+            Self::Approvals => "Always allowed",
+            Self::Sources => "Usage sources",
+            Self::Prices => "Prices",
+            Self::ToolLimits => "Tool limits",
+        }
+    }
+
+    pub const fn parent(self) -> Option<Self> {
+        match self {
+            Self::General
+            | Self::Appearance
+            | Self::Models
+            | Self::Agent
+            | Self::Permissions
+            | Self::Usage
+            | Self::Devices => None,
+            Self::Projects | Self::BringIn | Self::Changes | Self::Diagnostics | Self::About => {
+                Some(Self::General)
+            }
+            Self::YourTheme | Self::Shown => Some(Self::Appearance),
+            Self::Provider | Self::AddProvider | Self::LocalModels => Some(Self::Models),
+            Self::Instructions | Self::Memory | Self::Corrections | Self::Checks | Self::Voice => {
+                Some(Self::Agent)
+            }
+            Self::Tools | Self::Approvals => Some(Self::Permissions),
+            Self::Sources | Self::Prices | Self::ToolLimits => Some(Self::Usage),
+        }
+    }
+
+    /// The page of the first level this belongs to.
+    pub const fn page(self) -> Self {
+        match self.parent() {
+            Some(page) => page,
+            None => self,
+        }
+    }
+
+    /// Other words people look for.
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::General => "updates version start",
+            Self::Appearance => "theme look colors colours dark light",
+            Self::Models => "provider ai llm",
+            Self::Agent => "behaviour skills",
+            Self::Permissions => "approvals security access mode",
+            Self::Usage => "cost money tokens budget spend",
+            Self::Devices => "phone android remote pair",
+            Self::Projects => "folder workspace directory open",
+            Self::BringIn => "import claude code codex opencode mcp skills",
+            Self::Changes => "undo history who changed",
+            Self::Diagnostics => "logs startup export session problem",
+            Self::About => "version licence license notices source",
+            Self::YourTheme => "colour color accent background custom",
+            Self::Shown => "hide show panels status bar plan modules layout",
+            Self::Provider => "key address context balance",
+            Self::AddProvider => "api key openai anthropic gemini mistral custom endpoint",
+            Self::LocalModels => "llama.cpp gguf gpu offline hugging face engine",
+            Self::Instructions => "agents.md rules prompt",
+            Self::Memory => "notes remember facts",
+            Self::Corrections => "learn mistakes",
+            Self::Checks => "tests clippy verification verify evidence",
+            Self::Voice => "speak read aloud listen speech speed pitch",
+            Self::Tools => "files commands network git switch off",
+            Self::Approvals => "revoke standing remembered grants",
+            Self::Sources => "limits quota address team gateway",
+            Self::Prices => "cost per million tokens",
+            Self::ToolLimits => "lines read write search files size",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Percent,
+    Pixels,
+    Tokens,
+    Minutes,
+    Lines,
+    Files,
+    Kilobytes,
+    /// Steps up and down from normal.
+    Step,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Switch,
+    /// One of a few, always the same: the stored word and what people read.
+    Choice(&'static [(&'static str, &'static str)]),
+    Amount {
+        min: i64,
+        max: i64,
+        step: i64,
+        unit: Unit,
+        /// What "no number" means, such as "From the model".
+        empty: Option<&'static str>,
+    },
+    /// One of what this computer or the provider has, such as a font or a model.
+    Pick {
+        empty: Option<&'static str>,
+    },
+    Text {
+        example: &'static str,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    On(bool),
+    Amount(Option<i64>),
+    /// A stored word, a name or an address. Empty when nothing is chosen.
+    Is(String),
+}
+
+impl Value {
+    pub fn is(word: &str) -> Self {
+        Self::Is(word.to_owned())
+    }
+
+    pub fn on(&self) -> bool {
+        matches!(self, Self::On(true))
+    }
+
+    pub fn word(&self) -> &str {
+        match self {
+            Self::Is(word) => word,
+            _ => "",
+        }
+    }
+
+    pub fn amount(&self) -> Option<i64> {
+        match self {
+            Self::Amount(amount) => *amount,
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    /// The owner, or the agent after the approval its mode asks for.
+    Agent,
+    /// Only the owner.
+    Owner,
+}
+
+/// Where a value counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Computer,
+    Project,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Setting {
+    pub id: &'static str,
+    pub place: Place,
+    pub group: &'static str,
+    pub label: &'static str,
+    /// Other words people look for.
+    pub words: &'static str,
+    /// Only where a wrong choice costs money or sends data out.
+    pub note: &'static str,
+    pub kind: Kind,
+    pub who: Who,
+    pub reach: Reach,
+    /// Shown only while this is on: another switch of the list, or a module.
+    pub needs: Option<&'static str>,
+}
+
+const fn setting(
+    id: &'static str,
+    place: Place,
+    group: &'static str,
+    label: &'static str,
+    words: &'static str,
+    kind: Kind,
+) -> Setting {
+    Setting {
+        id,
+        place,
+        group,
+        label,
+        words,
+        note: "",
+        kind,
+        who: Who::Agent,
+        reach: Reach::Computer,
+        needs: None,
+    }
+}
+
+impl Setting {
+    const fn note(self, note: &'static str) -> Self {
+        Self { note, ..self }
+    }
+
+    const fn owner(self) -> Self {
+        Self {
+            who: Who::Owner,
+            ..self
+        }
+    }
+
+    const fn project(self) -> Self {
+        Self {
+            reach: Reach::Project,
+            ..self
+        }
+    }
+
+    const fn needs(self, id: &'static str) -> Self {
+        Self {
+            needs: Some(id),
+            ..self
+        }
+    }
+}
+
+const fn amount(min: i64, max: i64, step: i64, unit: Unit) -> Kind {
+    Kind::Amount {
+        min,
+        max,
+        step,
+        unit,
+        empty: None,
+    }
+}
+
+const fn from_model(min: i64, max: i64, step: i64, unit: Unit) -> Kind {
+    Kind::Amount {
+        min,
+        max,
+        step,
+        unit,
+        empty: Some("From the model"),
+    }
+}
+
+const SAME: Kind = Kind::Pick {
+    empty: Some("Same as chat"),
+};
+const PICK: Kind = Kind::Pick { empty: None };
+const LEVELS: Kind = Kind::Choice(&[
+    ("off", "Off"),
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+    ("max", "Max"),
+]);
+const LOCAL: &str = "local.on";
+const BAR: &str = "shown.status-bar";
+const SW: Kind = Kind::Switch;
+
+use Place::{Agent, Appearance, Devices, LocalModels, Models, Shown, ToolLimits, Usage, Voice};
+
+pub const SETTINGS: &[Setting] = &[
+    // Appearance
+    setting(
+        "look.theme",
+        Appearance,
+        "Theme",
+        "Theme",
+        "dark light colors colours",
+        Kind::Choice(&[
+            ("argentum", "Argentum"),
+            ("obsidian", "Obsidian"),
+            ("graphite", "Graphite"),
+            ("ember", "Ember"),
+            ("silver", "Silver"),
+        ]),
+    ),
+    setting(
+        "look.text-size",
+        Appearance,
+        "Text and space",
+        "Text size",
+        "font bigger smaller zoom",
+        amount(
+            UI_FONT_PERCENT_RANGE.0 as i64,
+            UI_FONT_PERCENT_RANGE.1 as i64,
+            5,
+            Unit::Percent,
+        ),
+    ),
+    setting(
+        "look.density",
+        Appearance,
+        "Text and space",
+        "Density",
+        "spacing compact",
+        Kind::Choice(&[
+            ("compact", "Compact"),
+            ("comfortable", "Comfortable"),
+            ("spacious", "Spacious"),
+        ]),
+    ),
+    setting(
+        "look.corners",
+        Appearance,
+        "Text and space",
+        "Corners",
+        "round radius square",
+        amount(
+            UI_RADIUS_PERCENT_RANGE.0 as i64,
+            UI_RADIUS_PERCENT_RANGE.1 as i64,
+            10,
+            Unit::Percent,
+        ),
+    ),
+    setting(
+        "look.chat-width",
+        Appearance,
+        "Text and space",
+        "Chat width",
+        "conversation wide narrow",
+        amount(
+            UI_CHAT_WIDTH_RANGE.0 as i64,
+            UI_CHAT_WIDTH_RANGE.1 as i64,
+            20,
+            Unit::Pixels,
+        ),
+    ),
+    setting("look.font", Appearance, "Fonts", "Text", "typeface", PICK),
+    setting(
+        "look.code-font",
+        Appearance,
+        "Fonts",
+        "Code",
+        "typeface monospace mono",
+        PICK,
+    ),
+    setting(
+        "look.side-panel",
+        Appearance,
+        "Layout",
+        "Side panel",
+        "position",
+        Kind::Choice(&[("left", "Left"), ("right", "Right")]),
+    ),
+    setting(
+        "look.bubbles",
+        Appearance,
+        "Layout",
+        "Filled message bubbles",
+        "background own messages",
+        SW,
+    ),
+    setting(
+        "look.calm",
+        Appearance,
+        "Layout",
+        "Reduce motion",
+        "animation accessibility",
+        SW,
+    ),
+    // What is shown
+    setting(
+        "shown.sessions",
+        Shown,
+        "Chat",
+        "Chat list",
+        "sessions sidebar",
+        SW,
+    ),
+    setting(
+        "shown.command-palette",
+        Shown,
+        "Chat",
+        "Search and commands",
+        "palette ctrl k",
+        SW,
+    ),
+    setting(
+        "shown.reasoning",
+        Shown,
+        "Chat",
+        "Thinking and steps",
+        "reasoning work",
+        SW,
+    ),
+    setting(
+        "shown.context-meter",
+        Shown,
+        "Chat",
+        "Context ring",
+        "meter tokens left",
+        SW,
+    ),
+    setting("shown.goal", Shown, "Chat", "Goal", "target", SW),
+    setting("shown.plan", Shown, "Side panel", "Plan", "stages", SW),
+    setting(
+        "shown.activity",
+        Shown,
+        "Side panel",
+        "Work",
+        "activity live",
+        SW,
+    ),
+    setting(
+        "shown.changes",
+        Shown,
+        "Side panel",
+        "Changed files",
+        "diff review restore",
+        SW,
+    ),
+    setting(
+        "shown.git",
+        Shown,
+        "Side panel",
+        "Git changes",
+        "diff status",
+        SW,
+    ),
+    setting("shown.files", Shown, "Side panel", "Files", "browse", SW),
+    setting(
+        "shown.usage",
+        Shown,
+        "Side panel",
+        "Usage",
+        "tokens cost",
+        SW,
+    ),
+    setting(
+        "shown.requests",
+        Shown,
+        "Side panel",
+        "Model requests",
+        "context sent",
+        SW,
+    ),
+    setting(
+        "shown.trajectory",
+        Shown,
+        "Side panel",
+        "Session record",
+        "trajectory history",
+        SW,
+    ),
+    setting(BAR, Shown, "Status bar", "Status bar", "bottom", SW),
+    setting("bar.model", Shown, "Status bar", "Model", "", SW).needs(BAR),
+    setting(
+        "bar.thinking",
+        Shown,
+        "Status bar",
+        "Thinking level",
+        "",
+        SW,
+    )
+    .needs(BAR),
+    setting(
+        "bar.context_left",
+        Shown,
+        "Status bar",
+        "Context left",
+        "",
+        SW,
+    )
+    .needs(BAR),
+    setting("bar.cost", Shown, "Status bar", "Chat cost", "money", SW).needs(BAR),
+    setting(
+        "bar.limits",
+        Shown,
+        "Status bar",
+        "Provider limits",
+        "quota",
+        SW,
+    )
+    .needs(BAR),
+    setting("bar.cache_hits", Shown, "Status bar", "Cache hits", "", SW).needs(BAR),
+    // Models
+    setting(
+        "models.chat",
+        Models,
+        "For each task",
+        "Chat",
+        "default model",
+        PICK,
+    )
+    .project(),
+    setting(
+        "models.thinking",
+        Models,
+        "For each task",
+        "Thinking",
+        "reasoning effort level",
+        LEVELS,
+    ),
+    setting(
+        "models.planning",
+        Models,
+        "For each task",
+        "Planning",
+        "tier first request",
+        SAME,
+    )
+    .project(),
+    setting(
+        "models.editing",
+        Models,
+        "For each task",
+        "Editing",
+        "tier work",
+        SAME,
+    )
+    .project(),
+    setting(
+        "models.summaries",
+        Models,
+        "For each task",
+        "Summaries",
+        "tier compaction",
+        SAME,
+    )
+    .project(),
+    setting(
+        "models.titles",
+        Models,
+        "For each task",
+        "Chat names",
+        "tier titles",
+        SAME,
+    )
+    .project()
+    .needs("models.name-chats"),
+    setting(
+        "models.name-chats",
+        Models,
+        "Chats",
+        "Name chats with a model",
+        "titles automatic",
+        SW,
+    )
+    .note("One extra request for each chat")
+    .project(),
+    setting(
+        "models.compact",
+        Models,
+        "Chats",
+        "Summarize older messages at",
+        "compact context window full long",
+        amount(
+            MIN_COMPACT_PERCENT as i64,
+            MAX_COMPACT_PERCENT as i64,
+            5,
+            Unit::Percent,
+        ),
+    )
+    .project(),
+    setting(
+        "models.images",
+        Models,
+        "Chats",
+        "Other models that read images",
+        "vision pictures",
+        Kind::Text {
+            example: "model-a, model-b",
+        },
+    )
+    .project()
+    .needs("module.images"),
+    // Local models
+    setting(
+        LOCAL,
+        LocalModels,
+        "Engine",
+        "Run models on this computer",
+        "backend llama.cpp",
+        SW,
+    )
+    .owner()
+    .project(),
+    setting(
+        "local.preset",
+        LocalModels,
+        "Engine",
+        "Graphics memory",
+        "gpu cpu vram preset",
+        Kind::Choice(&[
+            ("", "Automatic"),
+            ("cpu-only", "Processor only"),
+            ("gpu-8gb", "8 GB"),
+            ("gpu-12-16gb", "12 to 16 GB"),
+            ("gpu-24gb-plus", "24 GB or more"),
+        ]),
+    )
+    .project()
+    .needs(LOCAL),
+    setting(
+        "local.kv-cache",
+        LocalModels,
+        "Fine tuning",
+        "Context cache",
+        "kv quantized",
+        Kind::Choice(&[("", "Automatic"), ("f16", "Full"), ("q8_0", "Smaller")]),
+    )
+    .project()
+    .needs(LOCAL),
+    setting(
+        "local.flash-attention",
+        LocalModels,
+        "Fine tuning",
+        "Flash attention",
+        "speed",
+        Kind::Choice(&[("", "Automatic"), ("on", "On"), ("off", "Off")]),
+    )
+    .project()
+    .needs(LOCAL),
+    setting(
+        "local.temperature",
+        LocalModels,
+        "Fine tuning",
+        "Temperature",
+        "sampler random",
+        Kind::Text {
+            example: "From the model",
+        },
+    )
+    .project()
+    .needs(LOCAL),
+    setting(
+        "local.top-p",
+        LocalModels,
+        "Fine tuning",
+        "Top P",
+        "sampler",
+        Kind::Text {
+            example: "From the model",
+        },
+    )
+    .project()
+    .needs(LOCAL),
+    setting(
+        "local.top-k",
+        LocalModels,
+        "Fine tuning",
+        "Top K",
+        "sampler",
+        Kind::Text {
+            example: "From the model",
+        },
+    )
+    .project()
+    .needs(LOCAL),
+    setting(
+        "local.repeat-penalty",
+        LocalModels,
+        "Fine tuning",
+        "Repeat penalty",
+        "sampler",
+        Kind::Text {
+            example: "From the model",
+        },
+    )
+    .project()
+    .needs(LOCAL),
+    // Agent
+    setting(
+        "web.search-address",
+        Agent,
+        "Web",
+        "Search server",
+        "searxng web search address",
+        Kind::Text {
+            example: "https://search.example.com",
+        },
+    )
+    .note("Receives the words that are searched for")
+    .owner()
+    .project()
+    .needs("module.web-search"),
+    setting(
+        "web.local-addresses",
+        Agent,
+        "Web",
+        "Reach local addresses",
+        "loopback private network dev server",
+        SW,
+    )
+    .owner()
+    .project()
+    .needs("module.web-fetch"),
+    // Voice
+    setting(
+        "voice.name",
+        Voice,
+        "Speaking",
+        "Voice",
+        "warden titan speech",
+        PICK,
+    )
+    .project()
+    .needs("module.read-aloud"),
+    setting(
+        "voice.speed",
+        Voice,
+        "Speaking",
+        "Speed",
+        "faster slower",
+        amount(-10, 10, 1, Unit::Step),
+    )
+    .project()
+    .needs("module.read-aloud"),
+    setting(
+        "voice.pitch",
+        Voice,
+        "Speaking",
+        "Pitch",
+        "higher lower",
+        amount(-10, 10, 1, Unit::Step),
+    )
+    .project()
+    .needs("module.read-aloud"),
+    setting(
+        "voice.every-reply",
+        Voice,
+        "Speaking",
+        "Read every reply",
+        "aloud automatic",
+        SW,
+    )
+    .project()
+    .needs("module.read-aloud"),
+    // Usage and limits
+    setting(
+        "usage.run-tokens",
+        Usage,
+        "A run stops at",
+        "Tokens",
+        "budget limit maximum",
+        amount(
+            MIN_MAX_TOKENS as i64,
+            MAX_MAX_TOKENS as i64,
+            1_000_000,
+            Unit::Tokens,
+        ),
+    )
+    .owner()
+    .project(),
+    setting(
+        "usage.run-minutes",
+        Usage,
+        "A run stops at",
+        "Time",
+        "minutes hours budget limit maximum",
+        amount(
+            (MIN_MAX_SECONDS / 60) as i64,
+            (MAX_MAX_SECONDS / 60) as i64,
+            30,
+            Unit::Minutes,
+        ),
+    )
+    .owner()
+    .project(),
+    setting(
+        "usage.currency",
+        Usage,
+        "Costs",
+        "Currency",
+        "dollar euro money",
+        Kind::Choice(&[("$", "Dollar"), ("\u{20ac}", "Euro"), ("\u{a3}", "Pound")]),
+    ),
+    setting(
+        "usage.refresh",
+        Usage,
+        "Costs",
+        "Read provider limits",
+        "refresh quota",
+        Kind::Choice(&[
+            ("0", "After a run"),
+            ("5", "5 min"),
+            ("15", "15 min"),
+            ("60", "1 h"),
+        ]),
+    ),
+    setting(
+        "tools.read-lines",
+        ToolLimits,
+        "",
+        "Lines in one read",
+        "file",
+        from_model(
+            READ_LINES_MIN as i64,
+            READ_LINES_MAX as i64,
+            200,
+            Unit::Lines,
+        ),
+    )
+    .owner(),
+    setting(
+        "tools.search-files",
+        ToolLimits,
+        "",
+        "Files in one search",
+        "",
+        from_model(
+            SEARCH_FILES_MIN as i64,
+            SEARCH_FILES_MAX as i64,
+            4_096,
+            Unit::Files,
+        ),
+    )
+    .owner(),
+    setting(
+        "tools.write-kilobytes",
+        ToolLimits,
+        "",
+        "Size of one write",
+        "bytes",
+        from_model(
+            (WRITE_BYTES_MIN / 1024) as i64,
+            (WRITE_BYTES_MAX / 1024) as i64,
+            64,
+            Unit::Kilobytes,
+        ),
+    )
+    .owner(),
+    // Devices
+    setting(
+        "devices.remote",
+        Devices,
+        "",
+        "Let paired devices control Argentum",
+        "phone remote",
+        SW,
+    )
+    .owner(),
+];
+
+pub fn find(id: &str) -> Option<&'static Setting> {
+    SETTINGS.iter().find(|setting| setting.id == id)
+}
+
+impl Setting {
+    pub fn default(&self) -> Value {
+        let amount = |value: i64| Value::Amount(Some(value));
+        match self.id {
+            "models.thinking" => Value::is("high"),
+            "models.chat" => Value::is(""),
+            "models.compact" => amount(i64::from(DEFAULT_COMPACT_PERCENT)),
+            "usage.run-tokens" => amount(DEFAULT_MAX_TOKENS as i64),
+            "usage.run-minutes" => amount((DEFAULT_MAX_SECONDS / 60) as i64),
+            "usage.currency" => Value::is("$"),
+            "usage.refresh" => Value::is("15"),
+            "voice.speed" | "voice.pitch" => amount(0),
+            "shown.sessions"
+            | "shown.command-palette"
+            | "shown.reasoning"
+            | "shown.context-meter" => Value::On(true),
+            id if id.starts_with("look.") => read_look(&UiPreferences::default(), id),
+            _ => match self.kind {
+                Kind::Switch => Value::On(false),
+                Kind::Amount { .. } => Value::Amount(None),
+                Kind::Choice(_) | Kind::Pick { .. } | Kind::Text { .. } => Value::is(""),
+            },
+        }
+    }
+
+    /// Whether a value fits this setting.
+    pub fn takes(&self, value: &Value) -> Result<(), Refused> {
+        match (self.kind, value) {
+            (Kind::Switch, Value::On(_)) => Ok(()),
+            (Kind::Choice(choices), Value::Is(word)) => choices
+                .iter()
+                .any(|(known, _)| known == word)
+                .then_some(())
+                .ok_or(Refused::NotAChoice),
+            (Kind::Amount { empty: Some(_), .. }, Value::Amount(None)) => Ok(()),
+            (Kind::Amount { min, max, .. }, Value::Amount(Some(amount))) => (min..=max)
+                .contains(amount)
+                .then_some(())
+                .ok_or(Refused::OutOfRange { min, max }),
+            (Kind::Pick { .. } | Kind::Text { .. }, Value::Is(text)) => {
+                (text.chars().count() <= 300 && !text.chars().any(char::is_control))
+                    .then_some(())
+                    .ok_or(Refused::NotAChoice)
+            }
+            _ => Err(Refused::NotAChoice),
+        }
+    }
+
+    /// A value in words, as rows and the list of changes show it.
+    pub fn show(&self, value: &Value) -> String {
+        match (self.kind, value) {
+            (_, Value::On(on)) => if *on { "On" } else { "Off" }.to_owned(),
+            (Kind::Choice(choices), Value::Is(word)) => choices
+                .iter()
+                .find(|(known, _)| known == word)
+                .map_or_else(|| word.clone(), |(_, label)| (*label).to_owned()),
+            (Kind::Pick { empty }, Value::Is(name)) if name.is_empty() => {
+                empty.unwrap_or("None").to_owned()
+            }
+            (Kind::Text { example }, Value::Is(text)) if text.is_empty() => {
+                if example.starts_with("From") {
+                    example
+                } else {
+                    "None"
+                }
+                .to_owned()
+            }
+            (_, Value::Is(name)) => name.clone(),
+            (Kind::Amount { empty, .. }, Value::Amount(None)) => empty.unwrap_or("").to_owned(),
+            (Kind::Amount { unit, .. }, Value::Amount(Some(amount))) => unit.show(*amount),
+            (_, Value::Amount(amount)) => amount.map_or_else(String::new, |n| n.to_string()),
+        }
+    }
+
+    /// Reads what was typed as an amount: "2M", "10 000", "1.5 h", "85%". Nothing at
+    /// all is the empty value where there is one.
+    pub fn read(&self, typed: &str) -> Result<Value, Refused> {
+        let Kind::Amount { unit, empty, .. } = self.kind else {
+            let value = Value::Is(typed.trim().to_owned());
+            return self.takes(&value).map(|()| value);
+        };
+        let typed = typed.trim().to_lowercase();
+        if typed.is_empty() && empty.is_some() {
+            return Ok(Value::Amount(None));
+        }
+        let value = Value::Amount(Some(unit.read(&typed).ok_or(Refused::NotANumber)?));
+        self.takes(&value).map(|()| value)
+    }
+}
+
+/// 12,500: digits in groups of three.
+pub fn grouped(number: i64) -> String {
+    let digits = number.unsigned_abs().to_string();
+    let mut text = String::new();
+    if number < 0 {
+        text.push('\u{2212}');
+    }
+    for (ix, digit) in digits.chars().enumerate() {
+        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+impl Unit {
+    pub fn show(self, amount: i64) -> String {
+        match self {
+            Self::Percent => format!("{amount}%"),
+            Self::Pixels => format!("{amount} px"),
+            Self::Tokens if amount >= 1_000_000 && amount % 100_000 == 0 => {
+                let (whole, part) = (amount / 1_000_000, amount % 1_000_000 / 100_000);
+                if part == 0 {
+                    format!("{} million", grouped(whole))
+                } else {
+                    format!("{}.{part} million", grouped(whole))
+                }
+            }
+            Self::Tokens => grouped(amount),
+            Self::Minutes => match (amount / 1440, amount % 1440 / 60, amount % 60) {
+                (0, 0, minutes) => format!("{minutes} min"),
+                (0, hours, 0) => format!("{hours} h"),
+                (0, hours, minutes) => format!("{hours} h {minutes} min"),
+                (days, 0, 0) => format!("{days} d"),
+                (days, hours, _) => format!("{days} d {hours} h"),
+            },
+            Self::Lines | Self::Files => grouped(amount),
+            Self::Kilobytes if amount >= 1024 && amount % 1024 == 0 => {
+                format!("{} MB", amount / 1024)
+            }
+            Self::Kilobytes => format!("{amount} KB"),
+            Self::Step if amount == 0 => "Normal".to_owned(),
+            Self::Step if amount > 0 => format!("+{amount}"),
+            Self::Step => format!("\u{2212}{}", -amount),
+        }
+    }
+
+    fn read(self, typed: &str) -> Option<i64> {
+        let negative = typed.starts_with(['-', '\u{2212}']);
+        let typed = typed.trim_start_matches(['-', '\u{2212}', '+']);
+        let digits: String = typed
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | ' ' | '\u{a0}'))
+            .collect();
+        let unit = typed[digits.len()..].trim();
+        // A comma before three digits groups them. Before one or two it is a point.
+        let mut number = digits.replace([' ', '\u{a0}'], "");
+        if let Some((_, after)) = number.rsplit_once(',') {
+            number = number.replace(',', if after.len() == 3 { "" } else { "." });
+        }
+        let number: f64 = number.parse().ok()?;
+        let times = match (self, unit) {
+            (_, "") => 1.,
+            (Self::Percent, "%") | (Self::Pixels, "px") => 1.,
+            (Self::Tokens | Self::Lines | Self::Files, "k") => 1e3,
+            (Self::Tokens, "m" | "million") => 1e6,
+            (Self::Minutes, "m" | "min" | "minutes") => 1.,
+            (Self::Minutes, "h" | "hour" | "hours") => 60.,
+            (Self::Minutes, "d" | "day" | "days") => 1440.,
+            (Self::Kilobytes, "kb" | "k") => 1.,
+            (Self::Kilobytes, "mb" | "m") => 1024.,
+            _ => return None,
+        };
+        let number = (number * times).round();
+        (number.is_finite() && number < 9e15)
+            .then_some(if negative { -number } else { number } as i64)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    Unknown,
+    NotAChoice,
+    NotANumber,
+    OutOfRange {
+        min: i64,
+        max: i64,
+    },
+    /// The text would be hard to read.
+    Contrast,
+    /// Only the owner may change it.
+    Owner,
+}
+
+/// The appearance value a setting stands for.
+pub fn read_look(look: &UiPreferences, id: &str) -> Value {
+    let amount = |value: u16| Value::Amount(Some(i64::from(value)));
+    match id {
+        "look.theme" => Value::is(&look.preset),
+        "look.text-size" => amount(look.font_percent),
+        "look.density" => Value::is(look.density.id()),
+        "look.corners" => amount(look.radius_percent),
+        "look.chat-width" => amount(look.chat_width),
+        "look.font" => Value::is(&look.font_ui),
+        "look.code-font" => Value::is(&look.font_mono),
+        "look.side-panel" => Value::is(match look.panel_side {
+            UiPanelSide::Left => "left",
+            UiPanelSide::Right => "right",
+        }),
+        "look.bubbles" => Value::On(look.user_bubbles),
+        "look.calm" => Value::On(look.reduced_motion),
+        _ => Value::is(""),
+    }
+}
+
+/// The same patch the CLI and the agent's tool send, so all go through one check.
+pub fn look_patch(id: &str, value: &Value) -> Option<UiPatch> {
+    let mut patch = UiPatch::default();
+    let small = value.amount().and_then(|amount| u16::try_from(amount).ok());
+    let word = || Some(value.word().to_owned());
+    match id {
+        "look.theme" => patch.preset = word(),
+        "look.text-size" => patch.font_percent = Some(small?),
+        "look.density" => {
+            patch.density = Some(
+                [
+                    UiDensity::Compact,
+                    UiDensity::Comfortable,
+                    UiDensity::Spacious,
+                ]
+                .into_iter()
+                .find(|density| density.id() == value.word())?,
+            )
+        }
+        "look.corners" => patch.radius_percent = Some(small?),
+        "look.chat-width" => patch.chat_width = Some(small?),
+        "look.font" => patch.font_ui = word(),
+        "look.code-font" => patch.font_mono = word(),
+        "look.side-panel" => {
+            patch.panel_side = Some(if value.word() == "left" {
+                UiPanelSide::Left
+            } else {
+                UiPanelSide::Right
+            })
+        }
+        "look.bubbles" => patch.user_bubbles = Some(value.on()),
+        "look.calm" => patch.reduced_motion = Some(value.on()),
+        _ => return None,
+    }
+    Some(patch)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Owner,
+    Agent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Before {
+    Value(&'static str, Value),
+    /// The theme and the colours changed in it.
+    Colors(String, BTreeMap<String, String>),
+}
+
+/// One change, newest last.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub what: String,
+    pub from: String,
+    pub to: String,
+    pub by: By,
+    before: Before,
+}
+
+const KEPT_CHANGES: usize = 100;
+
+/// The values, and what changed them.
+#[derive(Clone, Debug, Default)]
+pub struct Book {
+    look: UiPreferences,
+    values: BTreeMap<&'static str, Value>,
+    modules: Vec<&'static str>,
+    changes: Vec<Change>,
+}
+
+impl Book {
+    pub fn new(look: UiPreferences) -> Self {
+        Self {
+            look,
+            ..Self::default()
+        }
+    }
+
+    pub fn look(&self) -> &UiPreferences {
+        &self.look
+    }
+
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
+    /// The modules that are on. Settings of the others are not shown.
+    pub fn set_modules(&mut self, modules: Vec<&'static str>) {
+        self.modules = modules;
+    }
+
+    /// Fills in a stored value. Not a change.
+    pub fn load(&mut self, id: &str, value: Value) -> Result<(), Refused> {
+        let setting = find(id).ok_or(Refused::Unknown)?;
+        setting.takes(&value)?;
+        self.put(setting, value)
+    }
+
+    pub fn get(&self, id: &str) -> Value {
+        if id.starts_with("look.") {
+            return read_look(&self.look, id);
+        }
+        self.values
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| find(id).map_or_else(|| Value::is(""), Setting::default))
+    }
+
+    pub fn is_shown(&self, setting: &Setting) -> bool {
+        setting.needs.is_none_or(|id| match find(id) {
+            Some(needed) => self.get(needed.id).on() && self.is_shown(needed),
+            None => self.modules.contains(&id),
+        })
+    }
+
+    fn put(&mut self, setting: &'static Setting, value: Value) -> Result<(), Refused> {
+        if let Some(patch) = look_patch(setting.id, &value) {
+            self.look = self
+                .look
+                .with_patch(&patch)
+                .map_err(|_| Refused::Contrast)?;
+        } else {
+            self.values.insert(setting.id, value);
+        }
+        Ok(())
+    }
+
+    pub fn set(&mut self, id: &str, value: Value, by: By) -> Result<(), Refused> {
+        let setting = find(id).ok_or(Refused::Unknown)?;
+        if by == By::Agent && setting.who == Who::Owner {
+            return Err(Refused::Owner);
+        }
+        setting.takes(&value)?;
+        let old = self.get(id);
+        if old == value && !(id == "look.theme" && !self.look.colors.is_empty()) {
+            return Ok(());
+        }
+        let before = if id == "look.theme" {
+            Before::Colors(self.look.preset.clone(), self.look.colors.clone())
+        } else {
+            Before::Value(setting.id, old.clone())
+        };
+        let from = if id == "look.theme" && !self.look.colors.is_empty() {
+            "Yours".to_owned()
+        } else {
+            setting.show(&old)
+        };
+        self.put(setting, value)?;
+        let to = setting.show(&self.get(id));
+        self.note(setting.label.to_owned(), from, to, by, before);
+        Ok(())
+    }
+
+    /// Changes colours of the theme, all or none.
+    pub fn set_colors(&mut self, colors: BTreeMap<String, String>, by: By) -> Result<(), Refused> {
+        let before = Before::Colors(self.look.preset.clone(), self.look.colors.clone());
+        let from = self.theme_name();
+        self.look = self
+            .look
+            .with_patch(&UiPatch {
+                colors: colors
+                    .into_iter()
+                    .map(|(token, color)| (token, Some(color)))
+                    .collect(),
+                ..UiPatch::default()
+            })
+            .map_err(|_| Refused::Contrast)?;
+        self.note("Theme".to_owned(), from, self.theme_name(), by, before);
+        Ok(())
+    }
+
+    /// The name of the theme, or "Yours" when its colours were changed.
+    pub fn theme_name(&self) -> String {
+        if self.look.colors.is_empty() {
+            find("look.theme").map_or_else(String::new, |theme| {
+                theme.show(&Value::is(&self.look.preset))
+            })
+        } else {
+            "Yours".to_owned()
+        }
+    }
+
+    /// Moving a slider is one change, from where it began to where it ended.
+    fn note(&mut self, what: String, from: String, to: String, by: By, before: Before) {
+        let same = |last: &Change| {
+            last.by == by
+                && match (&last.before, &before) {
+                    (Before::Value(a, _), Before::Value(b, _)) => a == b,
+                    (Before::Colors(..), Before::Colors(..)) => true,
+                    _ => false,
+                }
+        };
+        if let Some(last) = self.changes.last_mut().filter(|last| same(last)) {
+            let back = match &last.before {
+                Before::Value(id, value) => {
+                    let value = value.clone();
+                    let id = *id;
+                    last.to = to;
+                    self.get(id) == value
+                }
+                Before::Colors(preset, colors) => {
+                    let back = *preset == self.look.preset && *colors == self.look.colors;
+                    last.to = to;
+                    back
+                }
+            };
+            if back {
+                self.changes.pop();
+            }
+            return;
+        }
+        self.changes.push(Change {
+            what,
+            from,
+            to,
+            by,
+            before,
+        });
+        if self.changes.len() > KEPT_CHANGES {
+            self.changes.remove(0);
+        }
+    }
+
+    /// Takes one change back. Only its own setting changes, also when others changed
+    /// after it.
+    pub fn undo(&mut self, ix: usize) -> Result<(), Refused> {
+        let change = self.changes.get(ix).cloned().ok_or(Refused::Unknown)?;
+        match change.before {
+            Before::Value(id, value) => {
+                self.put(find(id).ok_or(Refused::Unknown)?, value)?;
+            }
+            Before::Colors(preset, colors) => {
+                self.look = self
+                    .look
+                    .with_patch(&UiPatch {
+                        preset: Some(preset),
+                        colors: colors
+                            .into_iter()
+                            .map(|(token, color)| (token, Some(color)))
+                            .collect(),
+                        ..UiPatch::default()
+                    })
+                    .map_err(|_| Refused::Contrast)?;
+            }
+        }
+        self.changes.remove(ix);
+        Ok(())
+    }
+
+    /// Whether anything on a page, or inside it, differs from its default.
+    pub fn is_changed(&self, page: Place) -> bool {
+        (page == Place::Appearance && !self.look.colors.is_empty())
+            || SETTINGS.iter().any(|setting| {
+                setting.place.page() == page && self.get(setting.id) != setting.default()
+            })
+    }
+
+    /// Every setting of a page back to its default, as separate changes.
+    pub fn reset(&mut self, page: Place) {
+        for setting in SETTINGS.iter().filter(|s| s.place.page() == page) {
+            // A default always fits.
+            let _ = self.set(setting.id, setting.default(), By::Owner);
+        }
+    }
+}
+
+/// Something search can find.
+#[derive(Clone, Copy, Debug)]
+pub enum Hit {
+    Setting(&'static Setting),
+    Place(Place),
+}
+
+/// Every word has to match the start of a word somewhere in the name, its page or its
+/// other names. Names count more than other names.
+pub fn search(text: &str, book: &Book) -> Vec<Hit> {
+    let terms: Vec<String> = text
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let rank = |name: &str, around: &str| -> Option<usize> {
+        let (name, around) = (name.to_lowercase(), around.to_lowercase());
+        let starts = |text: &str, term: &str| {
+            text.split(|c: char| !c.is_alphanumeric() && c != '.')
+                .any(|word| word.starts_with(term))
+        };
+        let mut rank = usize::from(!name.starts_with(terms[0].as_str()));
+        for term in &terms {
+            if starts(&name, term) {
+            } else if starts(&around, term) {
+                rank += 10;
+            } else {
+                return None;
+            }
+        }
+        Some(rank)
+    };
+    let mut found: Vec<(usize, usize, Hit)> = Vec::new();
+    for (ix, place) in Place::PAGES.iter().chain(&Place::INSIDE).enumerate() {
+        // A provider is found under its own name, not under "Provider".
+        if *place == Place::Provider {
+            continue;
+        }
+        if let Some(rank) = rank(place.label(), place.words()) {
+            found.push((rank, ix, Hit::Place(*place)));
+        }
+    }
+    for (ix, setting) in SETTINGS.iter().enumerate() {
+        if !book.is_shown(setting) {
+            continue;
+        }
+        let around = format!(
+            "{} {} {} {}",
+            setting.words,
+            setting.group,
+            setting.place.label(),
+            setting.place.page().label()
+        );
+        if let Some(rank) = rank(setting.label, &around) {
+            found.push((rank, 100 + ix, Hit::Setting(setting)));
+        }
+    }
+    found.sort_by_key(|(rank, ix, _)| (*rank, *ix));
+    found.into_iter().map(|(_, _, hit)| hit).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use argentum_domain::{
+        usage_refresh::{DEFAULT_REFRESH_MINUTES, REFRESH_CHOICES},
+        usage_settings::StatusBarItem,
+        ThinkingMode, UI_PRESETS,
+    };
+
+    #[test]
+    fn every_setting_is_there_once_and_its_default_fits() {
+        for (ix, setting) in SETTINGS.iter().enumerate() {
+            assert!(
+                SETTINGS[..ix].iter().all(|other| other.id != setting.id),
+                "{}",
+                setting.id
+            );
+            assert_eq!(setting.takes(&setting.default()), Ok(()), "{}", setting.id);
+            assert!(!setting.label.ends_with('.') && !setting.label.is_empty());
+            let same = |other: &&Setting| {
+                other.place == setting.place
+                    && other.group == setting.group
+                    && other.label == setting.label
+            };
+            assert_eq!(SETTINGS.iter().filter(same).count(), 1, "{}", setting.id);
+            if let Some(needs) = setting.needs {
+                assert!(needs.starts_with("module.") || find(needs).is_some());
+            }
+        }
+        for place in Place::INSIDE {
+            assert!(place.page().parent().is_none());
+        }
+    }
+
+    #[test]
+    fn the_list_agrees_with_what_is_stored() {
+        let words = |id: &str| match find(id).expect(id).kind {
+            Kind::Choice(choices) => choices.iter().map(|(word, _)| *word).collect::<Vec<_>>(),
+            _ => panic!("{id}"),
+        };
+        let presets: Vec<_> = UI_PRESETS.iter().map(|preset| preset.id).collect();
+        assert_eq!(words("look.theme"), presets);
+        for word in words("models.thinking") {
+            assert!(ThinkingMode::from_id(word).is_some(), "{word}");
+        }
+        let refresh = REFRESH_CHOICES.map(|minutes| minutes.to_string());
+        assert_eq!(words("usage.refresh"), refresh);
+        assert_eq!(
+            find("usage.refresh").unwrap().default().word(),
+            DEFAULT_REFRESH_MINUTES.to_string()
+        );
+        for item in StatusBarItem::ALL {
+            assert!(find(&format!("bar.{}", item.id())).is_some());
+        }
+    }
+
+    #[test]
+    fn appearance_goes_through_the_same_patch_as_the_agent() {
+        let mut book = Book::default();
+        let other = |setting: &Setting| match setting.kind {
+            Kind::Switch => Value::On(!setting.default().on()),
+            Kind::Choice(choices) => choices
+                .iter()
+                .map(|(word, _)| Value::is(word))
+                .find(|value| *value != setting.default())
+                .unwrap(),
+            Kind::Amount { max, .. } => Value::Amount(Some(max)),
+            Kind::Pick { .. } | Kind::Text { .. } => Value::is("Georgia"),
+        };
+        let look = SETTINGS.iter().filter(|s| s.id.starts_with("look."));
+        for setting in look.clone() {
+            let value = other(setting);
+            assert_eq!(book.set(setting.id, value.clone(), By::Agent), Ok(()));
+            assert_eq!(book.get(setting.id), value, "{}", setting.id);
+        }
+        assert!(book.is_changed(Place::Appearance));
+        assert_eq!(book.changes().len(), look.count());
+        while !book.changes().is_empty() {
+            assert_eq!(book.undo(0), Ok(()));
+        }
+        assert_eq!(*book.look(), UiPreferences::default());
+        book.set("look.corners", Value::Amount(Some(0)), By::Owner)
+            .unwrap();
+        book.reset(Place::Appearance);
+        assert!(!book.is_changed(Place::Appearance));
+    }
+
+    #[test]
+    fn a_slider_is_one_change_and_undo_leaves_the_rest() {
+        let mut book = Book::default();
+        for size in [105, 110, 115] {
+            book.set("look.text-size", Value::Amount(Some(size)), By::Owner)
+                .unwrap();
+        }
+        book.set("look.theme", Value::is("silver"), By::Agent)
+            .unwrap();
+        let change = &book.changes()[0];
+        assert_eq!((change.from.as_str(), change.to.as_str()), ("100%", "115%"));
+        book.undo(0).unwrap();
+        assert_eq!(book.get("look.text-size").amount(), Some(100));
+        assert_eq!(book.get("look.theme").word(), "silver");
+        // Moved and moved back: nothing happened.
+        for size in [105, 100] {
+            book.set("look.text-size", Value::Amount(Some(size)), By::Owner)
+                .unwrap();
+        }
+        assert_eq!(book.changes().len(), 1);
+    }
+
+    #[test]
+    fn the_agent_cannot_change_what_belongs_to_the_owner() {
+        let mut book = Book::default();
+        for setting in SETTINGS {
+            let owner = setting.who == Who::Owner;
+            let guarded = ["usage.run-", "tools.", "devices.", "local.on", "web."]
+                .iter()
+                .any(|start| setting.id.starts_with(start));
+            assert_eq!(owner, guarded, "{}", setting.id);
+            let refused = book.set(setting.id, setting.default(), By::Agent);
+            assert_eq!(refused == Err(Refused::Owner), owner, "{}", setting.id);
+        }
+        assert!(book.changes().is_empty());
+    }
+
+    #[test]
+    fn amounts_are_read_as_people_write_them() {
+        let read = |id: &str, text: &str| find(id).unwrap().read(text).map(|v| v.amount());
+        assert_eq!(read("usage.run-tokens", "2M"), Ok(Some(2_000_000)));
+        assert_eq!(read("usage.run-tokens", "12,500"), Ok(Some(12_500)));
+        assert_eq!(read("usage.run-tokens", "1,5 m"), Ok(Some(1_500_000)));
+        assert_eq!(read("usage.run-tokens", "10 000"), Ok(Some(10_000)));
+        assert_eq!(read("usage.run-minutes", "1.5 h"), Ok(Some(90)));
+        assert_eq!(read("tools.write-kilobytes", "1 MB"), Ok(Some(1024)));
+        assert_eq!(read("tools.read-lines", ""), Ok(None));
+        assert_eq!(read("voice.speed", "-3"), Ok(Some(-3)));
+        assert_eq!(read("usage.run-tokens", ""), Err(Refused::NotANumber));
+        assert_eq!(read("usage.run-tokens", "many"), Err(Refused::NotANumber));
+        assert_eq!(
+            read("models.compact", "99%"),
+            Err(Refused::OutOfRange { min: 20, max: 95 })
+        );
+        let show = |id: &str, amount| find(id).unwrap().show(&Value::Amount(amount));
+        assert_eq!(show("usage.run-tokens", Some(10_000_000)), "10 million");
+        assert_eq!(show("usage.run-tokens", Some(12_500)), "12,500");
+        assert_eq!(show("usage.run-minutes", Some(120)), "2 h");
+        assert_eq!(show("tools.read-lines", None), "From the model");
+        // What is shown can be typed again.
+        for setting in SETTINGS {
+            if let Kind::Amount { min, max, step, .. } = setting.kind {
+                for amount in [min, min + step, max] {
+                    let value = Value::Amount(Some(amount));
+                    let shown = setting.show(&value);
+                    if shown != "Normal" && !shown.contains(" h ") {
+                        assert_eq!(setting.read(&shown), Ok(value), "{shown}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_finds_settings_by_what_people_call_them() {
+        let mut book = Book::default();
+        let first = |text: &str, book: &Book| match search(text, book).first() {
+            Some(Hit::Setting(setting)) => setting.id.to_owned(),
+            Some(Hit::Place(place)) => place.label().to_owned(),
+            None => String::new(),
+        };
+        assert_eq!(first("text", &book), "look.text-size");
+        assert_eq!(first("font bigger", &book), "look.text-size");
+        assert_eq!(first("memory", &book), "Memory");
+        assert_eq!(first("revoke", &book), "Always allowed");
+        assert_eq!(first("compact context", &book), "models.compact");
+        assert_eq!(first("llama.cpp", &book), "Local models");
+        assert_eq!(first("nothing like this", &book), "");
+        // The voice settings wait for their module.
+        assert_eq!(first("pitch", &book), "Voice");
+        book.set_modules(vec!["module.read-aloud"]);
+        assert_eq!(first("pitch", &book), "voice.pitch");
+    }
+}
