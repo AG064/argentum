@@ -160,9 +160,11 @@ All existing rules stand. The additions are listed so a reviewer can check each.
    grants nothing and contacts no service other than the download host.
 4. **Access first.** Enable shows the card's access section. The owner confirms
    that exact digest. An update whose digest differs and is not a subset of the
-   approved one leaves the module disabled and shows "Needs review" until the
-   owner approves the new access. An update that asks for less, or the same,
-   keeps its state. A removed host or tool is not a prompt.
+   approved one is not put in and shows "Needs review" until the owner approves
+   the new access. The approved version goes on until then. Something that changed
+   without an update, such as a server that runs elsewhere, goes off instead. An
+   update that asks for less, or the same, keeps its state. A removed host or tool
+   is not a prompt.
 5. **Results are untrusted.** Every module's output reaches the model marked as
    untrusted data, cut to the existing limits (48 KiB text), and cannot change
    settings, policy or approvals. Search results from any service are data.
@@ -624,8 +626,8 @@ Installed
 
 Each row: category, module and version, a switch, a short access summary, and
 actions Change (pick another module in the category), Update, Remove. An update
-that asks for more access shows "Needs review" in `warn`, the switch is off
-until the owner reviews the difference:
+that asks for more access shows "Needs review" in `warn`, and the version that is
+here goes on until the owner reviews the difference:
 
 ```text
 Update llama.cpp b12650 to b12710
