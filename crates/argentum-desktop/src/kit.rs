@@ -3,17 +3,17 @@
 
 //! The small parts every screen is made of.
 
-use std::time::Duration;
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use gpui::{
-    Animation, AnimationExt, AnyView, App, Div, ElementId, FontWeight, Hsla, IntoElement,
-    PathBuilder, Pixels, Render, Role, SharedString, Stateful, Window, canvas, div, point,
-    prelude::*, px, relative,
+    Anchor, Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Div, ElementId, FontWeight,
+    Hsla, IntoElement, PathBuilder, Pixels, Render, Role, SharedString, Stateful, Window, anchored,
+    canvas, deferred, div, point, prelude::*, px, relative,
 };
 
 use crate::{
     icons::{icon_alone, icon_at},
-    theme::{arrive, theme},
+    theme::{Theme, arrive, theme, trust},
 };
 
 /// A button that is only an icon. Its name is always there: for screen readers and,
@@ -30,7 +30,7 @@ pub fn icon_button(
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(label.clone())
+        .named(label.clone())
         .tab_index(0)
         .flex_none()
         .flex()
@@ -61,7 +61,7 @@ pub fn chip(
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(label.clone())
+        .named(label.clone())
         .tab_index(0)
         .min_w_0()
         .flex()
@@ -91,7 +91,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(label.clone())
+        .named(label.clone())
         .tab_index(0)
         .flex_none()
         .flex()
@@ -104,11 +104,40 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App
         .border_1()
         .border_color(theme.line)
         .text_size(theme.size(13.))
-        .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(pressed))
         .focus_visible(move |style| style.border_color(focus))
+        .child(label)
+}
+
+/// The one thing a page is for.
+pub fn main_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = theme(cx);
+    let label = label.into();
+    let focus = theme.accent_ink;
+    div()
+        .id(id)
+        .role(Role::Button)
+        .named(label.clone())
+        .tab_index(0)
+        .flex_none()
+        .h(theme.space(34.))
+        .px(px(18.))
+        .flex()
+        .items_center()
+        .rounded(theme.round(9.))
+        .bg(theme.text)
+        .text_color(theme.canvas)
+        .text_size(theme.size(13.5))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.88))
+        .focus_visible(move |style| style.border_2().border_color(focus))
         .child(label)
 }
 
@@ -268,4 +297,407 @@ pub fn floating(id: impl Into<ElementId>, body: Div, cx: &App) -> impl IntoEleme
         .with_animation(id, arrive(), |panel, time| {
             panel.opacity(time).mt(px(6. * (1. - time)))
         })
+}
+
+/// How a row of choices is drawn.
+pub struct Segments {
+    back: Hsla,
+    text: Hsla,
+    quiet: Hsla,
+    track: Hsla,
+    size: Pixels,
+    height: Pixels,
+    round: Pixels,
+}
+
+impl Segments {
+    pub fn of(theme: &Theme) -> Self {
+        Self {
+            back: theme.pressed,
+            text: theme.text,
+            quiet: theme.text_2,
+            track: theme.hover,
+            size: theme.size(12.5),
+            height: theme.space(27.),
+            round: theme.round(8.),
+        }
+    }
+
+    /// In the fixed colours of a permission question.
+    pub fn asking() -> Self {
+        let trust = trust::colors();
+        Self {
+            back: trust.other_hover,
+            text: trust.text,
+            quiet: trust.text_2,
+            track: trust.code,
+            size: px(12.5),
+            height: px(27.),
+            round: px(8.),
+        }
+    }
+}
+
+/// One choice out of a few, side by side.
+pub fn segments(
+    id: &'static str,
+    labels: &[&'static str],
+    chosen: usize,
+    look: &Segments,
+    choose: impl Fn(&usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    let choose = Rc::new(choose);
+    let inside = (look.round - px(2.)).max(px(0.));
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(look.round)
+        .bg(look.track)
+        .children(labels.iter().enumerate().map(|(ix, label)| {
+            let choose = choose.clone();
+            let text = look.text;
+            div()
+                .id((id, ix))
+                .role(Role::RadioButton)
+                .named(*label)
+                .aria_toggled((ix == chosen).into())
+                .tab_index(0)
+                .flex_1()
+                .h(look.height)
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .whitespace_nowrap()
+                .rounded(inside)
+                .text_size(look.size)
+                .cursor_pointer()
+                .text_color(if ix == chosen { text } else { look.quiet })
+                .when(ix == chosen, |part| part.bg(look.back))
+                .hover(move |style| style.text_color(text))
+                .focus_visible(move |style| style.border_1().border_color(text))
+                .child(*label)
+                .on_click(move |_, window, cx| choose(&ix, window, cx))
+        }))
+}
+
+/// On or off. A switch that is on is silver: red is kept for what runs or was removed.
+pub fn switch(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    moved: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = theme(cx);
+    let focus = theme.accent_ink;
+    let (track, thumb) = if on {
+        (theme.silver, theme.canvas)
+    } else {
+        (theme.line_strong, theme.text_2)
+    };
+    let (from, to) = if on { (3., 17.) } else { (17., 3.) };
+    let thumb = div()
+        .size(px(14.))
+        .rounded(theme.round(7.).min(px(7.)))
+        .bg(thumb);
+    div()
+        .id(id)
+        .role(Role::Switch)
+        .named(label)
+        .aria_toggled(on.into())
+        .tab_index(0)
+        .flex_none()
+        .w(px(34.))
+        .h(px(20.))
+        .flex()
+        .items_center()
+        .rounded(theme.round(10.).min(px(10.)))
+        .bg(track)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.88))
+        .focus_visible(move |style| style.border_1().border_color(focus))
+        .child(if moved {
+            thumb
+                .with_animation(
+                    ("thumb", usize::from(on)),
+                    Animation::new(Duration::from_millis(140)).with_easing(gpui::ease_out_quint()),
+                    move |thumb, time| thumb.ml(px(from + (to - from) * time)),
+                )
+                .into_any_element()
+        } else {
+            thumb.ml(px(to)).into_any_element()
+        })
+}
+
+/// Where controls stand that are dragged.
+/// A control's name, for a screen reader and for the tests, which press it by name.
+pub trait Named: Sized {
+    fn named(self, name: impl Into<SharedString>) -> Self;
+}
+
+impl Named for Stateful<Div> {
+    #[cfg(not(test))]
+    fn named(self, name: impl Into<SharedString>) -> Self {
+        self.aria_label(name)
+    }
+
+    #[cfg(test)]
+    fn named(self, name: impl Into<SharedString>) -> Self {
+        let name = name.into();
+        let spot = name.clone();
+        self.aria_label(name).child(
+            canvas(
+                move |bounds, _, _| SPOTS.with_borrow_mut(|spots| spots.push((spot, bounds))),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Every named control of the last picture and where it stands.
+    pub static SPOTS: RefCell<Vec<(SharedString, Bounds<Pixels>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+pub type Places = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
+
+/// Remembers where its parent stands.
+pub fn remember(id: &'static str, places: &Places) -> impl IntoElement {
+    let places = places.clone();
+    canvas(
+        move |bounds, _, _| {
+            places.borrow_mut().insert(id, bounds);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+const THUMB: f32 = 16.;
+
+/// The part of a track that lies left of a place, from 0 to 1.
+pub fn part_at(x: Pixels, track: Bounds<Pixels>) -> f32 {
+    let width = track.size.width - px(THUMB);
+    ((x - track.left() - px(THUMB / 2.)) / width).clamp(0., 1.)
+}
+
+/// A track with a thumb. The caller handles pressing, dragging and keys.
+pub fn slider(
+    id: &'static str,
+    label: &'static str,
+    part: f32,
+    usual: Option<f32>,
+    places: &Places,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = theme(cx);
+    let focus = theme.accent_ink;
+    let part = part.clamp(0., 1.);
+    let line = |color: Hsla| div().h(px(4.)).rounded(px(2.)).bg(color);
+    div()
+        .id(id)
+        .role(Role::Slider)
+        .named(label)
+        .tab_index(0)
+        .relative()
+        .flex_none()
+        .w(px(188.))
+        .h(px(24.))
+        .rounded(theme.round(7.))
+        .cursor_pointer()
+        .focus_visible(move |style| style.border_1().border_color(focus))
+        .child(remember(id, places))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .px(px(THUMB / 2.))
+                .flex()
+                .items_center()
+                .child(
+                    line(theme.line_strong)
+                        .w_full()
+                        .child(line(theme.silver).w(relative(part))),
+                ),
+        )
+        .children(
+            usual
+                .filter(|usual| (usual - part).abs() > 0.02)
+                .map(|usual| {
+                    // Where it stands by default.
+                    div()
+                        .absolute()
+                        .top(px(7.))
+                        .left(px(THUMB / 2. - 1.))
+                        .right(px(THUMB / 2. + 1.))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(relative(usual))
+                                .w(px(2.))
+                                .h(px(10.))
+                                .rounded(px(1.))
+                                .bg(theme.text_3),
+                        )
+                }),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(4.))
+                .left_0()
+                .right(px(THUMB))
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(part))
+                        .size(px(THUMB))
+                        .rounded_full()
+                        .bg(if theme.light {
+                            gpui::white()
+                        } else {
+                            theme.text
+                        })
+                        .border_1()
+                        .border_color(theme.line_strong)
+                        .shadow(theme.resting()),
+                ),
+        )
+}
+
+/// A button that shows a value and opens a list.
+pub fn select(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    open: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = theme(cx);
+    let (hover, focus) = (theme.pressed, theme.accent_ink);
+    let value = value.into();
+    div()
+        .id(id)
+        .role(Role::ComboBox)
+        .named(label)
+        .aria_value(value.clone())
+        .aria_expanded(open)
+        .tab_index(0)
+        .min_w_0()
+        .max_w(px(280.))
+        .h(theme.space(31.))
+        .pl(px(11.))
+        .pr(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .rounded(theme.round(8.))
+        .bg(theme.hover)
+        .text_size(theme.size(13.))
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .focus_visible(move |style| style.border_1().border_color(focus))
+        .child(div().min_w_0().truncate().child(value))
+        .child(icon_at("chevron-down", px(13.), theme.text_3))
+}
+
+/// Opens under its button, or above it where there is no room.
+pub fn below(panel: impl IntoElement) -> impl IntoElement {
+    deferred(
+        div().absolute().top(relative(1.)).right_0().child(
+            anchored()
+                .anchor(Anchor::TopRight)
+                .offset(point(px(0.), px(6.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(panel),
+        ),
+    )
+    .with_priority(2)
+}
+
+/// The frame of a text field.
+pub fn input(theme: &Theme) -> Div {
+    div()
+        .h(theme.space(32.))
+        .px(px(11.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(theme.round(8.))
+        .bg(if theme.light {
+            theme.overlay
+        } else {
+            theme.code_bg
+        })
+        .border_1()
+        .border_color(theme.line_strong)
+        .text_size(theme.size(13.))
+        // A whole, even number of pixels keeps the text in the middle.
+        .line_height(px((f32::from(theme.size(13.)) * 0.75).round() * 2.))
+        .cursor_text()
+}
+
+/// Rows that belong together, on one raised surface.
+pub fn panel(rows: Vec<AnyElement>, cx: &App) -> Div {
+    let theme = theme(cx);
+    let line = theme.line;
+    div()
+        .w_full()
+        .rounded(theme.round(12.))
+        .bg(theme.metal(theme.surface))
+        .border_1()
+        .border_color(theme.line)
+        .shadow(theme.resting())
+        .flex()
+        .flex_col()
+        .children(rows.into_iter().enumerate().map(move |(ix, row)| {
+            div()
+                .w_full()
+                .when(ix > 0, |row| row.border_t_1().border_color(line))
+                .child(row)
+        }))
+}
+
+/// A label on the left and a control on the right. In a small window the control goes
+/// under its label.
+pub fn row(label: AnyElement, control: impl IntoElement, cx: &App) -> Div {
+    let theme = theme(cx);
+    div()
+        .w_full()
+        .min_h(theme.space(50.))
+        .px(px(16.))
+        .py(theme.space(9.))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(16.))
+        .gap_y(px(6.))
+        .child(div().flex_1().min_w(px(150.)).child(label))
+        .child(div().flex_none().max_w_full().flex().child(control))
+}
+
+/// A name, and under it only what costs money, sends data out or is a value itself.
+pub fn name(label: impl Into<SharedString>, note: Option<SharedString>, cx: &App) -> AnyElement {
+    let theme = theme(cx);
+    div()
+        .min_w_0()
+        .text_size(theme.size(13.5))
+        .line_height(relative(1.4))
+        .child(label.into())
+        .children(note.map(|note| {
+            div()
+                .text_size(theme.size(12.))
+                .line_height(relative(1.45))
+                .text_color(theme.text_3)
+                .child(note)
+        }))
+        .into_any_element()
 }

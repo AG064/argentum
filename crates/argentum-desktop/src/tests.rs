@@ -9,15 +9,24 @@ use std::{sync::Arc, time::Duration};
 
 use argentum_view::{
     domain::UiPreferences,
+    settings::{Place, Value},
     turn::{Change, Key, Step, Turn},
 };
 use gpui::{
-    AnyWindowHandle, AppContext, ClipboardItem, EntityInputHandler, Focusable, HeadlessAppContext,
-    InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, WindowHandle, px, size,
+    AnyWindowHandle, AppContext, Bounds, ClipboardItem, EntityInputHandler, Focusable,
+    HeadlessAppContext, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, WindowHandle, point, px,
+    size,
 };
 
-use crate::{icons, prepare, sample, shell::Shell, words::At};
+use crate::{
+    icons,
+    kit::SPOTS,
+    prepare, sample,
+    shell::Shell,
+    theme::{Theme, theme},
+    words::At,
+};
 
 struct Desk {
     cx: HeadlessAppContext,
@@ -34,7 +43,7 @@ impl Desk {
         });
         let window = cx
             .open_window(size(px(1280.), px(840.)), |window, cx| {
-                cx.new(|cx| Shell::new(window, cx))
+                cx.new(|cx| Shell::new(UiPreferences::default(), window, cx))
             })
             .expect("a window");
         let mut desk = Self { cx, window };
@@ -50,6 +59,7 @@ impl Desk {
         let window = self.any();
         for _ in 0..2 {
             self.cx.run_until_parked();
+            SPOTS.with_borrow_mut(Vec::clear);
             self.cx
                 .update_window(window, |_, window, cx| {
                     window.refresh();
@@ -130,6 +140,73 @@ impl Desk {
             modifiers: Modifiers::default(),
             click_count: 1,
         });
+    }
+
+    /// Where the first control of a name stands. It must be in the window.
+    fn spot(&self, name: &str) -> Option<Bounds<Pixels>> {
+        SPOTS.with_borrow(|spots| {
+            spots
+                .iter()
+                .find(|(spot, _)| spot == name)
+                .map(|(_, bounds)| *bounds)
+        })
+    }
+
+    fn click(&mut self, name: &str) {
+        // What stands below the window is scrolled to first.
+        for _ in 0..12 {
+            if self
+                .spot(name)
+                .is_none_or(|spot| spot.center().y < px(800.))
+            {
+                break;
+            }
+            self.event(ScrollEvent {
+                position: point(px(760.), px(500.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                ..ScrollEvent::default()
+            });
+        }
+        let spot = self.spot(name).unwrap_or_else(|| {
+            let all = SPOTS.with_borrow(|spots| {
+                let names: Vec<_> = spots.iter().map(|(name, _)| name.to_string()).collect();
+                names.join(", ")
+            });
+            panic!("no control named {name} among {all}")
+        });
+        self.press(spot.center(), 1);
+        self.release(spot.center());
+    }
+
+    /// Writes into the field that has the keyboard.
+    fn types(&mut self, text: &str) {
+        let window = self.any();
+        for letter in text.chars() {
+            let key = Keystroke {
+                key: letter.to_string(),
+                key_char: Some(letter.to_string()),
+                ..Keystroke::default()
+            };
+            self.cx
+                .update_window(window, |_, window, cx| {
+                    window.dispatch_keystroke(key, cx);
+                })
+                .expect("an open window");
+        }
+        self.draw();
+    }
+
+    fn setting(&mut self, id: &'static str) -> Value {
+        self.shell(|shell, _, cx| shell.settings().read(cx).book().get(id))
+    }
+
+    /// Opens one page of the settings.
+    fn page(&mut self, place: Place) {
+        self.shell(|shell, window, cx| shell.show_settings(Some(place), window, cx));
+    }
+
+    fn look(&mut self) -> Theme {
+        self.cx.update(|cx| theme(cx).clone())
     }
 
     fn letter(&mut self, at: At, offset: usize) -> Point<Pixels> {
@@ -412,4 +489,209 @@ fn the_keyboard_reaches_every_control() {
         }
     }
     assert!((15..70).contains(&places), "{places} places");
+}
+
+// Settings
+
+#[test]
+fn a_switch_a_slider_and_a_number_take_effect_at_once() {
+    let mut desk = Desk::new();
+    desk.keys("ctrl-,");
+    assert!(desk.shell(|shell, _, _| shell.is_in_settings()));
+    desk.click("Appearance");
+
+    let calm = desk.setting("look.calm").on();
+    desk.click("Reduce motion");
+    assert_eq!(desk.setting("look.calm").on(), !calm);
+
+    // The slider follows the pointer, also beyond its end, and lets go.
+    let track = desk.spot("Text size").expect("the slider");
+    let before = desk.look().size(100.);
+    desk.press(track.center(), 1);
+    desk.drag(Point::new(
+        track.right() + px(200.),
+        track.center().y + px(90.),
+    ));
+    desk.release(track.center());
+    let most = desk.setting("look.text-size").amount().expect("an amount");
+    assert!(desk.look().size(100.) > before);
+    desk.drag(track.origin);
+    assert_eq!(desk.setting("look.text-size").amount(), Some(most));
+
+    // The same amount, typed.
+    let shown = format!("Text size: {most}%");
+    desk.click(&shown);
+    desk.keys("ctrl-a");
+    desk.types("90");
+    desk.keys("enter");
+    assert_eq!(desk.setting("look.text-size").amount(), Some(90));
+
+    // Too much is refused, and the field stays to put it right.
+    desk.click("Text size: 90%");
+    desk.keys("ctrl-a");
+    desk.types("900");
+    desk.keys("enter");
+    assert_eq!(desk.setting("look.text-size").amount(), Some(90));
+    let refused = SPOTS.with_borrow(|spots| {
+        spots
+            .iter()
+            .any(|(name, _)| name.starts_with("From ") && name.ends_with('%'))
+    });
+    assert!(refused, "the field says what fits");
+    desk.keys("escape");
+    assert!(desk.spot("Text size: 90%").is_some());
+}
+
+#[test]
+fn escape_goes_back_one_step_at_a_time() {
+    let mut desk = Desk::new();
+    desk.page(Place::Appearance);
+    desk.click("What is shown");
+    assert!(desk.spot("Back to Appearance").is_some());
+    desk.keys("escape");
+    assert!(desk.spot("Your theme").is_some());
+
+    desk.click("Models");
+    desk.click("Planning");
+    assert!(desk.spot("Claude Opus 5.6").is_some(), "the list is open");
+    desk.keys("escape");
+    assert!(desk.spot("Claude Opus 5.6").is_none());
+    assert!(desk.shell(|shell, _, _| shell.is_in_settings()));
+    desk.keys("escape");
+    assert!(!desk.shell(|shell, _, _| shell.is_in_settings()));
+
+    // Back in the chat, the keyboard is in the message box.
+    desk.types("hello");
+    assert_eq!(desk.written(), "hello");
+}
+
+#[test]
+fn search_finds_a_setting_and_changes_it_in_place() {
+    let mut desk = Desk::new();
+    desk.keys("ctrl-, ctrl-f");
+    desk.types("animation");
+    let calm = desk.setting("look.calm").on();
+    desk.click("Reduce motion");
+    assert_eq!(desk.setting("look.calm").on(), !calm);
+    desk.click("Open page");
+    assert!(desk.spot("Your theme").is_some());
+}
+
+#[test]
+fn what_is_removed_comes_back() {
+    let mut desk = Desk::new();
+    desk.page(Place::Memory);
+    let name = "Forget: Use rebase for pull requests";
+    desk.click(name);
+    assert!(desk.spot(name).is_none());
+    desk.click("Undo");
+    assert!(desk.spot(name).is_some());
+
+    desk.click("Add a memory");
+    desk.types("Speak plainly");
+    desk.keys("enter");
+    assert!(desk.spot("Forget: Speak plainly").is_some());
+}
+
+#[test]
+fn full_access_is_asked_for_and_careful_modes_are_not() {
+    let mut desk = Desk::new();
+    let mode = |desk: &mut Desk| desk.shell(|shell, _, cx| shell.settings().read(cx).mode().id());
+    desk.page(Place::Permissions);
+    desk.click("Guided");
+    assert_eq!(mode(&mut desk), "guided");
+
+    desk.click("Full access");
+    assert_eq!(mode(&mut desk), "guided", "nothing happens before the yes");
+    desk.click("Cancel");
+    assert_eq!(mode(&mut desk), "guided");
+    desk.click("Full access");
+    desk.click("Turn on");
+    assert_eq!(mode(&mut desk), "full-access");
+    desk.click("Observe");
+    assert_eq!(mode(&mut desk), "observe");
+}
+
+#[test]
+fn approvals_go_one_by_one_by_program_or_by_place() {
+    let mut desk = Desk::new();
+    let left =
+        |desk: &mut Desk| desk.shell(|shell, _, cx| shell.settings().read(cx).allowed_count());
+    desk.page(Place::Approvals);
+    let all = left(&mut desk);
+    desk.click("Revoke docs.rs");
+    assert_eq!(left(&mut desk), all - 1);
+    desk.click("Revoke all of cargo");
+    assert_eq!(left(&mut desk), all - 5);
+    desk.click("Undo");
+    assert_eq!(left(&mut desk), all - 1);
+    desk.click("Websites");
+    assert!(desk.spot("Revoke all of cargo").is_none());
+    desk.click("All");
+    desk.click("Revoke all");
+    assert_eq!(left(&mut desk), all - 2, "only this chat had one");
+}
+
+#[test]
+fn a_key_is_never_shown_and_only_saved_by_enter() {
+    let mut desk = Desk::new();
+    desk.page(Place::Models);
+    desk.click("Anthropic");
+    desk.click("Replace");
+    desk.types("not-a-real-key");
+    desk.keys("ctrl-a ctrl-c");
+    assert_ne!(desk.copied().as_deref(), Some("not-a-real-key"));
+    desk.keys("escape");
+    assert!(desk.spot("Replace").is_some());
+}
+
+#[test]
+fn every_page_opens_and_the_keyboard_walks_through_it() {
+    let mut desk = Desk::new();
+    for place in Place::PAGES.into_iter().chain(Place::INSIDE) {
+        desk.page(place);
+        let title = desk.spot(place.label());
+        assert!(
+            title.is_some() || place == Place::Provider,
+            "{place:?} has no title"
+        );
+        let mut known = Vec::new();
+        for _ in 0..12 {
+            desk.keys("tab");
+            let at = desk.shell(|_, window, cx| window.focused(cx));
+            assert!(at.is_some(), "{place:?} loses the keyboard");
+            known.push(at);
+        }
+        known.dedup();
+        assert_eq!(known.len(), 12, "{place:?} holds the keyboard");
+    }
+}
+
+#[test]
+fn colours_that_cannot_be_read_are_refused() {
+    let mut desk = Desk::new();
+    desk.page(Place::YourTheme);
+    let accent = desk.look().accent;
+    desk.click("Accent #2F8F7B");
+    assert_ne!(desk.look().accent, accent);
+
+    // A light background turns the whole theme light and keeps it readable.
+    desk.click("Background #F6F6F7");
+    assert!(desk.look().light);
+    assert!(desk.look().text.l < 0.4);
+    desk.click("Reset colors");
+    assert_eq!(desk.look().accent, accent);
+}
+
+#[test]
+fn the_chat_follows_the_models_and_the_parts_that_are_set() {
+    let mut desk = Desk::new();
+    desk.page(Place::Shown);
+    desk.click("Minimal");
+    desk.keys("escape escape");
+    assert!(desk.spot("Search").is_none());
+    desk.keys("ctrl-,");
+    desk.click("Models");
+    desk.click("Low");
+    assert_eq!(desk.setting("models.thinking").word(), "low");
 }

@@ -5,7 +5,11 @@
 
 use std::time::{Duration, Instant};
 
-use argentum_view::turn::{Change, Outcome, Turn};
+use argentum_view::{
+    domain::UiPreferences,
+    settings::{Place, Unit},
+    turn::{Change, Outcome, Turn},
+};
 use gpui::{
     Anchor, AnimationExt, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable,
     FontWeight, IntoElement, KeyBinding, MouseButton, Render, Role, SharedString, Stateful,
@@ -17,8 +21,9 @@ use crate::{
     chat::{Chat, ChatEvent},
     field::{Field, FieldEvent},
     icons::{icon, icon_alone, icon_at, logo},
-    kit::{bar, chip, dot, floating, icon_button, live_dot, ring, tip},
+    kit::{Named, Segments, bar, chip, dot, floating, icon_button, live_dot, ring, segments, tip},
     sample,
+    settings::{Settings, SettingsEvent},
     theme::{arrive, theme, trust},
 };
 
@@ -29,7 +34,8 @@ actions!(
         ToggleSidebar,
         StopRun,
         NextControl,
-        PreviousControl
+        PreviousControl,
+        OpenSettings
     ]
 );
 
@@ -37,6 +43,7 @@ pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewChat, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("escape", StopRun, None),
         KeyBinding::new("tab", NextControl, None),
         KeyBinding::new("shift-tab", PreviousControl, None),
@@ -77,6 +84,14 @@ const MODELS: [(&str, &str, &str, &str); 5] = [
     ("This computer", "cpu", "Gemma 4 12B", "128k context"),
 ];
 const LEVELS: [&str; 5] = ["Off", "Low", "Medium", "High", "Max"];
+/// The stored words for the levels, in the same order.
+const LEVEL_IDS: [&str; 5] = ["off", "low", "medium", "high", "max"];
+
+struct Toast {
+    text: SharedString,
+    /// Offers to take back what the settings removed.
+    undo: bool,
+}
 
 pub struct Shell {
     focus: FocusHandle,
@@ -89,17 +104,18 @@ pub struct Shell {
     /// In a small window the sidebar opens over the conversation.
     drawer: bool,
     pub open: Option<Open>,
-    model: usize,
-    level: usize,
+    settings: Entity<Settings>,
+    /// The settings fill the window instead of the chat.
+    in_settings: bool,
     /// What "Always allow" covers, and where.
     any: bool,
     place: usize,
     question: Option<Question>,
     playing: Option<Task<()>>,
     started: Option<Instant>,
-    toast: Option<SharedString>,
+    toast: Option<Toast>,
     toast_ends: Option<Task<()>>,
-    _watch: [Subscription; 2],
+    _watch: [Subscription; 4],
 }
 
 impl Focusable for Shell {
@@ -109,8 +125,9 @@ impl Focusable for Shell {
 }
 
 impl Shell {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(look: UiPreferences, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(Chat::new);
+        let settings = cx.new(|cx| Settings::new(look, window, cx));
         let field = cx.new(|cx| Field::new("Message", "Message Argentum", 9, cx));
         let watch = [
             cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
@@ -118,8 +135,17 @@ impl Shell {
                 FieldEvent::Changed => cx.notify(),
             }),
             cx.subscribe(&chat, |this, _, event, cx| match event {
-                ChatEvent::Said(text) => this.say(text.clone(), cx),
+                ChatEvent::Said(text) => this.say(text.clone(), false, cx),
             }),
+            cx.subscribe_in(
+                &settings,
+                window,
+                |this, _, event, window, cx| match event {
+                    SettingsEvent::Close => this.leave_settings(window, cx),
+                    SettingsEvent::Said(text, undo) => this.say(text.clone(), *undo, cx),
+                },
+            ),
+            cx.observe(&settings, |_, _, cx| cx.notify()),
         ];
         window.focus(&field.focus_handle(cx), cx);
         let session = |title, group, when, state| Session {
@@ -156,8 +182,8 @@ impl Shell {
             sidebar: true,
             drawer: false,
             open: None,
-            model: 0,
-            level: 3,
+            settings,
+            in_settings: false,
             any: false,
             place: 2,
             question: None,
@@ -179,6 +205,67 @@ impl Shell {
         &self.field
     }
 
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn settings(&self) -> &Entity<Settings> {
+        &self.settings
+    }
+
+    #[cfg(test)]
+    pub fn is_in_settings(&self) -> bool {
+        self.in_settings
+    }
+
+    /// Opens the settings, at a page or as they were left.
+    pub fn show_settings(
+        &mut self,
+        place: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.in_settings = true;
+        self.open = None;
+        self.drawer = false;
+        self.settings.update(cx, |settings, cx| match place {
+            Some(place) => settings.show(place, window, cx),
+            None => {
+                settings.show_list(cx);
+                window.focus(&settings.focus_handle(cx), cx);
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_settings = false;
+        window.focus(&self.field.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn model(&self, cx: &App) -> usize {
+        let chosen = self.settings.read(cx).book().get("models.chat");
+        MODELS
+            .iter()
+            .position(|(_, _, model, _)| *model == chosen.word())
+            .unwrap_or(0)
+    }
+
+    fn level(&self, cx: &App) -> usize {
+        let chosen = self.settings.read(cx).book().get("models.thinking");
+        LEVEL_IDS
+            .iter()
+            .position(|level| *level == chosen.word())
+            .unwrap_or(0)
+    }
+
+    fn is_shown(&self, part: &str, cx: &App) -> bool {
+        self.settings.read(cx).book().get(part).on()
+    }
+
+    fn choose(&mut self, id: &'static str, word: &str, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |settings, cx| settings.choose_word(id, word, cx));
+    }
+
     pub fn show_session(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.active = Some(ix);
         self.drawer = false;
@@ -192,8 +279,8 @@ impl Shell {
         } else {
             vec![sample::first()]
         };
-        self.chat
-            .update(cx, |chat, cx| chat.show(turns, MODELS[self.model].2, cx));
+        let model = MODELS[self.model(cx)].2;
+        self.chat.update(cx, |chat, cx| chat.show(turns, model, cx));
         cx.notify();
     }
 
@@ -218,8 +305,9 @@ impl Shell {
             turn.apply(change);
         }
         turn.apply(Change::Waiting(true));
+        let model = MODELS[self.model(cx)].2;
         self.chat.update(cx, |chat, cx| {
-            chat.show(vec![sample::first(), turn], MODELS[self.model].2, cx)
+            chat.show(vec![sample::first(), turn], model, cx)
         });
         self.ask(cx);
     }
@@ -271,12 +359,12 @@ impl Shell {
         cx.notify();
     }
 
-    fn say(&mut self, text: SharedString, cx: &mut Context<Self>) {
-        self.toast = Some(text);
+    fn say(&mut self, text: SharedString, undo: bool, cx: &mut Context<Self>) {
+        self.toast = Some(Toast { text, undo });
+        // Long enough to read it and reach the button.
+        let shown = Duration::from_millis(if undo { 7000 } else { 2200 });
         self.toast_ends = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(2200))
-                .await;
+            cx.background_executor().timer(shown).await;
             this.update(cx, |this, cx| {
                 this.toast = None;
                 cx.notify();
@@ -295,12 +383,12 @@ impl Shell {
             return;
         }
         let text = self.field.update(cx, |field, cx| field.take(window, cx));
+        let model = MODELS[self.model(cx)].2;
         if self.active.is_none() {
             self.active = Some(1);
             self.chat
-                .update(cx, |chat, cx| chat.show(vec![], MODELS[self.model].2, cx));
+                .update(cx, |chat, cx| chat.show(vec![], model, cx));
         }
-        let model = MODELS[self.model].2;
         self.chat.update(cx, |chat, cx| {
             chat.begin(Turn::new(text.trim().to_owned()), model, cx)
         });
@@ -391,7 +479,8 @@ impl Shell {
             .px(px(8.))
             .pb(px(12.));
         let mut group = "";
-        for (ix, session) in self.sessions.iter().enumerate() {
+        let shown = self.is_shown("shown.sessions", cx);
+        for (ix, session) in self.sessions.iter().enumerate().filter(|_| shown) {
             if session.group != group {
                 group = session.group;
                 list = list.child(
@@ -455,7 +544,9 @@ impl Shell {
                                 window.focus(&this.field.focus_handle(cx), cx);
                             })),
                     )
-                    .child(self.entry("search", "search", "Search", Some("Ctrl K"), cx))
+                    .when(self.is_shown("shown.command-palette", cx), |list| {
+                        list.child(self.entry("search", "search", "Search", Some("Ctrl K"), cx))
+                    })
                     .child(self.entry("market", "boxes", "Marketplace", None, cx)),
             )
             .child(list)
@@ -466,7 +557,12 @@ impl Shell {
                     .border_t_1()
                     .border_color(look.line)
                     .child(self.budget(cx))
-                    .child(self.entry("settings", "settings", "Settings", None, cx)),
+                    .child(
+                        self.entry("settings", "settings", "Settings", Some("Ctrl ,"), cx)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_settings(None, window, cx);
+                            })),
+                    ),
             )
     }
 
@@ -477,7 +573,7 @@ impl Shell {
             div()
                 .id("project")
                 .role(Role::Button)
-                .aria_label(format!("Project {}", self.project))
+                .named(format!("Project {}", self.project))
                 .tab_index(0)
                 .flex()
                 .items_center()
@@ -533,7 +629,7 @@ impl Shell {
             .id(id)
             .group("entry")
             .role(Role::Button)
-            .aria_label(label)
+            .named(label)
             .tab_index(0)
             .h(look.space(34.))
             .px(px(9.))
@@ -564,7 +660,7 @@ impl Shell {
         div()
             .id(("session", ix))
             .role(Role::Button)
-            .aria_label(session.title)
+            .named(session.title)
             .aria_selected(active)
             .tab_index(0)
             .h(look.space(33.))
@@ -593,14 +689,24 @@ impl Shell {
             .on_click(cx.listener(move |this, _, _, cx| this.show_session(ix, cx)))
     }
 
-    /// What this month cost, next to its limit.
-    fn budget(&self, cx: &App) -> impl IntoElement {
+    /// What this month used, next to its limit.
+    fn budget(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx);
         let hover = look.hover;
+        let (used, limit) = self.settings.read(cx).this_month();
+        let short = |tokens: i64| {
+            let shown = Unit::Tokens.show(tokens);
+            shown.replace(" million", "M")
+        };
+        let of = limit.map(|limit| format!("of {}", short(limit)));
         div()
             .id("budget")
             .role(Role::Button)
-            .aria_label("December, $6.40 of $20")
+            .named(format!(
+                "December, {} tokens {}",
+                short(used),
+                of.clone().unwrap_or_default()
+            ))
             .tab_index(0)
             .px(px(9.))
             .py(look.space(8.))
@@ -619,11 +725,16 @@ impl Shell {
                         div()
                             .flex()
                             .gap(px(4.))
-                            .child(div().text_color(look.text_2).child("$6.40"))
-                            .child("of $20"),
+                            .child(div().text_color(look.text_2).child(short(used)))
+                            .children(of),
                     ),
             )
-            .child(bar(0.32, look.silver, look.line_strong))
+            .children(
+                limit.map(|limit| bar(used as f32 / limit as f32, look.silver, look.line_strong)),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.show_settings(Some(Place::Usage), window, cx);
+            }))
     }
 
     // Main
@@ -710,7 +821,7 @@ impl Shell {
                         div()
                             .id(("recent", ix))
                             .role(Role::Button)
-                            .aria_label(session.title)
+                            .named(session.title)
                             .tab_index(0)
                             .h(look.space(38.))
                             .px(px(12.))
@@ -746,7 +857,7 @@ impl Shell {
         let send = div()
             .id("send")
             .role(Role::Button)
-            .aria_label(if live { "Stop" } else { "Send" })
+            .named(if live { "Stop" } else { "Send" })
             .tab_index(0)
             .flex_none()
             .size(look.space(34.))
@@ -772,7 +883,10 @@ impl Shell {
             send.bg(look.pressed)
                 .child(icon_alone("send", px(18.), look.text_3))
         };
-        let (_, place, model, _) = MODELS[self.model];
+        let (_, place, model, _) = MODELS[self.model(cx)];
+        let level = self.level(cx);
+        let mode = self.settings.read(cx).mode().label();
+        let ring_shown = self.active.is_some() && self.is_shown("shown.context-meter", cx);
         div()
             .w_full()
             .max_w(look.chat_width)
@@ -812,7 +926,7 @@ impl Shell {
                                     "model",
                                     Some(place),
                                     model,
-                                    (self.level > 0).then_some(LEVELS[self.level]),
+                                    (level > 0).then_some(LEVELS[level]),
                                     true,
                                     cx,
                                 )
@@ -824,29 +938,26 @@ impl Shell {
                                 slot.child(self.above(self.models(cx)))
                             }),
                     )
-                    .child(chip(
-                        "mode",
-                        Some("shield-check"),
-                        "Automatic",
-                        None,
-                        false,
-                        cx,
-                    ))
+                    .child(
+                        chip("mode", Some("shield-check"), mode, None, false, cx).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.show_settings(Some(Place::Permissions), window, cx);
+                            }),
+                        ),
+                    )
                     .child(div().flex_1())
                     .child(
                         div()
                             .id("context")
                             .role(Role::Meter)
-                            .aria_label("Context")
+                            .named("Context")
                             .aria_numeric_value(31.)
                             .size(look.space(30.))
                             .flex()
                             .items_center()
                             .justify_center()
                             .tooltip(tip("31k of 128k tokens"))
-                            .when(self.active.is_some(), |slot| {
-                                slot.child(ring(0.24, px(17.), cx))
-                            }),
+                            .when(ring_shown, |slot| slot.child(ring(0.24, px(17.), cx))),
                     )
                     .child(icon_button("speak", "mic", "Speak", cx))
                     .child(div().w(px(4.)))
@@ -875,6 +986,7 @@ impl Shell {
             .w(px(340.))
             .p(px(6.))
             .text_size(look.size(13.5));
+        let (now, level) = (self.model(cx), self.level(cx));
         let mut place = "";
         for (ix, (name, mark, model, context)) in MODELS.iter().enumerate() {
             if *name != place {
@@ -890,12 +1002,12 @@ impl Shell {
                 );
             }
             let hover = look.hover;
-            let chosen = ix == self.model;
+            let chosen = ix == now;
             body = body.child(
                 div()
                     .id(("model", ix))
                     .role(Role::MenuItemRadio)
-                    .aria_label(*model)
+                    .named(*model)
                     .aria_selected(chosen)
                     .tab_index(0)
                     .h(look.space(36.))
@@ -919,7 +1031,7 @@ impl Shell {
                             .into_any_element()
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.model = ix;
+                        this.choose("models.chat", MODELS[ix].2, cx);
                         this.open = None;
                         cx.notify();
                     })),
@@ -939,11 +1051,10 @@ impl Shell {
             .child(segments(
                 "level",
                 &LEVELS,
-                self.level,
-                [look.pressed, look.text, look.text_3, look.hover],
+                level,
+                &Segments::of(&look),
                 cx.listener(|this, ix: &usize, _, cx| {
-                    this.level = *ix;
-                    cx.notify();
+                    this.choose("models.thinking", LEVEL_IDS[*ix], cx);
                 }),
             ));
         let body = div()
@@ -971,7 +1082,7 @@ impl Shell {
             div()
                 .id(id)
                 .role(Role::Button)
-                .aria_label(label)
+                .named(label)
                 .tab_index(0)
                 .h(px(34.))
                 .px(px(14.))
@@ -993,7 +1104,7 @@ impl Shell {
         div()
             .id("question")
             .role(Role::AlertDialog)
-            .aria_label("Run this command?")
+            .named("Run this command?")
             .w_full()
             .max_w(look.chat_width)
             .p(px(16.))
@@ -1116,12 +1227,13 @@ impl Shell {
             "This command"
         };
         let place = ["for this run", "in this chat", "in argentum", "everywhere"][self.place];
-        self.say(format!("{what} is allowed {place}").into(), cx);
+        self.say(format!("{what} is allowed {place}").into(), false, cx);
         self.answer(true, cx);
     }
 
     fn scope(&self, question: &Question, cx: &mut Context<Self>) -> impl IntoElement {
         let trust = trust::colors();
+        let asks = Segments::asking();
         let (mono, weight) = (theme(cx).mono.clone(), theme(cx).mono_weight);
         let covers: SharedString = if self.any {
             "cargo test \u{2026}".into()
@@ -1153,7 +1265,7 @@ impl Shell {
                     "what",
                     &["This command", "Any cargo test"],
                     usize::from(self.any),
-                    [trust.other_hover, trust.text, trust.text_2, trust.code],
+                    &asks,
                     cx.listener(|this, ix: &usize, _, cx| {
                         this.any = *ix == 1;
                         cx.notify();
@@ -1166,7 +1278,7 @@ impl Shell {
                     "where",
                     &["Run", "Chat", "Project", "Everywhere"],
                     self.place,
-                    [trust.other_hover, trust.text, trust.text_2, trust.code],
+                    &asks,
                     cx.listener(|this, ix: &usize, _, cx| {
                         this.place = *ix;
                         cx.notify();
@@ -1178,7 +1290,7 @@ impl Shell {
                 div()
                     .id("allow-scope")
                     .role(Role::Button)
-                    .aria_label("Always allow")
+                    .named("Always allow")
                     .tab_index(0)
                     .h(px(34.))
                     .flex()
@@ -1211,6 +1323,68 @@ impl Shell {
             .child(body)
     }
 
+    fn toast(&self, small: bool, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let look = theme(cx).clone();
+        let toast = self.toast.as_ref()?;
+        let body = div()
+            .id("toast")
+            .role(Role::Status)
+            .named(toast.text.clone())
+            .pl(px(15.))
+            .pr(px(if toast.undo { 6. } else { 15. }))
+            .h(look.space(38.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .text_size(look.size(13.))
+            .child(toast.text.clone())
+            .when(toast.undo, |body| {
+                let hover = look.pressed;
+                body.child(
+                    div()
+                        .id("undo")
+                        .role(Role::Button)
+                        .named("Undo")
+                        .tab_index(0)
+                        .h(look.space(27.))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .rounded(look.round(7.))
+                        .bg(look.hover)
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .child("Undo")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toast = None;
+                            this.settings
+                                .update(cx, |settings, cx| settings.take_back(cx));
+                            cx.notify();
+                        })),
+                )
+            });
+        Some(
+            div()
+                .absolute()
+                .bottom(px(28.))
+                // In the middle of the page, not of the window.
+                .left(if small || !(self.in_settings || self.sidebar) {
+                    px(0.)
+                } else {
+                    look.sidebar_width
+                })
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(floating(
+                    SharedString::from(format!("toast{}", toast.text)),
+                    div().child(body),
+                    cx,
+                )),
+        )
+    }
+
     fn dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_none()
@@ -1231,54 +1405,13 @@ impl Shell {
 }
 
 /// Too small to show the sidebar beside the conversation.
-fn narrow(window: &Window) -> bool {
+pub fn narrow(window: &Window) -> bool {
     window.viewport_size().width < px(760.)
-}
-
-/// One choice out of a few, side by side.
-fn segments(
-    id: &'static str,
-    labels: &[&'static str],
-    chosen: usize,
-    [back, text, quiet, track]: [gpui::Hsla; 4],
-    choose: impl Fn(&usize, &mut Window, &mut App) + 'static,
-) -> Div {
-    let choose = std::rc::Rc::new(choose);
-    div()
-        .flex()
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(8.))
-        .bg(track)
-        .children(labels.iter().enumerate().map(|(ix, label)| {
-            let choose = choose.clone();
-            div()
-                .id((id, ix))
-                .role(Role::RadioButton)
-                .aria_label(*label)
-                .aria_toggled((ix == chosen).into())
-                .tab_index(0)
-                .flex_1()
-                .h(px(27.))
-                .px(px(9.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .whitespace_nowrap()
-                .rounded(px(6.))
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .text_color(if ix == chosen { text } else { quiet })
-                .when(ix == chosen, |part| part.bg(back))
-                .hover(move |style| style.text_color(text))
-                .child(*label)
-                .on_click(move |_, window, cx| choose(&ix, window, cx))
-        }))
 }
 
 /// Minimize, maximize and close, drawn by us and handled by Windows, so window
 /// snapping keeps working.
-fn window_buttons(window: &Window, cx: &App) -> Div {
+pub fn window_buttons(window: &Window, cx: &App) -> Div {
     if !cfg!(windows) {
         return div().w(px(12.));
     }
@@ -1288,7 +1421,7 @@ fn window_buttons(window: &Window, cx: &App) -> Div {
             div()
                 .id(id)
                 .role(Role::Button)
-                .aria_label(label)
+                .named(label)
                 .w(px(46.))
                 .h(px(48.))
                 .flex()
@@ -1345,7 +1478,9 @@ impl Render for Shell {
         self.field
             .update(cx, |field, cx| field.set_placeholder(hint, cx));
         let small = narrow(window);
-        let main: AnyElement = if self.active.is_none() {
+        let main: AnyElement = if self.in_settings {
+            div().into_any_element()
+        } else if self.active.is_none() {
             self.home(cx).into_any_element()
         } else {
             div()
@@ -1360,8 +1495,9 @@ impl Render for Shell {
         div()
             .id("argentum")
             .role(Role::Application)
-            .aria_label("Argentum")
+            .named("Argentum")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .bg(look.canvas)
@@ -1370,6 +1506,7 @@ impl Render for Shell {
             .text_size(look.size(14.))
             .line_height(rems(1.4))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| {
+                this.in_settings = false;
                 this.show_home(cx);
                 window.focus(&this.field.focus_handle(cx), cx);
             }))
@@ -1382,8 +1519,16 @@ impl Render for Shell {
                 this.show_sidebar(!shown, window);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &StopRun, _, cx| {
-                if this.open.take().is_some() || std::mem::take(&mut this.drawer) {
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if !this.in_settings {
+                    this.show_settings(None, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &StopRun, window, cx| {
+                if this.in_settings {
+                    this.settings
+                        .update(cx, |settings, cx| settings.back(window, cx));
+                } else if this.open.take().is_some() || std::mem::take(&mut this.drawer) {
                     cx.notify();
                 } else if this.live(cx) {
                     this.stop(cx);
@@ -1391,36 +1536,23 @@ impl Render for Shell {
             }))
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
-            .when(self.sidebar && !small, |row| row.child(self.sidebar(cx)))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(self.header(window, cx))
-                    .child(main)
-                    .children(self.toast.clone().map(|text| {
+            .map(|row| {
+                if self.in_settings {
+                    return row.child(self.settings.clone());
+                }
+                row.when(self.sidebar && !small, |row| row.child(self.sidebar(cx)))
+                    .child(
                         div()
-                            .absolute()
-                            .top(px(56.))
-                            .left_0()
-                            .right_0()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
                             .flex()
-                            .justify_center()
-                            .child(floating(
-                                SharedString::from(format!("toast{text}")),
-                                div()
-                                    .px(px(14.))
-                                    .py(px(8.))
-                                    .text_size(look.size(13.))
-                                    .child(text),
-                                cx,
-                            ))
-                    })),
-            )
+                            .flex_col()
+                            .child(self.header(window, cx))
+                            .child(main),
+                    )
+            })
+            .children(self.toast(small, cx))
             .when(self.drawer && small, |row| {
                 row.child(
                     div()

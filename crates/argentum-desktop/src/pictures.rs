@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use argentum_view::{domain::UiPreferences, turn::Turn};
+use argentum_view::{domain::UiPreferences, settings::Place, turn::Turn};
 use gpui::{
     AppContext, AsyncApp, Bounds, Context, Pixels, Size, Window, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
@@ -114,7 +114,165 @@ fn typed(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     });
 }
 
+/// Opens a page of the settings.
+macro_rules! page {
+    ($name:ident, $place:ident) => {
+        fn $name(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+            shell.show_settings(Some(Place::$place), window, cx);
+        }
+    };
+    ($name:ident, $place:ident, $settings:ident, $window:ident, $cx:ident, $act:expr) => {
+        fn $name(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+            shell.show_settings(Some(Place::$place), window, cx);
+            shell.settings().clone().update(cx, |$settings, $cx| {
+                let $window = window;
+                $act
+            });
+        }
+    };
+}
+
+page!(general, General);
+page!(projects, Projects);
+page!(bring_in, BringIn);
+page!(changes, Changes);
+page!(diagnostics, Diagnostics);
+page!(about, About);
+page!(appearance, Appearance);
+page!(your_theme, YourTheme);
+page!(shown, Shown);
+page!(models_page, Models);
+page!(add_provider, AddProvider);
+page!(local_models, LocalModels);
+page!(agent, Agent);
+page!(instructions, Instructions);
+page!(memory, Memory);
+page!(corrections, Corrections);
+page!(checks, Checks);
+page!(voice, Voice);
+page!(permissions, Permissions);
+page!(tools, Tools);
+page!(approvals, Approvals);
+page!(usage, Usage);
+page!(sources, Sources);
+page!(prices, Prices);
+page!(tool_limits, ToolLimits);
+page!(devices, Devices);
+page!(provider, Models, settings, window, cx, {
+    settings.show_provider(0, window, cx)
+});
+page!(fonts, Appearance, settings, window, cx, {
+    settings.open_for_picture("look.font", window, cx)
+});
+page!(model_list, Models, settings, window, cx, {
+    settings.open_for_picture("models.planning", window, cx)
+});
+page!(picker, YourTheme, settings, window, cx, {
+    settings.pick_for_picture(window, cx)
+});
+page!(full_access, Permissions, settings, _window, cx, {
+    settings.ask_for_picture(cx)
+});
+page!(found, General, settings, window, cx, {
+    let find = settings.find_field().clone();
+    find.update(cx, |field, cx| field.write("voice", window, cx));
+});
+page!(typing, Usage, settings, window, cx, {
+    settings.type_for_picture("usage.run-tokens", "2", window, cx)
+});
+
+page!(undo, Memory, settings, _window, cx, {
+    settings.forget_for_picture(cx)
+});
+page!(program, Approvals, settings, _window, cx, {
+    settings.unfold_for_picture("program argentum cargo", cx)
+});
+page!(more_modes, Permissions, settings, _window, cx, {
+    settings.unfold_for_picture("more modes", cx)
+});
+page!(every_colour, YourTheme, settings, _window, cx, {
+    settings.unfold_for_picture("colors", cx)
+});
+
+fn pages(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_settings(None, window, cx);
+}
+
+const TALL: (f32, f32) = (1280., 1100.);
+
 const SCENES: &[Scene] = &[
+    scene("set-general", "argentum", 1., WIDE, general),
+    scene("set-projects", "argentum", 1., WIDE, projects),
+    scene("set-bring", "argentum", 1., WIDE, bring_in),
+    scene("set-changes", "argentum", 1., WIDE, changes),
+    scene("set-diagnostics", "argentum", 1., WIDE, diagnostics),
+    scene("set-about", "argentum", 1., WIDE, about),
+    scene("set-look", "argentum", 1., TALL, appearance),
+    scene("set-look-light", "silver", 1., TALL, appearance),
+    scene("set-fonts", "argentum", 1., TALL, fonts),
+    scene("set-theme", "argentum", 1., TALL, your_theme),
+    scene("set-picker", "argentum", 1., WIDE, picker),
+    scene("set-picker-light", "silver", 1., WIDE, picker),
+    scene("set-shown", "argentum", 1., TALL, shown),
+    scene("set-shown-light", "silver", 1., TALL, shown),
+    scene("set-models", "argentum", 1., TALL, models_page),
+    scene("set-model-list", "argentum", 1., WIDE, model_list),
+    scene("set-provider", "argentum", 1., WIDE, provider),
+    scene("set-add", "argentum", 1., WIDE, add_provider),
+    scene("set-local", "argentum", 1., TALL, local_models),
+    scene("set-agent", "argentum", 1., WIDE, agent),
+    scene("set-instructions", "argentum", 1., WIDE, instructions),
+    scene("set-memory", "argentum", 1., WIDE, memory),
+    scene("set-corrections", "argentum", 1., WIDE, corrections),
+    scene("set-checks", "argentum", 1., WIDE, checks),
+    scene("set-voice", "argentum", 1., WIDE, voice),
+    scene("set-permissions", "argentum", 1., WIDE, permissions),
+    scene("set-permissions-light", "silver", 1., WIDE, permissions),
+    scene("set-full", "argentum", 1., WIDE, full_access),
+    scene("set-full-light", "silver", 1., WIDE, full_access),
+    scene("set-tools", "argentum", 1., TALL, tools),
+    scene("set-allowed", "argentum", 1., TALL, approvals),
+    scene("set-allowed-light", "silver", 1., TALL, approvals),
+    scene("set-usage", "argentum", 1., TALL, usage),
+    scene("set-usage-light", "silver", 1., TALL, usage),
+    scene("set-typing", "argentum", 1., TALL, typing),
+    scene("set-sources", "argentum", 1., WIDE, sources),
+    scene("set-prices", "argentum", 1., WIDE, prices),
+    scene("set-tool-limits", "argentum", 1., WIDE, tool_limits),
+    scene("set-devices", "argentum", 1., WIDE, devices),
+    scene("set-found", "argentum", 1., WIDE, found),
+    scene("set-undo", "argentum", 1., WIDE, undo),
+    scene("set-undo-light", "silver", 1., WIDE, undo),
+    scene("set-opened", "argentum", 1., TALL, program),
+    scene("set-modes", "argentum", 1., WIDE, more_modes),
+    scene(
+        "set-every-color",
+        "argentum",
+        1.,
+        (1280., 1900.),
+        every_colour,
+    ),
+    scene("set-small-pages", "argentum", 1., (520., 760.), pages),
+    scene("set-small-look", "argentum", 1., (520., 900.), appearance),
+    scene("set-small-allowed", "argentum", 1., (520., 900.), approvals),
+    scene(
+        "set-small-permissions",
+        "silver",
+        1.,
+        (520., 900.),
+        permissions,
+    ),
+    scene("set-small-found", "argentum", 1., (520., 760.), found),
+    scene("set-125-look", "argentum", 1.25, (1100., 760.), appearance),
+    scene("set-150-usage", "silver", 1.5, (1000., 660.), usage),
+    scene("set-200-look", "argentum", 2., (940., 500.), appearance),
+    scene(
+        "set-200-permissions",
+        "argentum",
+        2.,
+        (940., 500.),
+        permissions,
+    ),
     scene("home-dark", "argentum", 1., WIDE, home),
     scene("home-light", "silver", 1., WIDE, home),
     scene("chat-dark", "argentum", 1., WIDE, chat),
@@ -190,14 +348,16 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
     let window: WindowHandle<Shell> = cx
         .update(|cx| {
             cx.open_window(hidden(size(px(1280.), px(840.))), |window, cx| {
-                cx.new(|cx| Shell::new(window, cx))
+                cx.new(|cx| Shell::new(UiPreferences::default(), window, cx))
             })
         })
         .await?;
     frame(window, cx)?;
     println!("first frame after {:?}", start.elapsed());
     for scene in SCENES {
-        if only.is_some_and(|only| !scene.name.contains(only)) {
+        // Several names, with commas between them.
+        let wanted = |only: &str| only.split(',').any(|part| scene.name.contains(part));
+        if only.is_some_and(|only| !wanted(only)) {
             continue;
         }
         cx.update(|cx| {
@@ -207,6 +367,12 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
             };
             cx.set_global(Theme::new(&preferences));
         });
+        window.update(cx, |shell, window, cx| {
+            shell.leave_settings(window, cx);
+            shell.settings().clone().update(cx, |settings, cx| {
+                settings.start_over(scene.preset, window, cx)
+            });
+        })?;
         // Outside of an update: the window answers this message at once.
         win::scale(&title(), scene.scale, scene.size);
         window.update(cx, |shell, window, cx| {

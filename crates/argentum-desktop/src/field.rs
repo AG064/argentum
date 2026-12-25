@@ -92,6 +92,8 @@ pub fn bind(cx: &mut App) {
     ]);
 }
 
+const DOT: &str = "\u{2022}";
+
 pub enum FieldEvent {
     Changed,
     Submitted,
@@ -114,10 +116,14 @@ pub struct Field {
     reversed: bool,
     marked: Option<Range<usize>>,
     max_lines: usize,
+    /// Never drawn, copied or read out.
+    secret: bool,
     lines: Rc<Vec<WrappedLine>>,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
     scroll: Pixels,
+    /// How far a single line is moved to the left.
+    slide: Pixels,
     follow: bool,
     dragging: bool,
     goal_x: Option<Pixels>,
@@ -151,10 +157,12 @@ impl Field {
             reversed: false,
             marked: None,
             max_lines,
+            secret: false,
             lines: Rc::default(),
             bounds: Bounds::default(),
             line_height: px(20.),
             scroll: px(0.),
+            slide: px(0.),
             follow: true,
             dragging: false,
             goal_x: None,
@@ -165,8 +173,53 @@ impl Field {
         }
     }
 
+    /// For keys. The letters show as dots and cannot be copied out.
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self
+    }
+
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Replaces everything and selects it, so typing starts over.
+    pub fn fill(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        self.undo.clear();
+        self.redo.clear();
+        self.text = text.to_owned();
+        self.selected = 0..self.text.len();
+        self.reversed = false;
+        self.marked = None;
+        self.moved(window, cx);
+    }
+
+    /// What is drawn: the text, or a dot for each letter of a secret.
+    fn shown(&self) -> SharedString {
+        if self.secret {
+            DOT.repeat(self.text.chars().count()).into()
+        } else {
+            self.text.clone().into()
+        }
+    }
+
+    fn to_shown(&self, offset: usize) -> usize {
+        if self.secret {
+            self.text[..offset].chars().count() * DOT.len()
+        } else {
+            offset
+        }
+    }
+
+    fn behind(&self, offset: usize) -> usize {
+        if self.secret {
+            self.text
+                .char_indices()
+                .nth(offset / DOT.len())
+                .map_or(self.text.len(), |(ix, _)| ix)
+        } else {
+            offset.min(self.text.len())
+        }
     }
 
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -278,6 +331,9 @@ impl Field {
     }
 
     fn word_before(&self, offset: usize) -> usize {
+        if self.secret {
+            return 0;
+        }
         self.text[..offset]
             .unicode_word_indices()
             .next_back()
@@ -285,6 +341,9 @@ impl Field {
     }
 
     fn word_after(&self, offset: usize) -> usize {
+        if self.secret {
+            return self.text.len();
+        }
         self.text[offset..]
             .unicode_word_indices()
             .next()
@@ -293,6 +352,7 @@ impl Field {
 
     /// Where a byte of the text stands, from the top left of the whole text.
     fn place(&self, offset: usize) -> Point<Pixels> {
+        let offset = self.to_shown(offset);
         let (mut y, mut start) = (px(0.), 0);
         for line in self.lines.iter() {
             let end = start + line.len();
@@ -318,7 +378,7 @@ impl Field {
             if place.y < y + height {
                 let inside = point(place.x.max(px(0.)), place.y - y);
                 let (Ok(ix) | Err(ix)) = line.closest_index_for_position(inside, self.line_height);
-                return (start + ix).min(self.text.len());
+                return self.behind(start + ix);
             }
             y += height;
             start += line.len() + 1;
@@ -330,7 +390,7 @@ impl Field {
         if self.text.is_empty() {
             return 0;
         }
-        self.at(position - self.bounds.origin + point(px(0.), self.scroll))
+        self.at(position - self.bounds.origin + point(self.slide, self.scroll))
     }
 
     fn height(&self) -> Pixels {
@@ -378,6 +438,9 @@ impl Field {
     }
 
     fn replace(&mut self, range: Range<usize>, new: &str, window: &Window, cx: &mut Context<Self>) {
+        let one_line = (self.max_lines == 1 && new.contains(['\n', '\r']))
+            .then(|| new.split_whitespace().collect::<Vec<_>>().join(" "));
+        let new = one_line.as_deref().unwrap_or(new);
         let typing = new.graphemes(true).count() == 1 && !new.contains(char::is_whitespace);
         // What an input method composed is one step back together with its result.
         if self.marked.is_none() {
@@ -409,7 +472,8 @@ impl Field {
     }
 
     fn chosen(&self) -> Option<String> {
-        (!self.selected.is_empty()).then(|| self.text[self.selected.clone()].to_owned())
+        (!self.selected.is_empty() && !self.secret)
+            .then(|| self.text[self.selected.clone()].to_owned())
     }
 
     fn utf8(&self, offset: usize) -> usize {
@@ -446,6 +510,7 @@ impl Field {
                 let word = self
                     .text
                     .split_word_bound_indices()
+                    .filter(|_| !self.secret)
                     .map(|(start, word)| start..start + word.len())
                     .find(|range| offset < range.end);
                 if let Some(word) = word {
@@ -488,6 +553,9 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.secret {
+            return None;
+        }
         let range = self.bytes_of(&range);
         *actual = Some(self.to_utf16(&range));
         self.text.get(range).map(str::to_owned)
@@ -579,7 +647,7 @@ impl EntityInputHandler for Field {
     ) -> Option<Bounds<Pixels>> {
         let range = self.bytes_of(&range);
         let from = self.place(range.start);
-        let origin = bounds.origin + point(from.x, from.y - self.scroll);
+        let origin = bounds.origin + point(from.x - self.slide, from.y - self.scroll);
         Some(Bounds::new(origin, size(px(1.), self.line_height)))
     }
 
@@ -609,10 +677,11 @@ fn runs(field: &Field, window: &Window, cx: &App) -> (SharedString, Vec<TextRun>
         return (field.placeholder.clone(), vec![run]);
     }
     let marked = field.marked.clone().unwrap_or(0..0);
+    let marked = field.to_shown(marked.start)..field.to_shown(marked.end);
     let parts = [
         0..marked.start,
         marked.clone(),
-        marked.end..field.text.len(),
+        marked.end..field.to_shown(field.text.len()),
     ];
     let runs = parts
         .into_iter()
@@ -629,7 +698,7 @@ fn runs(field: &Field, window: &Window, cx: &App) -> (SharedString, Vec<TextRun>
             run
         })
         .collect();
-    (field.text.clone().into(), runs)
+    (field.shown(), runs)
 }
 
 impl Element for FieldText {
@@ -653,22 +722,23 @@ impl Element for FieldText {
     ) -> (LayoutId, ()) {
         let field = self.0.read(cx);
         let max_lines = field.max_lines;
+        let wraps = max_lines > 1;
         let (text, runs) = runs(field, window, cx);
         let style = Style {
             size: size(relative(1.).into(), gpui::auto()),
             ..Style::default()
         };
+        // Read here: while it is measured, the text style around it is not known.
+        let line = window.line_height();
+        let font = window.text_style().font_size.to_pixels(window.rem_size());
         let id = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 gpui::AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
-            let text_style = window.text_style();
-            let line = window.line_height();
-            let font = text_style.font_size.to_pixels(window.rem_size());
             let lines = window
                 .text_system()
-                .shape_text(text.clone(), font, &runs, width, None)
+                .shape_text(text.clone(), font, &runs, width.filter(|_| wraps), None)
                 .unwrap_or_default();
             let height = lines
                 .iter()
@@ -694,9 +764,10 @@ impl Element for FieldText {
         let line_height = window.line_height();
         let font = window.text_style().font_size.to_pixels(window.rem_size());
         let (text, runs) = runs(self.0.read(cx), window, cx);
+        let wrap = (self.0.read(cx).max_lines > 1).then_some(bounds.size.width);
         let lines: Vec<WrappedLine> = window
             .text_system()
-            .shape_text(text, font, &runs, Some(bounds.size.width), None)
+            .shape_text(text, font, &runs, wrap, None)
             .map(|lines| lines.into_vec())
             .unwrap_or_default();
         let lines = Rc::new(lines);
@@ -717,7 +788,22 @@ impl Element for FieldText {
                     .max(caret.y + line_height - bounds.size.height);
             }
             field.scroll = field.scroll.clamp(px(0.), most);
-            let origin = bounds.origin - point(px(0.), field.scroll);
+            if wrap.is_none() {
+                let long = field
+                    .lines
+                    .iter()
+                    .map(|line| line.width())
+                    .fold(px(0.), Pixels::max);
+                let most = (long + px(2.) - bounds.size.width).max(px(0.));
+                if field.follow {
+                    field.slide = field
+                        .slide
+                        .min(caret.x)
+                        .max(caret.x + px(2.) - bounds.size.width);
+                }
+                field.slide = field.slide.clamp(px(0.), most);
+            }
+            let origin = bounds.origin - point(field.slide, field.scroll);
             let mut back = Vec::new();
             if !field.selected.is_empty() {
                 let (from, to) = (
@@ -761,9 +847,9 @@ impl Element for FieldText {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus, scroll) = {
+        let (focus, scrolled) = {
             let field = self.0.read(cx);
-            (field.focus.clone(), field.scroll)
+            (field.focus.clone(), point(field.slide, field.scroll))
         };
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
         let line_height = window.line_height();
@@ -778,7 +864,7 @@ impl Element for FieldText {
             for quad in ready.back.drain(..) {
                 window.paint_quad(quad);
             }
-            let mut origin = bounds.origin - point(px(0.), scroll);
+            let mut origin = bounds.origin - scrolled;
             for line in ready.lines.iter() {
                 line.paint(origin, line_height, TextAlign::Left, None, window, cx)
                     .ok();
@@ -805,9 +891,13 @@ impl Render for Field {
             .id("field")
             .key_context("Field")
             .track_focus(&self.focus)
-            .role(Role::MultilineTextInput)
+            .role(match (self.secret, self.max_lines) {
+                (true, _) => Role::PasswordInput,
+                (_, 1) => Role::TextInput,
+                _ => Role::MultilineTextInput,
+            })
             .aria_label(self.label.clone())
-            .aria_value(self.text.clone())
+            .aria_value(self.shown())
             .aria_placeholder(self.placeholder.clone())
             .w_full()
             .cursor(CursorStyle::IBeam);
