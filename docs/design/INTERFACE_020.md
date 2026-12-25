@@ -3,9 +3,9 @@
 
 # The 0.2.0 interface
 
-Status: in progress, 2026-12-25. The direction is approved. Step 1 is under way in
-`crates/argentum-desktop`, a window with sample conversations that is not part of
-any release and not connected to the runtime yet.
+Status: in progress, 2026-12-25. The direction is approved. `crates/argentum-desktop`
+is a window with sample conversations and all settings pages. It is not part of any
+release and not connected to the runtime yet, so nothing set in it is saved.
 
 Read with: `ROADMAP.md` (0.2.0 list), `docs/design/MODULE_CATEGORIES.md`
 (Marketplace rules), `docs/ARGENTUM_DESIGN_SYSTEM.md`, `docs/WORKING_STREAM.md`,
@@ -66,8 +66,11 @@ the calm motion. The five themes. The runtime, tools, policy, store and CLI.
 
 ### Look
 
-- Rows with thin lines, not boxes. A box is only for something acted on as a whole:
-  an approval, the changed files, a theme tile, a permission mode.
+- Settings that belong together share one raised panel, with thin lines between
+  rows. A row has no box of its own. Outside the settings a box is only for something
+  acted on as a whole: an approval, the changed files, a theme tile.
+- Every control in a row ends at the same edge. A value that can be typed stands in a
+  box, or between two buttons, or at the end of a slider.
 - Red only for the main action, the current plan step and removal. A chosen item or
   a switch that is on is silver.
 - Movement only for work in progress, and for things that open. While a run works, a
@@ -162,6 +165,18 @@ Modules, local models, skills and MCP servers are found, installed and updated i
 the Marketplace. Before the old pages go, a test compares every current setting
 with the new list, so none is lost.
 
+The settings live in the main window, not in a second one. Settings opens them,
+`Ctrl ,` too, and Escape goes back one step at a time. Search shows the settings
+themselves, so they can be changed without opening their page. What is removed can be
+taken back from the message that says so, and General has a list of recent changes with
+who made each. A group that counts for one project shows the project's name.
+
+A setting appears only when it does something. These wait for their function:
+language, notifications, helpers at the same time, a worktree for each session,
+language server errors, update channel, recaps, hands-free voice, and a monthly limit in
+money. Today's monthly limits are in tokens for each provider, and the page shows them
+that way.
+
 "What is shown" has three sets, Minimal, Standard and Everything, and each part can
 still be switched on its own.
 
@@ -199,6 +214,9 @@ security review before the button exists:
   offered each time.
 
 Last use and count are new and are stored only on this computer.
+
+State: the pages, the grouping, search, filters, revoking and undo exist in the new
+window with sample data. The runtime does not have the wider form yet.
 
 ## Themes
 
@@ -344,6 +362,9 @@ State on 2026-12-25, on one Windows computer:
 | Speed | Optimized build, three runs: 10,000 messages open in 24 to 31 ms, a frame while scrolling takes 1.8 ms to prepare and 3.5 ms at most, 96 to 99 MB. The first frame comes 34 to 134 ms after the window is asked for. Not yet compared with 0.1.10 on the same computer |
 | Build | Licences, sources and advisories pass. The newer Rust is used only in `crates/argentum-desktop`; the workspace stays on 1.98.0 until step 6 |
 | Graphics | Not checked without a dedicated card |
+
+The checks that run online cover the window as well: format, lint and its tests on
+Windows.
 
 If text, input or screen reader fails and cannot be fixed within the step, the
 second choice is Xilem, and the shared crate is unaffected.
