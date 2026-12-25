@@ -17,9 +17,12 @@
 //!   which a tier never changes. Neither does it change permissions,
 //!   approvals or the policy: a tier only names the model in the request.
 
+use std::sync::Arc;
+
 use argentum_domain::context_budget::ModelBudget;
 use argentum_domain::model_tiers::{ModelStep, ModelTierSettings, StepModelChoice};
 use argentum_domain::{AppEvent, ProviderProfile, RunId, SessionId};
+use argentum_providers::ModelProvider;
 
 use super::{RuntimeError, RuntimeService};
 
@@ -134,6 +137,21 @@ impl RuntimeService {
             )));
         }
         Ok((step_profile, step_budget, choice))
+    }
+
+    /// The provider that sends for a step's profile. One takes requests only for the
+    /// model it was made for, so another model gets its own, with the same endpoint and
+    /// credentials.
+    pub(super) fn provider_for_route(
+        &self,
+        provider: &Arc<dyn ModelProvider>,
+        made_for: &ProviderProfile,
+        route: &ProviderProfile,
+    ) -> Result<Arc<dyn ModelProvider>, RuntimeError> {
+        if route.model == made_for.model {
+            return Ok(provider.clone());
+        }
+        Ok(self.providers.provider_for_profile(route)?)
     }
 
     /// Journals a step's choice so run details can show it. Only a step the

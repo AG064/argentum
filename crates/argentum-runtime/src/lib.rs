@@ -5772,6 +5772,9 @@ impl RuntimeService {
             let mut instruction_run = instructions::InstructionRun::new(Path::new(""))?;
             // The owner's budget is read once, when the run starts.
             let run_budget = self.run_budget_for_project()?;
+            // The provider of another model than the selected one, once it is needed.
+            let mut routed: Option<(String, Arc<dyn argentum_providers::ModelProvider>)> = None;
+            let mut model_before: Option<String> = None;
             'rounds: for round_index in 0..MAX_MODEL_ROUNDS {
                 if context.cancellation.is_cancelled() {
                     return Ok(RunCompletion::Cancelled);
@@ -6025,6 +6028,26 @@ impl RuntimeService {
                     stream.step_choice = Some(step_choice.clone());
                 }
                 stream.round_model = Some(step_choice.model.clone());
+                let provider = match &routed {
+                    Some((model, made)) if *model == profile.model => made.clone(),
+                    _ => self.provider_for_route(&provider, &selected_profile, &profile)?,
+                };
+                routed = Some((profile.model.clone(), provider.clone()));
+                // What one model keeps between its steps is refused with another.
+                if model_before
+                    .replace(profile.model.clone())
+                    .is_some_and(|before| before != profile.model)
+                {
+                    let earlier = history
+                        .messages
+                        .iter_mut()
+                        .chain(promoted_run_history.iter_mut())
+                        .filter_map(|message| message.tool_exchange.as_mut());
+                    for exchange in earlier.chain(exchanges.iter_mut()) {
+                        exchange.assistant_continuation = None;
+                        exchange.chatgpt_continuation = None;
+                    }
+                }
                 let mut request = ModelRequest {
                     prompt_images: self.prompt_images_for(context.run_id)?,
                     disable_thinking: false,
@@ -15039,6 +15062,7 @@ mod tests {
     mod module_tests;
     mod parallel_read_tests;
     mod review_tests;
+    mod routed_model_tests;
     mod session_title_tests;
     mod steering_tests;
     mod text_tests;

@@ -1266,6 +1266,10 @@ impl RuntimeService {
         let mut proposed_anchors = Vec::new();
         let mut covered_groups = 0;
         let dense = catching_up || before.accounted_input / 2 > budget.usable_context_tokens;
+        // The side model has a provider of its own.
+        let selected_provider = provider;
+        let mut provider = selected_provider.clone();
+        let mut provider_model = profile.model.clone();
         for (index, group) in groups[..eligible].iter().enumerate() {
             let carried = carry && index == 0;
             prefix.push(summary_source(group, carried, dense)?);
@@ -1317,6 +1321,11 @@ impl RuntimeService {
                     },
                 )
             };
+            if provider_model != summary_profile.model {
+                provider =
+                    self.provider_for_route(&selected_provider, profile, &summary_profile)?;
+                provider_model.clone_from(&summary_profile.model);
+            }
             summary_side |= summary_choice.tier.is_some();
             self.record_step_model(session, operation, summary_choice)?;
             let request = ModelRequest {
