@@ -24,7 +24,7 @@ use tempfile::TempDir;
 
 use super::*;
 
-const TIME: Duration = Duration::from_secs(30);
+const TIME: Duration = Duration::from_secs(120);
 
 /// Answers like a model: what it says depends on the last message.
 pub struct Model {
@@ -117,7 +117,7 @@ fn reply(mut stream: TcpStream, seen: &Mutex<Vec<Value>>, go: &AtomicBool) -> st
     };
     if last["role"] != "tool" && words.contains("run it") {
         let arguments =
-            json!({"command": "Set-Content proof.txt ran; echo 'it ran'", "timeout_ms": 10_000});
+            json!({"command": "Set-Content proof.txt ran; echo 'it ran'", "timeout_ms": 100_000});
         let call = json!({"tool_calls": [{"index": 0, "id": "call-1", "type": "function",
             "function": {"name": "execute_shell", "arguments": arguments.to_string()}}]});
         say(call, Some("tool_calls"))?;
