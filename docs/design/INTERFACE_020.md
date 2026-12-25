@@ -228,18 +228,45 @@ addresses or pictures, and it cannot change approval colours.
 ## Marketplace
 
 One place for modules, skills, MCP servers, local models and themes, with Discover
-and Installed. The rules in `MODULE_CATEGORIES.md` apply unchanged:
+and Installed. The rules in `MODULE_CATEGORIES.md` apply, with one change to
+updates, which its rule 4 now says too:
 
 - Getting something never turns it on. Turning it on gives no permission by itself.
 - Each item shows its source, licence, price, version, checksum and what it can
   reach before it is turned on.
-- An update that asks for more access stays off until it is reviewed.
+- An update that asks for more access is not put in until it is reviewed. The old
+  version goes on until then.
 - The number of updates shows only on the Installed tab.
 
 0.2.0 ships with items the project itself checks. The first catalog is built into
 the app, so opening the Marketplace contacts nobody. A catalog that is fetched, and
 items from other publishers, are a separate later decision because they add a
 network host and a review duty.
+
+**Discover** starts with what suits the open project, and says why. Below it stand
+modules, MCP servers, skills, models and themes. A theme is shown as the window in
+its colours, a model with its size and how it fits this computer. Search is local.
+Hugging Face is asked only by a button that names it.
+
+**One page for each item.** What it does, its variants with their prices or sizes,
+what it can reach, its details, and one main action. The question before turning it
+on repeats what it can reach, asks for a key where one is needed, and names what is
+turned on with it. The keyboard starts on Cancel or in the field, never on the yes.
+
+**Installed** has updates on top. "Update all" takes only those that can do no more
+than before. A module that is part of Argentum shows here only while it is on.
+
+**Taking back.** Removing something, turning off a module that others need, and
+using a theme can each be undone. Another variant can be downloaded while the first
+one works. A key is never shown again, only replaced or removed.
+
+**No silent replacement.** If the chosen model is removed or its engine is off, the
+message box asks for another one. It never sends a message to a different model.
+
+State: all of this exists in the new window. The items, sizes, checksums and prices
+are real and were checked on December 25, 2026. What is installed is sample data,
+and nothing is downloaded yet: the runtime is connected in a later change. Of the
+search services only SearXNG works in the runtime today.
 
 ## Help site
 
@@ -357,7 +384,7 @@ State on 2026-12-25, on one Windows computer:
 | --- | --- |
 | Text | Passed in tests: paragraphs, code and tables, forwards, backwards, by word and block |
 | Input | Russian, Estonian, joined emoji and an input method pass in tests. Not tried by hand with a real keyboard layout |
-| Screen reader | The tree Windows gets holds messages, steps, buttons and the whole question. On every settings page each control has a name, a kind and its value. Not listened to with Narrator |
+| Screen reader | The tree Windows gets holds messages, steps, buttons and the whole question. On every page of the settings and the Marketplace each control has a name, a kind and its value. The page behind a question is still read, because the toolkit cannot mark a question as modal. Not listened to with Narrator |
 | Tests | Passed. Pictures come from a window that is never shown, clicks and keys from tests with their own clipboard |
 | Speed | Optimized build, three runs: 10,000 messages open in 25 to 33 ms, a frame while scrolling takes 1.8 to 1.9 ms to prepare and 4.9 ms at most, 96 to 99 MB. The first frame comes 34 to 134 ms after the window is asked for. Not yet compared with 0.1.10 on the same computer |
 | Build | Licences, sources and advisories pass. The newer Rust is used only in `crates/argentum-desktop`; the workspace stays on 1.98.0 until step 6 |
