@@ -1486,19 +1486,25 @@ impl Shell {
     fn toast(&self, small: bool, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let look = theme(cx).clone();
         let toast = self.toast.as_ref()?;
+        // Nothing to undo once the owner changed the same thing again.
+        let undo = toast.undo.filter(|undo| match undo {
+            Undo::Settings => self.settings.read(cx).can_take_back(),
+            Undo::Shelf => self.shelf.read(cx).can_take_back(),
+            Undo::Look(ix) => self.settings.read(cx).is_last_change(*ix),
+        });
         let body = div()
             .id("toast")
             .role(Role::Status)
             .named(toast.text.clone())
             .pl(px(15.))
-            .pr(px(if toast.undo.is_some() { 6. } else { 15. }))
+            .pr(px(if undo.is_some() { 6. } else { 15. }))
             .h(look.space(38.))
             .flex()
             .items_center()
             .gap(px(12.))
             .text_size(look.size(13.))
             .child(toast.text.clone())
-            .when_some(toast.undo, |body, undo| {
+            .when_some(undo, |body, undo| {
                 let hover = look.pressed;
                 body.child(
                     div()

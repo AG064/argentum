@@ -35,7 +35,48 @@ pub struct Check {
     pub approved: bool,
 }
 
-/// Everything a page can add or remove. Cloned before a removal, so it can be undone.
+/// The data, and what it was before the last removal. Any other change is made through
+/// [`Kept::edit`], which lets go of that: an undo must not take a later change along.
+pub struct Kept {
+    now: Data,
+    before: Option<Data>,
+}
+
+impl Kept {
+    pub const fn new(now: Data) -> Self {
+        Self { now, before: None }
+    }
+
+    pub fn edit(&mut self) -> &mut Data {
+        self.before = None;
+        &mut self.now
+    }
+
+    pub fn remove(&mut self, act: impl FnOnce(&mut Data)) {
+        self.before = Some(self.now.clone());
+        act(&mut self.now);
+    }
+
+    pub const fn can_take_back(&self) -> bool {
+        self.before.is_some()
+    }
+
+    pub fn take_back(&mut self) {
+        if let Some(before) = self.before.take() {
+            self.now = before;
+        }
+    }
+}
+
+impl std::ops::Deref for Kept {
+    type Target = Data;
+
+    fn deref(&self) -> &Data {
+        &self.now
+    }
+}
+
+/// Everything a page can add or remove.
 #[derive(Clone)]
 pub struct Data {
     pub mode: Mode,

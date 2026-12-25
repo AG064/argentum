@@ -467,3 +467,44 @@ fn a_key_or_an_address_has_its_form() {
     let key = need("module.web-search", "brave");
     assert!(key.accepts("anything") && !key.accepts("two words") && !key.accepts(" "));
 }
+
+#[test]
+fn undo_brings_back_only_what_that_change_took() {
+    let mut shelf = shelf();
+    for (id, variant) in [
+        ("module.hooks", "built-in"),
+        ("server.context7", "remote"),
+        ("skill.frontend-design", "own"),
+    ] {
+        let variant = shelf.find(id).unwrap().variant(variant).map_or_else(
+            || shelf.find(id).unwrap().best().id.clone(),
+            |one| one.id.clone(),
+        );
+        shelf.get(id, &variant, By::Owner).unwrap();
+        shelf.arrived(id, u64::MAX);
+        turn_on(&mut shelf, id, &variant);
+    }
+    // Another module went off after it: that one stays off.
+    assert_eq!(shelf.turn_off(EXTENSIONS), 2);
+    shelf.turn_off("module.hooks");
+    assert!(shelf.can_take_back());
+    shelf.take_back();
+    assert!(shelf.is_on("server.context7") && shelf.is_on("skill.frontend-design"));
+    assert!(!shelf.is_on("module.hooks") && !shelf.can_take_back());
+
+    // One of its own was changed after it: nothing comes back.
+    shelf.turn_off(EXTENSIONS);
+    shelf.remove("server.context7", By::Owner).unwrap();
+    shelf.take_back();
+    assert!(!shelf.is_on(EXTENSIONS) && !shelf.is_on("server.context7"));
+    assert!(!shelf.is_on("skill.frontend-design"));
+
+    // Removed, and then its module went off: it does not come back without it.
+    turn_on(&mut shelf, EXTENSIONS, "built-in");
+    turn_on(&mut shelf, "server.context7", "remote");
+    shelf.remove("server.context7", By::Owner).unwrap();
+    shelf.turn_off(EXTENSIONS);
+    assert!(!shelf.can_take_back());
+    shelf.take_back();
+    assert!(shelf.have("server.context7").is_none());
+}

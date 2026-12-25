@@ -514,7 +514,7 @@ impl Settings {
                 if text.is_empty() {
                     return Err("Paste a key first".into());
                 }
-                if let Some(provider) = self.data.providers.get_mut(ix) {
+                if let Some(provider) = self.data.edit().providers.get_mut(ix) {
                     provider.key = true;
                     self.say("Key saved", false, cx);
                 }
@@ -525,7 +525,7 @@ impl Settings {
                 if text.is_empty() {
                     return Err("Paste a token first".into());
                 }
-                self.data.token = true;
+                self.data.edit().token = true;
                 self.say("Token saved", false, cx);
                 Ok(())
             }
@@ -538,26 +538,32 @@ impl Settings {
                         .ok_or("From 1,000 to 1,000 million")?
                         .amount()
                 };
-                if let Some(provider) = self.data.providers.get_mut(ix) {
+                if let Some(provider) = self.data.edit().providers.get_mut(ix) {
                     provider.limit = limit;
                 }
                 Ok(())
             }
             Key::NewMemory => {
                 if !text.is_empty() {
-                    self.data.memory.insert(0, text.to_owned());
+                    self.data.edit().memory.insert(0, text.to_owned());
                 }
                 Ok(())
             }
             Key::Memory(ix) => {
-                if let Some(memory) = self.data.memory.get_mut(ix).filter(|_| !text.is_empty()) {
+                if let Some(memory) = self
+                    .data
+                    .edit()
+                    .memory
+                    .get_mut(ix)
+                    .filter(|_| !text.is_empty())
+                {
                     text.clone_into(memory);
                 }
                 Ok(())
             }
             Key::NewCorrection => {
                 if !text.is_empty() {
-                    self.data.corrections.insert(0, text.to_owned());
+                    self.data.edit().corrections.insert(0, text.to_owned());
                 }
                 Ok(())
             }
@@ -568,7 +574,7 @@ impl Settings {
                 if !text.starts_with("https://") || text.len() < 12 || text.contains(' ') {
                     return Err("Starts with https://".into());
                 }
-                self.data.sources.push(text.to_owned());
+                self.data.edit().sources.push(text.to_owned());
                 Ok(())
             }
             Key::Price(model, part) => {
@@ -578,7 +584,7 @@ impl Settings {
                     .ok()
                     .filter(|price| (0. ..=10_000.).contains(price))
                     .ok_or("Not a number")?;
-                if let Some((_, prices)) = self.data.prices.get_mut(model) {
+                if let Some((_, prices)) = self.data.edit().prices.get_mut(model) {
                     prices[part] = format!("{price:.2}");
                 }
                 Ok(())

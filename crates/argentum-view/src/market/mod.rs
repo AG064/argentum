@@ -328,8 +328,17 @@ pub struct Shelf {
     items: Vec<Item>,
     have: BTreeMap<Text, Have>,
     loading: BTreeMap<Text, Loading>,
-    /// The state before the last removal, or before a module took others along.
-    before: Option<(Vec<Item>, BTreeMap<Text, Have>)>,
+    /// What the last removal or module took.
+    taken: Option<Taken>,
+}
+
+/// What one change took, so that only this comes back.
+#[derive(Clone, Debug)]
+struct Taken {
+    /// It was removed from this place in the list.
+    gone: Option<(usize, Item, Have)>,
+    /// These were turned off.
+    off: Vec<Text>,
 }
 
 impl Shelf {
@@ -441,6 +450,7 @@ impl Shelf {
         let item = self.known(id, by)?;
         let variant = item.variant(variant).ok_or(Refused::Unknown)?.clone();
         let id = item.id.clone();
+        self.touched(&id);
         if let Some(total) = variant.bytes {
             let started = Loading {
                 variant: variant.id,
@@ -580,9 +590,11 @@ impl Shelf {
             return Err(Refused::NotHere);
         }
         let (id, parent, variant) = (item.id.clone(), item.parent.clone(), variant.clone());
+        self.touched(&id);
         if let Some(parent) = parent.filter(|parent| !self.is_on(parent)) {
             let first = self.find(&parent).map(|parent| parent.best().clone());
             let first = first.ok_or(Refused::Unknown)?;
+            self.touched(&parent);
             if self.have(&parent).is_none() {
                 self.put(parent.clone(), &first);
             }
@@ -609,6 +621,7 @@ impl Shelf {
 
     /// Notes that a key was saved, or removed. Without it the item cannot run.
     pub fn answer(&mut self, id: &str, variant: &str, saved: bool) {
+        self.touched(id);
         if let Some(have) = self.have.get_mut(id) {
             have.answered.retain(|one| one != variant);
             if saved {
@@ -622,23 +635,41 @@ impl Shelf {
     /// Turns an item off, and with a module everything that works through it. Returns
     /// how many others went off with it, which can be taken back.
     pub fn turn_off(&mut self, id: &str) -> usize {
-        let through: Vec<Text> = self
+        self.touched(id);
+        let off: Vec<Text> = self
             .items
             .iter()
             .filter(|item| item.id == id || item.parent.as_deref() == Some(id))
+            .filter(|item| self.is_on(&item.id))
             .map(|item| item.id.clone())
             .collect();
-        let others = through.iter().filter(|one| *one != id && self.is_on(one));
-        let others = others.count();
-        if others > 0 {
-            self.before = Some((self.items.clone(), self.have.clone()));
-        }
-        for id in through {
-            if let Some(have) = self.have.get_mut(&id) {
+        for id in &off {
+            if let Some(have) = self.have.get_mut(id) {
                 have.on = false;
             }
         }
+        let others = off.iter().filter(|one| *one != id).count();
+        if others > 0 {
+            self.taken = Some(Taken { gone: None, off });
+        }
         others
+    }
+
+    /// The owner changed this one since, so what was taken stays as it is now.
+    fn touched(&mut self, id: &str) {
+        let about = |one: &str| {
+            one == id || self.find(one).and_then(|item| item.parent.as_deref()) == Some(id)
+        };
+        let changed = self.taken.as_ref().is_some_and(|taken| {
+            taken.off.iter().any(|one| about(one))
+                || taken
+                    .gone
+                    .as_ref()
+                    .is_some_and(|(_, item, _)| item.id == id || item.parent.as_deref() == Some(id))
+        });
+        if changed {
+            self.taken = None;
+        }
     }
 
     // Updates
@@ -716,6 +747,7 @@ impl Shelf {
 
     /// The new version is here. What it reaches was read before it was fetched.
     fn replace(&mut self, id: &str, release: Release) {
+        self.touched(id);
         let Some(have) = self.have.get_mut(id) else {
             return;
         };
@@ -743,10 +775,15 @@ impl Shelf {
     /// Removes an item with its key. An item of the owner's own is gone with it.
     pub fn remove(&mut self, id: &str, by: By) -> Result<(), Refused> {
         let item = self.known(id, by)?;
-        let own = item.own;
-        let before = Some((self.items.clone(), self.have.clone()));
+        let (item, own) = (item.clone(), item.own);
+        let at = self.items.iter().position(|one| one.id == id);
+        let have = self.have.get(id).cloned();
         self.turn_off(id);
-        self.before = before;
+        let off = self.taken.take().map_or(Vec::new(), |taken| taken.off);
+        self.taken = at.zip(have).map(|(at, have)| Taken {
+            gone: Some((at, item, have)),
+            off,
+        });
         self.have.remove(id);
         self.loading.remove(id);
         if own {
@@ -755,11 +792,28 @@ impl Shelf {
         Ok(())
     }
 
-    /// Puts back what the last removal or module took. Files are kept until then.
+    /// Whether there is something to put back.
+    pub fn can_take_back(&self) -> bool {
+        self.taken.is_some()
+    }
+
+    /// Puts back what the last removal or module took, and nothing else. Files are kept
+    /// until then.
     pub fn take_back(&mut self) {
-        if let Some((items, have)) = self.before.take() {
-            self.items = items;
-            self.have = have;
+        let Some(taken) = self.taken.take() else {
+            return;
+        };
+        if let Some((at, item, have)) = taken.gone {
+            let id = item.id.clone();
+            if self.find(&id).is_none() {
+                self.items.insert(at.min(self.items.len()), item);
+            }
+            self.have.insert(id, have);
+        }
+        for id in taken.off {
+            if let Some(have) = self.have.get_mut(&id) {
+                have.on = true;
+            }
         }
     }
 

@@ -106,7 +106,7 @@ impl Settings {
                     .when(provider.key, |row| {
                         row.child(
                             self.bin("no key", "Remove the key", cx, move |this, _, cx| {
-                                this.data.providers[ix].key = false;
+                                this.data.edit().providers[ix].key = false;
                                 this.say("Key removed", false, cx);
                                 cx.notify();
                             }),
@@ -290,7 +290,7 @@ impl Settings {
             return Err("Paste a key first".into());
         }
         let name = HOSTED[ix];
-        self.data.providers.push(Provider {
+        self.data.edit().providers.push(Provider {
             name,
             address: "",
             key: true,
@@ -430,7 +430,7 @@ impl Settings {
                     this.begin(key, window, cx)
                 }))
                 .child(self.bin("no token", "Remove the token", cx, |this, _, cx| {
-                    this.data.token = false;
+                    this.data.edit().token = false;
                     cx.notify();
                 }))
                 .into_any_element()
