@@ -18,7 +18,7 @@ use crate::{
         Named, Segments, below, button, floating, icon_button, input, name, panel, part_at, row,
         segments, select, slider, switch,
     },
-    theme::theme,
+    theme::{family, theme},
 };
 
 /// What is wrong with a value, in a few words.
@@ -615,11 +615,16 @@ impl Settings {
 
     fn choices(&self, setting: &Setting) -> Vec<Choice> {
         let mut list: Vec<Choice> = match setting.id {
-            "look.font" | "look.code-font" => self
-                .fonts
-                .iter()
-                .map(|font| Choice::new(font, ""))
-                .collect(),
+            _ if setting.is_font() => {
+                let default = setting.default();
+                let best = Choice {
+                    label: "Recommended".into(),
+                    ..Choice::new(default.word(), default.word())
+                };
+                let others = self.fonts.iter().filter(|font| **font != best.value);
+                let others: Vec<Choice> = others.map(|font| Choice::new(font, "")).collect();
+                std::iter::once(best).chain(others).collect()
+            }
             "voice.name" => VOICES
                 .iter()
                 .map(|(voice, language)| Choice::new(voice, language))
@@ -652,7 +657,18 @@ impl Settings {
         list
     }
 
-    pub fn read_fonts(&mut self, window: &Window) {
+    /// Whether the list of a setting is long enough to have a search.
+    pub fn is_long(&mut self, id: &str, window: &Window) -> bool {
+        let Some(setting) = find(id).filter(|one| matches!(one.kind, Kind::Pick { .. })) else {
+            return false;
+        };
+        if setting.is_font() {
+            self.read_fonts(window);
+        }
+        self.choices(setting).len() > SHORT
+    }
+
+    fn read_fonts(&mut self, window: &Window) {
         if self.fonts.is_empty() {
             let mut fonts: Vec<SharedString> = window
                 .text_system()
@@ -665,6 +681,11 @@ impl Settings {
             fonts.dedup();
             self.fonts = fonts;
         }
+    }
+
+    #[cfg(test)]
+    pub fn list_fonts(&mut self, names: impl Iterator<Item = &'static str>) {
+        self.fonts = names.map(SharedString::from).collect();
     }
 
     fn picker(
@@ -699,12 +720,15 @@ impl Settings {
     ) -> impl IntoElement {
         let look = theme(cx).clone();
         let id = setting.id;
-        let fonts = matches!(id, "look.font" | "look.code-font");
+        let fonts = setting.is_font();
         let long = list.len() > SHORT;
         let wanted = self.narrow.read(cx).text().trim().to_lowercase();
         let shown: std::rc::Rc<Vec<Choice>> = std::rc::Rc::new(
             list.into_iter()
-                .filter(|one| !long || one.label.to_lowercase().contains(&wanted))
+                .filter(|one| {
+                    let has = |text: &SharedString| text.to_lowercase().contains(&wanted);
+                    !long || has(&one.label) || (fonts && has(&one.detail))
+                })
                 .collect(),
         );
         let chosen: SharedString = chosen.to_owned().into();
@@ -738,7 +762,7 @@ impl Settings {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .when(fonts, |name| name.font_family(one.value.clone()))
+                            .when(fonts, |name| name.font_family(family(&one.value)))
                             .child(one.label.clone()),
                     )
                     .when(!one.detail.is_empty(), |row| {

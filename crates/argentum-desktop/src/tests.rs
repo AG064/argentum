@@ -543,6 +543,37 @@ fn a_switch_a_slider_and_a_number_take_effect_at_once() {
 }
 
 #[test]
+fn another_font_leaves_a_way_back() {
+    let mut desk = Desk::new();
+    // As Windows names them: the default text font is not among them.
+    let names = "Arial,Calibri,Cambria,Candara,Cascadia Mono,Consolas,Constantia,Corbel,\
+                 Georgia,Segoe UI,Segoe UI Variable Display,Segoe UI Variable Text,Tahoma";
+    desk.shell(|shell, _, cx| {
+        let settings = shell.settings().clone();
+        settings.update(cx, |settings, _| settings.list_fonts(names.split(',')));
+    });
+    desk.page(Place::Appearance);
+    for (id, row) in [("look.font", "Text"), ("look.code-font", "Code")] {
+        let first = desk.setting(id);
+        desk.click(row);
+        desk.types("consolas");
+        desk.click("Consolas");
+        assert_eq!(desk.setting(id).word(), "Consolas");
+        desk.click(row);
+        desk.click("Recommended");
+        assert_eq!(desk.setting(id), first);
+
+        // It is also found by its own name.
+        desk.click(row);
+        desk.types(&first.word().to_lowercase());
+        assert!(desk.spot("Recommended").is_some());
+        assert!(desk.spot("Georgia").is_none());
+        assert!(desk.spot(first.word()).is_none(), "the same font twice");
+        desk.keys("escape");
+    }
+}
+
+#[test]
 fn escape_goes_back_one_step_at_a_time() {
     let mut desk = Desk::new();
     desk.page(Place::Appearance);

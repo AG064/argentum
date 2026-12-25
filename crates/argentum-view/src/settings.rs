@@ -973,6 +973,12 @@ impl Setting {
         }
     }
 
+    /// Fonts have a recommended one. Its name is not always among those a system
+    /// lists, so it needs an entry of its own to go back to.
+    pub fn is_font(&self) -> bool {
+        matches!(self.id, "look.font" | "look.code-font")
+    }
+
     /// Whether a value fits this setting.
     pub fn takes(&self, value: &Value) -> Result<(), Refused> {
         match (self.kind, value) {
@@ -998,6 +1004,9 @@ impl Setting {
 
     /// A value in words, as rows and the list of changes show it.
     pub fn show(&self, value: &Value) -> String {
+        if self.is_font() && *value == self.default() {
+            return "Recommended".to_owned();
+        }
         match (self.kind, value) {
             (_, Value::On(on)) => if *on { "On" } else { "Off" }.to_owned(),
             (Kind::Choice(choices), Value::Is(word)) => choices
@@ -1493,6 +1502,20 @@ mod tests {
         usage_settings::StatusBarItem,
         ThinkingMode, UI_PRESETS,
     };
+
+    #[test]
+    fn a_font_goes_back_to_the_recommended_one() {
+        let mut book = Book::default();
+        for id in ["look.font", "look.code-font"] {
+            let font = find(id).unwrap();
+            assert_eq!(font.show(&book.get(id)), "Recommended");
+            book.set(id, Value::is("Georgia"), By::Owner).unwrap();
+            assert_eq!(font.show(&book.get(id)), "Georgia");
+            book.set(id, font.default(), By::Owner).unwrap();
+            assert_eq!(book.get(id), font.default());
+        }
+        assert!(book.changes().is_empty());
+    }
 
     #[test]
     fn every_setting_is_there_once_and_its_default_fits() {

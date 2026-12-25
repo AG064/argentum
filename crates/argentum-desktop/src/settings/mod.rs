@@ -466,6 +466,12 @@ impl Settings {
         self.refused = None;
         self.from = window.focused(cx);
         self.open = Some(key);
+        if let Key::Setting(id) = key
+            && self.is_long(id, window)
+        {
+            // Typing finds an entry at once.
+            window.focus(&self.narrow.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 
@@ -949,11 +955,6 @@ impl Settings {
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.open == Some(Key::Setting("look.font"))
-            || self.open == Some(Key::Setting("look.code-font"))
-        {
-            self.read_fonts(window);
-        }
         let small = narrow(window);
         let finding = !self.find.read(cx).text().is_empty();
         let full = small && self.list && !finding;

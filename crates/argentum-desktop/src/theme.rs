@@ -69,6 +69,14 @@ fn hsla(color: UiColor) -> Hsla {
     .into()
 }
 
+/// The name the system knows a font by.
+pub fn family(font: &str) -> SharedString {
+    match font {
+        VARIABLE => "Segoe UI Variable Text".into(),
+        name => name.to_owned().into(),
+    }
+}
+
 impl Theme {
     pub fn new(preferences: &UiPreferences) -> Self {
         let colors = preferences.resolved_colors();
@@ -101,10 +109,7 @@ impl Theme {
             add_bg: get("diff-add-bg"),
             remove_bg: get("diff-del-bg"),
             light: canvas.l > 0.5,
-            ui: match preferences.font_ui.as_str() {
-                VARIABLE => "Segoe UI Variable Text".into(),
-                name => name.to_owned().into(),
-            },
+            ui: family(&preferences.font_ui),
             display: match preferences.font_ui.as_str() {
                 VARIABLE => "Segoe UI Variable Display".into(),
                 name => name.to_owned().into(),
