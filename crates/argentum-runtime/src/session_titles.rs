@@ -186,6 +186,9 @@ impl RuntimeService {
         let (route_profile, route_budget, choice) = self
             .step_route(ModelStep::Titles, profile, &title_budget)
             .map_err(|_| PREPARE)?;
+        let provider = self
+            .provider_for_route(&provider, profile, &route_profile)
+            .map_err(|_| PREPARE)?;
         self.record_step_model(session, run, choice)
             .map_err(|_| PREPARE)?;
         let request = ModelRequest {
