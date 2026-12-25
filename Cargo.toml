@@ -13,6 +13,7 @@ members = [
     "crates/argentum-devices",
     "crates/argentum-cli",
     "crates/argentum-domain",
+    "crates/argentum-view",
     "crates/argentum-execution",
     "crates/argentum-extensions",
     "crates/argentum-artifacts",
@@ -33,6 +34,7 @@ members = [
 exclude = [
     "third-party/pokka-core",
     "crates/argentum-icon-gallery",
+    "crates/argentum-desktop",
 ]
 default-members = ["crates/argentum-cli"]
 
