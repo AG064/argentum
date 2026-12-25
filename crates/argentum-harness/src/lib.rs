@@ -1187,6 +1187,7 @@ fn agent_module_capabilities() -> impl Iterator<Item = CapabilityRegistration> {
 }
 
 /// The systems the agent can use applications on.
+#[cfg(feature = "desktop-control")]
 const APPLICATIONS_CAN_BE_USED: bool = cfg!(any(windows, target_os = "android"));
 
 #[cfg(feature = "desktop-control")]

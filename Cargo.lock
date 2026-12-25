@@ -795,7 +795,11 @@ name = "argentum-view"
 version = "0.1.10"
 dependencies = [
  "argentum-domain",
+ "argentum-harness",
+ "argentum-security",
  "pulldown-cmark",
+ "time",
+ "uuid",
 ]
 
 [[package]]
