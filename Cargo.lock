@@ -791,6 +791,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "argentum-view"
+version = "0.1.10"
+dependencies = [
+ "argentum-domain",
+ "pulldown-cmark",
+]
+
+[[package]]
 name = "argentum-workspaces"
 version = "0.1.10"
 dependencies = [

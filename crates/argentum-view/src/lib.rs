@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! What Argentum shows, without any interface toolkit in it. The desktop window,
+//! Android and the CLI draw from the same types, so they cannot drift apart.
+
+pub mod code;
+pub mod markdown;
+pub mod turn;
+
+pub use argentum_domain as domain;
