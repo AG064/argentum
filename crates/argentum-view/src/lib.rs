@@ -8,8 +8,10 @@ pub mod access;
 pub mod approvals;
 pub mod code;
 pub mod markdown;
+pub mod market;
 pub mod palette;
 pub mod settings;
 pub mod turn;
+pub mod words;
 
 pub use argentum_domain as domain;

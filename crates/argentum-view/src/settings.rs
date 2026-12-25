@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::words::{rank, terms};
 use argentum_domain::{
     run_budget::{
         DEFAULT_COMPACT_PERCENT, DEFAULT_MAX_SECONDS, DEFAULT_MAX_TOKENS, MAX_COMPACT_PERCENT,
@@ -1440,31 +1441,11 @@ pub enum Hit {
 /// Every word has to match the start of a word somewhere in the name, its page or its
 /// other names. Names count more than other names.
 pub fn search(text: &str, book: &Book) -> Vec<Hit> {
-    let terms: Vec<String> = text
-        .to_lowercase()
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
+    let terms = terms(text);
     if terms.is_empty() {
         return Vec::new();
     }
-    let rank = |name: &str, around: &str| -> Option<usize> {
-        let (name, around) = (name.to_lowercase(), around.to_lowercase());
-        let starts = |text: &str, term: &str| {
-            text.split(|c: char| !c.is_alphanumeric() && c != '.')
-                .any(|word| word.starts_with(term))
-        };
-        let mut rank = usize::from(!name.starts_with(terms[0].as_str()));
-        for term in &terms {
-            if starts(&name, term) {
-            } else if starts(&around, term) {
-                rank += 10;
-            } else {
-                return None;
-            }
-        }
-        Some(rank)
-    };
+    let rank = |name: &str, around: &str| rank(&terms, name, around);
     let mut found: Vec<(usize, usize, Hit)> = Vec::new();
     for (ix, place) in Place::PAGES.iter().chain(&Place::INSIDE).enumerate() {
         // A provider is found under its own name, not under "Provider".
