@@ -393,8 +393,8 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
   Argentum. Any training data comes only from use the owner chooses to share,
   and nothing is collected without that choice.
 - **Browser:** a full web browser in the side panel, with normal pages and
-  sign-in, in its own profile separate from your usual browser. Until then the
-  Browser module is listed as coming soon.
+  sign-in, in its own profile separate from your usual browser. The Page reader
+  shows pages as text until then.
 - **Browser use:** the agent opens and works in web pages, with the same
   approvals as other tools.
 - **Longer sessions:** sessions that keep working well over many more turns

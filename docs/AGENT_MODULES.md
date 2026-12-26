@@ -275,7 +275,7 @@ argentum harness hook remove lint
 ## Web fetch and web search
 
 `web_fetch` reads one http or https page as text, using the same reader as the
-Browser module. `web_search` sends a query to a search address that the owner
+Page reader. `web_search` sends a query to a search address that the owner
 sets, which must answer in the SearXNG JSON format (`?q=...&format=json`).
 
 - Each request needs an approval for its host, unless the owner chose Full Access,

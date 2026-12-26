@@ -101,6 +101,7 @@ three bars, and Argentum itself is the logo.
 | plug | MCP server | align-left | Recap |
 | volume, mic | Read aloud, talk | external-link | Opens in the browser |
 | message-circle | A chat, in the search | eye, eye-off | The model reads a message, or not |
+| download | Save to a file | refresh | Load or try again |
 
 `scripts/validate-icon-system.ps1` gets a check that every icon used in the
 interface is in the catalog, with one role each.
@@ -114,7 +115,7 @@ interface is in the catalog, with one role each.
 | Conversation | Messages, one folded line for finished work, changed files, a line where older messages were summarized |
 | Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent |
 | Message box | Add, model, thinking level, permission mode, context ring, talk, send or stop |
-| Side panel | Work, Changes, Files, Context. Closed until asked for. Browser appears only while its module is on |
+| Side panel | Work, Changes, Files, Context. Closed until asked for. Reader appears only while the Page reader is on |
 | Phone | The same parts. The sidebar is a drawer, the panel fills the screen, controls are at least 48 dp |
 
 The side panel goes from 10 tabs to 4.
@@ -137,7 +138,7 @@ Each has a place:
 | Panel: Changes | 7 | Differences, restore, recovery, Git |
 | Panel: Files | 3 | Browse and preview |
 | Panel: Context | 5 | What fills it, summarize, remove messages, each request, cost |
-| Panel: Browser | 5 | Only while its module is on |
+| Panel: Reader | 5 | A web page as text: address, back, forward, load again, open in the browser |
 | General | 9 | Updates, problem report, bring in, diagnostics |
 | Appearance | 14 | Theme, size, density, corners, side, what is shown, status bar, undo |
 | Models | 20 | Models by task, providers, keys, context size, budgets |
@@ -473,8 +474,12 @@ threads of its own, so the window never waits for it.
 | Going back | A sent message is edited in the message box. The row above it says how many messages and which files go back, and one click returns them |
 | Left out | The Context tab lists the messages by size. The model no longer reads one that is left out, and it stays in the chat |
 | Another chat | Goes on from any answer. A line in it names the chat it came from |
+| Selected text | A small bar offers to quote it, ask about it on the side, quote it in a new chat, or copy it |
+| Side question | A card over the chat, from the Add menu, the search or `Ctrl ;`. The chat stays as it is, also while a run works |
+| Status bar | Off until asked for. Under the message box: context left, cost, share from the cache, and what the provider still allows |
+| Limits | The foot of the sidebar shows a plan's allowances, this month and the balance, where the provider says them |
 
-Not built yet: quoting, and asking on the side. Only one Argentum can use the data at a
+Only one Argentum can use the data at a
 time, the current app or the new window.
 
 Checked with a stand-in model on this computer: messages, commands with an approval,

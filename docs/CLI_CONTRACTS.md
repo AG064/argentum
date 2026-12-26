@@ -79,6 +79,12 @@ that a fork inherits keep the session they were written in.
 that is not finished. None of them deletes anything or changes a file. What was taken back or
 left out is not in later model requests and not in later summaries.
 
+`session ask` sends the session's messages and the question to the session's provider and
+model. The answer is printed and not stored, no tool runs, and the session stays as it is.
+Its tokens are recorded and count against the monthly limit. With `--json` it gives
+`question`, `answer`, `model` and `tokens`. Characters that control a terminal are taken out
+of the printed answer.
+
 Provider budgets, usage and account quotas are three different numbers. A model without a
 budget cannot run. Usage that was never reported stays unknown. Argentum does not refund it
 or make up a number. Retries and summaries count against the allowance. Recovery after a

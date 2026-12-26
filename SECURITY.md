@@ -63,7 +63,7 @@ Argentum is a single-user app. It limits what the agent can do on your behalf an
 
 | Feature | Default |
 | --- | --- |
-| Page reader module | Not in release builds, where it is listed as coming soon. In development builds it is off, and loads a page as plain text only when you click Open. It runs no scripts, keeps no cookies, and never sends page content to a model. The agent cannot use it. |
+| Page reader module | Off. When on, a page loads as plain text when you enter its address or click a link. It runs no scripts, loads no pictures and keeps no cookies. No part of a page reaches a model unless you select it and put it into a message. The agent cannot use it. |
 | Local model add-on (Windows) | Not installed. Downloads llama.cpp and a model only when you ask, from pinned addresses, and checks their SHA-256. It runs as a separate process on 127.0.0.1. |
 | Interface changes by the agent | Each change asks first, except under Full Access, Developer and a Custom set you made, and can be undone. The agent cannot change permissions or the approval prompt. |
 | Changes to Argentum by the agent | The agent can ask to turn capabilities on or off, switch the provider or model, and rename, pin or archive sessions. A change to capabilities, the provider or a model asks in every permission profile, and only you can approve it on the device Argentum runs on. The rest does not ask under Full Access, Developer and a Custom set you made. The approval says what a capability gives access to. The change takes effect after the turn, so a turn never gets more permissions while it runs. The agent cannot reach keys, permission profiles, approvals, module settings, hooks or external extensions. |
