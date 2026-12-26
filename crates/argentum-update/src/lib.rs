@@ -339,6 +339,36 @@ impl Drop for PartialFile {
     }
 }
 
+/// Gets a small file whose checksum is known, such as a part of a skill.
+pub async fn fetch_checked(url: &str, sha256: &str, limit: usize) -> Result<Vec<u8>, UpdateError> {
+    let mut response = client()?
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| UpdateError("The download could not start.".into()))?;
+    if !response.status().is_success() {
+        return fail(format!(
+            "The download answered with status {}.",
+            response.status().as_u16()
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| UpdateError("The download was cut off.".into()))?
+    {
+        if bytes.len() + chunk.len() > limit {
+            return fail("The download is larger than Argentum accepts.");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if hex(&Sha256::digest(&bytes)) != sha256 {
+        return fail("The download is not the expected file, so it was discarded.");
+    }
+    Ok(bytes)
+}
+
 /// Stream `url` into `file` and confirm its SHA-256, and its size when one is
 /// pinned. Anything over `limit` bytes stops the download.
 pub(crate) async fn stream_checked(

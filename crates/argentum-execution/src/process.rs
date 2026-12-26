@@ -131,6 +131,8 @@ pub struct ProcessSpec {
     timeout: Duration,
     output_limit: usize,
     environment: BTreeMap<String, String>,
+    /// The one key a program the owner turned on may receive. It is printed nowhere.
+    secret: Option<(String, std::sync::Arc<argentum_security::SecretValue>)>,
     #[cfg(windows)]
     probe_boundary: Option<std::sync::Arc<crate::probe_sandbox::ProbeSandbox>>,
 }
@@ -176,6 +178,7 @@ impl ProcessSpec {
             timeout: DEFAULT_TIMEOUT,
             output_limit: DEFAULT_OUTPUT_LIMIT,
             environment: BTreeMap::new(),
+            secret: None,
             #[cfg(windows)]
             probe_boundary: None,
         })
@@ -279,6 +282,33 @@ impl ProcessSpec {
         Ok(self)
     }
 
+    /// Hands the program one key in the named environment variable. The name cannot be
+    /// one that decides which code runs.
+    pub fn with_secret(
+        mut self,
+        name: &str,
+        value: std::sync::Arc<argentum_security::SecretValue>,
+    ) -> Result<Self, ProcessError> {
+        let text = value.expose();
+        if !secret_variable(name)
+            || self.environment.contains_key(name)
+            || text.is_empty()
+            || text.len() > MAX_ENVIRONMENT_VALUE_BYTES
+            || text.contains('\0')
+        {
+            return Err(ProcessError::InvalidEnvironment);
+        }
+        self.secret = Some((name.to_owned(), value));
+        Ok(self)
+    }
+
+    /// The key the program receives, so that its answers can be cleaned of it.
+    pub fn secret(&self) -> Option<std::sync::Arc<argentum_security::SecretValue>> {
+        self.secret
+            .as_ref()
+            .map(|(_, value)| std::sync::Arc::clone(value))
+    }
+
     pub fn launch_kind(&self) -> ProcessLaunchKind {
         self.launch_kind
     }
@@ -319,6 +349,11 @@ impl ProcessSpec {
             hasher.update(name.as_bytes());
             hasher.update([0]);
             hasher.update(value.as_bytes());
+            hasher.update([0xff]);
+        }
+        if let Some((name, _)) = &self.secret {
+            hasher.update(b"key\0");
+            hasher.update(name.as_bytes());
             hasher.update([0xff]);
         }
         Sha256Digest(hex::encode(hasher.finalize()))
@@ -1693,6 +1728,9 @@ fn configured_command(spec: &ProcessSpec, managed: bool) -> Command {
     for (name, value) in &spec.environment {
         command.env(name, value);
     }
+    if let Some((name, value)) = &spec.secret {
+        command.env(name, value.expose());
+    }
     #[cfg(windows)]
     if managed {
         use windows_sys::Win32::System::Threading::{
@@ -2276,6 +2314,35 @@ where
 
 /// The environment every process starts from, before the spec's own allowed entries.
 /// Everything else the app was started with is cleared.
+/// Whether a program's key may be handed over under this name: an ordinary variable,
+/// not one that an operating system or a language runtime reads to find or load code.
+pub fn secret_variable(name: &str) -> bool {
+    const LOADERS: [&str; 10] = [
+        "LD_", "DYLD_", "NODE_", "NPM_", "PYTHON", "PERL", "RUBY", "JAVA_", "DOTNET_", "UV_",
+    ];
+    let shaped = !name.is_empty()
+        && name.len() <= 64
+        && name.starts_with(|first: char| first.is_ascii_uppercase())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
+    shaped
+        && !LOADERS.iter().any(|prefix| name.starts_with(prefix))
+        && ![
+            "ENV",
+            "BASH_ENV",
+            "IFS",
+            "SHELL",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+        ]
+        .contains(&name)
+        && !inherited_environment_names()
+            .iter()
+            .any(|taken| taken.eq_ignore_ascii_case(name))
+}
+
 fn base_environment() -> Vec<(&'static str, std::ffi::OsString)> {
     #[cfg(target_os = "android")]
     {
@@ -2809,6 +2876,45 @@ mod tests {
                 "visible".into()
             )]))
             .is_ok());
+    }
+
+    #[test]
+    fn a_key_reaches_only_the_program_and_never_a_loader_variable() {
+        let workspace = workspace();
+        let spec =
+            ProcessSpec::argv("cargo", ["test".to_owned()], workspace.path()).expect("base spec");
+        let key = || Arc::new(argentum_security::SecretValue::new("synthetic-key-value"));
+        for name in [
+            "",
+            "lower",
+            "1ST",
+            "PATH",
+            "SYSTEMROOT",
+            "NODE_OPTIONS",
+            "NPM_CONFIG_REGISTRY",
+            "PYTHONPATH",
+            "LD_PRELOAD",
+            "HTTPS_PROXY",
+            "WITH SPACE",
+            "WITH=SIGN",
+        ] {
+            assert!(spec.clone().with_secret(name, key()).is_err(), "{name}");
+        }
+        let without = spec.environment_binding();
+        let with = spec
+            .with_secret("SERVICE_API_KEY", key())
+            .expect("an ordinary name");
+        assert!(!format!("{with:?}").contains("synthetic-key-value"));
+        assert!(with.environment().is_empty());
+        assert_ne!(with.environment_binding(), without);
+        assert_eq!(with.secret().unwrap().expose(), "synthetic-key-value");
+        let command = super::configured_command(&with, false);
+        let handed = command
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == "SERVICE_API_KEY")
+            .and_then(|(_, value)| value);
+        assert_eq!(handed, Some("synthetic-key-value".as_ref()));
     }
 
     #[test]

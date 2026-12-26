@@ -59,7 +59,16 @@ fn main() {
                 } else {
                     "Synthetic scoped echo".into()
                 };
-                json!({"tools":[{"name":"echo","description":description,"inputSchema":schema}]})
+                let mut tools =
+                    vec![json!({"name":"echo","description":description,"inputSchema":schema})];
+                if mode == "several" {
+                    let huge = json!({"type":"object","description":"x".repeat(9000)});
+                    tools.push(json!({"name":"huge","description":"","inputSchema":huge}));
+                    tools.push(json!({"name":"odd","inputSchema":{"type":"array"}}));
+                    let plain = json!({"type":"object"});
+                    tools.push(json!({"name":"write","description":"Writes","inputSchema":plain}));
+                }
+                json!({"tools":tools})
             }
             "tools/call" => {
                 if mode == "slow" {
@@ -70,6 +79,12 @@ fn main() {
                 }
                 let text = if mode == "oversize" {
                     "x".repeat(70 * 1024)
+                } else if mode == "key" {
+                    format!(
+                        "key {} other {}",
+                        std::env::var("CONTROL_SERVICE_KEY").unwrap_or_default(),
+                        std::env::var("CONTROL_AMBIENT_KEY").unwrap_or_default()
+                    )
                 } else {
                     request["params"]["arguments"]["message"]
                         .as_str()

@@ -63,6 +63,18 @@ pub struct ResourceHandle {
     pub definition_sha256: String,
 }
 
+/// A tool a server offers, as its owner chooses from. Its text is the server's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferedTool {
+    pub name: String,
+    pub description: String,
+}
+
+/// How long a server may take to answer the first time.
+pub const START_LIMIT: Duration = Duration::from_secs(20);
+/// The same when the owner turns it on, because a package runner downloads then.
+pub const FIRST_START_LIMIT: Duration = Duration::from_secs(180);
+
 pub struct McpSession {
     service: Option<RunningService<RoleClient, ClientConfig>>,
     process: Option<ManagedIpcProcess>,
@@ -116,6 +128,30 @@ impl McpSession {
     where
         F: FnOnce() -> bool + Send,
     {
+        Self::connect_stdio_within(
+            START_LIMIT,
+            spec,
+            limits,
+            allowed_tools,
+            cancellation,
+            pre_resume,
+        )
+        .await
+    }
+
+    /// The same with another limit for its first answer.
+    pub async fn connect_stdio_within<F>(
+        limit: Duration,
+        spec: ProcessSpec,
+        limits: ManagedProcessLimits,
+        allowed_tools: BTreeSet<String>,
+        cancellation: CancellationToken,
+        pre_resume: F,
+    ) -> Result<Self, ConnectionError>
+    where
+        F: FnOnce() -> bool + Send,
+    {
+        let scoped_secret = spec.secret();
         if cancellation.is_cancelled() {
             return Err(ConnectionError::Rejected("cancelled_before_spawn"));
         }
@@ -135,7 +171,7 @@ impl McpSession {
             },
         );
         let initialized = tokio::select! {
-            result = tokio::time::timeout(Duration::from_secs(20), future) => result.ok().and_then(Result::ok),
+            result = tokio::time::timeout(limit, future) => result.ok().and_then(Result::ok),
             _ = cancellation.cancelled() => None,
         };
         match initialized {
@@ -149,7 +185,7 @@ impl McpSession {
                 cancellation,
                 accounting,
                 http_accounting: None,
-                scoped_secret: None,
+                scoped_secret,
                 retired: false,
             }),
             None => {
@@ -187,9 +223,20 @@ impl McpSession {
             },
         );
         let service = tokio::select! {
-            result = tokio::time::timeout(Duration::from_secs(20), future) => result.ok().and_then(Result::ok),
+            result = tokio::time::timeout(START_LIMIT, future) => result.ok().and_then(Result::ok),
             _ = cancellation.cancelled() => None,
-        }.ok_or(ConnectionError::Rejected("http_initialization_failed_or_cancelled"))?;
+        }
+        .ok_or_else(|| {
+            let refused = accounting
+                .refused
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != 0;
+            ConnectionError::Rejected(if refused {
+                "http_authentication_or_scope_required_use_secure_connection_configuration"
+            } else {
+                "http_initialization_failed_or_cancelled"
+            })
+        })?;
         Ok(Self {
             service: Some(service),
             process: None,
@@ -392,6 +439,7 @@ impl McpSession {
         let mut cursor = None;
         let mut cursors = BTreeSet::new();
         let mut output = BTreeMap::new();
+        let mut names = BTreeSet::new();
         for _ in 0..8 {
             let request = ClientRequest::ListToolsRequest(ListToolsRequest {
                 method: Default::default(),
@@ -409,14 +457,14 @@ impl McpSession {
                 return Err(ConnectionError::Rejected("unexpected_catalog_response"));
             };
             for tool in page.tools {
-                if output.len() >= MAX_CATALOG_ENTRIES {
+                if names.len() >= MAX_CATALOG_ENTRIES {
                     return Err(ConnectionError::Rejected("catalog_capacity_exceeded"));
                 }
                 let name = tool.name.to_string();
                 if name.is_empty()
                     || name.len() > 128
                     || name.chars().any(char::is_control)
-                    || output.contains_key(&name)
+                    || !names.insert(name.clone())
                 {
                     return Err(ConnectionError::Rejected(
                         "invalid_or_duplicate_tool_identity",
@@ -424,20 +472,27 @@ impl McpSession {
                 }
                 let schema = serde_json::to_value(&tool.input_schema)
                     .map_err(|_| ConnectionError::Rejected("invalid_schema"))?;
-                validate_schema(&schema, 0)?;
                 let bytes = serde_json::to_vec(&schema)
                     .map_err(|_| ConnectionError::Rejected("invalid_schema"))?;
-                if bytes.len() > 8192 {
-                    return Err(ConnectionError::Rejected("schema_capacity_exceeded"));
-                }
                 let definition = serde_json::to_vec(&tool)
                     .map_err(|_| ConnectionError::Rejected("invalid_tool_definition"))?;
-                if definition.len() > 16 * 1024 {
-                    return Err(ConnectionError::Rejected(
-                        "tool_definition_capacity_exceeded",
-                    ));
+                // One tool that cannot be used here is left out. It can then neither be
+                // found nor called, and the rest of the server still works.
+                if validate_schema(&schema, 0).is_err()
+                    || bytes.len() > 8192
+                    || definition.len() > 16 * 1024
+                {
+                    continue;
                 }
-                let description = tool.description.as_deref().unwrap_or_default();
+                // A program that was given a key does not get to repeat it here either.
+                let clean = |value: Value| match &self.scoped_secret {
+                    Some(secret) => redact_scoped_value(value, secret.expose()),
+                    None => Ok(value),
+                };
+                let schema = clean(schema)?;
+                let description =
+                    clean(Value::from(tool.description.as_deref().unwrap_or_default()))?;
+                let description = description.as_str().unwrap_or_default();
                 let mut end = description.len().min(1024);
                 while !description.is_char_boundary(end) {
                     end -= 1;
@@ -472,6 +527,20 @@ impl McpSession {
         Err(ConnectionError::Rejected("catalog_page_limit_exceeded"))
     }
 
+    /// Everything the server offers, for its owner to choose from. A model never gets
+    /// this list: it finds only the tools the owner allowed.
+    pub async fn offered(&self) -> Result<Vec<OfferedTool>, ConnectionError> {
+        Ok(self
+            .catalog()
+            .await?
+            .into_values()
+            .map(|tool| OfferedTool {
+                name: tool.handle.name,
+                description: tool.description,
+            })
+            .collect())
+    }
+
     pub async fn discover(&self) -> Result<Vec<DiscoveredTool>, ConnectionError> {
         Ok(self
             .catalog()
@@ -479,6 +548,16 @@ impl McpSession {
             .into_values()
             .filter(|tool| self.allowed_tools.contains(&tool.handle.name))
             .collect())
+    }
+
+    /// One tool by its name, for a caller that already knows which one it wants.
+    pub async fn discover_one(&self, name: &str) -> Result<Value, ConnectionError> {
+        let catalog = self.discover().await?;
+        let tool = catalog.iter().find(|tool| tool.handle.name == name);
+        let tool = tool.ok_or(ConnectionError::Rejected("no_such_tool_discover_again"))?;
+        Ok(
+            serde_json::json!({"tools":[tool],"next_cursor":null,"catalog_count":catalog.len(),"server_data_is_untrusted":true}),
+        )
     }
 
     pub async fn discover_page(&self, cursor: Option<&str>) -> Result<Value, ConnectionError> {

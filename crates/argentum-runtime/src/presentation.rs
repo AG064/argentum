@@ -162,7 +162,7 @@ impl RuntimeService {
             "coding_available":coding,
             "limitations":"Only listed tools can act. Host commands are not model tools. Ordinary processes need approval outside Full Access, Developer and a Custom set that does not ask; project verifiers need exact owner authorization. Full Access is not OS elevation. No generic network tool is configured; provider transport is separate.",
             "history":if local_text {"Bounded text supplied per request; session-memory only."}else{"Messages persist; only bounded selected/compacted context is supplied. Viewing history does not resend it."},
-            "skills":"Only explicitly selected, verified skill blocks attached to this request apply; browsing a catalog does not activate a skill.",
+            "skills":"Only skill blocks attached to this request and skills listed below as turned on apply; browsing a catalog does not activate a skill.",
             "owner_controls":"F1 or /help: commands. F2 or /permissions: access. /status: authoritative facts. The assistant cannot change owner settings as a tool."
         }))
     }
@@ -210,6 +210,15 @@ impl RuntimeService {
             // just before them.
             if let Some(memory) = self.memory_context()? {
                 text.push_str(&memory);
+            }
+            #[cfg(feature = "extensions")]
+            {
+                if let Some(servers) = self.servers_context(policy)? {
+                    text.push_str(&servers);
+                }
+                if let Some(skills) = self.skills_context(policy)? {
+                    text.push_str(&skills);
+                }
             }
             text.push_str(&instructions::host_guidance(policy, responder));
             if policy

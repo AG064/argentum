@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub mod added;
 pub mod app_control;
 pub mod attachments;
 mod authority;
@@ -24,6 +25,7 @@ pub mod final_result;
 pub mod goal_accounting;
 pub mod reply_steps;
 pub use reply_steps::{REASONING_STEP_BREAK, REASONING_STEP_MARK};
+pub use standing::{StandingApproval, StandingKind};
 pub mod drafts;
 pub mod goal_supervision;
 pub mod hooks;
@@ -37,6 +39,7 @@ pub mod process_job_contract;
 pub mod recovery;
 pub mod run_budget;
 pub mod secret_mask;
+mod standing;
 pub mod supplemental;
 pub mod text_contract;
 pub mod tool_limits;
@@ -1006,8 +1009,21 @@ pub enum Density {
     Comfortable,
 }
 
+/// Layouts of the window that shows chats, the context meter, reasoning and search
+/// from the start.
+const LAYOUT_VERSION: u8 = 2;
+
+/// What a project shows from the start.
+pub const EVERYDAY_SURFACES: [SurfaceId; 4] = [
+    SurfaceId::Sessions,
+    SurfaceId::ContextMeter,
+    SurfaceId::Reasoning,
+    SurfaceId::CommandPalette,
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LayoutProfile {
+    pub layout_version: u8,
     pub harness_profile_id: String,
     pub density: Density,
     pub visible: BTreeMap<SurfaceId, bool>,
@@ -1019,6 +1035,8 @@ pub struct LayoutProfile {
 
 #[derive(Deserialize)]
 struct LayoutProfileWire {
+    #[serde(default)]
+    layout_version: u8,
     #[serde(default = "legacy_harness_profile_id")]
     harness_profile_id: String,
     density: Density,
@@ -1053,22 +1071,22 @@ impl<'de> Deserialize<'de> for LayoutProfile {
             .inspector_collapsed
             .unwrap_or_else(|| active_inspector.is_none());
 
-        // These were permanent parts of the shell before they became modules, so a
-        // layout saved back then keeps them.
+        // Older versions started with almost everything hidden, so there it says nothing
+        // about what someone wants. These are shown once, and then stay as they are set.
         let mut visible = wire.visible;
-        if !visible.contains_key(&SurfaceId::Sessions) {
-            for surface in [
-                SurfaceId::Sessions,
-                SurfaceId::ContextMeter,
-                SurfaceId::Reasoning,
-                SurfaceId::CommandPalette,
-            ] {
+        let mut harness_profile_id = wire.harness_profile_id;
+        if wire.layout_version < LAYOUT_VERSION {
+            for surface in EVERYDAY_SURFACES {
                 visible.insert(surface, true);
+            }
+            if harness_profile_id == "focused" {
+                harness_profile_id = default_harness_profile_id();
             }
         }
 
         Ok(Self {
-            harness_profile_id: wire.harness_profile_id,
+            layout_version: LAYOUT_VERSION,
+            harness_profile_id,
             density: wire.density,
             visible,
             widths: wire.widths,
@@ -1106,15 +1124,14 @@ fn first_visible_inspector(visible: &BTreeMap<SurfaceId, bool>) -> Option<Surfac
 
 impl Default for LayoutProfile {
     fn default() -> Self {
-        // Every surface is written out. A saved layout with no `Sessions` entry is
-        // how the deserializer recognizes one from before modules existed.
-        let mut visible = SurfaceId::ALL
+        let visible = SurfaceId::ALL
             .into_iter()
-            .map(|surface| (surface, false))
-            .collect::<BTreeMap<_, _>>();
-        visible.insert(SurfaceId::Conversation, true);
-        // Collapsed, and shown only on a response that has reasoning or steps.
-        visible.insert(SurfaceId::Reasoning, true);
+            .map(|surface| {
+                let shown =
+                    surface == SurfaceId::Conversation || EVERYDAY_SURFACES.contains(&surface);
+                (surface, shown)
+            })
+            .collect();
 
         let mut widths = BTreeMap::new();
         widths.insert(SurfaceId::Plan, 320);
@@ -1127,6 +1144,7 @@ impl Default for LayoutProfile {
         widths.insert(SurfaceId::Approvals, 380);
 
         Self {
+            layout_version: LAYOUT_VERSION,
             harness_profile_id: default_harness_profile_id(),
             density: Density::Comfortable,
             visible,
@@ -1142,9 +1160,9 @@ fn legacy_harness_profile_id() -> String {
     "standard".to_owned()
 }
 
-/// New projects start with the conversation and provider chooser only.
+/// New projects start with the parts almost everyone uses.
 fn default_harness_profile_id() -> String {
-    "focused".to_owned()
+    "standard".to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2995,6 +3013,10 @@ pub enum AppCommand {
     AddProviderPreset {
         preset_id: String,
     },
+    /// Remove a provider from this project. The last one stays.
+    RemoveProviderProfile {
+        provider_id: String,
+    },
     SelectProviderProfile {
         provider_id: String,
     },
@@ -3108,6 +3130,13 @@ pub enum AppCommand {
     ListApprovalGrants,
     RevokeApprovalGrant {
         grant_id: GrantId,
+    },
+    /// Read what the owner allowed for longer than one run and did not take back.
+    /// Publishes `StandingApprovalsLoaded`.
+    ListStandingApprovals,
+    /// Take back one answer of the owner, with every permission it covers.
+    RevokeStandingApproval {
+        audit_id: AuditId,
     },
     ListExecutionAudit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3292,6 +3321,12 @@ pub enum AppCommand {
     /// Reads every custom usage source the owner added, each with its own
     /// saved key, on its own host.
     LoadUsageSources,
+    /// Puts a project on the owner's list or takes it off. Its chats and settings
+    /// stay, and opening its folder puts it back.
+    SetProjectListed {
+        workspace_root: String,
+        listed: bool,
+    },
     /// Sets a provider profile's monthly token limit, or clears it with
     /// `None`. New requests stop once the month's reported tokens reach it.
     SetProviderSpendLimit {
@@ -3671,6 +3706,9 @@ pub enum AppEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         coverage: Option<ApprovalGrantHistoryCoverage>,
     },
+    StandingApprovalsLoaded {
+        approvals: Vec<StandingApproval>,
+    },
     AgentHooksSnapshot {
         hooks: Vec<hooks::AgentHook>,
     },
@@ -3969,6 +4007,7 @@ impl AppEvent {
             Self::ApprovalGrantIssued(_) => "approval_grant_issued",
             Self::ApprovalGrantRevoked { .. } => "approval_grant_revoked",
             Self::ApprovalGrantsSnapshot { .. } => "approval_grants_snapshot",
+            Self::StandingApprovalsLoaded { .. } => "standing_approvals_loaded",
             Self::AgentHooksSnapshot { .. } => "agent_hooks_snapshot",
             Self::ExecutionAuditRecorded(_) => "execution_audit_recorded",
             Self::ExecutionAuditSnapshot { .. } => "execution_audit_snapshot",
@@ -4341,21 +4380,34 @@ mod tests {
             "widths": {}
         }))
         .expect("legacy layout");
-        for surface in [
-            SurfaceId::Sessions,
-            SurfaceId::ContextMeter,
-            SurfaceId::Reasoning,
-            SurfaceId::CommandPalette,
-        ] {
+        for surface in EVERYDAY_SURFACES {
             assert_eq!(layout.visible.get(&surface), Some(&true), "{surface:?}");
         }
-        // A new project starts with none of them, and saving does not change that.
-        let fresh = LayoutProfile::default();
-        assert_eq!(fresh.harness_profile_id, "focused");
-        assert_ne!(fresh.visible.get(&SurfaceId::Sessions), Some(&true));
+        // A new project starts with them too, and what is then hidden stays hidden.
+        let mut fresh = LayoutProfile::default();
+        assert_eq!(fresh.harness_profile_id, "standard");
+        assert_eq!(fresh.visible.get(&SurfaceId::Sessions), Some(&true));
+        fresh.visible.insert(SurfaceId::Sessions, false);
         let saved = serde_json::to_string(&fresh).expect("save");
         let reloaded: LayoutProfile = serde_json::from_str(&saved).expect("reload");
         assert_eq!(reloaded, fresh);
+    }
+
+    /// Before 0.2.0 a new project showed only the conversation. Hiding was not a choice.
+    #[test]
+    fn a_layout_of_an_older_version_shows_the_everyday_parts_once() {
+        let mut older = serde_json::to_value(LayoutProfile::default()).expect("a layout");
+        let fields = older.as_object_mut().expect("fields");
+        fields.remove("layout_version");
+        fields.insert("harness_profile_id".into(), "focused".into());
+        for (_, shown) in fields["visible"].as_object_mut().expect("surfaces") {
+            *shown = false.into();
+        }
+        let layout: LayoutProfile = serde_json::from_value(older).expect("an older layout");
+        assert_eq!(layout.harness_profile_id, "standard");
+        for (surface, shown) in &layout.visible {
+            assert_eq!(*shown, EVERYDAY_SURFACES.contains(surface), "{surface:?}");
+        }
     }
 
     #[test]

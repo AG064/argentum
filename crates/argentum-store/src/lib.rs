@@ -42,6 +42,7 @@ use uuid::Uuid;
 /// Current on-disk schema version written by `Store::migrate`.
 pub const SCHEMA_VERSION: u16 = 23;
 
+mod added_items;
 mod command_identity;
 mod context_budget;
 mod devices;
@@ -62,9 +63,11 @@ pub use module_settings::ModuleSettings;
 mod composer_drafts;
 mod model_tiers;
 mod model_windows;
+mod project_list;
 mod read_pool;
 mod run_budget;
 mod spend_limits;
+mod standing_approvals;
 mod usage_settings;
 pub use spend_limits::{month_start, SPEND_WARNING_PERCENT};
 mod review;
@@ -1133,6 +1136,11 @@ impl Store {
         let is_new_project = stored.is_none();
 
         let project = if let Some(payload) = stored {
+            transaction.execute(
+                "UPDATE projects SET unlisted_at = NULL
+                 WHERE workspace_key = ?1 AND unlisted_at IS NOT NULL",
+                [&workspace_key],
+            )?;
             serde_json::from_str::<Project>(&payload)?
         } else {
             let project = Project {
@@ -2884,7 +2892,8 @@ impl Store {
         Ok(rows)
     }
 
-    /// Every project in this database, most recently active first.
+    /// The projects of the owner's list, most recently active first. The one that is
+    /// open is always among them.
     pub fn projects_overview(
         &self,
         current: ProjectId,
@@ -2894,9 +2903,10 @@ impl Store {
             "SELECT p.id, p.payload,
                     (SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.id),
                     (SELECT MAX(s.last_activity_at) FROM sessions s WHERE s.project_id = p.id)
-             FROM projects p",
+             FROM projects p
+             WHERE p.unlisted_at IS NULL OR p.id = ?1",
         )?;
-        let mut rows = statement.query([])?;
+        let mut rows = statement.query([current.to_string()])?;
         let mut projects = Vec::new();
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
@@ -3982,7 +3992,12 @@ impl Store {
         )?;
         // A fresh database otherwise commits every CREATE statement on its own.
         // Keep the base schema and its additive columns atomic and fsync once.
-        let schema = connection.unchecked_transaction()?;
+        // It writes in any case. Asking for that first waits for another writer, where a
+        // read that turns into a write would fail at once.
+        let writes = |connection| {
+            rusqlite::Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+        };
+        let schema = writes(&connection)?;
         schema.execute_batch(
             "CREATE TABLE IF NOT EXISTS event_log (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -4421,13 +4436,15 @@ impl Store {
         // leaves them unknown without rewriting their numbers or payloads.
         // The additive migrations below do not touch foreign-key topology, so
         // they can share one transaction and one commit as well.
-        let additive = connection.unchecked_transaction()?;
+        let additive = writes(&connection)?;
         ensure_column(
             &additive,
             "change_operations",
             "line_count_availability",
             "TEXT CHECK(line_count_availability IS NULL OR line_count_availability IN ('computed', 'unavailable', 'unknown'))",
         )?;
+        project_list::migrate(&additive)?;
+        added_items::migrate(&additive)?;
         extensions::migrate(&additive)?;
         devices::migrate(&additive)?;
         module_settings::migrate(&additive)?;
@@ -6584,6 +6601,34 @@ mod tests {
     }
 
     #[test]
+    fn opening_waits_for_another_writer() {
+        let directory = tempfile::tempdir().expect("directory");
+        let database = directory.path().join("shared.db");
+        let store = Store::open(&database).expect("store");
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = std::thread::spawn({
+            let done = done.clone();
+            move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let event = AppEvent::Error {
+                        message: "written".into(),
+                        recoverable: true,
+                    };
+                    let begun = std::time::Instant::now();
+                    store.append_event(&event).expect("a write");
+                    // As long as the write took, so a slow disk leaves room for others.
+                    std::thread::sleep(begun.elapsed().max(Duration::from_millis(1)));
+                }
+            }
+        });
+        for _ in 0..40 {
+            Store::open(&database).expect("opened while another connection writes");
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().expect("the writer");
+    }
+
+    #[test]
     fn migrates_an_existing_event_log_without_losing_events() {
         let directory = tempfile::tempdir().expect("directory");
         let database = directory.path().join("legacy.db");
@@ -6660,8 +6705,9 @@ mod tests {
         // imported MCP server drafts, memory notes, agent module settings, owner
         // hooks, model tiers, run budgets, usage settings, composer drafts and message attachments a table each, with an index for the
         // notes. Local runtime settings, the owner's preset and sampler choices,
-        // are one table, listed model windows another, and the owner's corrections one.
-        assert_eq!((tables, indexes), (51, 32));
+        // are one table, listed model windows another, the owner's corrections one, and
+        // the servers and skills the owner added one.
+        assert_eq!((tables, indexes), (52, 32));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

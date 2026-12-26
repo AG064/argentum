@@ -260,13 +260,37 @@ async fn module_switch_and_settings_need_local_owner_authority() {
         .is_empty());
 }
 
+/// Turning a module on is not an answer about being asked: the mode is. Full access,
+/// Developer and an own set of tools run what is on without asking.
 #[tokio::test]
-async fn a_module_the_owner_turned_on_runs_without_asking() {
+async fn a_module_that_is_on_asks_only_where_the_mode_does() {
     let server = page_server().await;
     let fixture = Fixture::new().await;
+    let before = fixture.owner.execution_policy().unwrap();
     fixture.turn_on().await;
-    for profile in [None, Some("developer"), Some("full-access")] {
-        if let Some(profile) = profile {
+    let after = fixture.owner.execution_policy().unwrap();
+    assert_eq!(after.profile_id, before.profile_id);
+    assert!(!after.runs_without_asking());
+    for profile in ["developer", "full-access", "custom"] {
+        if profile == "custom" {
+            fixture
+                .owner
+                .dispatch(AppCommand::SelectExecutionProfile {
+                    profile_id: "guided".into(),
+                })
+                .await
+                .unwrap();
+            for enabled in [false, true] {
+                fixture
+                    .owner
+                    .dispatch(AppCommand::SetHarnessCapabilityEnabled {
+                        capability_id: "execution.shell".into(),
+                        enabled,
+                    })
+                    .await
+                    .unwrap();
+            }
+        } else {
             fixture
                 .owner
                 .dispatch(AppCommand::SelectExecutionProfile {
@@ -275,15 +299,13 @@ async fn a_module_the_owner_turned_on_runs_without_asking() {
                 .await
                 .unwrap();
         }
+        let policy = fixture.owner.execution_policy().unwrap();
+        assert_eq!(policy.profile_id, profile);
         let mut events = fixture.owner.subscribe();
         let before = server.hits.load(Ordering::SeqCst);
         fixture.fetch(&format!("http://127.0.0.1:{}/free", server.port));
         settle(fixture.start()).await.unwrap();
-        assert_eq!(
-            server.hits.load(Ordering::SeqCst),
-            before + 1,
-            "{profile:?}"
-        );
+        assert_eq!(server.hits.load(Ordering::SeqCst), before + 1, "{profile}");
         assert!(!drain_events(&mut events)
             .iter()
             .any(|event| matches!(event, AppEvent::ApprovalRequested(_))));

@@ -12,7 +12,7 @@ use argentum_domain::{
 };
 use argentum_extensions::{
     configuration::{admit, approval_binding},
-    connection::McpSession,
+    connection::{McpSession, OfferedTool, FIRST_START_LIMIT, START_LIMIT},
     lifecycle::ExtensionLifecycle,
 };
 use argentum_store::Store;
@@ -24,6 +24,7 @@ use std::{
     collections::BTreeMap,
     path::Path,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
@@ -305,6 +306,7 @@ mod image_authority_tests {
                 cwd: runtime.workspace.root().to_string_lossy().into_owned(),
                 environment: Default::default(),
                 inputs: Default::default(),
+                credential_name: None,
             },
             allowed_tools: vec!["browser_screenshot".into()],
             resource_prefixes: vec![],
@@ -709,6 +711,16 @@ impl ExtensionOwner {
         run: Uuid,
         parent: &CancellationToken,
     ) -> Result<Arc<AsyncMutex<Option<McpSession>>>, ToolError> {
+        self.session_within(START_LIMIT, record, run, parent).await
+    }
+    /// The same with another limit for a local program's first answer.
+    async fn session_within(
+        &self,
+        limit: Duration,
+        record: &ExtensionRecord,
+        run: Uuid,
+        parent: &CancellationToken,
+    ) -> Result<Arc<AsyncMutex<Option<McpSession>>>, ToolError> {
         let key = format!("{}@{run}", record.definition.namespace);
         let _admission = self.admission.lock().await;
         if parent.is_cancelled() {
@@ -754,20 +766,33 @@ impl ExtensionOwner {
         }
         let allowed = record.definition.allowed_tools.iter().cloned().collect();
         let mut session = match &record.definition.transport {
-            ExtensionTransport::Stdio { .. } => {
-                let spec = admitted
+            ExtensionTransport::Stdio {
+                credential_name, ..
+            } => {
+                let mut spec = admitted
                     .program_spec
                     .clone()
                     .ok_or_else(|| ToolError::Execution("stdio_plan_unavailable".into()))?;
+                if let Some(name) = credential_name {
+                    let secret = self.credential(&record.definition)?;
+                    spec = spec.with_secret(name, secret).map_err(ToolError::Process)?;
+                }
                 let limits =
                     argentum_extensions::default_process_limits().map_err(ToolError::Process)?;
-                McpSession::connect_stdio(spec, limits, allowed, cancellation.clone(), || {
-                    !parent.is_cancelled()
-                        && admitted.still_current()
-                        && self
-                            .current(&record.definition.namespace)
-                            .is_ok_and(|current| current.revision == record.revision)
-                })
+                McpSession::connect_stdio_within(
+                    limit,
+                    spec,
+                    limits,
+                    allowed,
+                    cancellation.clone(),
+                    || {
+                        !parent.is_cancelled()
+                            && admitted.still_current()
+                            && self
+                                .current(&record.definition.namespace)
+                                .is_ok_and(|current| current.revision == record.revision)
+                    },
+                )
                 .await
             }
             ExtensionTransport::StreamableHttp {
@@ -776,44 +801,28 @@ impl ExtensionOwner {
                 local_demo,
                 credential_account,
             } => {
-                let addresses = addresses
-                    .iter()
-                    .map(|address| address.parse())
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|_| ToolError::InvalidInput("invalid_reviewed_address".into()))?;
-                let credential = if let Some(account) = credential_account {
-                    let key = extension_credential_key(self.project, &record.definition)?;
-                    let store = self
-                        .secrets
-                        .lock()
+                let addresses = if addresses.is_empty() {
+                    argentum_extensions::http::look_up(endpoint)
+                        .await
                         .map_err(|_| {
-                            ToolError::Execution("secure_extension_store_unavailable".into())
-                        })?
-                        .clone()
-                        .ok_or_else(|| {
                             ToolError::Execution(
-                                "secure_extension_credential_binding_not_attached".into(),
+                                "extension_host_not_found_or_not_a_public_address".into(),
                             )
-                        })?;
-                    let secret = store
-                        .get(&key)
-                        .map_err(|_| {
-                            ToolError::Execution("secure_extension_credential_unavailable".into())
                         })?
-                        .ok_or_else(|| {
-                            ToolError::Execution(
-                                "secure_extension_key_missing_use_extensions_key_in_owner_console"
-                                    .into(),
-                            )
-                        })?;
-                    let origin = reqwest_origin(endpoint)?;
-                    Some(argentum_extensions::http::ScopedCredential {
-                        origin,
-                        account: account.clone(),
-                        secret: Arc::new(secret),
-                    })
                 } else {
-                    None
+                    addresses
+                        .iter()
+                        .map(|address| address.parse())
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| ToolError::InvalidInput("invalid_reviewed_address".into()))?
+                };
+                let credential = match credential_account {
+                    Some(account) => Some(argentum_extensions::http::ScopedCredential {
+                        origin: reqwest_origin(endpoint)?,
+                        account: account.clone(),
+                        secret: self.credential(&record.definition)?,
+                    }),
+                    None => None,
                 };
                 let client = argentum_extensions::http::ReviewedHttp::new(
                     endpoint,
@@ -849,6 +858,64 @@ impl ExtensionOwner {
     }
 }
 
+impl ExtensionOwner {
+    /// Everything a server that is on offers, asked over a connection of its own.
+    pub async fn offered_tools(
+        &self,
+        namespace: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<OfferedTool>, ToolError> {
+        let record = self.current(namespace)?;
+        let run = Uuid::new_v4();
+        let found = async {
+            let session = self
+                .session_within(FIRST_START_LIMIT, &record, run, cancellation)
+                .await?;
+            let session = session.lock().await;
+            let session = session.as_ref().ok_or(ToolError::Cancelled)?;
+            session.offered().await.map_err(mcp_failure)
+        }
+        .await;
+        // It is closed whether or not it answered.
+        let key = format!("{namespace}@{run}");
+        let closed = self.lifecycle.lock().await.retire(&key).await;
+        if let Ok(mut tokens) = self.tokens.lock() {
+            tokens.remove(&key);
+        }
+        if cancellation.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let found = found?;
+        closed.map_err(|error| ToolError::Execution(error.to_string()))?;
+        Ok(found)
+    }
+    fn secret_store(&self) -> Result<Arc<dyn argentum_platform::SecretStore>, ToolError> {
+        self.secrets
+            .lock()
+            .map_err(|_| ToolError::Execution("secure_extension_store_unavailable".into()))?
+            .clone()
+            .ok_or_else(|| {
+                ToolError::Execution("secure_extension_credential_binding_not_attached".into())
+            })
+    }
+    /// The key the owner saved for exactly this program or service.
+    fn credential(
+        &self,
+        definition: &ExtensionDefinition,
+    ) -> Result<Arc<argentum_security::SecretValue>, ToolError> {
+        let key = extension_credential_key(self.project, definition)?;
+        self.secret_store()?
+            .get(&key)
+            .map_err(|_| ToolError::Execution("secure_extension_credential_unavailable".into()))?
+            .map(Arc::new)
+            .ok_or_else(|| {
+                ToolError::Execution(
+                    "secure_extension_key_missing_use_extensions_key_in_owner_console".into(),
+                )
+            })
+    }
+}
+
 fn reqwest_origin(endpoint: &str) -> Result<String, ToolError> {
     // Use the same URL parser as the transport, without a provider-derived alias.
     argentum_extensions::http::endpoint_origin(endpoint)
@@ -859,17 +926,26 @@ fn extension_credential_key(
     project: ProjectId,
     definition: &ExtensionDefinition,
 ) -> Result<String, ToolError> {
-    let ExtensionTransport::StreamableHttp {
-        endpoint,
-        credential_account: Some(account),
-        ..
-    } = &definition.transport
-    else {
-        return Err(ToolError::InvalidInput(
-            "extension_has_no_secure_HTTP_account_binding".into(),
-        ));
+    // A key belongs to one service or to one program with its arguments. For another it
+    // has to be entered again.
+    let (origin, account) = match &definition.transport {
+        ExtensionTransport::StreamableHttp {
+            endpoint,
+            credential_account: Some(account),
+            ..
+        } => (reqwest_origin(endpoint)?, account),
+        ExtensionTransport::Stdio {
+            program,
+            args,
+            credential_name: Some(name),
+            ..
+        } => (format!("program:{program}\0{}", args.join("\0")), name),
+        _ => {
+            return Err(ToolError::InvalidInput(
+                "extension_has_no_secure_account_binding".into(),
+            ))
+        }
     };
-    let origin = reqwest_origin(endpoint)?;
     let bytes = serde_json::to_vec(&(
         "argentum-extension-credential/v1",
         project,
@@ -1091,20 +1167,22 @@ impl ExtensionOwner {
                     json!({"kind":"untrusted_extension_skill","content":body,"can_grant_authority":false}),
                 )
             }
-            ExtensionOperation::DiscoverTools { namespace, cursor } => {
+            ExtensionOperation::DiscoverTools {
+                namespace,
+                cursor,
+                tool,
+            } => {
                 let record = self.current(&namespace)?;
                 let session = self
                     .session(&record, request.run_id, &context.cancellation)
                     .await?;
                 let session = session.lock().await;
                 let session = session.as_ref().ok_or(ToolError::Cancelled)?;
-                (
-                    Some(namespace),
-                    session
-                        .discover_page(cursor.as_deref())
-                        .await
-                        .map_err(mcp_failure)?,
-                )
+                let found = match tool {
+                    Some(tool) => session.discover_one(&tool).await,
+                    None => session.discover_page(cursor.as_deref()).await,
+                };
+                (Some(namespace), found.map_err(mcp_failure)?)
             }
             ExtensionOperation::Invoke {
                 namespace,
@@ -1613,18 +1691,62 @@ impl super::RuntimeService {
             .extension_record(self.project_id, namespace)?
             .ok_or_else(|| ToolError::InvalidInput("extension_not_configured".into()))?;
         let key = extension_credential_key(self.project_id, &record.definition)?;
-        let store = self
-            .extension_owner()
-            .secrets
-            .lock()
-            .map_err(|_| super::RuntimeError::StateLockPoisoned)?
-            .clone()
-            .ok_or_else(|| ToolError::Execution("secure_extension_store_unavailable".into()))?;
+        let store = self.extension_owner().secret_store()?;
         store.set(&key, value).map_err(|_| {
             ToolError::Execution(
                 "secure_extension_key_save_failed_activation_remains_revoked".into(),
             )
         })?;
+        Ok(())
+    }
+    /// Deletes the key of a server. What needs it is off from then on.
+    pub async fn remove_extension_secret(
+        &self,
+        namespace: &str,
+    ) -> Result<(), super::RuntimeError> {
+        self.disable_extension(namespace, false).await?;
+        let Some(record) = self.store.extension_record(self.project_id, namespace)? else {
+            return Ok(());
+        };
+        if let Ok(key) = extension_credential_key(self.project_id, &record.definition) {
+            self.extension_owner()
+                .secret_store()?
+                .delete(&key)
+                .map_err(|_| {
+                    ToolError::Execution("secure_extension_key_could_not_be_deleted".into())
+                })?;
+        }
+        Ok(())
+    }
+    /// Whether a key is saved for exactly this program or service. Never which.
+    pub fn has_extension_secret(&self, definition: &ExtensionDefinition) -> bool {
+        self.extension_owner().credential(definition).is_ok()
+    }
+    /// Hands the key of the version the owner had to the one they agreed to instead,
+    /// where that one has none of its own yet. The older one is deleted.
+    pub fn carry_extension_secret(
+        &self,
+        from: &ExtensionDefinition,
+        to: &ExtensionDefinition,
+    ) -> Result<(), super::RuntimeError> {
+        let (Ok(old), Ok(new)) = (
+            extension_credential_key(self.project_id, from),
+            extension_credential_key(self.project_id, to),
+        ) else {
+            return Ok(());
+        };
+        if from.namespace != to.namespace || old == new {
+            return Ok(());
+        }
+        let store = self.extension_owner().secret_store()?;
+        let failed = |_| ToolError::Execution("secure_extension_key_could_not_be_moved".into());
+        let Some(value) = store.get(&old).map_err(failed)? else {
+            return Ok(());
+        };
+        if store.get(&new).map_err(failed)?.is_none() {
+            store.set(&new, value).map_err(failed)?;
+        }
+        store.delete(&old).map_err(failed)?;
         Ok(())
     }
     pub(crate) fn extension_owner(&self) -> Arc<ExtensionOwner> {
@@ -1787,6 +1909,10 @@ impl super::RuntimeService {
         let requested = self.with_harness(|harness| {
             harness.set_capability_enabled(&current, "extension.external", true)
         })?;
+        // The first server also turns the module on, which no run may see change.
+        if requested != current {
+            self.ensure_execution_policy_mutable()?;
+        }
         proof.authorize(&action, &self.current_local_authority_generation()?)?;
         let previous = record.revision;
         record.revision = Uuid::new_v4();
@@ -1795,6 +1921,9 @@ impl super::RuntimeService {
         self.store
             .save_extension_activation(self.project_id, &record, previous, &requested)?;
         self.publish_workspace_state()?;
+        if requested != current {
+            self.publish_harness_snapshot()?;
+        }
         Ok(record)
     }
     pub async fn disable_extension(
@@ -1815,6 +1944,14 @@ impl super::RuntimeService {
             .save_extension_record(self.project_id, &record, Some(previous))?;
         self.extension_owner().retire_namespace(namespace).await?;
         if remove {
+            // A key without its server would stay in the credential store unseen.
+            if let Ok(key) = extension_credential_key(self.project_id, &record.definition) {
+                if let Ok(store) = self.extension_owner().secret_store() {
+                    store.delete(&key).map_err(|_| {
+                        ToolError::Execution("secure_extension_key_could_not_be_deleted".into())
+                    })?;
+                }
+            }
             self.store
                 .remove_extension_record(self.project_id, namespace, record.revision)?;
         }

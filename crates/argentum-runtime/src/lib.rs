@@ -95,6 +95,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 use uuid::Uuid;
 
+#[cfg(feature = "extensions")]
+mod added;
 mod authority;
 mod diagnostics;
 #[cfg(feature = "extensions")]
@@ -106,7 +108,9 @@ mod limits_settings;
 mod memory;
 mod model_tiers;
 mod modules;
+mod owner_lists;
 mod run_limits;
+mod search_keys;
 mod session_model;
 mod session_titles;
 pub use authority::RuntimeHostAuthority;
@@ -469,6 +473,8 @@ fn compaction_label(state: &str) -> &str {
 }
 
 /// Entries the Files panel lists in one folder at most.
+/// How much of a server tool's input a question shows.
+const MAX_SHOWN_INPUT_BYTES: usize = 4 * 1024;
 const MAX_FILES_PANEL_ENTRIES: usize = 1_000;
 /// The largest file the Files panel shows.
 const MAX_FILES_PANEL_PREVIEW_BYTES: usize = 256 * 1024;
@@ -489,6 +495,8 @@ const MAX_SESSION_CHANGES_SHOWN: usize = 500;
 
 const MAX_MODEL_ROUNDS: usize = argentum_domain::working_context::MAX_RUN_GROUPS as usize - 1;
 const MAX_REPEATED_ROUNDS: usize = 4;
+/// How often one request is made again because what it says about the project changed.
+const MAX_CONTEXT_REFRESHES: u8 = 8;
 
 /// Notices a model asking for exactly the same tool calls round after round.
 /// Call identifiers differ per round, so only names and arguments count, and
@@ -603,6 +611,8 @@ pub struct RuntimeService {
     reported_counts: Arc<Mutex<token_calibration::ReportedCounts>>,
     /// Long tool output kept in full and read back in pages.
     long_output: Arc<argentum_tools::long_output::LongOutputStore>,
+    /// The credential store of this computer, for the keys of web search services.
+    credentials: search_keys::Credentials,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
     /// The model a session uses instead of the selected one, as
     /// `(profile id, model)`. In memory only; see `session_model`.
@@ -1102,6 +1112,7 @@ impl RuntimeService {
             long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
                 long_output_root,
             )),
+            credentials: Default::default(),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_files: Arc::new(Mutex::new(BTreeMap::new())),
@@ -1176,6 +1187,7 @@ impl RuntimeService {
             long_output: Arc::new(argentum_tools::long_output::LongOutputStore::new(
                 long_output_root,
             )),
+            credentials: Default::default(),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_files: Arc::new(Mutex::new(BTreeMap::new())),
@@ -2946,6 +2958,9 @@ impl RuntimeService {
                 self.publish_harness_snapshot()?;
                 Ok(())
             }
+            AppCommand::RemoveProviderProfile { provider_id } => {
+                self.remove_provider_profile(&provider_id)
+            }
             AppCommand::SelectProviderProfile { provider_id } => {
                 self.select_provider_profile(provider_id)?;
                 // Session models belong to the provider that was selected.
@@ -3294,6 +3309,10 @@ impl RuntimeService {
                 }
                 Ok(())
             }
+            AppCommand::ListStandingApprovals => self.publish_standing_approvals(),
+            AppCommand::RevokeStandingApproval { audit_id } => {
+                self.revoke_standing_approval(audit_id)
+            }
             AppCommand::ListExecutionAudit { run_id } => {
                 let records = self.store.execution_audit(self.project_id, run_id, 1000)?;
                 self.publish_transient(AppEvent::ExecutionAuditSnapshot { records });
@@ -3392,6 +3411,10 @@ impl RuntimeService {
                 )?;
                 self.publish_provider_usage()
             }
+            AppCommand::SetProjectListed {
+                workspace_root,
+                listed,
+            } => self.set_project_listed(&workspace_root, listed),
             AppCommand::RefreshGitStatus => self.refresh_git_status().await,
             AppCommand::LoadGitFileDiff { path } => self.load_git_file_diff(path).await,
             AppCommand::BrowserNavigate { url } => self.browser_navigate(url).await,
@@ -6411,11 +6434,12 @@ impl RuntimeService {
                 )?;
                 let mut attempt = 1_u8;
                 let mut waited = std::time::Duration::ZERO;
+                let mut refreshed = 0_u8;
                 let round = loop {
                     if context.cancellation.is_cancelled() {
                         return Ok(RunCompletion::Cancelled);
                     }
-                    self.ensure_retry_snapshot(
+                    let current = self.ensure_retry_snapshot(
                         &context,
                         provider.as_ref(),
                         &prepared,
@@ -6425,7 +6449,48 @@ impl RuntimeService {
                         &selected_budget,
                         &mut instruction_run,
                     )
-                    .await?;
+                    .await;
+                    match current {
+                        Ok(()) => {}
+                        // An instruction file, a memory note, a server or a skill changed
+                        // while this request was made. Nothing was sent, so it is made
+                        // again with what counts now.
+                        Err(RuntimeError::InstructionRefresh)
+                            if refreshed < MAX_CONTEXT_REFRESHES =>
+                        {
+                            refreshed += 1;
+                            let request = self.with_current_system(
+                                &context,
+                                prepared.request(),
+                                &mut instruction_run,
+                            )?;
+                            if model_request_projection_bytes(&request) > bounds.request_bytes {
+                                return Err(RuntimeError::ModelContextTooLarge {
+                                    limit_bytes: bounds.request_bytes,
+                                });
+                            }
+                            prepared = self.prepare_context_request(
+                                provider.as_ref(),
+                                &profile,
+                                &budget,
+                                request,
+                            )?;
+                            accounting = prepared.accounting().clone();
+                            request_validation =
+                                provider.validate_prepared_request(&prepared).await?;
+                            Self::ensure_request_runtime_evidence(&context, &request_validation)?;
+                            self.apply_provider_request_validation(
+                                &budget,
+                                &mut accounting,
+                                &request_validation,
+                            )?;
+                            if !accounting.fits {
+                                return Err(RuntimeError::ContextTokenCapacity);
+                            }
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    }
 
                     // Each physical attempt has a distinct durable accounting
                     // and recovery identity. The request itself is unchanged.
@@ -8365,6 +8430,40 @@ The reply stream broke. Retrying (attempt {} of {}).
         Ok(())
     }
 
+    /// Everything this run tells the model about the project, as it is now.
+    fn current_system(
+        &self,
+        context: &ModelRunContext,
+        policy: &HarnessExecutionPolicy,
+        instruction_run: &mut instructions::InstructionRun,
+    ) -> Result<String, RuntimeError> {
+        let mut system = self.context_system_for_policy(
+            instruction_run,
+            policy,
+            Some((context.session_id, Some(context.run_id))),
+        )?;
+        if let Some(contract) = context.answer_contract.as_ref() {
+            contract.verify_current(&self.workspace)?;
+            contract.append_system_directive(&mut system);
+        }
+        model_system_prompt(&system, context.skill.as_ref())
+    }
+
+    /// The same request with what counts now. Only a run that is bound to an exact
+    /// earlier state stops instead, and the permissions cannot have changed: that is
+    /// refused while a run works, and checked before this.
+    fn with_current_system(
+        &self,
+        context: &ModelRunContext,
+        request: &ModelRequest,
+        instruction_run: &mut instructions::InstructionRun,
+    ) -> Result<ModelRequest, RuntimeError> {
+        let mut request = request.clone();
+        let policy = &context.catalog_policy;
+        request.system = Some(self.current_system(context, policy, instruction_run)?);
+        Ok(request)
+    }
+
     async fn ensure_retry_snapshot(
         &self,
         context: &ModelRunContext,
@@ -8385,21 +8484,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         self.ensure_instruction_policy(&policy)?;
         #[cfg(feature = "extensions")]
         self.ensure_extension_images_current(prepared.request())?;
-        let current_system = model_system_prompt(
-            &{
-                let mut system = self.context_system_for_policy(
-                    instruction_run,
-                    &policy,
-                    Some((context.session_id, Some(context.run_id))),
-                )?;
-                if let Some(contract) = context.answer_contract.as_ref() {
-                    contract.verify_current(&self.workspace)?;
-                    contract.append_system_directive(&mut system);
-                }
-                system
-            },
-            context.skill.as_ref(),
-        )?;
+        let current_system = self.current_system(context, &policy, instruction_run)?;
         if prepared.request().system.as_deref() != Some(current_system.as_str()) {
             return Err(if context.enforce_execution_snapshot {
                 RuntimeError::DurableCommandSnapshotChanged
@@ -9000,12 +9085,23 @@ The reply stream broke. Retrying (attempt {} of {}).
                 return Ok(target);
             }
         }
+        #[cfg(feature = "extensions")]
+        if let ToolInput::Extension { operation } = input {
+            return self.server_target(operation);
+        }
         Ok(tool_target(input))
     }
 
     /// A module tool's binding is its target, not the exact arguments, so an
-    /// action grant covers one host and not one address.
+    /// action grant covers one host and not one address. That of a server's tool is the
+    /// server as the owner turned it on, the tool and its definition.
     fn tool_binding_for(&self, input: &ToolInput) -> Result<Sha256Digest, RuntimeError> {
+        #[cfg(feature = "extensions")]
+        if let ToolInput::Extension { operation } = input {
+            if let Some(binding) = self.server_binding(operation)? {
+                return Ok(binding);
+            }
+        }
         if let ToolInput::Module { tool, .. } = input {
             let target = self.tool_target_for(input)?;
             let mut hasher = Sha256::new();
@@ -9346,6 +9442,14 @@ The reply stream broke. Retrying (attempt {} of {}).
             }
         }
         match &request.input {
+            ToolInput::Extension {
+                operation: argentum_domain::extensions::ExtensionOperation::Invoke { arguments, .. },
+            } => {
+                let input = approval_input_text(arguments);
+                reason = format!(
+                    "{reason}\nInput: {input}\nA longer approval allows {target} only, with any input."
+                );
+            }
             ToolInput::UpdateApp { patch } => {
                 reason = format!("{reason}\n{}", self.app_patch_notice(patch)?);
             }
@@ -10877,6 +10981,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             self.store.admit_goal_tool(request.run_id)?;
         }
         let prepared_context = (|| -> Result<ToolContext, RuntimeError> {
+            let settings = self.store.load_module_settings(self.project_id)?;
             for operation in &prepared_operations {
                 self.store.prepare_change_operation(operation)?;
             }
@@ -10907,7 +11012,8 @@ The reply stream broke. Retrying (attempt {} of {}).
                 session_id,
                 self.workspace_key.clone(),
             )
-            .with_module_settings(Arc::new(self.store.load_module_settings(self.project_id)?))
+            .with_search_key(self.search_key(&tool_id, &settings))
+            .with_module_settings(Arc::new(settings))
             .with_tool_limits(self.run_tool_limits(request.run_id))
             .with_long_output(Arc::clone(&self.long_output));
             #[cfg(feature = "extensions")]
@@ -12210,7 +12316,7 @@ fn extension_parameters() -> serde_json::Value {
     json!({"type":"object","properties":{"operation":{"oneOf":[
         variant("list",json!({}),vec![]),
         variant("load_skill",json!({"namespace":namespace,"path":{"type":"string","minLength":1,"maxLength":1024}}),vec!["namespace","path"]),
-        variant("discover_tools",json!({"namespace":namespace,"cursor":{"type":["string","null"],"maxLength":1024}}),vec!["namespace"]),
+        variant("discover_tools",json!({"namespace":namespace,"tool":{"type":["string","null"],"maxLength":128,"description":"Exact name of one tool, to get only its handle and schema."},"cursor":{"type":["string","null"],"maxLength":1024}}),vec!["namespace"]),
         variant("invoke",json!({"namespace":namespace,"handle":{"type":"object","description":"Copy the complete exact current handle returned by discovery."},"arguments":{"type":"object","description":"Use only the discovered inline schema. No authority, installation or program selection is granted."}}),vec!["namespace","handle","arguments"]),
         variant("discover_resources",json!({"namespace":namespace,"cursor":{"type":["string","null"],"maxLength":1024}}),vec!["namespace"]),
         variant("read_resource",json!({"namespace":namespace,"handle":{"type":"object","description":"Copy the exact current discovered resource handle."}}),vec!["namespace","handle"])
@@ -12627,7 +12733,15 @@ fn tool_action(input: &ToolInput) -> &'static str {
         ToolInput::CheckRust { .. } => "Run isolated supplemental Rust assertions",
         ToolInput::PollProcessJob { .. } => "Poll owned verification job",
         ToolInput::CancelProcessJob { .. } => "Cancel owned verification job",
-        ToolInput::Extension { .. } => "Use reviewed extension",
+        ToolInput::Extension { operation } => match operation {
+            argentum_domain::extensions::ExtensionOperation::Invoke { .. } => {
+                "Use a connected server"
+            }
+            argentum_domain::extensions::ExtensionOperation::ReadResource { .. } => {
+                "Read from a connected server"
+            }
+            _ => "Look at the connected servers",
+        },
         ToolInput::DesktopListWindows { .. } => "List desktop windows",
         ToolInput::DesktopInspect { .. } => "Inspect desktop element tree",
         ToolInput::DesktopInvoke { .. } => "Invoke desktop element",
@@ -12715,12 +12829,8 @@ fn tool_target(input: &ToolInput) -> String {
         ToolInput::UpdateUi { patch } => patch.describe(),
         ToolInput::InspectApp { .. } => "Argentum".to_owned(),
         ToolInput::UpdateApp { patch } => patch.describe(),
-        ToolInput::Extension { operation } => format!(
-            "reviewed extension operation {}",
-            hex::encode(Sha256::digest(
-                serde_json::to_vec(operation).unwrap_or_default()
-            ))
-        ),
+        // The runtime names the server with `server_target`.
+        ToolInput::Extension { .. } => "connected server".to_owned(),
         ToolInput::DesktopListWindows { max_windows } => {
             format!("desktop window enumeration; limit {max_windows}")
         }
@@ -14146,6 +14256,41 @@ fn bounded_tool_result(result: ToolResult) -> String {
 /// and say how much is hidden; the approval still binds the whole command.
 const APPROVAL_COMMAND_LIMIT: usize = 2_000;
 
+/// Characters that change how text looks without being seen themselves.
+fn invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
+/// The input of a server's tool on one line, for the person approving it. What would
+/// not be seen is written out, and a long one says how much is missing.
+fn approval_input_text(arguments: &serde_json::Value) -> String {
+    let whole = arguments.to_string();
+    let mut shown = String::new();
+    let mut used = 0;
+    for character in whole.chars() {
+        if used + character.len_utf8() > MAX_SHOWN_INPUT_BYTES {
+            break;
+        }
+        used += character.len_utf8();
+        if character.is_control() || invisible(character) {
+            shown.push_str(&format!("\\u{{{:04x}}}", u32::from(character)));
+        } else {
+            shown.push(character);
+        }
+    }
+    if used < whole.len() {
+        shown.push_str(&format!(" [{} more bytes not shown]", whole.len() - used));
+    }
+    shown
+}
+
 /// The command exactly as it will run, for the person approving it. Control
 /// characters and Unicode direction overrides are written out as escapes, so a
 /// command cannot make the prompt show something other than what runs.
@@ -14156,16 +14301,8 @@ fn approval_command_text(command: &str) -> String {
         if used >= APPROVAL_COMMAND_LIMIT {
             break;
         }
-        let hidden = (character.is_control() && character != '\n' && character != '\t')
-            || matches!(
-                character,
-                '\u{061c}'
-                    | '\u{200b}'..='\u{200f}'
-                    | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{feff}'
-            );
-        if hidden {
+        let hidden = character.is_control() && character != '\n' && character != '\t';
+        if hidden || invisible(character) {
             shown.push_str(&format!("\\u{{{:04x}}}", u32::from(character)));
         } else {
             shown.push(character);
@@ -14838,6 +14975,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::AssistantDelta { .. }
         | AppEvent::AssistantReasoningDelta { .. }
         | AppEvent::ApprovalGrantsSnapshot { .. }
+        | AppEvent::StandingApprovalsLoaded { .. }
         | AppEvent::AgentHooksSnapshot { .. }
         | AppEvent::ExecutionAuditSnapshot { .. }
         | AppEvent::VerificationEvidenceSnapshot { .. }
@@ -15018,6 +15156,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ApprovalGrantIssued(_)
         | AppEvent::ApprovalGrantRevoked { .. }
         | AppEvent::ApprovalGrantsSnapshot { .. }
+        | AppEvent::StandingApprovalsLoaded { .. }
         | AppEvent::AgentHooksSnapshot { .. }
         | AppEvent::ExecutionAuditSnapshot { .. }
         | AppEvent::VerificationEvidenceSnapshot { .. }
@@ -15071,6 +15210,7 @@ mod tests {
     mod minimax_continuation_tests;
     mod module_tests;
     mod parallel_read_tests;
+    mod request_refresh_tests;
     mod review_tests;
     mod routed_model_tests;
     mod session_title_tests;
@@ -15125,7 +15265,7 @@ mod tests {
         }
     }
 
-    struct TestRuntime {
+    pub(crate) struct TestRuntime {
         approval_responder: Option<InteractiveApprovalResponder>,
         runtime: RuntimeService,
         issuer: argentum_security::LocalAuthorityIssuer,
@@ -15141,7 +15281,7 @@ mod tests {
     }
 
     impl TestRuntime {
-        async fn dispatch(&self, command: AppCommand) -> Result<(), RuntimeError> {
+        pub(crate) async fn dispatch(&self, command: AppCommand) -> Result<(), RuntimeError> {
             let Some(action) = self.runtime.required_local_authority_action(&command)? else {
                 return self.runtime.dispatch(command).await;
             };
@@ -15804,21 +15944,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_project_stays_minimal_after_its_layout_is_saved() {
+    async fn a_new_project_shows_the_everyday_parts_after_its_layout_is_saved() {
         let (runtime, _requests, _workspace_dir) = interface_tool_runtime("ui_inspect", "{}");
         runtime
             .store
             .save_layout(&runtime.layout_key, &LayoutProfile::default())
             .expect("saved");
         let snapshot = runtime.harness_snapshot().expect("snapshot");
-        assert_eq!(snapshot.selected_profile_id, "focused");
+        assert_eq!(snapshot.selected_profile_id, "standard");
         let on: Vec<_> = snapshot
             .surfaces
             .iter()
             .filter(|surface| surface.configurable && surface.visible)
             .map(|surface| surface.id)
             .collect();
-        assert_eq!(on, [SurfaceId::Reasoning]);
+        assert_eq!(on.len(), 4);
+        assert!(on.contains(&SurfaceId::Sessions) && on.contains(&SurfaceId::Reasoning));
     }
 
     #[tokio::test]
@@ -16805,7 +16946,7 @@ mod tests {
                 .harness_snapshot()
                 .expect("second snapshot")
                 .selected_profile_id,
-            "focused"
+            "standard"
         );
     }
 
@@ -24341,7 +24482,7 @@ mod tests {
             .any(|event| matches!(event, AppEvent::RestoreCompleted(result) if result.deleted)));
     }
 
-    fn runtime_with_providers(
+    pub(crate) fn runtime_with_providers(
         providers: ProviderRegistry,
     ) -> (TestRuntime, broadcast::Receiver<AppEvent>) {
         let workspace_dir = tempfile::tempdir().expect("workspace");
@@ -24359,7 +24500,7 @@ mod tests {
         (runtime, events)
     }
 
-    fn drain_events(events: &mut broadcast::Receiver<AppEvent>) -> Vec<AppEvent> {
+    pub(crate) fn drain_events(events: &mut broadcast::Receiver<AppEvent>) -> Vec<AppEvent> {
         let mut emitted = Vec::new();
         loop {
             match events.try_recv() {
