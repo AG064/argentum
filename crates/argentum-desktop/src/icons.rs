@@ -40,6 +40,7 @@ icons![
     "cpu",
     "database",
     "dot",
+    "download",
     "effort",
     "ellipsis",
     "external-link",

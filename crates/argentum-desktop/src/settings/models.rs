@@ -224,6 +224,7 @@ impl Settings {
         }
         rows.push(self.fact("Address", profile.endpoint.clone(), cx));
         rows.push(self.connection(&id, cx));
+        rows.extend(self.account_left(&id, cx));
         // The provider does not say how much a model of an own server can hold.
         let own = profile.id == ANY_SERVER || profile.id.starts_with("server-");
         if own {
@@ -264,6 +265,44 @@ impl Settings {
                 .into_any_element(),
         );
         sections
+    }
+
+    /// What is left on the account, where the provider says it.
+    fn account_left(&self, id: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !self.known.says_left(id) {
+            return Vec::new();
+        }
+        let left = self.known.left(id, super::usage::now());
+        let trouble = self.known.reports.get(id).map(|(_, trouble)| trouble);
+        let trouble = trouble.filter(|trouble| !trouble.is_empty());
+        let Some(left) = left else {
+            // Nothing to say is no trouble. A reading that failed is one.
+            let trouble = trouble.map(|trouble| {
+                let why = argentum_view::desk::problem(trouble).text;
+                row(name("Balance", Some(why.into()), cx), div(), cx).into_any_element()
+            });
+            return trouble.into_iter().collect();
+        };
+        let mut rows = Vec::new();
+        if let Some(balance) = left.balance {
+            let more = balance.lines.join(", ");
+            let more = (balance.lines.len() > 1).then_some(more);
+            rows.push(
+                row(
+                    name("Balance", more.map(Into::into), cx),
+                    div()
+                        .text_size(theme(cx).size(13.))
+                        .text_color(theme(cx).text_2)
+                        .child(balance.remaining),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        for window in &left.windows {
+            rows.push(self.window_row(window.name(), window, cx));
+        }
+        rows
     }
 
     fn connection(&self, id: &SharedString, cx: &mut Context<Self>) -> AnyElement {

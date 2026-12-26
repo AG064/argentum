@@ -867,7 +867,7 @@ impl Element for FieldText {
             }
             let origin = bounds.origin - point(field.slide, field.scroll);
             let mut back = Vec::new();
-            if !field.selected.is_empty() {
+            if focused && !field.selected.is_empty() {
                 let (from, to) = (
                     field.place(field.selected.start),
                     field.place(field.selected.end),

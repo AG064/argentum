@@ -59,6 +59,20 @@ impl Tools {
     pub(super) fn expect(&self, job: &Job) -> Option<Turn> {
         let mut state = self.state();
         state.sounds.expect(job);
+        match job {
+            Job::Ask { chat, id, .. } => {
+                let asked = (*id, self.closing.child_token());
+                if let Some((_, before)) = state.asked.insert(*chat, asked) {
+                    before.cancel();
+                }
+            }
+            Job::LeaveAsk { chat } => {
+                if let Some((_, asked)) = state.asked.remove(chat) {
+                    asked.cancel();
+                }
+            }
+            _ => {}
+        }
         if let Job::LeaveItem { item } = job {
             state.items.get(item)?.stop.cancel();
             return None;

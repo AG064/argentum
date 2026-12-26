@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! The status bar, what is left on an account, and when that is read.
+
+use argentum_view::{desk::Order, domain::AppCommand, panel::Tab};
+
+use super::*;
+
+impl Desk {
+    fn turn(&mut self, setting: &'static str) {
+        self.shell(|shell, _, cx| {
+            let settings = shell.settings().clone();
+            settings.update(cx, |settings, cx| settings.turn_on(setting, cx));
+        });
+        self.draw();
+    }
+
+    /// The names of what is on screen that hold these words.
+    fn with_words(&mut self, words: &str) -> Vec<String> {
+        self.draw();
+        let spots = SPOTS.with_borrow(Clone::clone);
+        let names = spots.into_iter().map(|(name, _)| name.to_string());
+        names.filter(|name| name.contains(words)).collect()
+    }
+
+    fn reads(&mut self) -> usize {
+        let sent = self.sent();
+        let reads = sent
+            .iter()
+            .filter(|order| matches!(order, Order::App(AppCommand::LoadUsage { .. })));
+        reads.count()
+    }
+}
+
+#[test]
+fn the_status_bar_shows_the_numbers_that_are_chosen() {
+    let mut desk = Desk::new();
+    desk.shell(|shell, _, cx| shell.show_session(1, cx));
+    assert!(desk.with_words(" left").is_empty());
+    desk.turn("shown.status-bar");
+    let left = desk.with_words("k left");
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(desk.with_words("% from cache").is_empty());
+    for item in ["bar.cost", "bar.limits", "bar.cache_hits"] {
+        desk.turn(item);
+    }
+    // A change of a setting is stored after a moment, and then the numbers come.
+    desk.arrive();
+    assert_eq!(desk.with_words("% from cache"), ["78% from cache"]);
+    assert_eq!(desk.with_words("$18.40 left"), ["$18.40 left"]);
+    // A number opens what tells more about it, and closes it again.
+    let left = left[0].clone();
+    desk.click(&left);
+    assert_eq!(
+        desk.shell(|shell, _, _| shell.desk().side().tab()),
+        Some(Tab::Context)
+    );
+    desk.click(&left);
+    assert_eq!(desk.shell(|shell, _, _| shell.desk().side().tab()), None);
+}
+
+#[test]
+fn what_is_left_is_read_at_first_and_after_a_run() {
+    let mut desk = Desk::new();
+    assert_eq!(desk.reads(), 1);
+    // The place of the month tells the money that is left too.
+    assert_eq!(desk.with_words("Balance $18.40").len(), 1);
+    desk.types("Go on");
+    desk.click("Send");
+    desk.comes("Allow once");
+    assert_eq!(desk.reads(), 0);
+    desk.shell(|shell, _, _| shell.wait_to_answer());
+    desk.click("Allow once");
+    desk.arrive();
+    assert!(!desk.shell(|shell, _, _| shell.live()));
+    assert_eq!(desk.reads(), 1);
+}
+
+#[test]
+fn the_page_of_a_provider_tells_what_is_left() {
+    let mut desk = Desk::new();
+    desk.sent();
+    desk.shell(|shell, window, cx| {
+        shell.show_settings(Some(Place::Models), window, cx);
+        let settings = shell.settings().clone();
+        settings.update(cx, |settings, cx| {
+            settings.show_provider("deepseek", window, cx);
+        });
+    });
+    desk.draw();
+    assert_eq!(desk.reads(), 1);
+    let left = desk.shell(|shell, _, cx| {
+        let known = shell.settings().read(cx).known();
+        known.left("deepseek", 0).expect("a balance")
+    });
+    assert_eq!(left.balance.expect("a balance").remaining, "18.40 USD");
+}

@@ -8,6 +8,8 @@ mod goal;
 mod market;
 mod rewind;
 mod settings;
+#[cfg(feature = "pictures")]
+pub use settings::left;
 mod side;
 
 use std::{collections::HashMap, sync::Arc};
@@ -217,7 +219,11 @@ fn profile(id: &str, label: &str, model: &str, selected: bool) -> ProviderProfil
         } else {
             ProviderKind::OpenAiCompatible
         },
-        endpoint: format!("https://{id}.example/v1/"),
+        endpoint: match id {
+            "deepseek" => "https://api.deepseek.com/v1/".into(),
+            "opencode-go" => "https://opencode.ai/inference/go/openai/v1".into(),
+            _ => format!("https://{id}.example/v1/"),
+        },
         model: model.into(),
         selected,
     }

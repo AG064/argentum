@@ -448,6 +448,26 @@ impl Settings {
         &self.known
     }
 
+    /// What to ask for, to know what is left on the account in use.
+    pub fn read_left(&mut self, after_run: bool, now: u64) -> Vec<Order> {
+        self.known.read_left(after_run, now)
+    }
+
+    /// What the page needs that depends on what is here.
+    fn read_accounts(&mut self, place: Place) -> Vec<Order> {
+        match place {
+            Place::Usage | Place::Sources => self.known.read_accounts(usage::now()),
+            Place::Provider => {
+                let id = self.provider.clone();
+                self.known
+                    .read_account(&id, usage::now())
+                    .into_iter()
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Everything is as it is before the window was ever used.
     #[cfg(any(test, feature = "pictures"))]
     pub fn never_used(&mut self) {
@@ -652,7 +672,9 @@ impl Settings {
         if place == Place::Models {
             cx.emit(SettingsEvent::Models);
         }
-        cx.emit(SettingsEvent::Order(Known::wanted(place)));
+        let mut orders = Known::wanted(place);
+        orders.extend(self.read_accounts(place));
+        cx.emit(SettingsEvent::Order(orders));
         cx.notify();
     }
 

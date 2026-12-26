@@ -6,8 +6,9 @@
 
 use std::sync::Arc;
 
+use argentum_runtime::{AsideNews, AsideTurn};
 use argentum_view::{
-    desk::{Earlier, Found, News, Returned, Rewind, problem},
+    desk::{Earlier, Found, Heard, News, Returned, Rewind, problem},
     domain::{AppCommand, SessionId, context_summary::CompactionStatus, session_work::PutBack},
     jobs::{Job, Report},
     panel::Filled,
@@ -54,6 +55,20 @@ impl Desk {
                 let put = apart(move || Ok(put_back(&local, files)));
                 Report::Returned(put.await?)
             }
+            Job::Export { chat, path } => {
+                let secrets = self.tools.secrets.clone();
+                let file = path.clone();
+                let written = apart(move || {
+                    let export = local.export_session(chat, secrets.as_ref());
+                    let json = export.map_err(plain)?.json;
+                    std::fs::write(&file, json)
+                        .map_err(|error| format!("The file could not be written. {error}"))
+                });
+                Report::Exported {
+                    path,
+                    trouble: written.await.err(),
+                }
+            }
             Job::FindFiles { text } => {
                 let found = apart(move || {
                     let (files, more) = local.find_files(&text).map_err(plain)?;
@@ -78,10 +93,67 @@ impl Desk {
                 };
                 Report::SummedUp { chat, why }
             }
+            Job::Ask {
+                chat,
+                id,
+                earlier,
+                question,
+            } => {
+                self.answer_aside(chat, id, earlier, &question).await;
+                return Ok(());
+            }
             _ => return Ok(()),
         };
         self.report(report);
         Ok(())
+    }
+
+    async fn answer_aside(
+        &self,
+        chat: SessionId,
+        id: u64,
+        earlier: Vec<(String, String)>,
+        question: &str,
+    ) {
+        // It was stopped before it began.
+        let stop = match self.tools.state().asked.get(&chat) {
+            Some((asked, stop)) if *asked == id => stop.clone(),
+            _ => return,
+        };
+        let earlier: Vec<_> = earlier
+            .into_iter()
+            .map(|(question, answer)| AsideTurn { question, answer })
+            .collect();
+        let say = |heard| self.report(Report::Aside { chat, id, heard });
+        let mut thinks = false;
+        let answer = self
+            .local
+            .ask_aside(chat, &earlier, question, &stop, |news| {
+                say(match news {
+                    AsideNews::Thinking if thinks => return,
+                    AsideNews::Thinking => {
+                        thinks = true;
+                        Heard::Thinking
+                    }
+                    AsideNews::Text(text) => Heard::Text(text.to_owned()),
+                    AsideNews::Again => Heard::Again,
+                });
+            })
+            .await;
+        {
+            let mut state = self.tools.state();
+            if state
+                .asked
+                .get(&chat)
+                .is_some_and(|(asked, _)| *asked == id)
+            {
+                state.asked.remove(&chat);
+            }
+        }
+        say(match answer {
+            Ok(_) => Heard::Done,
+            Err(error) => Heard::Failed(error.to_string()),
+        });
     }
 
     /// Takes a chat back to before a run, and its files first. Either all of it goes

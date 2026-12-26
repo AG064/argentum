@@ -27,9 +27,10 @@ use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions
 
 pub fn prepare(cx: &mut App, preferences: &UiPreferences) {
     cx.set_global(theme::Theme::new(preferences));
+    // The last one wins, so the keys of a part come after those of the window.
+    shell::bind(cx);
     field::bind(cx);
     chat::bind(cx);
-    shell::bind(cx);
     settings::bind(cx);
     market::bind(cx);
 }

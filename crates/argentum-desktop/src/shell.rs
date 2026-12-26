@@ -3,16 +3,19 @@
 
 //! The window: sidebar, conversation or start page, message box and questions.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use argentum_view::{
     access::Mode,
-    desk::{Desk, Order},
+    desk::{Desk, EXPLAIN, Order},
     domain::{AppCommand, ApprovalId, ApprovalScope, RunId, SessionId, UiPreferences},
     jobs::Job,
     market::{Shelf, catalog, offered},
     settings::Place,
-    turn::Act,
+    turn::{Act, Turn},
     voice::{Ear, Voice},
 };
 use gpui::{
@@ -36,6 +39,7 @@ use crate::{
 };
 
 mod above;
+mod aside;
 mod ask;
 mod attach;
 mod changes;
@@ -43,9 +47,11 @@ mod composer;
 mod goal;
 mod link;
 mod panel;
+mod reader;
 mod rewind;
 mod search;
 mod side;
+mod status;
 mod tree;
 mod viewer;
 mod voice;
@@ -71,6 +77,7 @@ actions!(
         PreviousControl,
         OpenSettings,
         Dictate,
+        AskAside,
         Search
     ]
 );
@@ -84,6 +91,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-enter", SendAfter, None),
         KeyBinding::new("ctrl-shift-d", Dictate, None),
+        KeyBinding::new("ctrl-;", AskAside, None),
         KeyBinding::new("escape", StopRun, None),
         KeyBinding::new("tab", NextControl, None),
         KeyBinding::new("shift-tab", PreviousControl, None),
@@ -131,6 +139,18 @@ enum Undo {
     Back,
     /// Closes the window although a run works.
     Close,
+    /// Shows the file a chat was written into.
+    Exported,
+}
+
+impl Undo {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Close => "Close",
+            Self::Exported => "Show in folder",
+            _ => "Undo",
+        }
+    }
 }
 
 struct Toast {
@@ -184,6 +204,12 @@ pub struct Shell {
     beside: Beside,
     /// Finds a file of the project.
     seek_files: Entity<Field>,
+    /// The questions on the side of the open chat, and where the next one is written.
+    aside: Entity<Chat>,
+    aside_field: Entity<Field>,
+    /// A web page, and the address above it.
+    sheet: Entity<Chat>,
+    address: Entity<Field>,
     /// A mode that waits for a clear yes.
     wanted: Option<Mode>,
     /// The plan shows all its steps.
@@ -206,10 +232,12 @@ pub struct Shell {
     /// Counts the seconds of a dictation.
     ticks: Option<Task<()>>,
     toast: Option<Toast>,
+    /// The file the last chat was written into.
+    exported: Option<PathBuf>,
     toast_ends: Option<Task<()>>,
     leaves: bool,
     _minutes: Task<()>,
-    _watch: [Subscription; 10],
+    _watch: [Subscription; 14],
 }
 
 impl Focusable for Shell {
@@ -230,7 +258,30 @@ impl Shell {
         let seek = cx.new(|cx| Field::new("Search", "Search", 1, cx));
         let find = cx.new(|cx| Field::new("Find a model", "Find a model", 1, cx));
         let seek_files = cx.new(|cx| Field::new("Find a file", "Find a file", 1, cx));
+        let aside = cx.new(Chat::in_card);
+        let aside_field = cx.new(|cx| Field::new("Side question", EXPLAIN, 6, cx));
+        let sheet = cx.new(Chat::of_page);
+        let address = cx.new(|cx| Field::new("Web address", "Web address", 1, cx));
         let watch = [
+            cx.subscribe_in(&sheet, window, |this, _, event, window, cx| {
+                this.page_says(event, window, cx);
+            }),
+            cx.subscribe_in(&address, window, |this, _, event, window, cx| {
+                if matches!(event, FieldEvent::Submitted) {
+                    this.open_address(window, cx);
+                }
+            }),
+            cx.subscribe_in(&aside, window, |this, _, event, window, cx| {
+                this.aside_says(event, window, cx);
+            }),
+            cx.subscribe_in(
+                &aside_field,
+                window,
+                |this, _, event, window, cx| match event {
+                    FieldEvent::Submitted => this.ask_aside(window, cx),
+                    FieldEvent::Changed => cx.notify(),
+                },
+            ),
             cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
                 FieldEvent::Submitted => this.send(window, cx),
                 FieldEvent::Changed => this.written(cx),
@@ -309,7 +360,11 @@ impl Shell {
                 cx.background_executor()
                     .timer(Duration::from_secs(60))
                     .await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let goes = this.update(cx, |this, cx| {
+                    this.settle(cx);
+                    cx.notify();
+                });
+                if goes.is_err() {
                     return;
                 }
             }
@@ -359,6 +414,10 @@ impl Shell {
             viewed: None,
             beside: Beside::default(),
             seek_files,
+            aside,
+            aside_field,
+            sheet,
+            address,
             wanted: None,
             unfolded: false,
             goal_open: false,
@@ -373,6 +432,7 @@ impl Shell {
             voice: Voice::default(),
             ticks: None,
             toast: None,
+            exported: None,
             toast_ends: None,
             leaves: false,
             _minutes: minutes,
@@ -653,7 +713,7 @@ impl Shell {
     }
 
     /// Works in another folder. The window starts over with what is there.
-    fn show_project(&mut self, folder: std::path::PathBuf, cx: &mut Context<Self>) {
+    fn show_project(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         self.leave_place();
         self.close_file(cx);
         self.store_drafts(cx);
@@ -685,6 +745,35 @@ impl Shell {
             Some(folder) => self.show_project(folder, cx),
             None => self.say("The folder could not be made".into(), None, cx),
         }
+    }
+
+    /// Lets the person choose where a chat is written to.
+    fn export(&mut self, chat: SessionId, cx: &mut Context<Self>) {
+        let folder = std::env::home_dir().unwrap_or_default();
+        let documents = folder.join("Documents");
+        let folder = if documents.is_dir() {
+            documents
+        } else {
+            folder
+        };
+        let name = self.desk.file_name(chat);
+        let chosen = cx.prompt_for_new_path(&folder, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else {
+                return;
+            };
+            this.update(cx, |this, cx| this.export_to(chat, path, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn export_to(&mut self, chat: SessionId, mut path: PathBuf, cx: &mut Context<Self>) {
+        if path.extension().is_none() {
+            path.set_extension("json");
+        }
+        self.pass(Order::Job(Job::Export { chat, path }), cx);
+        self.settle(cx);
     }
 
     /// Lets the person choose a folder with the system's own window.
@@ -731,6 +820,8 @@ impl Shell {
                     self.show_chat(chat, cx);
                 }
             }
+            ChatEvent::Picked(pick, text) => self.picked(*pick, text, window, cx),
+            ChatEvent::Follow(link) => self.open_link(link, cx),
             ChatEvent::Read(row) => {
                 self.read_aloud(*row);
                 cx.notify();
@@ -1246,6 +1337,7 @@ impl Shell {
             )
             .children(self.above(cx))
             .child(self.composer(window, cx))
+            .children(self.status(cx))
             .child(self.recent(cx))
     }
 
@@ -1340,6 +1432,11 @@ impl Shell {
                 self.store_drafts(cx);
                 window.remove_window();
             }
+            Undo::Exported => {
+                if let Some(path) = &self.exported {
+                    cx.reveal_path(path);
+                }
+            }
         }
     }
 
@@ -1359,12 +1456,9 @@ impl Shell {
             Undo::Archive(chat) => self.desk.row(*chat).is_some_and(|row| row.archived),
             Undo::Back => !self.beside.back.is_empty() && self.desk.can_put_back(),
             Undo::Close => true,
+            Undo::Exported => self.exported.is_some(),
         });
-        let word = if undo == Some(Undo::Close) {
-            "Close"
-        } else {
-            "Undo"
-        };
+        let word = undo.map_or("", Undo::word);
         let body = div()
             .id("toast")
             .role(Role::Status)
@@ -1424,16 +1518,18 @@ impl Shell {
     }
 
     fn dock(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = self.status(cx);
         div()
             .flex_none()
             .w_full()
             .px(px(24.))
-            .pb(px(18.))
+            .pb(px(if status.is_some() { 6. } else { 18. }))
             .flex()
             .flex_col()
             .items_center()
             .children(self.above(cx))
             .child(self.composer(window, cx))
+            .children(status)
     }
 }
 
@@ -1538,7 +1634,14 @@ impl Render for Shell {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(div().flex_1().min_h_0().child(self.chat.clone()))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.chat.clone())
+                        .children(self.aside_card(cx)),
+                )
                 .child(self.dock(window, cx))
                 .into_any_element()
         };
@@ -1610,6 +1713,8 @@ impl Render for Shell {
                 } else if !this.in_market && this.slash_close(cx) {
                 } else if this.in_market {
                     this.market.update(cx, |market, cx| market.back(window, cx));
+                } else if this.is_in_aside(window, cx) {
+                    this.leave_aside(window, cx);
                 } else if !this.hush(cx) && !this.stop_rewriting(cx) && this.live() {
                     this.stop(cx);
                 }
@@ -1617,6 +1722,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Dictate, _, cx| {
                 if !this.in_settings && !this.in_market && this.desk.ready() {
                     this.dictate(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AskAside, window, cx| {
+                if !this.in_settings && !this.in_market {
+                    this.turn_aside(window, cx);
                 }
             }))
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
