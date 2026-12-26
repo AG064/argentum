@@ -247,6 +247,8 @@ impl IgnoreRule {
 enum SearchKind {
     Text(TextSearch),
     Filename(String),
+    /// These letters anywhere in the path inside the workspace, in lower case.
+    PathPart(String),
 }
 
 #[derive(Debug)]
@@ -451,6 +453,28 @@ pub(crate) fn workspace_filenames<C: FnMut() -> bool>(
     Ok(walker.into_filename_report())
 }
 
+/// Files whose path has these letters in it, whatever their case.
+pub(crate) fn workspace_files_with(
+    broker: &CapabilityBroker,
+    relative: &Path,
+    letters: &str,
+    max_results: usize,
+) -> Result<WorkspaceSearchReport<WorkspaceFilenameMatch>, WorkspaceError> {
+    let root = broker.root().to_path_buf();
+    let mut walker = SearchWalker::new(
+        Some(broker),
+        Some(&root),
+        root.join(relative),
+        Some(relative.to_path_buf()),
+        SearchKind::PathPart(letters.replace('\\', "/").to_lowercase()),
+        max_results,
+        || false,
+    )?;
+    walker.load_workspace_ignore_chain(relative)?;
+    walker.walk_scope()?;
+    Ok(walker.into_filename_report())
+}
+
 pub(crate) fn ambient_text<C: FnMut() -> bool>(
     base: &Path,
     query: &str,
@@ -511,7 +535,7 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
         if max_results == 0 {
             return Err(WorkspaceError::LimitExceeded("search results"));
         }
-        if matches!(&kind, SearchKind::Filename(pattern) if pattern.len() > MAX_SEARCH_QUERY_BYTES)
+        if matches!(&kind, SearchKind::Filename(pattern) | SearchKind::PathPart(pattern) if pattern.len() > MAX_SEARCH_QUERY_BYTES)
         {
             return Err(WorkspaceError::LimitExceeded("search query"));
         }
@@ -902,7 +926,7 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
         // the window are passed over unread.
         let (offset, limit) = match &self.kind {
             SearchKind::Text(text) => (text.file_offset, text.file_limit),
-            SearchKind::Filename(_) => (0, MAX_SEARCH_FILES),
+            SearchKind::Filename(_) | SearchKind::PathPart(_) => (0, MAX_SEARCH_FILES),
         };
         let ordinal = self.files_seen;
         self.files_seen = self.files_seen.saturating_add(1);
@@ -923,15 +947,13 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
                     .map(|value| value.to_string_lossy())
                     .unwrap_or_default();
                 if wildcard_matches(pattern, &name) {
-                    self.report.matches_observed = self.report.matches_observed.saturating_add(1);
-                    self.add_match(SearchMatch::Filename(WorkspaceFilenameMatch {
-                        path: self.display_path(relative, path),
-                    }));
-                    if self.report.matches.len() >= self.max_results {
-                        self.report
-                            .incomplete(WorkspaceSearchStopReason::ResultLimit);
-                        self.stop = true;
-                    }
+                    self.found_file(relative, path);
+                }
+            }
+            SearchKind::PathPart(letters) => {
+                let shown = self.display_path(relative, path).replace('\\', "/");
+                if shown.to_lowercase().contains(letters.as_str()) {
+                    self.found_file(relative, path);
                 }
             }
             SearchKind::Text(_) => {
@@ -1024,7 +1046,7 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
             }
             let matched = match &self.kind {
                 SearchKind::Text(search) => search.matcher.is_match(line),
-                SearchKind::Filename(_) => false,
+                SearchKind::Filename(_) | SearchKind::PathPart(_) => false,
             };
             if matched {
                 let before_start = index.saturating_sub(before_context_requested.into());
@@ -1084,6 +1106,18 @@ impl<'a, C: FnMut() -> bool> SearchWalker<'a, C> {
                     return;
                 }
             }
+        }
+    }
+
+    fn found_file(&mut self, relative: &Path, path: &Path) {
+        self.report.matches_observed = self.report.matches_observed.saturating_add(1);
+        self.add_match(SearchMatch::Filename(WorkspaceFilenameMatch {
+            path: self.display_path(relative, path),
+        }));
+        if self.report.matches.len() >= self.max_results {
+            self.report
+                .incomplete(WorkspaceSearchStopReason::ResultLimit);
+            self.stop = true;
         }
     }
 

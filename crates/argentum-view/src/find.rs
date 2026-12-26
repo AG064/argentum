@@ -9,6 +9,7 @@ use argentum_domain::SessionId;
 use crate::{
     desk::{ago, Desk},
     market::Shelf,
+    panel::Tab,
     settings::{self, Book, Hit, Place},
     words::{rank, terms},
 };
@@ -21,6 +22,12 @@ pub enum Deed {
     Model,
     Permissions,
     Dictate,
+    Goal,
+    /// A part of the panel beside the chat.
+    Panel(Tab),
+    SumUp,
+    /// Goes on in a new chat, and leaves this one as it is.
+    GoOn,
     Folder,
     Sidebar,
     Market,
@@ -29,12 +36,19 @@ pub enum Deed {
 }
 
 impl Deed {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 17] = [
         Self::NewChat,
         Self::Attach,
         Self::Model,
         Self::Permissions,
         Self::Dictate,
+        Self::Goal,
+        Self::Panel(Tab::Work),
+        Self::Panel(Tab::Changes),
+        Self::Panel(Tab::Files),
+        Self::Panel(Tab::Context),
+        Self::SumUp,
+        Self::GoOn,
         Self::Folder,
         Self::Sidebar,
         Self::Market,
@@ -58,6 +72,10 @@ impl Deed {
             Self::Model => "Choose a model",
             Self::Permissions => "Change permissions",
             Self::Dictate => "Dictate",
+            Self::Goal => "Goal",
+            Self::Panel(tab) => tab.label(),
+            Self::SumUp => "Summarize earlier messages",
+            Self::GoOn => "Continue in a new chat",
             Self::Folder => "Open a folder",
             Self::Sidebar => "Show or hide the sidebar",
             Self::Market => "Marketplace",
@@ -73,6 +91,13 @@ impl Deed {
             Self::Model => "switch provider llm thinking",
             Self::Permissions => "mode approvals access full ask",
             Self::Dictate => "voice speak microphone record",
+            Self::Goal => "target objective until done autonomous limits checks",
+            Self::Panel(Tab::Work) => "side panel plan steps activity timeline",
+            Self::Panel(Tab::Changes) => "side panel diff git edited files review",
+            Self::Panel(Tab::Files) => "side panel folder tree browse open",
+            Self::Panel(Tab::Context) => "side panel tokens usage window requests",
+            Self::SumUp => "compact context shorten tokens summary",
+            Self::GoOn => "fork branch copy duplicate session",
             Self::Folder => "project workspace switch",
             Self::Sidebar => "panel chats list",
             Self::Market => "modules plugins skills servers mcp themes models store",
@@ -88,6 +113,13 @@ impl Deed {
             Self::Model => "cpu",
             Self::Permissions => "shield-check",
             Self::Dictate => "mic",
+            Self::Goal => "target",
+            Self::Panel(Tab::Work) => "workflow",
+            Self::Panel(Tab::Changes) => "file-diff",
+            Self::Panel(Tab::Files) => "file",
+            Self::Panel(Tab::Context) => "gauge",
+            Self::SumUp => "archive",
+            Self::GoOn => "git-fork",
             Self::Folder => "folder",
             Self::Sidebar => "panel-left",
             Self::Market => "boxes",
@@ -158,6 +190,19 @@ impl Around<'_> {
             Deed::Dictate => self.listens,
             Deed::Model => !self.desk.providers().is_empty(),
             Deed::Permissions => self.desk.mode().is_some(),
+            Deed::Goal => {
+                self.book.get("shown.goal").on() && self.desk.ready() && !self.desk.is_busy()
+            }
+            Deed::Panel(tab) => {
+                self.desk.ready() && tab.shown_by().iter().any(|id| self.book.get(id).on())
+            }
+            Deed::SumUp => {
+                self.desk.open().is_some() && !self.desk.is_busy() && !self.desk.is_summing()
+            }
+            Deed::GoOn => {
+                let open = self.desk.open();
+                open.is_some_and(|chat| self.desk.can_continue_chat(chat))
+            }
             _ => true,
         }
     }

@@ -16,9 +16,12 @@ use super::{ProjectId, SessionId, StoreError};
 
 /// Session ids whose messages match `?` (an FTS5 expression from
 /// [`match_expression`]) in project `?`.
-pub(super) const MATCHING_SESSIONS_SQL: &str = "SELECT m.session_id FROM message_search \
+pub(super) const MATCHING_SESSIONS_SQL: &str = concat!(
+    "SELECT m.session_id FROM message_search \
      JOIN conversation_messages m ON m.rowid = message_search.rowid \
-     WHERE message_search MATCH ? AND m.project_id = ?";
+     WHERE message_search MATCH ? AND m.project_id = ? AND",
+    super::run_places::in_chat!("m.run_id")
+);
 
 /// The longest piece of a message shown under a matching session.
 const MAX_SNIPPET_CHARS: usize = 160;
@@ -103,10 +106,13 @@ pub(super) fn snippet(
 ) -> Result<Option<String>, StoreError> {
     let text = connection
         .query_row(
-            "SELECT snippet(message_search, 0, '', '', '...', 16) FROM message_search
-             JOIN conversation_messages m ON m.rowid = message_search.rowid
-             WHERE message_search MATCH ?1 AND m.project_id = ?2 AND m.session_id = ?3
-             ORDER BY m.created_at DESC LIMIT 1",
+            concat!(
+                "SELECT snippet(message_search, 0, '', '', '...', 16) FROM message_search
+                 JOIN conversation_messages m ON m.rowid = message_search.rowid
+                 WHERE message_search MATCH ?1 AND m.project_id = ?2 AND m.session_id = ?3 AND",
+                super::run_places::in_chat!("m.run_id"),
+                "ORDER BY m.created_at DESC LIMIT 1"
+            ),
             params![expression, project_id.to_string(), session_id.to_string()],
             |row| row.get::<_, String>(0),
         )

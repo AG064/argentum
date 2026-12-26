@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use argentum_view::compose::Raw;
+use argentum_view::{compose::Raw, goal::Own};
 
 use super::*;
 use crate::host::{
@@ -21,11 +21,34 @@ fn until(desk: &mut Desk, what: &str, is: impl Fn(&mut Desk) -> bool) {
         assert!(
             began.elapsed() < Duration::from_secs(60),
             "waited for {what}: {:?}",
-            desk.shell(|shell, _, _| (shell.desk().notice().cloned(), shell.sent.clone()))
+            desk.shell(|shell, _, cx| {
+                let said = shell.chat().read(cx).everything();
+                let last = shell.sent.len().saturating_sub(4);
+                (
+                    shell.desk().notice().cloned(),
+                    shell.desk().goal_shown(0),
+                    said,
+                    shell.sent[last..].to_vec(),
+                )
+            })
         );
         std::thread::sleep(Duration::from_millis(10));
         desk.draw();
     }
+}
+
+/// Goes through the first start with the stand-in as the model.
+fn begin(desk: &mut Desk, host: &Host, model: &Model) {
+    until(desk, "the start", |desk| desk.sees("Connect a model"));
+    connect(&host.orders(), model);
+    until(desk, "the model", |desk| {
+        desk.shell(|shell, _, _| shell.desk().model() == Some("stand-in"))
+    });
+    until(desk, "an answer to the step", |desk| desk.sees("Continue"));
+    while !desk.sees("Start") {
+        desk.click("Continue");
+    }
+    desk.click("Start");
 }
 
 #[test]
@@ -94,18 +117,7 @@ fn a_file_and_a_skill_reach_the_model_and_unsent_text_is_kept() {
     std::fs::write(&plan, "# The plan of record").expect("a file");
     let (host, news) = Host::start(source(&root));
     let mut desk = Desk::with(Source::Host(host.orders(), news));
-    until(&mut desk, "the start", |desk| desk.sees("Connect a model"));
-    connect(&host.orders(), &model);
-    until(&mut desk, "the model", |desk| {
-        desk.shell(|shell, _, _| shell.desk().model() == Some("stand-in"))
-    });
-    until(&mut desk, "an answer to the step", |desk| {
-        desk.sees("Continue")
-    });
-    while !desk.sees("Start") {
-        desk.click("Continue");
-    }
-    desk.click("Start");
+    begin(&mut desk, &host, &model);
 
     desk.types("/short");
     until(&mut desk, "the skill", |desk| desk.sees("short-notes"));
@@ -143,5 +155,72 @@ fn a_file_and_a_skill_reach_the_model_and_unsent_text_is_kept() {
     until(&mut desk, "what it says", |desk| desk.sees("Copy text"));
     desk.click("Copy text");
     assert_eq!(desk.copied().as_deref(), Some("# The plan of record"));
+    host.close();
+}
+
+/// A goal with a check: the model works, the check really runs, and the person says when
+/// it is reached. Then one without a check in the same program.
+#[test]
+fn a_goal_is_worked_on_until_its_check_passes() {
+    let model = Model::start();
+    let root = tempfile::tempdir().expect("a folder");
+    let project = root.path().join("project");
+    std::fs::create_dir_all(project.join("src")).expect("a folder for the crate");
+    let write = |name: &str, text: &str| std::fs::write(project.join(name), text).expect("a file");
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    );
+    write("src/lib.rs", "pub fn one() -> u8 {\n    1\n}\n");
+    let (host, news) = Host::start(source(&root));
+    let mut desk = Desk::with(Source::Host(host.orders(), news));
+    begin(&mut desk, &host, &model);
+
+    desk.click("Add files and more");
+    desk.click("Goal");
+    until(&mut desk, "the checks", |desk| desk.sees("cargo fmt"));
+    desk.types("The crate is formatted");
+    desk.click("cargo fmt");
+    desk.click("I confirm it myself");
+    desk.click("Start");
+    // The check is a command like any other, so it is asked about.
+    until(&mut desk, "the question", |desk| desk.sees("Allow once"));
+    desk.shell(|shell, _, _| shell.wait_to_answer());
+    desk.click("Allow once");
+    until(&mut desk, "the check", |desk| {
+        desk.sees("Every check passes.")
+    });
+    // The check stays where it was, also after the chat was read again.
+    let own = desk.shell(|shell, _, _| {
+        let count = shell.desk().entries().len();
+        let turns = (0..count).filter_map(|ix| shell.desk().turn(ix)?.own);
+        turns.collect::<Vec<_>>()
+    });
+    assert_eq!(own, [Own::Work, Own::Check, Own::Work]);
+    let texts = desk.shell(|shell, _, cx| shell.chat().read(cx).everything());
+    assert!(texts.contains("The crate is there."), "{texts}");
+    assert!(!texts.contains("\"status\""), "{texts}");
+    // The chat is called after its goal, not after what the app asked for.
+    assert!(desk.sees("The crate is formatted"));
+    desk.click("Confirm");
+    until(&mut desk, "the end", |desk| desk.sees("Remove goal"));
+    desk.click("Remove goal");
+    until(&mut desk, "nothing", |desk| !desk.sees("Remove goal"));
+
+    desk.keys("ctrl-n");
+    desk.click("Add files and more");
+    desk.click("Goal");
+    desk.types("Something small");
+    desk.click("Start");
+    until(&mut desk, "the answer", |desk| {
+        desk.shell(|shell, _, _| !shell.live()) && desk.sees("Continue")
+    });
+    let asked = model.asked();
+    let last = asked.last().expect("a question").to_string();
+    assert!(last.contains("Something small"), "{last}");
+    let goal = desk.shell(|shell, _, _| shell.desk().goal().cloned());
+    let account = goal.and_then(|goal| goal.accounting).expect("an account");
+    assert_eq!(account.counters.iterations, 1);
+    assert_eq!(account.counters.observed_tokens, 1234);
     host.close();
 }

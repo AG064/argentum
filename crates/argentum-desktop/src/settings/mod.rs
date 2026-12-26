@@ -34,7 +34,7 @@ use argentum_view::{
     known::Known,
     market::{ENGINE, Shelf},
     palette,
-    settings::{Book, By, Hit, Place, Value, search},
+    settings::{Book, By, Hit, Place, Value, Width, search},
 };
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -501,6 +501,17 @@ impl Settings {
         self.apply(cx);
         cx.notify();
         worn.then(|| self.book.changes().len() - 1)
+    }
+
+    /// Turns a setting on that something else needs.
+    pub fn turn_on(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.set(id, Value::On(true), cx);
+    }
+
+    /// A side of the window is dragged to another width.
+    pub fn set_width(&mut self, side: Width, width: i64, cx: &mut Context<Self>) {
+        self.book.set_width(side, width);
+        self.apply(cx);
     }
 
     pub fn undo_change(&mut self, ix: usize, cx: &mut Context<Self>) {

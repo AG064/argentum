@@ -72,7 +72,12 @@ pauses after a failure or a cancel. `/steer` text only affects model requests th
 yet been built. It does not undo work already approved or done.
 
 Saved history is a record, never permission. A forked session does not copy credentials,
-approvals or goals.
+approvals or goals. A fork can start after any run, a fork can be forked again, and messages
+that a fork inherits keep the session they were written in.
+
+`session back`, `session leave-out` and `session fork` are refused while the session has work
+that is not finished. None of them deletes anything or changes a file. What was taken back or
+left out is not in later model requests and not in later summaries.
 
 Provider budgets, usage and account quotas are three different numbers. A model without a
 budget cannot run. Usage that was never reported stays unknown. Argentum does not refund it

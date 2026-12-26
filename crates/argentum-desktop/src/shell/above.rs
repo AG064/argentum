@@ -31,6 +31,7 @@ impl Shell {
         );
         rows.extend(self.elsewhere(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.speaking(&look, cx).map(IntoElement::into_any_element));
+        rows.extend(self.goal_row(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.plan(&look, cx).map(IntoElement::into_any_element));
         let notes = self.desk.notes();
         rows.extend(
@@ -39,6 +40,11 @@ impl Shell {
                 .enumerate()
                 .map(|(ix, note)| self.note(ix, note, &look, cx).into_any_element()),
         );
+        rows.extend(
+            self.taken_back(&look, cx)
+                .map(IntoElement::into_any_element),
+        );
+        rows.extend(self.rewrites(&look, cx));
         let trouble = self.file_trouble(&look, cx);
         rows.extend(trouble.map(IntoElement::into_any_element));
         let pictures = self.no_pictures(&look, cx);
@@ -67,6 +73,8 @@ impl Shell {
         }
         if let Some(ask) = self.desk.ask() {
             all.push(self.question(ask, cx).into_any_element());
+        } else if let Some(asks) = self.asks_to_restore(&look, cx) {
+            all.push(asks.into_any_element());
         } else if let Some(asks) = self.asks_back(&look, cx) {
             all.push(asks.into_any_element());
         }
@@ -221,14 +229,11 @@ impl Shell {
         )
     }
 
-    /// The plan as one line, which opens to all its steps.
-    fn plan(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    /// The steps of the plan, as the chat and the panel show them.
+    pub(super) fn plan_steps(&self, look: &Theme) -> Vec<AnyElement> {
         let plan = self.desk.plan();
         let first = plan.iter().position(|step| !step.complete);
-        let now = first.or(plan.len().checked_sub(1))?;
-        let open = self.unfolded;
-        let words = format!("Step {} of {}: {}", now + 1, plan.len(), plan[now].title);
-        let hover = look.hover;
+        let now = first.unwrap_or(plan.len());
         let live = self.live();
         let steps = plan.iter().enumerate().map(|(ix, step)| {
             let here = ix == now && !step.complete;
@@ -275,7 +280,24 @@ impl Shell {
                         }),
                 )
                 .child(div().flex_1().min_w_0().child(step.title.clone()))
+                .into_any_element()
         });
+        steps.collect()
+    }
+
+    /// The plan as one line, which opens to all its steps.
+    fn plan(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let plan = self.desk.plan();
+        let first = plan.iter().position(|step| !step.complete);
+        let now = first.or(plan.len().checked_sub(1))?;
+        // The panel shows the same steps already.
+        if self.tab(cx) == Some(argentum_view::panel::Tab::Work) && self.is_shown("shown.plan", cx)
+        {
+            return None;
+        }
+        let open = self.unfolded;
+        let words = format!("Step {} of {}: {}", now + 1, plan.len(), plan[now].title);
+        let hover = look.hover;
         Some(
             div()
                 .w_full()
@@ -319,7 +341,7 @@ impl Shell {
                             .overflow_y_scroll()
                             .px(px(13.))
                             .pb(look.space(9.))
-                            .children(steps),
+                            .children(self.plan_steps(look)),
                     )
                 }),
         )

@@ -1398,6 +1398,23 @@ impl WorkspaceManager {
         self.search_filenames_bounded_report_with_cancellation(path, pattern, max_results, || false)
     }
 
+    /// Files whose path has these letters in it, whatever their case.
+    pub fn files_with(
+        &self,
+        letters: &str,
+        max_results: usize,
+    ) -> Result<WorkspaceSearchReport<WorkspaceFilenameMatch>, WorkspaceError> {
+        match self
+            .broker
+            .resolve_path_with_scope(".", SandboxScope::WorkspaceWrite)?
+        {
+            ScopedPath::Workspace { relative, .. } => {
+                search::workspace_files_with(&self.broker, &relative, letters, max_results)
+            }
+            ScopedPath::Ambient(_) => unreachable!("workspace-only search resolution"),
+        }
+    }
+
     pub fn search_filenames_bounded_report_with_cancellation<F: FnMut() -> bool>(
         &self,
         path: impl AsRef<Path>,

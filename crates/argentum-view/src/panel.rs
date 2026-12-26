@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! What the panel beside a chat shows: the work of its runs, the files it changed,
+//! the files of the project and what the model has to read.
+//!
+//! Numbers come from what was recorded. What was not recorded is left out instead of
+//! being guessed.
+
+use argentum_domain::{
+    context_budget::RequestAccounting,
+    session_work::{CompactionMark, RequestWork, RunWork, SessionWork, WorkKind},
+    usage_settings::{estimated_cost, TokenCounts, UsageSettings},
+    FileChangeId, FileChangeKind, FileChangeRecord, FileSnapshotRef, RunId, SessionModelUsage,
+};
+
+use crate::{
+    follow::called,
+    turn::{took, Call, Look, Outcome},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Tab {
+    #[default]
+    Work,
+    Changes,
+    Files,
+    Context,
+}
+
+impl Tab {
+    pub const ALL: [Self; 4] = [Self::Work, Self::Changes, Self::Files, Self::Context];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Work => "Work",
+            Self::Changes => "Changes",
+            Self::Files => "Files",
+            Self::Context => "Context",
+        }
+    }
+
+    /// The settings that show it. It is there while one of them is on.
+    pub const fn shown_by(self) -> &'static [&'static str] {
+        match self {
+            Self::Work => &["shown.activity"],
+            Self::Changes => &["shown.changes", "shown.git"],
+            Self::Files => &["shown.files"],
+            Self::Context => &["shown.usage", "shown.requests"],
+        }
+    }
+}
+
+/// What the time of a run went to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Sort {
+    Model,
+    Reading,
+    Editing,
+    Commands,
+    Other,
+    Waiting,
+}
+
+impl Sort {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Model => "Model",
+            Self::Reading => "Reading",
+            Self::Editing => "Editing",
+            Self::Commands => "Commands",
+            Self::Other => "Other tools",
+            Self::Waiting => "Waiting for you",
+        }
+    }
+
+    /// Where two things happen at once, the one that says more counts.
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Model => 0,
+            Self::Waiting => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// One line of a run's time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    /// What was done, short: "Read import.rs".
+    pub name: String,
+    /// The same with the whole path.
+    pub whole: String,
+    pub sort: Sort,
+    /// Its place in the whole, from 0 to 1.
+    pub from: f32,
+    pub width: f32,
+    pub ms: u64,
+    pub outcome: Outcome,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pace {
+    pub run: RunId,
+    /// Which run of the chat this is, counted from 1.
+    pub place: usize,
+    pub of: usize,
+    pub live: bool,
+    pub ms: u64,
+    /// How long each kind of work took, without counting a moment twice.
+    pub shares: Vec<(Sort, u64)>,
+    pub pieces: Vec<Piece>,
+}
+
+/// What a step does and to what. The word before says what the colour says.
+fn named(call: &Call) -> (Sort, &'static str, String) {
+    match call {
+        Call::Look(look, what) => {
+            let word = match look {
+                Look::Read | Look::Web => "Read",
+                Look::List => "List",
+                Look::Search => "Search",
+                Look::WebSearch => "Search the web for",
+            };
+            (Sort::Reading, word, what.clone())
+        }
+        Call::Run(command) => (
+            Sort::Commands,
+            "",
+            command.lines().next().unwrap_or_default().trim().to_owned(),
+        ),
+        Call::Edit(path) => (Sort::Editing, "Edit", path.clone()),
+        Call::Other(name, detail) if detail.is_empty() => (Sort::Other, "", name.clone()),
+        Call::Other(name, detail) => (Sort::Other, "", format!("{name}, {detail}")),
+    }
+}
+
+/// The short and the whole words of a step.
+fn words(call: &Call) -> (String, String) {
+    let (_, word, what) = named(call);
+    if word.is_empty() {
+        return (what.clone(), what);
+    }
+    // Only a path gets shorter. What was looked for stays as it is.
+    let is_path = matches!(call, Call::Look(Look::Read | Look::List, _) | Call::Edit(_));
+    let last = what
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next();
+    let short = match last {
+        Some(last) if is_path && !last.is_empty() => format!("{word} {last}"),
+        _ => format!("{word} {what}"),
+    };
+    (short, format!("{word} {what}"))
+}
+
+/// The time of one run, or of the newest one.
+pub fn pace(work: &SessionWork, run: Option<RunId>) -> Option<Pace> {
+    let at = match run {
+        Some(run) => work.runs.iter().position(|known| known.run_id == run)?,
+        None => work.runs.len().checked_sub(1)?,
+    };
+    let run = &work.runs[at];
+    Some(Pace {
+        run: run.run_id,
+        place: at + 1,
+        of: work.runs.len(),
+        live: !run.ended,
+        ms: run.total_ms,
+        shares: shares(run),
+        pieces: pieces(run),
+    })
+}
+
+fn sort_of(what: &WorkKind) -> Sort {
+    match what {
+        WorkKind::Model | WorkKind::Summary => Sort::Model,
+        WorkKind::Waiting => Sort::Waiting,
+        WorkKind::Tool(trace) => named(&called(trace)).0,
+    }
+}
+
+fn pieces(run: &RunWork) -> Vec<Piece> {
+    let whole = run.total_ms.max(1) as f32;
+    let place = |ms: u64| (ms as f32 / whole).clamp(0., 1.);
+    run.pieces
+        .iter()
+        .map(|piece| {
+            let own = |words: &str| (words.to_owned(), words.to_owned());
+            let ((name, whole), outcome) = match &piece.what {
+                WorkKind::Model => (own("Model"), Outcome::Done),
+                WorkKind::Summary => (own("Summary of earlier messages"), Outcome::Done),
+                WorkKind::Waiting => (own("Waiting for you"), Outcome::Done),
+                WorkKind::Tool(trace) => (words(&called(trace)), crate::follow::outcome(trace)),
+            };
+            Piece {
+                name,
+                whole,
+                sort: sort_of(&piece.what),
+                from: place(piece.from_ms),
+                width: place(piece.to_ms) - place(piece.from_ms),
+                ms: piece.to_ms.saturating_sub(piece.from_ms),
+                outcome,
+            }
+        })
+        .collect()
+}
+
+fn shares(run: &RunWork) -> Vec<(Sort, u64)> {
+    let mut edges: Vec<u64> = run
+        .pieces
+        .iter()
+        .flat_map(|piece| [piece.from_ms, piece.to_ms])
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let mut sums: std::collections::BTreeMap<Sort, u64> = std::collections::BTreeMap::new();
+    for pair in edges.windows(2) {
+        let sort = run
+            .pieces
+            .iter()
+            .filter(|piece| piece.from_ms <= pair[0] && piece.to_ms >= pair[1])
+            .map(|piece| sort_of(&piece.what))
+            .max_by_key(|sort| (sort.rank(), std::cmp::Reverse(*sort)));
+        if let Some(sort) = sort {
+            *sums.entry(sort).or_default() += pair[1] - pair[0];
+        }
+    }
+    sums.into_iter().collect()
+}
+
+/// A file as it was changed by a chat or by one run, all edits taken together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub path: String,
+    pub kind: FileChangeKind,
+    pub added: u32,
+    pub removed: u32,
+    /// The first and the last change. Going back to before the first takes all of it back.
+    pub first: FileChangeId,
+    pub last: FileChangeId,
+}
+
+fn same(one: Option<&FileSnapshotRef>, other: Option<&FileSnapshotRef>) -> bool {
+    one.map(|snapshot| &snapshot.digest) == other.map(|snapshot| &snapshot.digest)
+}
+
+/// The files behind these changes, which come oldest first. A file that is again as it
+/// was before is not among them.
+pub fn changed<'a>(changes: impl IntoIterator<Item = &'a FileChangeRecord>) -> Vec<Changed> {
+    let mut files: Vec<(&FileChangeRecord, &FileChangeRecord, u32, u32)> = Vec::new();
+    for change in changes {
+        let known = files
+            .iter_mut()
+            .find(|(first, ..)| first.relative_path == change.relative_path);
+        match known {
+            // From here on it starts anew.
+            Some(file) if same(file.0.before.as_ref(), file.1.after.as_ref()) => {
+                *file = (change, change, change.additions, change.removals);
+            }
+            Some(file) => {
+                file.1 = change;
+                file.2 = file.2.saturating_add(change.additions);
+                file.3 = file.3.saturating_add(change.removals);
+            }
+            None => files.push((change, change, change.additions, change.removals)),
+        }
+    }
+    files
+        .into_iter()
+        .filter(|(first, last, ..)| !same(first.before.as_ref(), last.after.as_ref()))
+        .map(|(first, last, added, removed)| Changed {
+            path: first.relative_path.clone(),
+            kind: match (&first.before, &last.after) {
+                (None, _) => FileChangeKind::Added,
+                (Some(_), None) => FileChangeKind::Deleted,
+                (Some(_), Some(_)) => FileChangeKind::Modified,
+            },
+            added,
+            removed,
+            first: first.id,
+            last: last.id,
+        })
+        .collect()
+}
+
+/// What fills the context of the next request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Summary,
+    Chat,
+    Tools,
+    Instructions,
+}
+
+impl Part {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Summary => "Summary",
+            Self::Chat => "Chat",
+            Self::Tools => "Tools",
+            Self::Instructions => "Instructions and memory",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filled {
+    pub used: u64,
+    /// What one request may hold.
+    pub window: u64,
+    /// The parts in tokens, largest first. Together they are what is used.
+    pub parts: Vec<(Part, u64)>,
+    /// Older messages stand in the request as a summary.
+    pub summed_up: bool,
+    /// Older messages that are neither in the request nor in the summary.
+    pub left_out: u64,
+    /// What each message takes with all that was done for it, in tokens, oldest first.
+    pub runs: Vec<(RunId, u64)>,
+}
+
+impl Filled {
+    /// `summary` is how many bytes of the request are the summary, and `runs` how many
+    /// each run takes.
+    pub fn new(
+        request: &RequestAccounting,
+        summary: u64,
+        left_out: u64,
+        runs: &[(RunId, u64)],
+    ) -> Self {
+        let named = |name: &str| request.message_components.get(name).copied();
+        let tools = request.serialized_catalog_bytes;
+        let system = named("host_guidance_and_fresh_instructions").unwrap_or(0);
+        let messages = request.serialized_message_bytes.saturating_sub(system);
+        let summary = summary.min(messages);
+        let bytes = [
+            (Part::Summary, summary),
+            (Part::Chat, messages - summary),
+            (Part::Tools, tools),
+            (Part::Instructions, system),
+        ];
+        let whole: u64 = bytes.iter().map(|(_, bytes)| bytes).sum();
+        let mut parts: Vec<_> = bytes
+            .into_iter()
+            .map(|(part, bytes)| {
+                let share = u128::from(bytes) * u128::from(request.accounted_input);
+                (part, (share / u128::from(whole.max(1))) as u64)
+            })
+            .filter(|(_, tokens)| *tokens > 0)
+            .collect();
+        parts.sort_by_key(|(_, tokens)| std::cmp::Reverse(*tokens));
+        let chat = parts.iter().find(|(part, _)| *part == Part::Chat);
+        let chat = u128::from(chat.map_or(0, |(_, tokens)| *tokens));
+        let all: u128 = runs.iter().map(|(_, bytes)| u128::from(*bytes)).sum();
+        let runs = runs
+            .iter()
+            .map(|(run, bytes)| (*run, (u128::from(*bytes) * chat / all.max(1)) as u64))
+            .collect();
+        Self {
+            used: request.accounted_input,
+            window: request.input_window(),
+            parts,
+            summed_up: summary > 0,
+            left_out,
+            runs,
+        }
+    }
+
+    /// The same parts of what a request really took. The parts are counted from bytes,
+    /// so a number that a provider reported is the better one for the whole.
+    #[must_use]
+    pub fn measured(mut self, used: u64, window: Option<u64>) -> Self {
+        if let Some(window) = window {
+            self.window = window;
+        }
+        if used > 0 && self.used > 0 {
+            let parts = self.parts.iter_mut().map(|(_, tokens)| tokens);
+            let runs = self.runs.iter_mut().map(|(_, tokens)| tokens);
+            for tokens in parts.chain(runs) {
+                *tokens = (u128::from(*tokens) * u128::from(used) / u128::from(self.used)) as u64;
+            }
+            self.used = used;
+        }
+        self
+    }
+
+    /// How full it is, in whole percent.
+    pub fn percent(&self) -> u64 {
+        (self.used * 100)
+            .checked_div(self.window)
+            .unwrap_or(0)
+            .min(100)
+    }
+}
+
+/// How many bars of requests fit beside each other.
+pub const MAX_BARS: usize = 48;
+
+/// A model request as a bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    pub cached: u64,
+    pub new: u64,
+    pub written: u64,
+    pub ms: Option<u64>,
+    pub model: String,
+    pub summary: bool,
+    /// Heights of the two parts, against the largest request here.
+    pub cached_height: f32,
+    pub new_height: f32,
+}
+
+impl Bar {
+    /// Words the model wrote in a second, where the time is known well enough.
+    pub fn speed(&self) -> Option<u64> {
+        let ms = self.ms.filter(|ms| *ms >= 1_000)?;
+        Some(self.written * 1_000 / ms).filter(|speed| *speed > 0)
+    }
+}
+
+/// The newest requests, oldest first.
+pub fn bars(requests: &[RequestWork]) -> Vec<Bar> {
+    let requests = &requests[requests.len().saturating_sub(MAX_BARS)..];
+    let most = requests.iter().map(|one| one.input_tokens).max();
+    let most = most.unwrap_or(0).max(1) as f32;
+    requests
+        .iter()
+        .map(|one| {
+            let cached = one.cached_input_tokens.min(one.input_tokens);
+            let new = one.input_tokens - cached;
+            Bar {
+                cached,
+                new,
+                written: one.output_tokens,
+                ms: one.took_ms,
+                model: one.model.clone(),
+                summary: one.summary,
+                cached_height: cached as f32 / most,
+                new_height: new as f32 / most,
+            }
+        })
+        .collect()
+}
+
+/// What the whole chat used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Total {
+    pub tokens: u64,
+    /// The share of what was sent that came from the cache, in whole percent.
+    pub cached: u64,
+    /// Millionths of the currency. Nothing where no model has a price.
+    pub cost: Option<u64>,
+    /// Some of the models have no price, so it cost more than that.
+    pub partly: bool,
+}
+
+pub fn total(used: &[SessionModelUsage], prices: Option<&UsageSettings>) -> Total {
+    let mut total = Total::default();
+    let (mut input, mut cached) = (0u64, 0u64);
+    for one in used {
+        total.tokens = total.tokens.saturating_add(one.total_tokens);
+        input = input.saturating_add(one.input_tokens);
+        cached = cached.saturating_add(one.cached_input_tokens);
+        match prices.and_then(|prices| prices.price_for(&one.model)) {
+            Some(price) => {
+                let counts = TokenCounts {
+                    input: one.input_tokens,
+                    cached_input: one.cached_input_tokens,
+                    output: one.output_tokens,
+                };
+                let cost = estimated_cost(price, counts);
+                total.cost = Some(total.cost.unwrap_or(0).saturating_add(cost));
+            }
+            None => total.partly |= one.total_tokens > 0,
+        }
+    }
+    total.partly &= total.cost.is_some();
+    total.cached = (cached.min(input) * 100).checked_div(input).unwrap_or(0);
+    total
+}
+
+/// A number of tokens at a glance: 812, 7.4k, 128k, 1.2M.
+pub fn short(tokens: u64) -> String {
+    let tenths = |unit: u64| {
+        let tenths = (tokens + unit / 20) / (unit / 10);
+        (tenths / 10, tenths % 10)
+    };
+    match tokens {
+        0..=999 => tokens.to_string(),
+        1_000..=999_499 => match tenths(1_000) {
+            (whole, tenth @ 1..) if whole < 10 => format!("{whole}.{tenth}k"),
+            _ => format!("{}k", (tokens + 500) / 1_000),
+        },
+        _ => match tenths(1_000_000) {
+            (whole, tenth @ 1..) if whole < 100 => format!("{whole}.{tenth}M"),
+            _ => format!("{}M", (tokens + 500_000) / 1_000_000),
+        },
+    }
+}
+
+/// How long something took: 0.4s, 12s, 3m 5s, 1h 20m. The chat writes times the same
+/// way, and only short ones say more here.
+pub fn time(ms: u64) -> String {
+    match ms {
+        0..=9_949 => format!("{}.{}s", (ms + 50) / 1_000, (ms + 50) / 100 % 10),
+        _ => took(u32::try_from((ms + 500) / 1_000).unwrap_or(u32::MAX)),
+    }
+}
+
+/// Where older messages were summed up, in one line.
+pub fn summed_up(mark: &CompactionMark) -> String {
+    let what = "Earlier messages summarized";
+    match (mark.before_tokens, mark.after_tokens) {
+        (Some(before), Some(after)) if after < before => {
+            format!("{what}, {} to {} tokens", short(before), short(after))
+        }
+        _ => what.to_owned(),
+    }
+}
+
+/// The work of a chat as text, for a terminal.
+pub fn as_text(work: &SessionWork) -> String {
+    let mut text = String::new();
+    for at in 0..work.runs.len() {
+        let Some(pace) = pace(work, Some(work.runs[at].run_id)) else {
+            continue;
+        };
+        let state = if pace.live { ", working" } else { "" };
+        text.push_str(&format!("Run {}, {}{state}\n", pace.place, time(pace.ms)));
+        for (sort, ms) in &pace.shares {
+            text.push_str(&format!("  {:<16}{}\n", sort.label(), time(*ms)));
+        }
+        let requests = work.requests.iter();
+        let own = requests.filter(|request| request.run_id == pace.run);
+        let (mut count, mut sent, mut cached, mut written) = (0u64, 0u64, 0u64, 0u64);
+        for request in own {
+            count += 1;
+            sent += request.input_tokens;
+            cached += request.cached_input_tokens;
+            written += request.output_tokens;
+        }
+        if count > 0 {
+            text.push_str(&format!(
+                "  {count} requests, {} tokens sent ({} from the cache), {} written\n",
+                short(sent),
+                short(cached),
+                short(written)
+            ));
+        }
+    }
+    if text.is_empty() {
+        text.push_str("Nothing recorded\n");
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests;

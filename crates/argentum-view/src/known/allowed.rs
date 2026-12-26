@@ -13,6 +13,7 @@ use super::Known;
 use crate::{
     approvals::{program, Allowed, Where},
     desk::Order,
+    goal::check_name,
 };
 
 /// A check the project brings. It runs only when the owner approved it.
@@ -26,7 +27,34 @@ pub struct Check {
     pub missing: Option<String>,
 }
 
+/// What can show that a goal is reached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proof {
+    pub name: String,
+    pub runner: VerificationRunnerId,
+    /// It still has to be looked at and approved.
+    pub waits: bool,
+}
+
 impl Known {
+    /// The checks a goal can be reached by, in this project and on this computer.
+    pub fn proofs(&self) -> Vec<Proof> {
+        let own = self.checks();
+        let runners = self.runners.iter().filter(|runner| runner.available);
+        runners
+            .filter_map(|runner| {
+                let id: VerificationRunnerId = runner.id.parse().ok()?;
+                Some(Proof {
+                    name: check_name(&id),
+                    waits: own
+                        .iter()
+                        .any(|check| check.runner == id && check.approved.is_empty()),
+                    runner: id,
+                })
+            })
+            .collect()
+    }
+
     /// Everything that no longer asks, checks aside.
     pub fn allowed(&self, open: Option<SessionId>, now: OffsetDateTime) -> Vec<Allowed> {
         self.standing

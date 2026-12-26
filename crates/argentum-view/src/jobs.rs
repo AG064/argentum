@@ -8,10 +8,14 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use argentum_domain::added::AddedState;
+use argentum_domain::{
+    added::AddedState, session_work::SessionWork, FileChangeId, SessionId, SessionModelUsage,
+};
 
 use crate::{
+    desk::{Earlier, Found, Returned},
     market::{Item, Sign},
+    panel::Filled,
     voice::{Manner, OwnVoice, Spoken, Trouble},
 };
 
@@ -157,6 +161,32 @@ pub enum Job {
     },
 
     LoadFacts,
+
+    // The panel beside a chat
+    /// What the runs of a chat did, and when.
+    LoadWork {
+        chat: SessionId,
+    },
+    /// What the next request would hold.
+    LoadContext {
+        chat: SessionId,
+    },
+    /// Everything that happened to a file from its first change to its last.
+    LoadChange {
+        first: FileChangeId,
+        last: FileChangeId,
+    },
+    /// Puts back exactly the files the owner said yes to.
+    PutBack {
+        files: Vec<Earlier>,
+    },
+    FindFiles {
+        text: String,
+    },
+    /// Sums up the older messages of a chat now.
+    SumUp {
+        chat: SessionId,
+    },
 
     // Speaking and listening. Each start has a number, and its reports carry it.
     LoadVoices,
@@ -446,6 +476,32 @@ pub enum Report {
     Token(bool),
     /// Name and value of what is known about this computer and this program.
     Facts(Vec<(String, String)>),
+    Work {
+        chat: SessionId,
+        work: Result<Box<SessionWork>, String>,
+    },
+    Context {
+        chat: SessionId,
+        filled: Result<Filled, String>,
+        used: Vec<SessionModelUsage>,
+    },
+    Change {
+        first: FileChangeId,
+        last: FileChangeId,
+        lines: Result<String, String>,
+    },
+    Returned(Returned),
+    /// The files of a chat went back with its messages, or returned with them.
+    WentBack {
+        chat: SessionId,
+        files: Returned,
+    },
+    FoundFiles(Found),
+    /// Older messages were summed up, or why not.
+    SummedUp {
+        chat: SessionId,
+        why: Option<String>,
+    },
     Voices(Vec<String>),
     /// Nothing where this computer cannot speak with it.
     OwnVoice(Option<OwnVoice>),

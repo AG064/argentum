@@ -499,13 +499,25 @@ async fn exact_rebuilt_token_count_accepts_summary_despite_catalog_bytes_exceedi
         "exact_loaded_native_tokenizer_final_chat_template_v1"
     );
     assert!(fixture.rebuilt.load(Ordering::SeqCst) > 0);
-    assert!(fixture
+    let checkpoint = fixture
         .runtime
         .store
         .summary_snapshot(fixture.runtime.project_id, fixture.runtime.session_id())
         .unwrap()
         .checkpoint
-        .is_some());
+        .unwrap();
+    // The chat keeps the place, with what the model has instead of the messages.
+    let chat = fixture
+        .runtime
+        .conversation_snapshot(fixture.runtime.session_id())
+        .unwrap();
+    assert_eq!(chat.compactions.len(), 1);
+    let mark = &chat.compactions[0];
+    assert_eq!(mark.id, checkpoint.id);
+    assert_eq!(mark.run_id, None);
+    assert_eq!(mark.before_tokens, Some(7600));
+    assert_eq!(mark.after_tokens, Some(3500));
+    assert_eq!(mark.summary.objective, checkpoint.narrative.objective);
 }
 
 #[tokio::test]

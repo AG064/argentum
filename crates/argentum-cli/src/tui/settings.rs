@@ -388,7 +388,7 @@ pub(super) fn open(
                 .find(|session| session.id == source_session_id)
                 .ok_or(RuntimeError::SubmissionTargetChanged)?;
             let title = format!("Fork of {}", source.title);
-            let preview = local.session_fork_preview(source_session_id, &title)?;
+            let preview = local.session_fork_preview(source_session_id, &title, None)?;
             notice = format!(
                 "Fork conversation preview\nSource: {} ({})\nCutoff message: {}\nDestination: {}\nWorkspace: {}\nOmitted older sources: {}\n{}\nCreating does not select the child or submit its draft. Escape cancels without changes.",
                 preview.source_session_id,
@@ -970,6 +970,7 @@ pub(super) fn dispatch(
                         *source_session_id,
                         title,
                         Some(*expected_last_message_id),
+                        None,
                     )?)))
                 }
                 Action::SubmitInput => {

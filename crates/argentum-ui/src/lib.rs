@@ -807,6 +807,8 @@ impl UiHandle {
             AppEvent::ModelStepChosen { .. } => {}
             // The desktop does not show a kept title yet; the event log has it.
             AppEvent::SessionTitleKept { .. } => {}
+            // The new window marks the place in the chat.
+            AppEvent::SessionCompacted(_) => {}
             AppEvent::ModelTiersLoaded {
                 settings,
                 profiles,
@@ -7624,6 +7626,7 @@ where
                 source_session_id,
                 title,
                 expected_last_message_id: None,
+                through_run_id: None,
             });
         });
 
@@ -9743,6 +9746,10 @@ mod tests {
             .expect("session id");
         let snapshot = |messages: Vec<ConversationMessage>| {
             AppEvent::ConversationSnapshotLoaded(ConversationSnapshot {
+                left_out: Vec::new(),
+                taken_back: None,
+                continues: None,
+                compactions: Vec::new(),
                 project_id,
                 session_id,
                 tool_traces: Vec::new(),
@@ -10513,6 +10520,10 @@ mod tests {
         };
         ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
             ConversationSnapshot {
+                left_out: Vec::new(),
+                taken_back: None,
+                continues: None,
+                compactions: Vec::new(),
                 project_id,
                 session_id,
                 tool_traces: Vec::new(),
@@ -10728,6 +10739,10 @@ mod tests {
             .collect::<Vec<_>>();
         let page = move |ids: &[argentum_domain::MessageId], range: std::ops::Range<usize>| {
             ConversationSnapshot {
+                left_out: Vec::new(),
+                taken_back: None,
+                continues: None,
+                compactions: Vec::new(),
                 project_id,
                 session_id,
                 has_older: range.start > 0,
@@ -11696,6 +11711,10 @@ mod tests {
         // The run ends and its history arrives with the note stored.
         ui.window().set_running(false);
         let snapshot = AppEvent::ConversationSnapshotLoaded(ConversationSnapshot {
+            left_out: Vec::new(),
+            taken_back: None,
+            continues: None,
+            compactions: Vec::new(),
             project_id,
             session_id,
             tool_traces: Vec::new(),
@@ -13163,6 +13182,10 @@ Second grows
             .set_live_blocks(markdown::model("left over from streaming"));
         ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
             ConversationSnapshot {
+                left_out: Vec::new(),
+                taken_back: None,
+                continues: None,
+                compactions: Vec::new(),
                 project_id,
                 session_id,
                 tool_traces: Vec::new(),

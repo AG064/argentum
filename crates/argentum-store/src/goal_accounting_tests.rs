@@ -148,7 +148,7 @@ fn aggregate_goal_limit_increase_retains_invalid_scope_overflow_and_run_caps() {
         .goal(goal.project_id, goal.session_id)
         .unwrap()
         .unwrap();
-    for invalid in [0, 20_000_001, u64::MAX] {
+    for invalid in [0, 1_000_000_000_001, u64::MAX] {
         let mut rejected = limits;
         rejected[0] = invalid;
         assert!(store

@@ -15,6 +15,7 @@ use super::*;
 use crate::{
     chat::code_color,
     files::{large, mark},
+    theme::Theme,
 };
 
 /// A line of a file, with its colours.
@@ -23,17 +24,91 @@ struct Written {
     kinds: Vec<(std::ops::Range<usize>, code::Kind)>,
 }
 
+/// A text of any length, of which only the lines on screen are drawn.
+pub(super) struct Page {
+    pub text: Arc<str>,
+    lines: Vec<Written>,
+    pub state: ListState,
+}
+
+impl Page {
+    /// The end of the name says which language it is.
+    pub fn new(name: &str, text: Arc<str>) -> Self {
+        let lines = written(name, &text);
+        Self {
+            text,
+            state: ListState::new(lines.len(), ListAlignment::Top, px(300.)),
+            lines,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// One line, with its number where that helps.
+    pub fn line(&self, ix: usize, numbered: bool, inset: Pixels, look: &Theme) -> AnyElement {
+        let Some(line) = self.lines.get(ix) else {
+            return div().into_any_element();
+        };
+        let looks = line.kinds.iter().map(|(range, kind)| {
+            let style = HighlightStyle {
+                color: Some(code_color(*kind, look)),
+                ..HighlightStyle::default()
+            };
+            (range.clone(), style)
+        });
+        // A line of a difference that came or went is coloured as a whole.
+        let behind = line.kinds.first().and_then(|(_, kind)| match kind {
+            code::Kind::Add => Some(look.add_bg),
+            code::Kind::Remove => Some(look.remove_bg),
+            _ => None,
+        });
+        let digits = self.lines.len().max(100).ilog10() as f32 + 1.;
+        let text = StyledText::new(line.text.clone()).with_highlights(looks);
+        div()
+            .w_full()
+            .px(inset)
+            .flex()
+            .when_some(behind, |line, color| line.bg(color))
+            .min_h(look.size(12.5) * 1.6)
+            .when(numbered, |line| {
+                line.child(
+                    div()
+                        .flex_none()
+                        .w(look.size(12.5) * (digits * 0.62 + 1.))
+                        .text_color(look.text_3)
+                        .child((ix + 1).to_string()),
+                )
+            })
+            .child(div().flex_1().min_w_0().child(text))
+            .into_any_element()
+    }
+}
+
+/// How code is written on a page.
+pub(super) fn as_code(body: Div, look: &Theme) -> Div {
+    body.font_family(look.mono.clone())
+        .font_weight(look.mono_weight)
+        .text_size(look.size(12.5))
+        .line_height(relative(1.6))
+        .text_color(look.text_2)
+}
+
 enum Shows {
     Nothing,
     Picture(Arc<Image>),
-    Text(Vec<Written>, Arc<str>),
+    Text(Page),
 }
 
 pub(super) struct Viewed {
-    file: Attached,
+    name: SharedString,
+    note: SharedString,
+    icon: &'static str,
+    /// The attached file it is. Its content may still be read.
+    file: Option<Attached>,
     /// Nothing while it is read.
     shows: Option<Shows>,
-    lines: ListState,
 }
 
 /// Cuts the text into lines and gives each its part of the colours.
@@ -78,7 +153,7 @@ fn shows(file: &Attached, seen: Option<&Seen>) -> Shows {
         return Shows::Picture(large(picture));
     }
     match &seen.text {
-        Some(text) => Shows::Text(written(&file.meta.name, text), text.clone()),
+        Some(text) => Shows::Text(Page::new(&file.meta.name, text.clone())),
         None => Shows::Nothing,
     }
 }
@@ -93,9 +168,11 @@ impl Shell {
         self.close_file(cx);
         self.open = None;
         self.viewed = Some(Viewed {
-            file: file.clone(),
+            name: file.meta.name.clone().into(),
+            note: about(&file.meta).into(),
+            icon: mark(file.meta.kind),
+            file: Some(file.clone()),
             shows: None,
-            lines: ListState::new(0, ListAlignment::Top, px(300.)),
         });
         self.desk.want_file(file);
         self.fill_viewed();
@@ -104,17 +181,42 @@ impl Shell {
         cx.notify();
     }
 
+    /// Shows a text over the window that is too long for its place.
+    pub(super) fn view_text(
+        &mut self,
+        name: impl Into<SharedString>,
+        lang: &str,
+        text: Arc<str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_file(cx);
+        self.open = None;
+        let page = Page::new(&format!("x.{lang}"), text);
+        self.viewed = Some(Viewed {
+            name: name.into(),
+            note: match page.len() {
+                1 => "1 line".into(),
+                count => format!("{count} lines").into(),
+            },
+            icon: "file-diff",
+            file: None,
+            shows: Some(Shows::Text(page)),
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     /// Takes what the file looks like, as soon as it is known.
     pub(super) fn fill_viewed(&mut self) {
         let Some(viewed) = self.viewed.as_mut().filter(|one| one.shows.is_none()) else {
             return;
         };
-        if let Some(seen) = self.desk.seen(&viewed.file) {
-            let shows = shows(&viewed.file, seen);
-            if let Shows::Text(lines, _) = &shows {
-                viewed.lines.reset(lines.len());
-            }
-            viewed.shows = Some(shows);
+        let Some(file) = &viewed.file else {
+            return;
+        };
+        if let Some(seen) = self.desk.seen(file) {
+            viewed.shows = Some(shows(file, seen));
         }
     }
 
@@ -133,28 +235,16 @@ impl Shell {
 
     fn viewed_line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx);
-        let Some(Shows::Text(lines, _)) = self.viewed.as_ref().and_then(|one| one.shows.as_ref())
+        let Some(Shows::Text(page)) = self.viewed.as_ref().and_then(|one| one.shows.as_ref())
         else {
             return div().into_any_element();
         };
-        let Some(line) = lines.get(ix) else {
-            return div().into_any_element();
-        };
-        let looks = line.kinds.iter().map(|(range, kind)| {
-            let style = HighlightStyle {
-                color: Some(code_color(*kind, look)),
-                ..HighlightStyle::default()
-            };
-            (range.clone(), style)
-        });
-        let last = ix + 1 == lines.len();
+        let last = ix + 1 == page.len();
         div()
             .w_full()
-            .px(px(20.))
             .when(ix == 0, |line| line.pt(look.space(14.)))
             .when(last, |line| line.pb(look.space(18.)))
-            .min_h(look.size(12.5) * 1.6)
-            .child(StyledText::new(line.text.clone()).with_highlights(looks))
+            .child(page.line(ix, false, px(20.), look))
             .into_any_element()
     }
 
@@ -165,10 +255,9 @@ impl Shell {
     ) -> Option<impl IntoElement> {
         let look = theme(cx).clone();
         let viewed = self.viewed.as_ref()?;
-        let name = SharedString::from(viewed.file.meta.name.clone());
-        let kind = viewed.file.meta.kind;
+        let name = viewed.name.clone();
         let copy = match &viewed.shows {
-            Some(Shows::Text(_, text)) => Some(text.clone()),
+            Some(Shows::Text(page)) => Some(page.text.clone()),
             _ => None,
         };
         let middle = |child: AnyElement| {
@@ -202,16 +291,11 @@ impl Shell {
                         .object_fit(ObjectFit::ScaleDown),
                 )
                 .into_any_element(),
-            Some(Shows::Text(..)) => div()
+            Some(Shows::Text(page)) => as_code(div(), &look)
                 .size_full()
-                .font_family(look.mono.clone())
-                .font_weight(look.mono_weight)
-                .text_size(look.size(12.5))
-                .line_height(relative(1.6))
-                .text_color(look.text_2)
                 .child(
                     list(
-                        viewed.lines.clone(),
+                        page.state.clone(),
                         cx.processor(|this, ix: usize, _, cx| this.viewed_line(ix, cx)),
                     )
                     .size_full(),
@@ -245,7 +329,7 @@ impl Shell {
                     .gap(px(10.))
                     .border_b_1()
                     .border_color(look.line)
-                    .child(icon(mark(kind), look.text_3))
+                    .child(icon(viewed.icon, look.text_3))
                     .child(
                         div()
                             .min_w_0()
@@ -258,7 +342,7 @@ impl Shell {
                             .flex_none()
                             .text_size(look.size(12.5))
                             .text_color(look.text_3)
-                            .child(about(&viewed.file.meta)),
+                            .child(viewed.note.clone()),
                     )
                     .child(div().flex_1())
                     .children(copy.map(|text| {

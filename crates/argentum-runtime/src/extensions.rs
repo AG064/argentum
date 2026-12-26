@@ -922,6 +922,11 @@ fn reqwest_origin(endpoint: &str) -> Result<String, ToolError> {
         .map_err(|_| ToolError::InvalidInput("invalid_extension_origin".into()))
 }
 
+/// Where the key of a server is kept, if it needs one.
+pub fn extension_key_place(project: ProjectId, definition: &ExtensionDefinition) -> Option<String> {
+    extension_credential_key(project, definition).ok()
+}
+
 fn extension_credential_key(
     project: ProjectId,
     definition: &ExtensionDefinition,

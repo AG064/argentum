@@ -170,6 +170,14 @@ struct Draft {
     trouble: Option<String>,
 }
 
+/// What was written before a sent message came back to be changed.
+struct Aside {
+    chat: Option<SessionId>,
+    draft: Draft,
+    /// The message as it was sent. Nothing when it never was.
+    came: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Compose {
     /// The chat on screen, or nothing for one that is not made yet.
@@ -185,6 +193,7 @@ pub struct Compose {
     files: u64,
     /// The chat something is dictated for now.
     spoken: Option<Option<SessionId>>,
+    aside: Option<Aside>,
 }
 
 impl Compose {
@@ -320,7 +329,8 @@ impl Compose {
     pub fn read(&mut self, id: u64, read: Result<Arc<Loaded>, String>) {
         let has = |draft: &&mut Draft| draft.files.iter().any(|file| file.id == id);
         // It was taken out, or its chat was closed.
-        let Some(draft) = self.drafts.values_mut().find(has) else {
+        let aside = self.aside.iter_mut().map(|aside| &mut aside.draft);
+        let Some(draft) = self.drafts.values_mut().chain(aside).find(has) else {
             return;
         };
         let read = read.and_then(|loaded| match refusal_for(&loaded.meta) {
@@ -405,6 +415,38 @@ impl Compose {
             })
             .collect();
         self.put(message.text);
+    }
+
+    /// Puts a sent message in the box to change it, and what was there aside.
+    pub fn set_aside(&mut self, message: Message, was_sent: bool) {
+        self.take_up();
+        self.aside = Some(Aside {
+            chat: self.at,
+            draft: std::mem::take(self.change()),
+            came: was_sent.then(|| message.text.clone()),
+        });
+        self.give_back(message);
+    }
+
+    /// Puts back what was there before a sent message came. Words that were changed in
+    /// it are an earlier draft.
+    pub fn take_up(&mut self) {
+        let Some(Aside { chat, draft, came }) = self.aside.take() else {
+            return;
+        };
+        let changed = self.drafts.insert(chat, draft);
+        // The text of the message as it was sent is in the chat anyway.
+        if let Some(draft) = changed.filter(|draft| came.as_ref() != Some(&draft.text)) {
+            self.remember(&draft.text);
+        }
+        self.stale = true;
+        self.turned |= chat == self.at;
+    }
+
+    /// Keeps text that has no place any more.
+    pub fn keep(&mut self, text: &str) {
+        self.remember(text);
+        self.stale = true;
     }
 
     /// Text that was cleared without being sent, newest first.
@@ -492,10 +534,19 @@ impl Compose {
             return None;
         }
         let mut all = self.kept.clone();
+        let aside = self.aside.as_ref();
         for (place, draft) in &self.drafts {
+            let aside = aside.filter(|aside| aside.chat == *place);
+            let mut text = &draft.text;
+            if let Some(aside) = aside {
+                if aside.came.as_ref() != Some(text) {
+                    all.remember_cleared(text);
+                }
+                text = &aside.draft.text;
+            }
             match place.or(self.unused) {
-                Some(chat) => all.keep_for_session(chat, &draft.text),
-                None => all.remember_cleared(&draft.text),
+                Some(chat) => all.keep_for_session(chat, text),
+                None => all.remember_cleared(text),
             }
         }
         Some(all)
@@ -610,6 +661,42 @@ mod tests {
         // What is sent is no draft.
         compose.take();
         assert_eq!(compose.earlier().len(), 1);
+    }
+
+    #[test]
+    fn a_sent_message_is_changed_beside_what_was_being_written() {
+        let chat = Uuid::new_v4();
+        let mut compose = Compose::default();
+        compose.go(Some(chat));
+        compose.write("And then the export");
+        let file = compose.add_files(vec!["notes.md".into()])[0];
+        compose.turned();
+        compose.set_aside(Message::from("Import is slow"), true);
+        assert_eq!(compose.turned().as_deref(), Some("Import is slow"));
+        assert!(compose.files().is_empty());
+        // A file that is still read belongs to the other text.
+        compose.read(file, Ok(loaded("notes.md", b"text")));
+        compose.write("The import takes a minute");
+        let stored = compose.unsaved().unwrap();
+        assert_eq!(stored.sessions[&chat], "And then the export");
+        assert_eq!(stored.recent, ["The import takes a minute"]);
+
+        // It is sent.
+        assert!(compose.take().is_some());
+        compose.take_up();
+        assert_eq!(compose.turned().as_deref(), Some("And then the export"));
+        assert!(compose.files()[0].loaded.is_some());
+        assert!(compose.earlier().is_empty());
+
+        // It is not sent after all. What was changed in it can be found again.
+        compose.set_aside(Message::from("Import is slow"), true);
+        compose.take_up();
+        assert!(compose.earlier().is_empty());
+        compose.set_aside(Message::from("Import is slow"), true);
+        compose.write("Import is slow today");
+        compose.take_up();
+        assert_eq!(compose.earlier(), ["Import is slow today"]);
+        assert_eq!(compose.text(), "And then the export");
     }
 
     #[test]

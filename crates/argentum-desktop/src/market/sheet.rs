@@ -10,22 +10,17 @@ use argentum_view::market::{
 };
 use gpui::{
     AnimationExt, AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement,
-    PathPromptOptions, Role, SharedString, Stateful, Window, anchored, deferred, div, point,
-    prelude::*, px, relative,
+    PathPromptOptions, Role, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 
 use super::{Market, Sheet, pages::lower};
 use crate::{
     field::{Field, FieldEvent},
     icons::icon_at,
-    kit::{Named, Segments, segments},
+    kit::{Named, Segments, over_window, segments, step_inside},
     shell::{NextControl, PreviousControl},
     theme::{arrive, theme, trust},
 };
-
-/// Where the buttons of the window stand. They work while something is asked.
-const WINDOW_BUTTONS: f32 = 146.;
-const HEADER: f32 = 48.;
 
 /// The fields of an own server.
 const NAME: usize = 0;
@@ -332,7 +327,7 @@ impl Market {
             )
             .w_full()
             .max_w(px(480.))
-            .max_h(whole.height - px(2. * HEADER))
+            .max_h(whole.height - px(96.))
             .occlude()
             .flex()
             .flex_col()
@@ -359,65 +354,12 @@ impl Market {
             .with_animation("sheet-opens", arrive(), |card, time| {
                 card.opacity(time).mt(px(12. * (1. - time)))
             });
-        let over = div()
-            .w(whole.width)
-            .h(whole.height)
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(24.))
-            // The window can still be moved aside, made small or closed.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .w(px(WINDOW_BUTTONS))
-                    .h(px(HEADER))
-                    .bg(shade),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right(px(WINDOW_BUTTONS))
-                    .h(px(HEADER))
-                    .occlude()
-                    .bg(shade),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(HEADER))
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .occlude()
-                    .bg(shade),
-            )
-            .child(card);
-        Some(
-            deferred(anchored().position(point(px(0.), px(0.))).child(over))
-                .with_priority(3)
-                .into_any_element(),
-        )
+        Some(over_window(card, shade, window))
     }
 
     /// Tab stays inside while something is asked.
     fn step(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        for _ in 0..500 {
-            if on {
-                window.focus_next(cx);
-            } else {
-                window.focus_prev(cx);
-            }
-            if self.sheet_focus.contains_focused(window, cx) {
-                return;
-            }
-        }
-        window.focus(&self.cancel, cx);
+        step_inside(on, &self.sheet_focus, &self.cancel, window, cx);
     }
 
     fn typing(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

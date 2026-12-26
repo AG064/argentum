@@ -687,6 +687,9 @@ impl TuiState {
                     result.status, result.reason
                 ));
             }
+            AppEvent::SessionCompacted(mark) if self.active_session_id == Some(mark.session_id) => {
+                self.append_system(&argentum_view::panel::summed_up(&mark));
+            }
             AppEvent::ContextCompactionProgress {
                 session_id, phase, ..
             } if self.active_session_id == Some(session_id) => {
@@ -1942,7 +1945,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /back [N] /bring-back /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -1963,6 +1966,17 @@ impl TuiState {
                     TuiAction::Dispatch(AppCommand::NewSession)
                 }
             }
+            "/back" => self.go_back(parts.next()),
+            "/bring-back" => match self.active_session_id {
+                Some(session_id) if self.active_run_id.is_none() => {
+                    self.jump_latest();
+                    TuiAction::Dispatch(AppCommand::BringBack { session_id })
+                }
+                _ => {
+                    self.append_system("Stop the run or wait for it first.");
+                    TuiAction::Redraw
+                }
+            },
             "/sessions" => {
                 if self.sessions.is_empty() {
                     self.append_system("No sessions are available.");
@@ -2223,6 +2237,47 @@ impl TuiState {
             self.composer = self.history[index + 1].clone();
         }
         self.composer_cursor = self.composer.len();
+    }
+
+    /// `/back [N]`: takes the last own message, or the Nth last, and all after it back.
+    /// Its text comes to the composer, to be sent again. Files stay as they are.
+    fn go_back(&mut self, which: Option<&str>) -> TuiAction {
+        let which = match which.map(str::parse::<usize>) {
+            None => 1,
+            Some(Ok(which)) if which > 0 => which,
+            Some(_) => {
+                self.append_system("Usage: /back [N]. 1 is your last message, 2 the one before.");
+                return TuiAction::Redraw;
+            }
+        };
+        if self.active_run_id.is_some() {
+            self.append_system("Stop the run or wait for it first.");
+            return TuiAction::Redraw;
+        }
+        let sent = self
+            .timeline
+            .iter()
+            .rev()
+            .filter(|entry| {
+                entry.kind == TimelineKind::User
+                    && entry.state != STEERING_STATE
+                    && entry.message_id.is_some()
+            })
+            .nth(which - 1)
+            .and_then(|entry| Some((entry.run_id?, entry.text.clone())));
+        let (Some(session_id), Some((run_id, text))) = (self.active_session_id, sent) else {
+            self.append_system("There is no such message here.");
+            return TuiAction::Redraw;
+        };
+        // A text that the timeline cut would be sent again without its end.
+        let whole = text.chars().count() < MAX_RENDERED_TEXT_CHARS;
+        if whole && self.composer.trim().is_empty() {
+            self.composer = text;
+            self.composer_cursor = self.composer.len();
+        }
+        self.jump_latest();
+        self.append_system("Took it back. Files stay as they are. /bring-back undoes it.");
+        TuiAction::Dispatch(AppCommand::GoBack { session_id, run_id })
     }
 
     fn complete_slash_command(&mut self) {
@@ -4445,6 +4500,56 @@ mod tests {
                 matches!(state.handle_slash_command(text), TuiAction::Redraw),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn going_back_brings_the_text_of_a_message_to_the_composer() {
+        let mut state = TuiState::new(PathBuf::from("fixture"), true);
+        let session_id = argentum_domain::SessionId::new_v4();
+        state.active_session_id = Some(session_id);
+        let runs = [RunId::new_v4(), RunId::new_v4()];
+        for (run, text) in runs.iter().zip(["first", "second"]) {
+            state.timeline.push(TimelineEntry {
+                view_id: argentum_domain::MessageId::new_v4(),
+                message_id: Some(argentum_domain::MessageId::new_v4()),
+                kind: TimelineKind::User,
+                run_id: Some(*run),
+                tool_call_id: None,
+                text: text.into(),
+                detail: String::new(),
+                state: "complete".into(),
+            });
+        }
+        for wrong in ["/back 0", "/back x", "/back 3"] {
+            assert!(matches!(
+                state.handle_slash_command(wrong),
+                TuiAction::Redraw
+            ));
+        }
+        assert!(state.composer.is_empty());
+        let TuiAction::Dispatch(command) = state.handle_slash_command("/back 2") else {
+            panic!("a message is taken back");
+        };
+        assert_eq!(
+            command,
+            AppCommand::GoBack {
+                session_id,
+                run_id: runs[0]
+            }
+        );
+        assert_eq!(state.composer, "first");
+        assert!(matches!(
+            state.handle_slash_command("/bring-back"),
+            TuiAction::Dispatch(AppCommand::BringBack { .. })
+        ));
+        // A run that works must end first.
+        state.active_run_id = Some(runs[1]);
+        for command in ["/back", "/bring-back"] {
+            assert!(matches!(
+                state.handle_slash_command(command),
+                TuiAction::Redraw
+            ));
         }
     }
 

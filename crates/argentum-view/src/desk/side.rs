@@ -1,0 +1,688 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! The panel beside the chat: what it has loaded, and what is asked for when it opens.
+//!
+//! It asks for nothing while it is closed. While a run works, a new state is asked for
+//! when the one before has come, so a busy run cannot pile up requests.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
+
+use argentum_domain::{
+    session_work::{CompactionMark, PutBack, SessionWork},
+    AppCommand, AppEvent, ChangeRecoveryEntry, ChangeRecoveryState, FileChangeId, GitFileStatus,
+    GitViewState, RunId, SessionId, SessionModelUsage, WorkspaceEntry,
+};
+
+use super::{trouble, Desk, Order, Problem};
+use crate::{
+    jobs::{Job, Report},
+    panel::{changed, Changed, Filled, Tab},
+};
+
+/// The entries of a folder, folders first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folder {
+    pub entries: Vec<WorkspaceEntry>,
+    /// There are more than fit here.
+    pub more: bool,
+}
+
+/// A file of the project that is looked at. Without a text it is on its way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub path: String,
+    pub text: Option<Result<Arc<str>, String>>,
+}
+
+/// A file that can be put back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Earlier {
+    pub path: String,
+    pub what: PutBack,
+    /// It was made here, so going back removes it.
+    pub removes: bool,
+    /// Later changes to the same file go back with it.
+    pub later: bool,
+}
+
+/// What came of putting files back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Returned {
+    /// What would undo it.
+    pub done: Vec<Earlier>,
+    /// The files that stayed as they are, and why.
+    pub left: Vec<(String, String)>,
+}
+
+impl Returned {
+    /// Which files stayed as they are.
+    fn stayed(&self) -> Option<Problem> {
+        let text = match self.left.as_slice() {
+            [] => return None,
+            [(path, why)] => format!("{path}: {why}"),
+            more => {
+                let names: Vec<_> = more.iter().map(|(path, _)| path.as_str()).collect();
+                let (count, names) = (more.len(), names.join(", "));
+                format!("{count} files stayed as they are: {names}")
+            }
+        };
+        Some(Problem { text, act: None })
+    }
+}
+
+/// Putting files back, from the question to the end of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Back {
+    Asks(Vec<Earlier>),
+    Working(Vec<Earlier>),
+}
+
+/// The names of files that have some letters in them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    pub text: String,
+    pub files: Vec<String>,
+    pub more: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Asked {
+    #[default]
+    No,
+    /// It is on its way.
+    Yes,
+    /// Something changed since it was asked for.
+    Again,
+}
+
+impl Asked {
+    /// Whether to ask now.
+    fn want(&mut self) -> bool {
+        let ask = *self == Self::No;
+        *self = if ask { Self::Yes } else { Self::Again };
+        ask
+    }
+
+    /// Whether to ask once more, now that the answer is here.
+    fn came(&mut self) -> bool {
+        std::mem::take(self) == Self::Again
+    }
+}
+
+#[derive(Default)]
+pub struct Side {
+    open: bool,
+    tab: Tab,
+    // Of the open chat
+    work: Option<Result<SessionWork, Problem>>,
+    asked_work: Asked,
+    /// The run that is looked at. Nothing means the newest.
+    run: Option<RunId>,
+    context: Option<Result<Filled, Problem>>,
+    asked_context: Asked,
+    used: Vec<SessionModelUsage>,
+    /// Differences by the first and the last change of a file.
+    lines: HashMap<(FileChangeId, FileChangeId), Result<String, String>>,
+    pub(super) marks: Vec<CompactionMark>,
+    /// The chats whose older messages are being summed up.
+    summing: BTreeMap<SessionId, bool>,
+    // Of the project
+    unfolded: BTreeSet<String>,
+    folders: HashMap<String, Folder>,
+    file: Option<Preview>,
+    sought: String,
+    found: Option<Found>,
+    git_lines: HashMap<String, Result<String, String>>,
+    cut_off: Vec<ChangeRecoveryEntry>,
+    back: Option<Back>,
+    returned: Option<Returned>,
+}
+
+impl Side {
+    /// What belongs to the chat goes with it.
+    pub(super) fn leave_chat(&mut self) {
+        self.work = None;
+        self.run = None;
+        self.context = None;
+        self.used.clear();
+        self.lines.clear();
+        self.marks.clear();
+        // An answer for the chat before is not one for this.
+        (self.asked_work, self.asked_context) = Default::default();
+        if matches!(self.back, Some(Back::Asks(_))) {
+            self.back = None;
+        }
+    }
+
+    pub(super) fn leave_project(&mut self) {
+        *self = Self {
+            open: self.open,
+            tab: self.tab,
+            ..Self::default()
+        };
+    }
+
+    /// What the next request holds, as it was estimated.
+    pub(super) fn context(&self) -> Option<&Result<Filled, Problem>> {
+        self.context.as_ref()
+    }
+
+    /// Files go back together with the chat.
+    pub(super) fn set_back(&mut self, back: Option<Back>) {
+        self.back = back;
+    }
+
+    /// The tab that is open.
+    pub fn tab(&self) -> Option<Tab> {
+        self.open.then_some(self.tab)
+    }
+
+    /// Nothing while it is on its way.
+    pub fn work(&self) -> Option<&Result<SessionWork, Problem>> {
+        self.work.as_ref()
+    }
+
+    pub fn run(&self) -> Option<RunId> {
+        self.run
+    }
+
+    pub fn used(&self) -> &[SessionModelUsage] {
+        &self.used
+    }
+
+    /// The difference a file went through, or why there is none.
+    pub fn lines(&self, file: &Changed) -> Option<&Result<String, String>> {
+        self.lines.get(&(file.first, file.last))
+    }
+
+    pub fn git_lines(&self, path: &str) -> Option<&Result<String, String>> {
+        self.git_lines.get(path)
+    }
+
+    pub fn folder(&self, path: &str) -> Option<&Folder> {
+        self.folders.get(path)
+    }
+
+    pub fn is_unfolded(&self, path: &str) -> bool {
+        self.unfolded.contains(path)
+    }
+
+    pub fn file(&self) -> Option<&Preview> {
+        self.file.as_ref()
+    }
+
+    /// The answer for these letters. An older one stays until the new one comes.
+    pub fn found(&self) -> Option<&Found> {
+        self.found.as_ref().filter(|_| !self.sought.is_empty())
+    }
+
+    /// Writes that were cut off, and that nobody but the owner can decide about.
+    pub fn cut_off(&self) -> &[ChangeRecoveryEntry] {
+        &self.cut_off
+    }
+
+    pub fn back(&self) -> Option<&Back> {
+        self.back.as_ref()
+    }
+
+    pub fn is_summing(&self, chat: SessionId) -> bool {
+        self.summing.contains_key(&chat)
+    }
+}
+
+impl Desk {
+    pub fn side(&self) -> &Side {
+        &self.side
+    }
+
+    /// Opens the panel at a tab, or closes it.
+    pub fn show_side(&mut self, tab: Option<Tab>) {
+        self.side.open = tab.is_some();
+        if let Some(tab) = tab {
+            self.side.tab = tab;
+            self.want_side();
+        }
+        self.dirty.head = true;
+    }
+
+    /// The tab that was open last.
+    pub fn last_tab(&self) -> Tab {
+        self.side.tab
+    }
+
+    /// Asks for what the open tab shows.
+    pub(super) fn want_side(&mut self) {
+        if !self.side.open || !self.ready {
+            return;
+        }
+        match self.side.tab {
+            Tab::Work => self.want_work(),
+            Tab::Changes => {
+                self.out.push(Order::App(AppCommand::RefreshGitStatus));
+                self.out.push(Order::App(AppCommand::LoadChangeRecovery));
+            }
+            Tab::Files => {
+                let mut folders: Vec<_> = self.side.unfolded.iter().cloned().collect();
+                folders.insert(0, String::new());
+                for path in folders {
+                    self.want_folder(path);
+                }
+            }
+            Tab::Context => {
+                self.want_work();
+                if let Some(chat) = self.open {
+                    if self.side.asked_context.want() {
+                        self.out.push(Order::Job(Job::LoadContext { chat }));
+                    }
+                }
+            }
+        }
+    }
+
+    fn want_work(&mut self) {
+        if let Some(chat) = self.open {
+            if self.side.asked_work.want() {
+                self.out.push(Order::Job(Job::LoadWork { chat }));
+            }
+        }
+    }
+
+    fn want_folder(&mut self, path: String) {
+        self.out
+            .push(Order::App(AppCommand::ListWorkspaceDirectory { path }));
+    }
+
+    /// Something happened in this chat that the panel may show.
+    pub(super) fn moved(&mut self, chat: Option<SessionId>) {
+        if chat.is_some() && chat == self.open && self.side.tab != Tab::Files {
+            match self.side.tab {
+                Tab::Work | Tab::Context => self.want_side(),
+                // The changes themselves arrive on their own.
+                Tab::Changes | Tab::Files => {}
+            }
+        }
+    }
+
+    /// Another run of the chat.
+    pub fn look_at_run(&mut self, run: Option<RunId>) {
+        self.side.run = run;
+        self.dirty.head = true;
+    }
+
+    // Changes
+
+    /// The files this chat changed, as they stand against what they were.
+    pub fn changed_files(&self) -> Vec<Changed> {
+        changed(&self.changes)
+    }
+
+    /// The files one run changed.
+    pub fn changed_by(&self, run: RunId) -> Vec<Changed> {
+        changed(self.changes.iter().filter(|change| change.run_id == run))
+    }
+
+    /// Files that are changed against the last commit, or why that is not known.
+    pub fn git_files(&self) -> Result<&[GitFileStatus], Option<String>> {
+        match &self.git {
+            Some(git) if git.state == GitViewState::Ready => Ok(&git.files),
+            Some(git) if git.state == GitViewState::NotRepository => Err(None),
+            Some(git) => Err(Some(trouble::plain(&git.message))),
+            None => Err(None),
+        }
+    }
+
+    pub fn want_changed(&mut self, file: &Changed) {
+        let key = (file.first, file.last);
+        if !self.side.lines.contains_key(&key) {
+            self.out.push(Order::Job(Job::LoadChange {
+                first: file.first,
+                last: file.last,
+            }));
+        }
+    }
+
+    pub fn want_git(&mut self, path: &str) {
+        let path = path.to_owned();
+        self.out
+            .push(Order::App(AppCommand::LoadGitFileDiff { path }));
+    }
+
+    /// Whether files can be put back now. The runtime takes nothing back under a run.
+    pub fn can_put_back(&self) -> bool {
+        !self.is_working() && self.asks.is_empty() && self.side.back.is_none()
+    }
+
+    /// What puts a changed file back to how it was before these changes.
+    pub fn earlier(&self, file: &Changed) -> Earlier {
+        let last = self
+            .changes
+            .iter()
+            .rfind(|change| change.relative_path == file.path);
+        Earlier {
+            path: file.path.clone(),
+            what: PutBack::Change(file.first),
+            removes: file.kind == argentum_domain::FileChangeKind::Added,
+            later: last.is_some_and(|last| last.id != file.last),
+        }
+    }
+
+    /// Puts files back. One file that only gets its old text back needs no question,
+    /// because the click named it. For anything more the owner sees the list first.
+    pub fn put_back(&mut self, files: Vec<Earlier>) {
+        if files.is_empty() || !self.can_put_back() {
+            return;
+        }
+        let plain = |file: &Earlier| {
+            !file.removes && !file.later && matches!(file.what, PutBack::Change(_))
+        };
+        self.side.back = Some(Back::Asks(files.clone()));
+        if files.len() == 1 && plain(&files[0]) {
+            self.answer_back(true);
+        }
+        self.dirty.head = true;
+    }
+
+    /// The owner's answer about exactly the files that were shown.
+    pub fn answer_back(&mut self, yes: bool) {
+        let Some(Back::Asks(files)) = &self.side.back else {
+            return;
+        };
+        let files = files.clone();
+        self.side.back = yes.then(|| Back::Working(files.clone()));
+        if yes {
+            self.out.push(Order::Job(Job::PutBack { files }));
+        }
+        self.dirty.head = true;
+    }
+
+    /// Undoes what [`Returned`] says was put back.
+    pub fn undo_back(&mut self, files: Vec<Earlier>) {
+        if !files.is_empty() && self.can_put_back() {
+            self.side.back = Some(Back::Asks(files));
+            self.answer_back(true);
+        }
+    }
+
+    /// What came of it, once.
+    pub fn take_returned(&mut self) -> Option<Returned> {
+        self.side.returned.take()
+    }
+
+    /// Whether a request for permission is only the runtime's record of what the owner
+    /// confirmed here a moment ago.
+    pub(super) fn is_own_restore(&self, tool: &str, path: &str) -> bool {
+        matches!(tool, "restore_file" | "recovery_restore")
+            && matches!(&self.side.back, Some(Back::Working(files))
+                if files.iter().any(|file| file.path == path))
+    }
+
+    /// Looks again at a write that was cut off.
+    pub fn check_cut_off(&mut self, operation_id: argentum_domain::ChangeOperationId) {
+        self.out
+            .push(Order::App(AppCommand::RetryChangeRecovery { operation_id }));
+    }
+
+    // Files
+
+    pub fn unfold(&mut self, path: &str, open: bool) {
+        if open {
+            self.side.unfolded.insert(path.to_owned());
+            self.want_folder(path.to_owned());
+        } else {
+            self.side.unfolded.remove(path);
+        }
+        self.dirty.head = true;
+    }
+
+    /// Looks into a file of the project, or stops looking.
+    pub fn look_into(&mut self, path: Option<&str>) {
+        self.side.file = path.map(|path| Preview {
+            path: path.to_owned(),
+            text: None,
+        });
+        if let Some(path) = path {
+            let path = path.to_owned();
+            self.out
+                .push(Order::App(AppCommand::PreviewWorkspaceFile { path }));
+        }
+        self.dirty.head = true;
+    }
+
+    pub fn find_files(&mut self, text: &str) {
+        let text = text.trim();
+        if text == self.side.sought {
+            return;
+        }
+        text.clone_into(&mut self.side.sought);
+        if text.is_empty() {
+            self.side.found = None;
+        } else {
+            let text = text.to_owned();
+            self.out.push(Order::Job(Job::FindFiles { text }));
+        }
+        self.dirty.head = true;
+    }
+
+    // Context
+
+    /// Sums up older messages of the open chat now.
+    pub fn sum_up(&mut self) {
+        let Some(chat) = self.open.filter(|_| !self.is_home()) else {
+            return;
+        };
+        if self.side.summing.insert(chat, true).is_none() {
+            self.out.push(Order::Job(Job::SumUp { chat }));
+        }
+        self.dirty.head = true;
+    }
+
+    pub fn is_summing(&self) -> bool {
+        self.open.is_some_and(|chat| self.side.is_summing(chat))
+    }
+
+    /// The marks with the runs they stand before. The number of runs means after the
+    /// last one.
+    pub fn marks(&self) -> Vec<(usize, &CompactionMark)> {
+        let marks = self.side.marks.iter();
+        marks
+            .filter_map(|mark| Some((self.place_of(mark)?, mark)))
+            .collect()
+    }
+
+    fn place_of(&self, mark: &CompactionMark) -> Option<usize> {
+        match mark.run_id {
+            Some(run) => self.entries.iter().position(|entry| entry.run == run),
+            None => {
+                let made = super::ms(mark.created_at);
+                let next = self.entries.iter().position(|entry| entry.asked > made);
+                Some(next.unwrap_or(self.entries.len()))
+            }
+        }
+    }
+
+    /// What fills the context. The whole is the number that the ring beside the message
+    /// box shows, so both always say the same.
+    pub fn filled(&self) -> Option<Result<Filled, &Problem>> {
+        let filled = self.side.context.as_ref()?.as_ref();
+        Some(filled.map(|filled| match self.meter() {
+            Some((used, window)) => filled.clone().measured(used, window),
+            None => filled.clone(),
+        }))
+    }
+
+    pub(super) fn add_marks(&mut self, marks: &[CompactionMark]) {
+        for mark in marks {
+            if self.side.marks.iter().any(|known| known.id == mark.id) {
+                continue;
+            }
+            self.side.marks.push(mark.clone());
+            if let Some(ix) = self.place_of(mark) {
+                // One after the last run is drawn with it.
+                let last = self.entries.len().checked_sub(1);
+                self.dirty.changed.extend(last.map(|last| ix.min(last)));
+            }
+        }
+        self.side.marks.sort_by_key(|mark| mark.created_at);
+    }
+
+    // What comes back
+
+    pub(super) fn side_report(&mut self, report: &Report) {
+        match report {
+            Report::Work { chat, work } if self.open == Some(*chat) => {
+                self.side.work = Some(
+                    work.as_ref()
+                        .map(|work| (**work).clone())
+                        .map_err(|why| trouble::problem(why)),
+                );
+                if self.side.asked_work.came() {
+                    self.want_work();
+                }
+            }
+            Report::Context { chat, filled, used } if self.open == Some(*chat) => {
+                self.side.context = Some(filled.clone().map_err(|why| trouble::problem(&why)));
+                self.side.used.clone_from(used);
+                if self.side.asked_context.came() && self.side.tab == Tab::Context {
+                    self.want_side();
+                }
+            }
+            Report::Change { first, last, lines } => {
+                self.side.lines.insert((*first, *last), lines.clone());
+            }
+            Report::FoundFiles(found) if found.text == self.side.sought => {
+                self.side.found = Some(found.clone());
+            }
+            Report::Returned(returned) => {
+                self.side.back = None;
+                self.side.returned = Some(returned.clone());
+                self.notice = returned.stayed();
+                self.out.push(Order::App(AppCommand::RefreshGitStatus));
+                self.out.push(Order::App(AppCommand::LoadChangeRecovery));
+            }
+            Report::WentBack { chat, files } => {
+                self.notice = files.stayed().or(self.notice.take());
+                self.files_went(*chat, &files.done);
+            }
+            Report::SummedUp { chat, why } => {
+                self.side.summing.remove(chat);
+                if let Some(why) = why {
+                    self.notice = Some(Problem {
+                        text: why.clone(),
+                        act: None,
+                    });
+                }
+                self.moved(Some(*chat));
+            }
+            _ => return,
+        }
+        self.dirty.head = true;
+    }
+
+    pub(super) fn side_event(&mut self, event: &AppEvent) {
+        match event {
+            AppEvent::SessionCompacted(mark) => {
+                let meter = self.meters.get_mut(&mark.session_id);
+                if let (Some(meter), Some(after)) = (meter, mark.after_tokens) {
+                    meter.total_tokens = after;
+                }
+                if !self
+                    .side
+                    .summing
+                    .get(&mark.session_id)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    self.side.summing.remove(&mark.session_id);
+                }
+                if self.open == Some(mark.session_id) {
+                    self.add_marks(std::slice::from_ref(mark));
+                    self.moved(self.open);
+                }
+            }
+            AppEvent::ContextCompactionProgress {
+                session_id, phase, ..
+            } => {
+                let own = self.side.summing.get(session_id).copied() == Some(true);
+                if phase == "model_work_started_usage_may_be_consumed" {
+                    self.side.summing.entry(*session_id).or_insert(false);
+                } else if matches!(
+                    phase.as_str(),
+                    "settled" | "failed_prior_checkpoint_preserved"
+                ) && !own
+                {
+                    self.side.summing.remove(session_id);
+                }
+            }
+            AppEvent::WorkspaceDirectoryLoaded {
+                path,
+                entries,
+                truncated,
+            } => {
+                let folder = Folder {
+                    entries: entries.clone(),
+                    more: *truncated,
+                };
+                self.side.folders.insert(path.clone(), folder);
+            }
+            AppEvent::WorkspaceFilePreviewLoaded { path, text, reason } => {
+                let Some(file) = &mut self.side.file else {
+                    return;
+                };
+                if file.path == *path {
+                    file.text = Some(match text {
+                        Some(text) => Ok(text.as_str().into()),
+                        None => Err(trouble::plain(reason)),
+                    });
+                }
+            }
+            AppEvent::GitDiffLoaded(diff) => {
+                let lines = match diff.state {
+                    GitViewState::Ready => Ok(diff.diff.clone()),
+                    _ => Err(trouble::plain(&diff.message)),
+                };
+                self.side.git_lines.insert(diff.path.clone(), lines);
+            }
+            AppEvent::ChangeRecoverySnapshotLoaded(snapshot) => {
+                self.side.cut_off = snapshot
+                    .operations
+                    .iter()
+                    .filter(|one| one.state == ChangeRecoveryState::Conflicted)
+                    .cloned()
+                    .collect();
+            }
+            _ => return,
+        }
+        self.dirty.head = true;
+    }
+
+    /// Whether the panel says itself why an order of it failed.
+    pub(super) fn side_failed(&mut self, order: &AppCommand, error: &str) -> bool {
+        match order {
+            AppCommand::PreviewWorkspaceFile { path } => {
+                if let Some(file) = self.side.file.as_mut().filter(|file| file.path == *path) {
+                    file.text = Some(Err(trouble::problem(error).text));
+                }
+            }
+            AppCommand::ListWorkspaceDirectory { path } => {
+                // A folder that is gone has nothing in it.
+                self.side.folders.remove(path);
+                self.side.unfolded.remove(path);
+            }
+            AppCommand::LoadGitFileDiff { path } => {
+                let why = trouble::problem(error).text;
+                self.side.git_lines.insert(path.clone(), Err(why));
+            }
+            AppCommand::LoadChangeRecovery | AppCommand::RefreshGitStatus => {}
+            _ => return false,
+        }
+        self.dirty.head = true;
+        true
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;

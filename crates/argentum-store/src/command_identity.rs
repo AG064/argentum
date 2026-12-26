@@ -334,6 +334,7 @@ impl Store {
         input: &CommandClaimInput,
         title: &str,
         expected_last_message_id: Option<argentum_domain::MessageId>,
+        through_run_id: Option<argentum_domain::RunId>,
     ) -> Result<ForkSessionCommandClaim, StoreError> {
         validate_claim_input(input)?;
         let source_session_id = input.scope.session_id.ok_or_else(|| {
@@ -388,6 +389,7 @@ impl Store {
             source_session_id,
             title,
             expected_last_message_id,
+            through_run_id,
         )?;
         let at = argentum_domain::now();
         insert_command_identity_on(

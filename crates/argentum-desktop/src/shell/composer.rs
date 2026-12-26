@@ -4,7 +4,7 @@
 //! The message box, with the model, the thinking level, the permissions and how full
 //! the context is.
 
-use argentum_view::{desk::Choice, domain::ThinkingMode};
+use argentum_view::{desk::Choice, domain::ThinkingMode, panel::Tab};
 use gpui::{MouseButton, Stateful, uniform_list};
 
 use super::*;
@@ -233,13 +233,26 @@ impl Shell {
             None => format!("{} tokens", short(used)),
         };
         let part = used as f32 / window? as f32;
+        let opens = self.tabs(cx).contains(&Tab::Context);
+        let (hover, focus) = (look.hover, look.accent_ink);
         Some(
             div()
                 .id("context")
-                .role(Role::Meter)
-                .named("Context")
+                .role(if opens { Role::Button } else { Role::Meter })
+                .named("Context used")
                 .aria_numeric_value(f64::from((part * 100.).round()))
                 .aria_description(words.clone())
+                .rounded(look.round(8.))
+                .when(opens, |ring| {
+                    ring.tab_index(0)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .focus_visible(move |style| style.border_1().border_color(focus))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let on = this.tab(cx) == Some(Tab::Context);
+                            this.show_panel((!on).then_some(Tab::Context), cx);
+                        }))
+                })
                 .size(look.space(30.))
                 .flex()
                 .items_center()

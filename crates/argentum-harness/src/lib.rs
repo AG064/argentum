@@ -1483,14 +1483,28 @@ fn built_in_profiles() -> Vec<ProfileRegistration> {
         profile(
             "standard",
             "Standard",
-            "Adds sessions, the context meter, and the command palette.",
+            "Chats, the context meter, search, and everything the side panel holds.",
             20,
-            &EVERYDAY,
+            &[
+                Sessions,
+                ContextMeter,
+                Reasoning,
+                CommandPalette,
+                Goal,
+                Plan,
+                Activity,
+                Trajectory,
+                Changes,
+                GitDiff,
+                Files,
+                Usage,
+                Requests,
+            ],
         ),
         profile(
             "review",
             "Review",
-            "Standard plus agent changes and the Git diff.",
+            "The side panel holds only the agent's changes and the Git diff.",
             30,
             &[
                 EVERYDAY[0],
@@ -1504,7 +1518,7 @@ fn built_in_profiles() -> Vec<ProfileRegistration> {
         profile(
             "trace",
             "Trace",
-            "Standard plus the durable trajectory and each model request.",
+            "The side panel holds only the session record and each model request.",
             40,
             &[
                 EVERYDAY[0],
@@ -1853,7 +1867,7 @@ mod tests {
 
         for (profile_id, collapsed, active) in [
             ("focused", true, None),
-            ("standard", true, None),
+            ("standard", true, Some(SurfaceId::Changes)),
             ("review", false, Some(SurfaceId::Changes)),
             ("trace", false, Some(SurfaceId::Trajectory)),
             ("full", false, Some(SurfaceId::Changes)),
@@ -1869,7 +1883,9 @@ mod tests {
     #[test]
     fn inspector_selection_requires_an_enabled_available_inspector_surface() {
         let registry = HarnessRegistry::built_in().expect("registry");
-        let mut layout = LayoutProfile::default();
+        let mut layout = registry
+            .apply_profile(&LayoutProfile::default(), "focused")
+            .expect("a side panel without parts");
         layout.visible.insert(SurfaceId::Trajectory, true);
 
         assert_eq!(
@@ -1903,7 +1919,9 @@ mod tests {
     #[test]
     fn inspector_reconciliation_uses_deterministic_enabled_fallback() {
         let registry = HarnessRegistry::built_in().expect("registry");
-        let mut layout = LayoutProfile::default();
+        let mut layout = registry
+            .apply_profile(&LayoutProfile::default(), "focused")
+            .expect("a side panel without parts");
         layout.visible.insert(SurfaceId::Changes, true);
         layout.visible.insert(SurfaceId::Activity, true);
         layout.active_inspector = Some(SurfaceId::Trajectory);
@@ -1976,7 +1994,7 @@ mod tests {
         let registry = HarnessRegistry::built_in().expect("registry");
         let mut layout = LayoutProfile::default();
         layout.visible.insert(SurfaceId::Terminal, true);
-        layout.visible.insert(SurfaceId::Activity, true);
+        layout.visible.insert(SurfaceId::Activity, false);
         let layout = registry.reconcile_layout(&layout);
 
         assert_eq!(layout.visible.get(&SurfaceId::Terminal), Some(&false));
@@ -2201,7 +2219,7 @@ mod tests {
     }
 
     #[test]
-    fn core_surfaces_cannot_be_turned_off_and_new_projects_start_with_the_everyday_parts() {
+    fn core_surfaces_cannot_be_turned_off_and_new_projects_start_with_the_standard_profile() {
         let registry = HarnessRegistry::built_in().expect("registry");
         let layout = LayoutProfile::default();
         for surface in [SurfaceId::Conversation, SurfaceId::Approvals] {
@@ -2221,7 +2239,12 @@ mod tests {
             .filter(|surface| surface.visible && surface.configurable)
             .map(|surface| surface.id)
             .collect::<BTreeSet<_>>();
-        assert_eq!(on, BTreeSet::from(argentum_domain::EVERYDAY_SURFACES));
+        let mut starts = BTreeSet::from(argentum_domain::EVERYDAY_SURFACES);
+        starts.extend(argentum_domain::PANEL_SURFACES);
+        assert_eq!(on, starts);
+        assert_eq!(snapshot.selected_profile_id, "standard");
+        // The panel is closed until somebody opens it.
+        assert!(registry.reconcile_layout(&layout).inspector_collapsed);
     }
 
     #[test]

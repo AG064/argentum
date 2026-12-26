@@ -7,7 +7,11 @@
 //! changed where it stands. New steps go to the end and nothing ever moves, so a
 //! step cannot show twice or jump when the next model request starts.
 
-use crate::compose::Attached;
+use crate::{
+    compose::Attached,
+    goal::{self, Own},
+    panel::Changed,
+};
 
 /// Identifies a step for the whole run: the model request and the place in it, or
 /// the tool call.
@@ -134,12 +138,17 @@ pub enum Phase {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Turn {
     pub prompt: String,
+    /// The app asked for it, for a goal. Then there is no prompt.
+    pub own: Option<Own>,
     pub files: Vec<Attached>,
     pub skill: Option<String>,
     pub phase: Phase,
     pub seconds: u32,
     /// Why the run ended without an answer.
     pub problem: Option<Problem>,
+    /// The files as the run left them, once that was recorded. A file that was put back
+    /// is not among them.
+    pub left: Option<Vec<Changed>>,
     steps: Vec<(Key, Step)>,
 }
 
@@ -159,6 +168,8 @@ pub enum Act {
     AddProvider,
     NewChat,
     Usage,
+    /// Keeps a record of what the runs of a chat do.
+    Record,
 }
 
 impl Act {
@@ -170,6 +181,7 @@ impl Act {
             Self::AddProvider => "Add a provider",
             Self::NewChat => "New chat",
             Self::Usage => "Open usage",
+            Self::Record => "Turn on",
         }
     }
 }
@@ -179,13 +191,34 @@ const MAX_OUTPUT: usize = 64 * 1024;
 
 impl Turn {
     pub fn new(prompt: impl Into<String>) -> Self {
+        let prompt = prompt.into();
+        let own = goal::own(&prompt);
         Self {
-            prompt: prompt.into(),
+            prompt: if own.is_some() { String::new() } else { prompt },
+            own,
             ..Self::default()
         }
     }
 
-    /// What was sent with the text.
+    /// Whether a text is a report for the app that is still being written.
+    pub fn is_report(&self, text: &str) -> bool {
+        self.own.is_some() && text.trim_start().starts_with(['{', '`'])
+    }
+
+    /// What there is to read of a text of this run.
+    pub fn read<'a>(&self, text: &'a str) -> &'a str {
+        if self.is_report(text) {
+            ""
+        } else {
+            text
+        }
+    }
+
+    /// Whether a person wrote something that is shown as a message.
+    pub fn is_asked(&self) -> bool {
+        self.own.is_none() && !self.is_only_files()
+    }
+
     /// Whether somebody sent files and wrote nothing.
     pub fn is_only_files(&self) -> bool {
         !self.files.is_empty() && crate::compose::stands_for_files(&self.prompt)
@@ -269,8 +302,12 @@ impl Turn {
                 }
             }
             Change::SayEnded(key) => {
-                if let Some(Step::Said { finished, .. }) = self.find(&key) {
+                let own = self.own.is_some();
+                if let Some(Step::Said { finished, text }) = self.find(&key) {
                     *finished = true;
+                    if own {
+                        put_in_words(text);
+                    }
                 }
             }
             Change::CallStarted(key, call) => self.start(key, call),
@@ -320,6 +357,10 @@ impl Turn {
                 self.seconds = seconds;
                 for (_, step) in &mut self.steps {
                     settle(step, Outcome::Stopped);
+                    // The last text of a run ends with it.
+                    if let (Step::Said { text, .. }, true) = (step, self.own.is_some()) {
+                        put_in_words(text);
+                    }
                 }
             }
         }
@@ -482,6 +523,12 @@ impl Turn {
     }
 }
 
+fn put_in_words(text: &mut String) {
+    if let Some(words) = goal::in_words(text) {
+        *text = words;
+    }
+}
+
 fn settle(step: &mut Step, result: Outcome) {
     let outcomes: Vec<&mut Outcome> = match step {
         Step::Ran { outcome, .. } | Step::Edited { outcome, .. } | Step::Used { outcome, .. } => {
@@ -555,6 +602,7 @@ pub fn took(seconds: u32) -> String {
         0..=59 => format!("{seconds}s"),
         60..=3599 if seconds.is_multiple_of(60) => format!("{}m", seconds / 60),
         60..=3599 => format!("{}m {}s", seconds / 60, seconds % 60),
+        _ if seconds % 3600 < 60 => format!("{}h", seconds / 3600),
         _ => format!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
     }
 }
@@ -640,6 +688,28 @@ mod tests {
             }
         }
         assert_eq!(once, twice);
+    }
+
+    /// What a run on a goal reports to the app is never shown as it is, however it ends.
+    #[test]
+    fn a_report_of_a_goal_becomes_words_when_the_run_ends() {
+        let asked = r#"{"kind":"bounded_goal_continuation"}"#;
+        let report = r#"{"status":"ready","remaining":[],"summary":"It is there."}"#;
+        for ended in [
+            Change::Ended(Outcome::Done, 3),
+            Change::SayEnded(key("1/say")),
+        ] {
+            let mut turn = Turn::new(asked);
+            turn.apply(Change::Say(key("1/say"), report.into()));
+            let said = |turn: &Turn| match &turn.steps()[0].1 {
+                Step::Said { text, .. } => turn.read(text).to_owned(),
+                step => panic!("{step:?}"),
+            };
+            assert_eq!(said(&turn), "");
+            turn.apply(ended);
+            assert_eq!(said(&turn), "It is there.");
+            assert!(!turn.is_asked());
+        }
     }
 
     #[test]

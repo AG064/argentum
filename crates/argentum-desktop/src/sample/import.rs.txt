@@ -1,0 +1,25 @@
+use rusqlite::Connection;
+
+use crate::{progress::Progress, Result, Row};
+
+/// Reads every session once. A row that fails takes the whole import back, so a
+/// second try starts from the same place.
+pub fn import_sessions(rows: &[Row], progress: &Progress) -> Result<()> {
+    let mut connection = open()?;
+    let tx = connection.transaction()?;
+    for (done, row) in rows.iter().enumerate() {
+        insert_session(&tx, row)?;
+        if done % 200 == 0 {
+            progress.report(done);
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn insert_session(connection: &Connection, row: &Row) -> Result<()> {
+    connection
+        .prepare_cached("INSERT INTO sessions (id, title, body) VALUES (?1, ?2, ?3)")?
+        .execute((&row.id, &row.title, &row.body))?;
+    Ok(())
+}

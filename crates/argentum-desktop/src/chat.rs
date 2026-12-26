@@ -20,16 +20,17 @@ use argentum_view::{
 };
 use gpui::{
     AnimationExt, AnyElement, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, Hsla, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Role, SharedString, Stateful,
-    Task, Window, actions, div, linear_color_stop, linear_gradient, list, point, prelude::*, px,
-    relative,
+    FollowMode, FontWeight, Hsla, IntoElement, KeyBinding, ListAlignment, ListOffset, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Role, SharedString,
+    Stateful, Task, Window, actions, div, linear_color_stop, linear_gradient, list, point,
+    prelude::*, px, relative,
 };
+use uuid::Uuid;
 
 use crate::{
     files::{photo, tile},
     icons::{icon, icon_alone, icon_at},
-    kit::{Named, button, counts, dot, icon_button, live_dot},
+    kit::{Named, button, counts, dot, icon_button, live_dot, quiet},
     theme::{Theme, arrive, theme},
     words::{At, Look, Shared, Spot, Words, range_in},
 };
@@ -60,6 +61,19 @@ pub enum ChatEvent {
     File(Attached),
     /// What a picture of a message looks like is wanted.
     Look(Attached),
+    /// The files a run changed are to be seen, or put back.
+    Review(usize),
+    Restore(usize),
+    /// A sent message is to be written anew.
+    Rewrite(usize),
+    /// What was there before a message was sent anew is to return.
+    BringBack,
+    /// The model is to read a message again.
+    Include(usize),
+    /// A new chat is to go on after this message.
+    GoOn(usize),
+    /// The chat this one goes on from is to be seen.
+    Source,
 }
 
 pub fn code_color(kind: code::Kind, look: &Theme) -> Hsla {
@@ -84,6 +98,38 @@ type Parsed = (usize, Rc<Vec<Block>>);
 
 /// A small picture that was asked for, and what came. Nothing comes for a file that is gone.
 type Asked = Option<Option<Arc<Vec<u8>>>>;
+
+/// A place where the model got a summary instead of the messages before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub id: Uuid,
+    /// The run it stands before. The number of runs means after the last one.
+    pub row: usize,
+    pub line: SharedString,
+    /// What the summary says, under a few headings.
+    pub parts: Vec<(&'static str, Vec<SharedString>)>,
+}
+
+/// What can be done with a message now, and what was.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stand {
+    pub rewrite: bool,
+    pub goes_on: bool,
+    /// The model does not read it, and whether it can again.
+    pub left_out: bool,
+    pub include: bool,
+    /// What stood here before, if that can return.
+    pub before: Option<SharedString>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stands {
+    pub rows: Vec<Stand>,
+    /// This message is in the message box now. Those after it go when it is sent.
+    pub edited: Option<usize>,
+    /// The last message that is from another chat, and the name of that chat.
+    pub from: Option<(usize, SharedString)>,
+}
 
 pub struct Chat {
     /// Answers can be read aloud.
@@ -114,6 +160,17 @@ pub struct Chat {
     /// Small copies of the pictures that are stored with messages. Nothing while one is
     /// asked for, and nothing in it where it is gone.
     small: HashMap<(MessageId, u32), Asked>,
+    marks: Vec<Mark>,
+    /// The marks whose summary is seen.
+    read: HashSet<Uuid>,
+    /// Older messages are being summed up now.
+    sums: bool,
+    /// Files can be put back now.
+    restores: bool,
+    stands: Stands,
+    /// A picture shows what the pointer would.
+    #[cfg(feature = "pictures")]
+    pub shows_beside: bool,
     /// Other messages stand here than before, and they may not fill the window.
     fresh: bool,
 }
@@ -165,8 +222,84 @@ impl Chat {
             pull: None,
             drawn: HashSet::new(),
             small: HashMap::new(),
+            marks: Vec::new(),
+            read: HashSet::new(),
+            sums: false,
+            restores: false,
+            stands: Stands::default(),
+            #[cfg(feature = "pictures")]
+            shows_beside: false,
             fresh: false,
         }
+    }
+
+    /// Where older messages were summed up, and whether that goes on now.
+    pub fn set_marks(&mut self, marks: Vec<Mark>, sums: bool, cx: &mut Context<Self>) {
+        if self.marks == marks && self.sums == sums {
+            return;
+        }
+        let last = self.turns.len().saturating_sub(1);
+        let rows = self.marks.iter().chain(&marks).map(|mark| mark.row);
+        let mut rows: Vec<_> = rows.chain([last]).map(|row| row.min(last)).collect();
+        rows.dedup();
+        self.marks = marks;
+        self.sums = sums;
+        for row in rows {
+            if row < self.turns.len() {
+                self.list.remeasure_items(row..row + 1);
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn has_read_marks(&self) -> bool {
+        !self.read.is_empty()
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn read_marks(&mut self, cx: &mut Context<Self>) {
+        self.read = self.marks.iter().map(|mark| mark.id).collect();
+        self.list.remeasure();
+        cx.notify();
+    }
+
+    pub fn set_restores(&mut self, restores: bool, cx: &mut Context<Self>) {
+        if self.restores != restores {
+            self.restores = restores;
+            cx.notify();
+        }
+    }
+
+    pub fn set_stands(&mut self, stands: Stands, cx: &mut Context<Self>) {
+        if self.stands == stands {
+            return;
+        }
+        let old = std::mem::replace(&mut self.stands, stands);
+        // These take more or less room than before.
+        let left_out = |stands: &Stands, row: usize| {
+            let stand = stands.rows.get(row);
+            stand.is_some_and(|stand| stand.left_out)
+        };
+        let from = |stands: &Stands| stands.from.as_ref().map(|(row, _)| *row);
+        let (was, is) = (from(&old), from(&self.stands));
+        for row in 0..self.turns.len() {
+            let moved = left_out(&old, row) != left_out(&self.stands, row);
+            if moved || (was != is && (was == Some(row) || is == Some(row))) {
+                self.list.remeasure_items(row..row + 1);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Shows a message at the top.
+    pub fn go_to(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.list.pause_following_tail();
+        self.list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
     }
 
     pub fn set_speaks(&mut self, speaks: bool, cx: &mut Context<Self>) {
@@ -328,7 +461,7 @@ impl Chat {
     fn texts(&self, mut each: impl FnMut(At, &str, usize)) {
         for (row, turn) in self.turns.iter().enumerate() {
             let ix = self.first + row;
-            if !turn.is_only_files() {
+            if turn.is_asked() {
                 each([ix as u32, PROMPT, 0, 0], &turn.prompt, 1);
             }
             let answer = turn.answer();
@@ -341,7 +474,7 @@ impl Chat {
                 let expanded = self.open.contains(&(ix, number));
                 match step {
                     Step::Said { text, .. } => {
-                        for (block, one) in blocks(text).iter().enumerate() {
+                        for (block, one) in blocks(turn.read(text)).iter().enumerate() {
                             for (cell, text) in one.texts().into_iter().enumerate() {
                                 each(at(block as u32, cell as u32), text, one.columns());
                             }
@@ -362,6 +495,17 @@ impl Chat {
                 }
             }
         }
+    }
+
+    /// Every text on screen.
+    #[cfg(test)]
+    pub fn everything(&self) -> String {
+        let mut all = String::new();
+        self.texts(|_, text, _| {
+            all.push_str(text);
+            all.push('\n');
+        });
+        all
     }
 
     pub fn selected_text(&self) -> Option<String> {
@@ -609,13 +753,13 @@ impl Chat {
         let space = theme(cx).space(26.);
         let width = theme(cx).chat_width;
         let answer = turn.answer();
-        let mut column = div()
-            .w_full()
-            .max_w(width)
-            .flex()
-            .flex_col()
-            .gap(theme(cx).space(14.))
-            .child(self.prompt(ix, &turn, cx));
+        let gap = theme(cx).space(14.);
+        let left_out = self.stands.rows.get(row).filter(|stand| stand.left_out);
+        let include = left_out.map(|stand| stand.include);
+        let goes = self.stands.edited.is_some_and(|edited| row > edited);
+        let whole = || div().w_full().flex().flex_col().gap(gap);
+        let marks = self.marks_at(row, cx);
+        let mut column = whole().child(self.prompt(ix, &turn, cx));
         let has_work = turn
             .steps()
             .iter()
@@ -625,18 +769,38 @@ impl Chat {
             column = column.child(self.work(ix, &turn, answer, cx));
         }
         let text = answer.and_then(|number| match &turn.steps()[number].1 {
-            Step::Said { text, .. } => Some((number, text)),
+            Step::Said { text, .. } => Some((number, turn.read(text))),
             _ => None,
         });
+        let text = text.filter(|(_, text)| !text.is_empty());
         if let Some((number, text)) = text {
             column = column.child(self.prose(ix, number, text, cx));
         }
         if !turn.is_live() {
             let last = row + 1 == self.turns.len();
             column = column
-                .children(self.files(&turn, cx))
+                .children(self.files(row, &turn, cx))
                 .children(self.problem(row, &turn, cx))
-                .child(self.footer(row, &turn, text.map(|(_, text)| text.as_str()), last, cx));
+                .child(self.footer(row, &turn, text.map(|(_, text)| text), last, cx));
+        }
+        let mut column = whole()
+            .max_w(width)
+            .children(marks)
+            .children(include.map(|include| self.not_read(row, include, cx)))
+            .child(column.when(goes || include.is_some(), |column| column.opacity(0.45)))
+            .children(self.source(row, cx));
+        if row + 1 == self.turns.len() {
+            column = column.children(self.marks_at(row + 1, cx));
+            if self.sums {
+                let look = theme(cx).clone();
+                let works = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .child(live_dot("sums up here", cx))
+                    .child("Summarizing earlier messages");
+                column = column.child(between(works, &look));
+            }
         }
         div()
             .w_full()
@@ -648,16 +812,119 @@ impl Chat {
             .into_any_element()
     }
 
+    /// Says that the model does not read a message.
+    fn not_read(&self, row: usize, include: bool, cx: &mut Context<Self>) -> Div {
+        let look = theme(cx).clone();
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .min_h(look.space(28.))
+            .text_size(look.size(12.5))
+            .text_color(look.text_2)
+            .child(icon_at("eye-off", px(14.), look.text_2))
+            .child("The model does not read this")
+            .when(include, |line| {
+                line.child(
+                    quiet(("include", self.first + row), "Include", cx)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Include(row)))),
+                )
+            })
+    }
+
+    /// The line after the last message that is from another chat.
+    fn source(&self, row: usize, cx: &mut Context<Self>) -> Option<Div> {
+        let (_, name) = self.stands.from.as_ref().filter(|(at, _)| *at == row)?;
+        let look = theme(cx).clone();
+        let words = quiet("source chat", format!("Continued from {name}"), cx)
+            .min_w_0()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Source)));
+        Some(between(words, &look))
+    }
+
+    /// Buttons beside a sent message. They show where the pointer or the keyboard is,
+    /// except the one that returns to what stood there before.
+    fn beside_own(&self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
+        let row = ix - self.first;
+        if self.stands.edited == Some(row) || turn.own.is_some() {
+            return None;
+        }
+        let look = theme(cx).clone();
+        let stand = self.stands.rows.get(row).cloned().unwrap_or_default();
+        let (group, focus) = (own_group(ix), look.accent_ink);
+        #[cfg(feature = "pictures")]
+        let shows = self.shows_beside;
+        #[cfg(not(feature = "pictures"))]
+        let shows = false;
+        let hides = |button: Stateful<Div>| {
+            if shows {
+                return button;
+            }
+            button
+                .opacity(0.)
+                .group_hover(group.clone(), |style| style.opacity(1.))
+                .focus_visible(move |style| style.opacity(1.).border_1().border_color(focus))
+        };
+        let copies = turn.is_asked().then(|| {
+            let id = format!("copyown{ix}");
+            hides(self.copy_button(id, turn.prompt.clone(), cx))
+        });
+        let before = stand.before.map(|words| {
+            icon_button(("before", ix), "undo", words, cx)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::BringBack)))
+        });
+        let rewrites = stand.rewrite.then(|| {
+            hides(icon_button(
+                ("rewrite", ix),
+                "pencil",
+                "Edit and send again",
+                cx,
+            ))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Rewrite(row))))
+        });
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                // The middle of a message of one line.
+                .pb(look.space(6.))
+                .children(before)
+                .children(copies)
+                .children(rewrites),
+        )
+    }
+
     fn prompt(&mut self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Div {
         let gap = theme(cx).space(8.);
         let with = self.attached(ix, turn, cx);
         div()
+            .group(own_group(ix))
             .w_full()
             .flex()
             .flex_col()
             .gap(gap)
             .children(with)
-            .when(!turn.is_only_files(), |column| {
+            .children(turn.own.map(|own| {
+                let look = theme(cx);
+                div()
+                    .id(("own", ix))
+                    .role(Role::Status)
+                    .named(own.label())
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .items_center()
+                    .gap(px(7.))
+                    .text_size(look.size(12.5))
+                    .text_color(look.text_3)
+                    .child(icon_at("target", px(14.), look.text_3))
+                    .child(own.label())
+            }))
+            .when(turn.is_asked(), |column| {
                 column.child(self.asked_text(ix, turn, cx))
             })
     }
@@ -668,13 +935,15 @@ impl Chat {
             return None;
         }
         let look = theme(cx).clone();
+        let alone = !turn.is_asked();
         let mut row = div()
             .w_full()
             .flex()
             .flex_wrap()
             .justify_end()
             .items_center()
-            .gap(px(8.));
+            .gap(px(8.))
+            .children(alone.then(|| self.beside_own(ix, turn, cx)).flatten());
         for (number, file) in turn.files.iter().enumerate() {
             let id = SharedString::from(format!("file {ix}/{number}"));
             let opens = file.clone();
@@ -721,19 +990,28 @@ impl Chat {
     }
 
     fn asked_text(&self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Div {
+        let beside = self.beside_own(ix, turn, cx);
+        let edited = self.stands.edited == Some(ix - self.first);
         let theme = theme(cx);
-        div().w_full().flex().justify_end().child(
+        let row = div().w_full().flex().justify_end().items_end().gap(px(6.));
+        row.children(beside).child(
             div()
+                .min_w_0()
                 .max_w(relative(0.82))
                 .px(px(15.))
                 .py(theme.space(10.))
                 .rounded(theme.round(16.))
                 .rounded_br(theme.round(5.))
                 .map(|bubble| {
-                    if theme.bubbles {
+                    let bubble = if theme.bubbles {
                         bubble.bg(theme.metal(theme.raised)).shadow(theme.resting())
                     } else {
-                        bubble.border_1().border_color(theme.line_strong)
+                        bubble
+                    };
+                    match (edited, theme.bubbles) {
+                        (true, _) => bubble.border_1().border_color(theme.silver),
+                        (false, true) => bubble.border_1().border_color(gpui::transparent_black()),
+                        (false, false) => bubble.border_1().border_color(theme.line_strong),
                     }
                 })
                 .child(Words::new(
@@ -823,7 +1101,8 @@ impl Chat {
         if open {
             let last = turn.steps().len().saturating_sub(1);
             for (number, (key, step)) in turn.steps().iter().enumerate() {
-                if Some(number) == answer {
+                let is_report = matches!(step, Step::Said { text, .. } if turn.is_report(text));
+                if Some(number) == answer || is_report {
                     continue;
                 }
                 let row = self.step(ix, number, step, number == last && !turn.is_live(), cx);
@@ -1488,27 +1767,90 @@ impl Chat {
         )
     }
 
-    /// The files a run changed, after its answer.
-    fn files(&self, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
+    /// The lines that say that older messages were summed up before this run.
+    fn marks_at(&self, row: usize, cx: &mut Context<Self>) -> Vec<Div> {
         let look = theme(cx).clone();
-        let files: Vec<_> = turn
-            .steps()
-            .iter()
-            .filter_map(|(_, step)| match step {
-                Step::Edited {
-                    path,
-                    added,
-                    removed,
-                    outcome: Outcome::Done,
-                    ..
-                } => Some((path.clone(), *added, *removed)),
-                _ => None,
-            })
-            .collect();
+        let here = self.marks.iter().filter(|mark| mark.row == row);
+        here.map(|mark| {
+            let id = mark.id;
+            let open = self.read.contains(&id);
+            let opens = !mark.parts.is_empty();
+            let (hover, focus) = (look.hover, look.accent_ink);
+            let words = div()
+                .id(SharedString::from(format!("mark {id}")))
+                .role(if opens { Role::Button } else { Role::Status })
+                .named(mark.line.clone())
+                .h(look.space(28.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(look.round(8.))
+                .child(mark.line.clone())
+                .when(opens, |words| {
+                    words
+                        .tab_index(0)
+                        .aria_expanded(open)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .focus_visible(move |style| style.border_1().border_color(focus))
+                        .child(icon_at(
+                            if open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            px(13.),
+                            look.text_3,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.read.remove(&id) {
+                                this.read.insert(id);
+                            }
+                            let last = this.turns.len().saturating_sub(1);
+                            this.list.pause_following_tail();
+                            this.list.remeasure_items(row.min(last)..row.min(last) + 1);
+                            cx.notify();
+                        }))
+                });
+            div()
+                .w_full()
+                .child(between(words, &look))
+                .when(open, |slot| slot.child(summary(mark, &look)))
+        })
+        .collect()
+    }
+
+    /// The files a run changed, after its answer.
+    fn files(&self, row: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
+        let look = theme(cx).clone();
+        let edits = turn.steps().iter().filter_map(|(_, step)| match step {
+            Step::Edited {
+                path,
+                added,
+                removed,
+                outcome: Outcome::Done,
+                ..
+            } => Some((path.clone(), *added, *removed)),
+            _ => None,
+        });
+        // What was recorded counts each file once, and leaves out what was put back.
+        let left = turn.left.as_ref();
+        let files: Vec<_> = match left {
+            Some(left) => left
+                .iter()
+                .map(|file| (file.path.clone(), file.added, file.removed))
+                .collect(),
+            None => edits.collect(),
+        };
         if files.is_empty() {
             return None;
         }
-        let (added, removed) = turn.changed();
+        let (added, removed) = files.iter().fold((0u32, 0u32), |(added, removed), file| {
+            (added.saturating_add(file.1), removed.saturating_add(file.2))
+        });
+        let known = left.is_some();
+        let can = self.restores;
         let title = match files.len() {
             1 => "1 file changed".to_owned(),
             count => format!("{count} files changed"),
@@ -1532,7 +1874,24 @@ impl Chat {
                         .gap(px(10.))
                         .child(icon("file-diff", look.text_2))
                         .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                        .child(counts(added, removed, cx)),
+                        .child(counts(added, removed, cx))
+                        .child(div().flex_1())
+                        .when(known, |head| {
+                            head.child(
+                                quiet(("restore run", row), "Restore", cx)
+                                    .when(!can, |button| button.opacity(0.45).cursor_default())
+                                    .when(can, |button| {
+                                        button.on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(ChatEvent::Restore(row));
+                                        }))
+                                    }),
+                            )
+                            .child(
+                                button(("review run", row), "Review", cx).on_click(
+                                    cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Review(row))),
+                                ),
+                            )
+                        }),
                 )
                 .children(files.into_iter().map(|(path, added, removed)| {
                     div()
@@ -1604,6 +1963,7 @@ impl Chat {
                 .as_ref()
                 .is_none_or(|problem| problem.act != Some(Act::TryAgain));
         let (row_ix, ix) = (row, self.first + row);
+        let goes_on = self.stands.rows.get(row).is_some_and(|stand| stand.goes_on);
         div()
             .flex()
             .items_center()
@@ -1630,6 +1990,12 @@ impl Chat {
                     ),
                 )
             })
+            .when(goes_on, |line| {
+                line.child(
+                    icon_button(("goes on", ix), "git-fork", "Continue in a new chat", cx)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::GoOn(row)))),
+                )
+            })
             .when(text.is_some() && !self.models[row].is_empty(), |line| {
                 line.child(
                     div()
@@ -1643,6 +2009,71 @@ impl Chat {
                 )
             })
     }
+}
+
+/// What stands around a sent message, for the buttons beside it.
+fn own_group(ix: usize) -> SharedString {
+    format!("own {ix}").into()
+}
+
+/// Words in the middle of a line that goes across the chat.
+fn between(words: impl IntoElement, look: &Theme) -> Div {
+    let line = || div().flex_1().h(px(1.)).bg(look.line);
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(look.size(12.5))
+        .text_color(look.text_2)
+        .child(line())
+        .child(words)
+        .child(line())
+}
+
+/// What a summary says.
+fn summary(mark: &Mark, look: &Theme) -> Div {
+    div()
+        .w_full()
+        .mt(look.space(6.))
+        .px(px(18.))
+        .pt(look.space(4.))
+        .pb(look.space(16.))
+        .rounded(look.round(12.))
+        .bg(look.metal(look.surface))
+        .border_1()
+        .border_color(look.line)
+        .shadow(look.resting())
+        .text_size(look.size(13.5))
+        .line_height(relative(1.5))
+        .children(mark.parts.iter().map(|(heading, lines)| {
+            div()
+                .pt(look.space(12.))
+                .child(
+                    div()
+                        .pb(look.space(3.))
+                        .text_size(look.size(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(look.text_2)
+                        .child(*heading),
+                )
+                .children(lines.iter().map(|line| {
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .when(lines.len() > 1, |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .mt(look.size(13.5) * 0.75 - px(2.5))
+                                    .size(px(4.))
+                                    .rounded_full()
+                                    .bg(look.text_3),
+                            )
+                        })
+                        .child(div().flex_1().min_w_0().child(line.clone()))
+                }))
+        }))
 }
 
 fn end_word(word: String, color: gpui::Hsla, look: &Theme) -> Div {
@@ -1665,7 +2096,7 @@ fn ending(outcome: Outcome, look: &Theme) -> Option<Div> {
 }
 
 /// The name of a file first, then where it is.
-fn file_name(path: &str, look: &Theme) -> Div {
+pub fn file_name(path: &str, look: &Theme) -> Div {
     let file = Path::new(path);
     let name = file
         .file_name()

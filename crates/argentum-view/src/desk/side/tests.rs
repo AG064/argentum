@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+use argentum_domain::{
+    session_work::{SummaryText, WorkKind},
+    ApprovalId, ApprovalScope, Capability, FileChangeKind, FileChangeOrigin, FileChangeRecord,
+    FileSnapshotRef, RunId, Sha256Digest, TaskLifecycle, ToolResultState, ToolTrace,
+};
+use uuid::Uuid;
+
+use super::super::tests::{at, Stage};
+use super::*;
+use crate::desk::News;
+
+pub(in crate::desk) fn change(
+    chat: SessionId,
+    run_id: RunId,
+    path: &str,
+    before: &str,
+    after: &str,
+) -> FileChangeRecord {
+    let kept = |text: &str| {
+        (!text.is_empty()).then(|| FileSnapshotRef {
+            digest: Sha256Digest(text.into()),
+            size_bytes: 1,
+            retained: true,
+        })
+    };
+    FileChangeRecord {
+        id: Uuid::new_v4(),
+        change_set_id: Uuid::nil(),
+        project_id: Uuid::nil(),
+        session_id: chat,
+        run_id,
+        revision: 1,
+        relative_path: path.into(),
+        kind: FileChangeKind::Modified,
+        origin: FileChangeOrigin::ToolCall,
+        before: kept(before),
+        after: kept(after),
+        additions: 2,
+        removals: 1,
+        line_count_availability: Default::default(),
+        restored_from: None,
+        created_at: at(0),
+    }
+}
+
+fn jobs(stage: &mut Stage) -> Vec<Job> {
+    let out = std::mem::take(&mut stage.desk.out);
+    out.into_iter()
+        .filter_map(|order| match order {
+            Order::Job(job) => Some(job),
+            _ => None,
+        })
+        .collect()
+}
+
+fn report(stage: &mut Stage, report: Report) {
+    stage.desk.news(News::Report(report), stage.now);
+}
+
+fn work(chat: SessionId) -> Report {
+    Report::Work {
+        chat,
+        work: Ok(Box::new(SessionWork {
+            session_id: chat,
+            runs: Vec::new(),
+            requests: Vec::new(),
+            truncated: false,
+        })),
+    }
+}
+
+/// A chat where one run changed three files, and a second run one of them again.
+fn edited(stage: &mut Stage) -> (SessionId, RunId, RunId) {
+    let chat = stage.chat();
+    let first = stage.send("Fix it");
+    for (path, before, after) in [("a.rs", "1", "2"), ("new.rs", "", "n"), ("b.rs", "x", "y")] {
+        let change = change(chat, first, path, before, after);
+        stage.event(AppEvent::FileChangeRecorded(change));
+    }
+    stage.state(first, TaskLifecycle::Complete);
+    let second = stage.send("Once more");
+    stage.event(AppEvent::FileChangeRecorded(change(
+        chat, second, "a.rs", "2", "3",
+    )));
+    stage.state(second, TaskLifecycle::Complete);
+    stage.desk.out.clear();
+    (chat, first, second)
+}
+
+#[test]
+fn a_closed_panel_asks_for_nothing_and_an_open_one_never_piles_up() {
+    let mut stage = Stage::new();
+    let chat = stage.chat();
+    let run = stage.send("Go");
+    let trace = ToolTrace {
+        id: Uuid::new_v4(),
+        run_id: run,
+        tool_id: "read_text".into(),
+        summary: "a.rs".into(),
+        result: ToolResultState::Succeeded,
+        duration_ms: Some(3),
+    };
+    stage.event(AppEvent::ToolFinished(trace.clone()));
+    assert!(jobs(&mut stage).is_empty());
+
+    stage.desk.show_side(Some(Tab::Work));
+    assert_eq!(jobs(&mut stage), [Job::LoadWork { chat }]);
+    // More happens before the answer is here. It is asked for once after it.
+    stage.event(AppEvent::ToolFinished(trace.clone()));
+    stage.event(AppEvent::ToolFinished(trace));
+    assert!(jobs(&mut stage).is_empty());
+    report(&mut stage, work(chat));
+    assert!(stage.desk.side().work().is_some());
+    assert_eq!(jobs(&mut stage), [Job::LoadWork { chat }]);
+    report(&mut stage, work(chat));
+    assert!(jobs(&mut stage).is_empty());
+
+    // Another chat has its own.
+    stage.desk.go_home();
+    assert!(stage.desk.side().work().is_none());
+    report(&mut stage, work(chat));
+    assert!(stage.desk.side().work().is_none());
+    let _ = WorkKind::Model;
+}
+
+#[test]
+fn the_files_of_a_chat_and_of_a_run_are_told_apart() {
+    let mut stage = Stage::new();
+    let (_, first, second) = edited(&mut stage);
+    let paths =
+        |files: Vec<Changed>| -> Vec<String> { files.into_iter().map(|file| file.path).collect() };
+    assert_eq!(
+        paths(stage.desk.changed_files()),
+        ["a.rs", "new.rs", "b.rs"]
+    );
+    assert_eq!(paths(stage.desk.changed_by(second)), ["a.rs"]);
+
+    let of_first = stage.desk.changed_by(first);
+    let earlier: Vec<_> = of_first
+        .iter()
+        .map(|file| stage.desk.earlier(file))
+        .map(|file| (file.path, file.removes, file.later))
+        .collect();
+    assert_eq!(
+        earlier,
+        [
+            ("a.rs".to_owned(), false, true),
+            ("new.rs".to_owned(), true, false),
+            ("b.rs".to_owned(), false, false),
+        ]
+    );
+}
+
+#[test]
+fn files_go_back_after_a_question_that_names_them() {
+    let mut stage = Stage::new();
+    let (_, first, _) = edited(&mut stage);
+    let files: Vec<_> = stage
+        .desk
+        .changed_by(first)
+        .iter()
+        .map(|file| stage.desk.earlier(file))
+        .collect();
+    stage.desk.put_back(files.clone());
+    assert_eq!(stage.desk.side().back(), Some(&Back::Asks(files.clone())));
+    assert!(jobs(&mut stage).is_empty());
+    stage.desk.answer_back(false);
+    assert_eq!(stage.desk.side().back(), None);
+
+    stage.desk.put_back(files.clone());
+    stage.desk.answer_back(true);
+    assert_eq!(
+        jobs(&mut stage),
+        [Job::PutBack {
+            files: files.clone()
+        }]
+    );
+    // A second answer does nothing, and nothing else can start meanwhile.
+    stage.desk.answer_back(true);
+    stage.desk.put_back(files.clone());
+    assert!(jobs(&mut stage).is_empty());
+
+    // The runtime asks for its record. That is not a second question to the owner.
+    let mut ask = |tool: &str, path: &str| -> ApprovalId {
+        stage.approval(first, tool, path, Capability::WriteFiles)
+    };
+    ask("restore_file", "a.rs");
+    let other = ask("restore_file", "secret.rs");
+    let write = ask("write_text", "a.rs");
+    let asked: Vec<_> = stage.desk.asks.iter().map(|ask| ask.id).collect();
+    assert_eq!(asked, [other, write]);
+    stage.desk.answer(other, Some(ApprovalScope::Once));
+
+    let returned = Returned {
+        done: files[1..].to_vec(),
+        left: vec![("a.rs".into(), "It was changed since.".into())],
+    };
+    report(&mut stage, Report::Returned(returned.clone()));
+    assert_eq!(stage.desk.side().back(), None);
+    assert_eq!(stage.desk.take_returned(), Some(returned));
+    let said = stage.desk.notice().map(|notice| notice.text.as_str());
+    assert_eq!(said, Some("a.rs: It was changed since."));
+    assert_eq!(stage.desk.take_returned(), None);
+}
+
+#[test]
+fn one_file_that_only_gets_its_old_text_back_needs_no_question() {
+    let mut stage = Stage::new();
+    edited(&mut stage);
+    let file = stage.desk.changed_files().remove(0);
+    let earlier = stage.desk.earlier(&file);
+    assert!(!earlier.later);
+    stage.desk.put_back(vec![earlier.clone()]);
+    assert_eq!(
+        jobs(&mut stage),
+        [Job::PutBack {
+            files: vec![earlier]
+        }]
+    );
+    report(&mut stage, Report::Returned(Returned::default()));
+
+    // While a run works nothing can go back.
+    stage.send("Go on");
+    let earlier = stage.desk.earlier(&file);
+    stage.desk.put_back(vec![earlier]);
+    assert_eq!(stage.desk.side().back(), None);
+}
+
+#[test]
+fn marks_stand_where_older_messages_were_summed_up() {
+    let mut stage = Stage::new();
+    let chat = stage.chat();
+    let first = stage.send("One");
+    stage.state(first, TaskLifecycle::Complete);
+    let at_run = |stage: &Stage, ix: usize| -> Vec<Uuid> {
+        let marks = stage.desk.marks().into_iter();
+        marks
+            .filter(|(at, _)| *at == ix)
+            .map(|(_, mark)| mark.id)
+            .collect()
+    };
+    let mark = |run_id, second| CompactionMark {
+        id: Uuid::new_v4(),
+        session_id: chat,
+        run_id,
+        created_at: at(second),
+        before_tokens: Some(148_000),
+        after_tokens: Some(31_000),
+        summary: SummaryText::default(),
+    };
+    // The owner asked for one after the first run.
+    let own = mark(None, stage.now + 5_000);
+    stage.event(AppEvent::SessionCompacted(Box::new(own.clone())));
+    stage.event(AppEvent::SessionCompacted(Box::new(own.clone())));
+    assert_eq!(at_run(&stage, 1), [own.id]);
+    stage.now += 10_000;
+    let second = stage.send("Two");
+    assert_eq!(at_run(&stage, 1), [own.id]);
+    assert!(at_run(&stage, 2).is_empty());
+    // And one was needed for the run after it.
+    let needed = mark(Some(second), stage.now + 20_000);
+    stage.event(AppEvent::SessionCompacted(Box::new(needed.clone())));
+    assert_eq!(at_run(&stage, 1), [own.id, needed.id]);
+    assert_eq!(
+        crate::panel::summed_up(&own),
+        "Earlier messages summarized, 148k to 31k tokens"
+    );
+}
+
+#[test]
+fn summing_up_says_that_it_works_until_it_is_done() {
+    let mut stage = Stage::new();
+    let chat = stage.chat();
+    stage.desk.sum_up();
+    assert!(!stage.desk.is_summing(), "there is nothing to sum up yet");
+    let run = stage.send("One");
+    stage.state(run, TaskLifecycle::Complete);
+    jobs(&mut stage);
+    stage.desk.sum_up();
+    stage.desk.sum_up();
+    assert_eq!(jobs(&mut stage), [Job::SumUp { chat }]);
+    let progress = |phase: &str| AppEvent::ContextCompactionProgress {
+        session_id: chat,
+        operation_id: Uuid::nil(),
+        phase: phase.into(),
+    };
+    stage.event(progress("model_work_started_usage_may_be_consumed"));
+    stage.event(progress("settled"));
+    assert!(stage.desk.is_summing(), "its report is not here yet");
+    report(&mut stage, Report::SummedUp { chat, why: None });
+    assert!(!stage.desk.is_summing());
+
+    // A run that needs room says it on its own.
+    stage.event(progress("model_work_started_usage_may_be_consumed"));
+    assert!(stage.desk.is_summing());
+    stage.event(progress("settled"));
+    assert!(!stage.desk.is_summing());
+}
+
+#[test]
+fn folders_and_files_of_the_project_open_and_say_why_not() {
+    let mut stage = Stage::new();
+    stage.desk.show_side(Some(Tab::Files));
+    let list = |path: &str| Order::App(AppCommand::ListWorkspaceDirectory { path: path.into() });
+    assert!(stage.desk.out.contains(&list("")));
+    stage.desk.unfold("src", true);
+    assert!(stage.desk.out.contains(&list("src")));
+    stage.event(AppEvent::WorkspaceDirectoryLoaded {
+        path: "src".into(),
+        entries: Vec::new(),
+        truncated: true,
+    });
+    assert!(stage.desk.side().folder("src").unwrap().more);
+
+    stage.desk.look_into(Some("src/a.rs"));
+    assert_eq!(stage.desk.side().file().unwrap().text, None);
+    // An answer for a file that is no longer looked at is not shown.
+    let loaded = |path: &str| AppEvent::WorkspaceFilePreviewLoaded {
+        path: path.into(),
+        text: Some("fn main() {}".into()),
+        reason: String::new(),
+    };
+    stage.event(loaded("src/b.rs"));
+    assert_eq!(stage.desk.side().file().unwrap().text, None);
+    stage.event(loaded("src/a.rs"));
+    let text = stage.desk.side().file().unwrap().text.clone().unwrap();
+    assert_eq!(&*text.unwrap(), "fn main() {}");
+
+    stage.desk.look_into(Some("gone.rs"));
+    stage.desk.news(
+        News::Failed {
+            order: Box::new(AppCommand::PreviewWorkspaceFile {
+                path: "gone.rs".into(),
+            }),
+            error: "the file does not exist".into(),
+        },
+        0,
+    );
+    let why = stage.desk.side().file().unwrap().text.clone().unwrap();
+    assert_eq!(why.unwrap_err(), "The file does not exist.");
+    assert_eq!(stage.desk.notice(), None);
+
+    stage.desk.find_files(" note ");
+    let found = |text: &str| {
+        Report::FoundFiles(Found {
+            text: text.into(),
+            files: vec!["note.txt".into()],
+            more: false,
+        })
+    };
+    report(&mut stage, found("not"));
+    assert_eq!(stage.desk.side().found(), None);
+    report(&mut stage, found("note"));
+    assert_eq!(stage.desk.side().found().unwrap().files, ["note.txt"]);
+    stage.desk.find_files("");
+    assert_eq!(stage.desk.side().found(), None);
+}

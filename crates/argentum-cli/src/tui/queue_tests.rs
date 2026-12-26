@@ -428,6 +428,10 @@ fn a_steering_note_stays_in_the_transcript_and_in_reloaded_history() {
     };
     let snapshot = || {
         AppEvent::ConversationSnapshotLoaded(argentum_domain::ConversationSnapshot {
+            left_out: Vec::new(),
+            taken_back: None,
+            continues: None,
+            compactions: Vec::new(),
             project_id: target.project_id,
             session_id: target.session_id,
             messages: vec![

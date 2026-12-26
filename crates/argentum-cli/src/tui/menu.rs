@@ -100,6 +100,20 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/back",
+        "Take your last message and everything after it back, to write it anew: /back [N] for the Nth last",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
+        "/bring-back",
+        "Undo the last /back",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/resume",
         "Select session by ID",
         "conversation",
@@ -326,7 +340,9 @@ impl TuiState {
             && self.coding_preflight_issue.is_some()
         {
             self.coding_preflight_issue.as_deref()
-        } else if matches!(c.name, "/new" | "/compact") && self.active_run_id.is_some() {
+        } else if matches!(c.name, "/new" | "/compact" | "/back" | "/bring-back")
+            && self.active_run_id.is_some()
+        {
             Some("active work must settle first; use /stop")
         } else if c.name == "/steer" && self.active_run_id.is_none() {
             Some("No active ordinary run is eligible; draft is preserved")

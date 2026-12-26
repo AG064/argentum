@@ -3,10 +3,16 @@
 
 //! What went wrong, in words for people, with the button that helps.
 
-use crate::turn::{Act, Problem};
+use crate::{
+    goal::stopped,
+    turn::{Act, Problem},
+};
 
 /// Turns the runtime's message into what happened and what can be done.
 pub fn problem(message: &str) -> Problem {
+    if let Some(problem) = of_a_goal(message) {
+        return problem;
+    }
     let known: &[(&[&str], &str, Option<Act>)] = &[
         (
             &["no provider is configured", "provider is not configured"],
@@ -97,6 +103,45 @@ pub fn problem(message: &str) -> Problem {
             Some(Act::TryAgain),
         ),
         (
+            &["the approved file precondition is stale"],
+            "It was changed since, so it stayed as it is.",
+            None,
+        ),
+        (
+            &["restore is unavailable while"],
+            "A run works. Files can be put back when it is done.",
+            None,
+        ),
+        (
+            &["wait for it first", "cannot fork a session with"],
+            "A run works in this chat. Stop it, or wait until it is done.",
+            None,
+        ),
+        (
+            &[
+                "message is not in this session",
+                "message is not in the fork source",
+                "no messages were taken back",
+            ],
+            "This chat was changed somewhere else in the meantime.",
+            None,
+        ),
+        (
+            &["the source conversation"],
+            "Nothing was said in this chat yet.",
+            None,
+        ),
+        (
+            &["restore requires a retained snapshot"],
+            "What was in it before was not kept.",
+            None,
+        ),
+        (
+            &["enable the session trajectory module"],
+            "No record is kept of what runs do.",
+            Some(Act::Record),
+        ),
+        (
             &["same tool calls four rounds"],
             "The model repeated the same step, so the run was stopped.",
             Some(Act::TryAgain),
@@ -114,6 +159,43 @@ pub fn problem(message: &str) -> Problem {
         text: plain(message),
         act: Some(Act::TryAgain),
     }
+}
+
+/// What stood in the way of work on a goal.
+fn of_a_goal(message: &str) -> Option<Problem> {
+    let known: &[(&str, &str)] = &[
+        (
+            "goal cannot be changed while",
+            "A run works in this chat. The goal can be changed when it is done.",
+        ),
+        ("goal is not configured", "This chat has no goal any more."),
+        (
+            "goal cannot be resumed",
+            "This goal cannot go on from here.",
+        ),
+        ("goal objective exceeds", "The goal is too long."),
+        (
+            "acceptance_criteria_missing",
+            "The goal has no check that shows when it is reached.",
+        ),
+        (
+            "legacy_usage_history_unavailable",
+            "This goal is from an older version. Remove it and set it again.",
+        ),
+    ];
+    let text = known
+        .iter()
+        .find(|(mark, _)| message.contains(mark))
+        .map(|(_, text)| (*text).to_owned())
+        .or_else(|| {
+            // "goal accounting: goal_budget_exhausted", or a code on its own.
+            let code = message
+                .split(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+                .find(|word| word.starts_with("goal_") && word.contains("_"))?;
+            let why = stopped(code).filter(|why| *why != "It stopped.")?;
+            Some(format!("The goal stopped. {why}"))
+        })?;
+    Some(Problem { text, act: None })
 }
 
 /// A message no one has words for yet: without its code, as a sentence.

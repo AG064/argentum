@@ -129,6 +129,16 @@ fn runner(id: &str, available: bool) -> VerificationRunnerInspection {
     }
 }
 
+/// A check every Rust project has.
+fn cargo(id: &str) -> VerificationRunnerInspection {
+    VerificationRunnerInspection {
+        id: id.into(),
+        origin: "built_in".into(),
+        approval_required: false,
+        ..runner("", true)
+    }
+}
+
 impl Kept {
     fn own_voice(&self, stage: Stage) -> (u64, News) {
         let own = OwnVoice {
@@ -496,6 +506,8 @@ impl Kept {
                         runner("workspace-tests", true),
                         runner("clippy", true),
                         runner("phone-build", false),
+                        cargo("cargo-test-locked"),
+                        cargo("cargo-clippy-strict"),
                     ],
                 })
             }

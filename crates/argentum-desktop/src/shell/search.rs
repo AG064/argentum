@@ -159,6 +159,26 @@ impl Shell {
                 self.back_to_chat(window, cx);
                 self.dictate(cx);
             }
+            Deed::Goal => {
+                self.back_to_chat(window, cx);
+                self.write_goal(window, cx);
+            }
+            Deed::Panel(tab) => {
+                self.back_to_chat(window, cx);
+                self.show_panel(Some(tab), cx);
+            }
+            Deed::SumUp => {
+                self.back_to_chat(window, cx);
+                self.desk.sum_up();
+                self.settle(cx);
+            }
+            Deed::GoOn => {
+                self.back_to_chat(window, cx);
+                if let Some(chat) = self.desk.open() {
+                    self.desk.continue_chat(chat);
+                }
+                self.settle(cx);
+            }
             Deed::Folder => self.choose_folder(cx),
             Deed::Sidebar => self.turn_sidebar(window),
             Deed::Market => self.show_market(At::Home, window, cx),

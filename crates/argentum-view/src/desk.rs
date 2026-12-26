@@ -15,11 +15,11 @@ use std::{
 
 use argentum_domain::{
     context_budget::ModelBudget, known_thinking_levels, model_display_name, AppCommand, AppEvent,
-    ConversationMessageStatus, ConversationRole, ConversationSnapshot, FileChangeRecord,
-    GitStatusSnapshot, GitViewState, MessageId, ModelUsage, PlanStep, Project, ProjectOverview,
-    ProviderKind, ProviderModel, ProviderProfile, RunId, SessionArchiveFilter, SessionId,
-    SteeringLifecycle, TaskId, TaskLifecycle, ThinkingMode, ToolCallId, UiPreferences,
-    WorkspaceSnapshot,
+    ConversationMessageStatus, ConversationRole, ConversationSnapshot, FileChangeOrigin,
+    FileChangeRecord, GitStatusSnapshot, GitViewState, GoalId, MessageId, ModelUsage, PlanStep,
+    Project, ProjectOverview, ProviderKind, ProviderModel, ProviderProfile, RunId,
+    SessionArchiveFilter, SessionId, SteeringLifecycle, TaskId, TaskLifecycle, ThinkingMode,
+    ToolCallId, UiPreferences, WorkspaceSnapshot,
 };
 use uuid::Uuid;
 
@@ -27,14 +27,22 @@ use crate::{
     access::Mode,
     compose::{self, with_skill, Attached, Compose, Loaded, Message, Place, Raw, Seen},
     follow::{record, Follow, Stored},
+    goal::Own,
     jobs::{Job, Report},
+    panel::changed,
     turn::{Act, Change, Outcome, Phase, Problem, Turn},
 };
 
 mod ask;
+mod goal;
+mod rewind;
+mod side;
 mod trouble;
 
 pub use ask::{Ask, Kind, Offer};
+pub use goal::ToGoal;
+pub use rewind::{Before, Rewind, Rewriting, Taken};
+pub use side::{Back, Earlier, Folder, Found, Preview, Returned, Side};
 pub use trouble::problem;
 
 /// What the surface asks the runtime to do.
@@ -49,7 +57,17 @@ pub enum Order {
         prompt: String,
         files: Vec<Attached>,
         skill: Option<String>,
+        /// The goal it counts towards.
+        goal: Option<GoalId>,
+        /// It takes the place of an earlier message.
+        back: Option<Rewind>,
     },
+    /// Returns the messages that were taken back last, and these files.
+    BringBack {
+        chat: SessionId,
+        files: Vec<Earlier>,
+    },
+    Goal(ToGoal),
     /// Adds to a run that works.
     Steer {
         id: Uuid,
@@ -113,6 +131,17 @@ pub enum News {
         taken: bool,
         error: Option<String>,
     },
+    /// A goal was written down, or why not. The chat is there as soon as one was made.
+    GoalSet {
+        by: RunId,
+        chat: Option<SessionId>,
+        error: Option<String>,
+    },
+    /// The work on a goal did not begin.
+    GoalRefused {
+        chat: SessionId,
+        error: String,
+    },
     /// The run took no more text.
     NotSteered {
         id: Uuid,
@@ -169,10 +198,14 @@ pub struct Entry {
     pub run: RunId,
     /// The message that asked for it.
     message: Option<MessageId>,
+    /// When it was asked for, in milliseconds since 1970.
+    asked: i64,
     pub profile: String,
     pub model: String,
     /// The runtime did not take it, so only this window knows it.
     lost: bool,
+    /// It was written in the chat that this one goes on from.
+    inherited: bool,
 }
 
 struct Live {
@@ -276,7 +309,13 @@ pub struct Desk {
     questions: HashMap<SessionId, Question>,
     plans: HashMap<SessionId, Vec<PlanStep>>,
     notes: HashMap<SessionId, Vec<Note>>,
-    changes: HashMap<RunId, Vec<FileChangeRecord>>,
+    /// Every change of the open chat, oldest first.
+    changes: Vec<FileChangeRecord>,
+    side: Side,
+    /// Runs of this window that the runtime still puts away. They may look done already.
+    unsettled: HashSet<RunId>,
+    rewinding: rewind::Rewinding,
+    goals: goal::Goals,
     profiles: Vec<ProviderProfile>,
     lists: HashMap<String, Vec<ProviderModel>>,
     /// Why a provider did not say which models it has.
@@ -446,9 +485,10 @@ impl Desk {
     pub fn state(&self, chat: SessionId) -> State {
         if self.asks.iter().any(|ask| ask.chat == Some(chat))
             || (self.questions.contains_key(&chat) && self.open != Some(chat))
+            || self.goal_needs_you(chat)
         {
             State::NeedsYou
-        } else if self.live.values().any(|live| live.chat == Some(chat)) {
+        } else if self.live.values().any(|live| live.chat == Some(chat)) || self.is_held(chat) {
             State::Live
         } else {
             State::Quiet
@@ -504,7 +544,8 @@ impl Desk {
 
     /// Tokens in the last request, and how many the model can hold.
     pub fn meter(&self) -> Option<(u64, Option<u64>)> {
-        let usage = self.meters.get(&self.open?)?;
+        let chat = self.open?;
+        let usage = self.meters.get(&chat)?;
         let window = usage
             .context_window_tokens
             .filter(|window| *window > 0)
@@ -514,7 +555,7 @@ impl Desk {
                 (Some(limits.model.as_str()) == self.model())
                     .then_some(limits.usable_context_tokens)
             });
-        Some((usage.total_tokens, window))
+        Some((self.expected(chat).unwrap_or(usage.total_tokens), window))
     }
 
     /// Tokens this month with the provider in use, and the limit set for it.
@@ -688,11 +729,13 @@ impl Desk {
     }
 
     fn leave(&mut self) {
+        self.leave_rewinding();
         self.making = None;
         self.entries.clear();
         self.has_older = false;
         self.asked_older = false;
         self.changes.clear();
+        self.side.leave_chat();
         self.seen.clear();
         let live = &self.live;
         self.turns.retain(|run, _| live.contains_key(run));
@@ -713,6 +756,7 @@ impl Desk {
         self.dirty.list = true;
         self.out
             .push(Order::App(AppCommand::SelectSession { session_id: chat }));
+        self.want_side();
     }
 
     fn show_live(&mut self, chat: SessionId) {
@@ -725,21 +769,23 @@ impl Desk {
             .map(|(run, live)| (live.began, *run))
             .collect();
         runs.sort_unstable();
-        for (_, run) in runs {
-            self.entries.push(self.fresh(run));
+        for (began, run) in runs {
+            self.entries.push(self.fresh(run, began));
         }
     }
 
-    fn fresh(&self, run: RunId) -> Entry {
+    fn fresh(&self, run: RunId, asked: i64) -> Entry {
         Entry {
             run,
             message: None,
+            asked,
             profile: self
                 .profile()
                 .map(|profile| profile.id.clone())
                 .unwrap_or_default(),
             model: self.model().unwrap_or_default().to_owned(),
             lost: false,
+            inherited: false,
         }
     }
 
@@ -750,11 +796,23 @@ impl Desk {
         if message.is_empty() || !self.ready {
             return false;
         }
+        if self.rewriting().is_some() {
+            if self.is_still() {
+                return self.send_anew(message, self.counts(), now);
+            }
+            // A run began somewhere else. The text stays in the message box.
+            self.compose.give_back(message);
+            self.notice = Some(problem("wait for it first"));
+            self.dirty.head = true;
+            return false;
+        }
         match self.working() {
             Some(run) => {
                 let into = (!message.is_rich()).then_some(run);
                 self.add(message, into)
             }
+            // Between two runs on a goal.
+            None if self.is_busy() => self.add(message, None),
             None => {
                 self.start(message, now);
                 true
@@ -765,7 +823,7 @@ impl Desk {
     /// Keeps a message until the run ends.
     pub fn send_after(&mut self, message: impl Into<Message>, now: i64) -> bool {
         let message = message.into();
-        if self.working().is_none() {
+        if !self.is_busy() {
             return self.send(message, now);
         }
         !message.is_empty() && self.add(message, None)
@@ -773,7 +831,7 @@ impl Desk {
 
     /// Whether one more message can wait behind the run.
     pub fn has_room(&self) -> bool {
-        self.working().is_none() || (self.open.is_some() && self.notes().len() < MAX_WAITING)
+        !self.is_busy() || (self.open.is_some() && self.notes().len() < MAX_WAITING)
     }
 
     fn add(&mut self, message: Message, into: Option<RunId>) -> bool {
@@ -821,6 +879,20 @@ impl Desk {
     }
 
     fn start(&mut self, message: Message, now: i64) {
+        self.start_for(message, self.counts(), now);
+    }
+
+    fn start_for(&mut self, message: Message, goal: Option<GoalId>, now: i64) {
+        self.start_after(message, goal, None, now);
+    }
+
+    fn start_after(
+        &mut self,
+        message: Message,
+        goal: Option<GoalId>,
+        back: Option<Rewind>,
+        now: i64,
+    ) -> RunId {
         let (run, task) = (Uuid::new_v4(), Uuid::new_v4());
         if let Some(chat) = self.open {
             self.questions.remove(&chat);
@@ -832,6 +904,7 @@ impl Desk {
             self.making = Some(run);
         }
         self.notice = None;
+        self.unsettled.insert(run);
         let turn = Turn::new(&message.text).with(message.files.clone(), message.skill.clone());
         self.turns.insert(run, Arc::new(turn));
         self.live.insert(
@@ -843,7 +916,7 @@ impl Desk {
                 follow: Follow::default(),
             },
         );
-        let entry = self.fresh(run);
+        let entry = self.fresh(run, now);
         self.entries.push(entry);
         self.dirty.changed.insert(self.entries.len() - 1);
         self.dirty.head = true;
@@ -855,7 +928,10 @@ impl Desk {
             prompt: with_skill(&message.text, message.skill.as_deref()),
             files: message.files,
             skill: message.skill,
+            goal,
+            back,
         });
+        run
     }
 
     /// Takes a waiting message back, to edit it.
@@ -868,7 +944,7 @@ impl Desk {
 
     /// Sends the first waiting message when nothing works.
     pub fn send_waiting(&mut self, now: i64) {
-        if self.working().is_some() || self.loading {
+        if self.is_busy() || self.loading {
             return;
         }
         let Some(notes) = self.open.and_then(|chat| self.notes.get_mut(&chat)) else {
@@ -888,7 +964,7 @@ impl Desk {
 
     /// Sends the same message again.
     pub fn again(&mut self, ix: usize, now: i64) {
-        if self.working().is_some() {
+        if self.is_busy() {
             return;
         }
         let Some(turn) = self.turn(ix) else { return };
@@ -1106,6 +1182,7 @@ impl Desk {
                 ] {
                     self.out.push(Order::App(command));
                 }
+                self.want_side();
             }
             News::NoProject => {
                 self.no_project = true;
@@ -1123,6 +1200,8 @@ impl Desk {
             }
             News::Sending { run, chat } => self.made(run, chat),
             News::Sent { run, taken, error } => self.sent(run, taken, error, now),
+            News::GoalSet { by, chat, error } => self.goal_set(by, chat, error, now),
+            News::GoalRefused { chat, error } => self.goal_refused(chat, &error),
             News::NotSteered { id, .. } => self.not_given(id),
             News::Older(page) => self.older(*page),
             News::Output { call, text } => {
@@ -1159,6 +1238,10 @@ impl Desk {
                 self.dirty.head = true;
             }
             News::Failed { order, error } => {
+                if self.side_failed(&order, &error) {
+                    return;
+                }
+                self.rewinding_failed(&order);
                 if matches!(
                     *order,
                     AppCommand::ListSkillCatalog
@@ -1182,8 +1265,8 @@ impl Desk {
                 self.notice = Some(problem(&error));
                 self.failed = Some(*order);
             }
-            // The pages that asked for it say so themselves.
-            News::Report(_) => {}
+            // The pages that asked for anything else say so themselves.
+            News::Report(report) => self.side_report(&report),
             News::NotOpened(why) => {
                 self.notice = Some(Problem {
                     text: why,
@@ -1204,11 +1287,16 @@ impl Desk {
             self.compose.made(chat);
             self.opened = true;
             self.dirty.head = true;
+            self.want_side();
         }
         self.dirty.list = true;
     }
 
     fn sent(&mut self, run: RunId, taken: bool, error: Option<String>, now: i64) {
+        self.unsettled.remove(&run);
+        if self.sent_anew(run, taken, error.as_deref()) {
+            return;
+        }
         let Some(live) = self.live.get(&run) else {
             // The runtime says that a run failed before it says why.
             let failed = self.turns.get(&run).is_some_and(|turn| {
@@ -1276,6 +1364,10 @@ impl Desk {
         self.out.push(Order::App(AppCommand::RefreshGitStatus));
         self.out.push(Order::App(AppCommand::LoadProviderUsage));
         let Some(chat) = chat else { return };
+        if self.open == Some(chat) {
+            // Files, Git and what was recorded may all be other now.
+            self.want_side();
+        }
         if let Some(row) = self.rows.iter_mut().find(|row| row.id == chat) {
             row.updated = now;
         }
@@ -1339,6 +1431,7 @@ impl Desk {
             self.turns.clear();
             self.asks.clear();
             self.git = None;
+            self.side.leave_project();
             self.skills.clear();
             self.compose = Compose::default();
             self.compose.turn();
@@ -1384,7 +1477,6 @@ impl Desk {
             prompt: String,
             files: Vec<Attached>,
             skill: Option<String>,
-            asked: i64,
             reply: Option<&'a argentum_domain::ConversationMessage>,
         }
         let mut parts: Vec<Part> = Vec::new();
@@ -1399,14 +1491,15 @@ impl Desk {
                         entry: Entry {
                             run: message.run_id,
                             message: Some(message.id),
+                            asked: ms(message.created_at),
                             profile: String::new(),
                             model: String::new(),
                             lost: false,
+                            inherited: message.session_id != snapshot.session_id,
                         },
                         prompt: String::new(),
                         files: Vec::new(),
                         skill: None,
-                        asked: ms(message.created_at),
                         reply: None,
                     });
                     parts.len() - 1
@@ -1467,14 +1560,12 @@ impl Desk {
                 },
                 seconds: part
                     .reply
-                    .map_or(0, |reply| seconds(part.asked, ms(reply.created_at))),
+                    .map_or(0, |reply| seconds(part.entry.asked, ms(reply.created_at))),
             }
             .turn();
             turn.files.clone_from(&part.files);
             turn.skill.clone_from(&part.skill);
-            if let Some(changes) = self.changes.get(&run) {
-                record(&mut turn, changes);
-            }
+            tie(&mut turn, run, &self.changes);
             self.turns.insert(run, Arc::new(turn));
         }
         parts.into_iter().map(|part| part.entry).collect()
@@ -1493,17 +1584,36 @@ impl Desk {
             .cloned()
             .collect();
         let loaded = !std::mem::take(&mut self.loading) && !known.is_empty();
+        // Checks of a goal are no messages, so they are not stored as such. The ones that
+        // were watched stay after the run they came after.
+        let is_check = |entry: &Entry| {
+            let turn = self.turns.get(&entry.run);
+            loaded && turn.is_some_and(|turn| turn.own == Some(Own::Check))
+        };
+        let checks: Vec<(RunId, Entry)> = self
+            .entries
+            .windows(2)
+            .filter(|pair| is_check(&pair[1]))
+            .map(|pair| (pair[0].run, pair[1].clone()))
+            .collect();
         let mut entries = self.stored(snapshot);
         // Pages read before this one stay.
-        if loaded {
-            if let Some(first) = entries.first().map(|entry| entry.run) {
-                if let Some(at) = known.iter().position(|run| *run == first) {
-                    entries.splice(0..0, self.entries.drain(..at));
-                }
+        let first = entries.first().map(|entry| entry.run).filter(|_| loaded);
+        let at = first.and_then(|first| known.iter().position(|run| *run == first));
+        self.has_older = match at {
+            Some(at) if at > 0 => {
+                entries.splice(0..0, self.entries.drain(..at));
+                self.has_older
+            }
+            _ => snapshot.has_older,
+        };
+        for (before, check) in checks {
+            let place = entries.iter().position(|entry| entry.run == before);
+            if let Some(at) = place.filter(|_| entries.iter().all(|one| one.run != check.run)) {
+                entries.insert(at + 1, check);
             }
         }
         self.entries = entries;
-        self.has_older = snapshot.has_older && (!loaded || self.has_older);
         self.show_live(chat);
         for entry in lost {
             if self.entries.iter().all(|known| known.run != entry.run) {
@@ -1513,6 +1623,8 @@ impl Desk {
         if let Some(usage) = usage(snapshot) {
             self.meters.insert(chat, usage);
         }
+        self.add_marks(&snapshot.compactions);
+        self.rewound(snapshot);
         // Nothing on screen moves when the last report only confirms what was seen.
         let same = loaded
             && self.entries.len() == known.len()
@@ -1546,6 +1658,7 @@ impl Desk {
             .into_iter()
             .map(|ix| ix + self.dirty.older)
             .collect();
+        self.add_marks(&page.compactions);
     }
 
     /// A run another surface started shows here too.
@@ -1569,7 +1682,7 @@ impl Desk {
         let turn = Turn::new(text).with(Vec::new(), skill.map(str::to_owned));
         self.turns.insert(run, Arc::new(turn));
         if self.open == Some(chat) && !self.loading {
-            let entry = self.fresh(run);
+            let entry = self.fresh(run, began.min(now));
             self.entries.push(entry);
             self.dirty.changed.insert(self.entries.len() - 1);
         }
@@ -1588,9 +1701,12 @@ impl Desk {
     }
 
     fn event(&mut self, event: &AppEvent, now: i64) {
+        self.side_event(event);
+        self.goal_event(event, now);
         match event {
             AppEvent::WorkspaceStateLoaded(snapshot) => self.workspace(snapshot),
             AppEvent::ConversationSnapshotLoaded(snapshot) => self.conversation(snapshot),
+            AppEvent::SessionForked(fork) => self.went_on(fork),
             AppEvent::SessionMetadataChanged {
                 session_id,
                 title,
@@ -1670,32 +1786,33 @@ impl Desk {
             }
             AppEvent::ToolFinished(trace) => {
                 self.follow(trace.run_id, |follow, turn| follow.finished(turn, trace));
+                self.moved(self.chat_of(trace.run_id));
             }
             AppEvent::FileChangeRecorded(change) => {
+                if self.open == Some(change.session_id)
+                    && self.changes.iter().all(|known| known.id != change.id)
+                {
+                    self.changes.push(change.clone());
+                    self.dirty.head = true;
+                }
                 if let Some(turn) = self.turns.get_mut(&change.run_id) {
-                    record(Arc::make_mut(turn), [change]);
+                    tie(Arc::make_mut(turn), change.run_id, &self.changes);
                     self.touch(change.run_id);
                 }
             }
             AppEvent::SessionChangesLoaded {
                 session_id, files, ..
             } if self.open == Some(*session_id) => {
-                self.changes.clear();
-                for change in files {
-                    self.changes
-                        .entry(change.run_id)
-                        .or_default()
-                        .push(change.clone());
-                }
+                self.changes.clone_from(files);
                 for ix in 0..self.entries.len() {
                     let run = self.entries[ix].run;
-                    if let (Some(changes), Some(turn)) =
-                        (self.changes.get(&run), self.turns.get_mut(&run))
-                    {
-                        record(Arc::make_mut(turn), changes);
+                    let has = self.changes.iter().any(|change| change.run_id == run);
+                    if let Some(turn) = self.turns.get_mut(&run).filter(|_| has) {
+                        tie(Arc::make_mut(turn), run, &self.changes);
                         self.dirty.changed.insert(ix);
                     }
                 }
+                self.dirty.head = true;
             }
             AppEvent::UnifiedDiffLoaded(diff) => {
                 let id = diff.file_change_id.to_string();
@@ -1733,6 +1850,8 @@ impl Desk {
                     SteeringLifecycle::NotApplied => self.keep_for_later(id),
                 }
             }
+            AppEvent::ApprovalRequested(request)
+                if self.is_own_restore(&request.tool_id, &request.target) => {}
             AppEvent::ApprovalRequested(request) => {
                 let chat = self.chat_of(request.run_id);
                 if self.asks.iter().all(|ask| ask.id != request.id) {
@@ -1748,6 +1867,7 @@ impl Desk {
                 self.answered.remove(approval_id);
                 if let Some(run) = run {
                     self.give_notes(run);
+                    self.moved(self.chat_of(run));
                 }
                 self.dirty.head = true;
                 self.dirty.list = true;
@@ -1786,10 +1906,12 @@ impl Desk {
                 usage,
             } => {
                 self.meters.insert(*session_id, usage.clone());
+                self.was_measured(*session_id);
                 if let Some(entry) = self.entries.iter_mut().find(|entry| entry.run == *run_id) {
                     entry.profile.clone_from(profile_id);
                     entry.model.clone_from(model);
                 }
+                self.moved(Some(*session_id));
                 self.dirty.head = true;
             }
             AppEvent::ProviderProfilesSnapshot { profiles } => {
@@ -1917,6 +2039,18 @@ impl Desk {
     }
 }
 
+/// Ties what was recorded of a run to its turn: to its edits, and as the files it left.
+fn tie(turn: &mut Turn, run: RunId, changes: &[FileChangeRecord]) {
+    let own = || changes.iter().filter(move |change| change.run_id == run);
+    let mut edits = own()
+        .filter(|change| change.origin == FileChangeOrigin::ToolCall)
+        .peekable();
+    if edits.peek().is_some() {
+        record(turn, edits);
+        turn.left = Some(changed(own()));
+    }
+}
+
 impl Note {
     fn message(self) -> Message {
         Message {
@@ -1949,12 +2083,23 @@ impl Row {
 
 /// The last request of a chat, for the ring.
 fn usage(snapshot: &ConversationSnapshot) -> Option<ModelUsage> {
+    let last = snapshot.messages.iter().rev();
+    let last = last.clone().find(|message| message.usage.is_some())?;
     let mut all = snapshot
         .messages
         .iter()
         .rev()
         .filter_map(|message| message.usage.as_ref());
+    // Older messages were summed up since, so the next request is smaller.
+    let since = snapshot
+        .compactions
+        .iter()
+        .rev()
+        .find(|mark| mark.run_id != Some(last.run_id) && mark.created_at >= last.created_at);
     let mut last = all.next()?.clone();
+    if let Some(after) = since.and_then(|mark| mark.after_tokens) {
+        last.total_tokens = after;
+    }
     if last.context_window_tokens.is_none() {
         last.context_window_tokens = all.find_map(|usage| usage.context_window_tokens);
     }

@@ -497,6 +497,13 @@ impl RuntimeService {
         if goal.id != goal_id {
             return Err(RuntimeError::SubmissionTargetChanged);
         }
+        if runners.is_empty() && !owner_attestation_required {
+            let goal = self
+                .store
+                .remove_goal_acceptance(self.project_id, session_id, goal_id)?;
+            self.publish_goal_snapshot(session_id)?;
+            return Ok(goal);
+        }
         let criteria = self
             .tools
             .goal_criteria_for_workspace(&self.workspace, runners)?;
@@ -657,9 +664,6 @@ impl RuntimeService {
         request: SupervisionRequest,
         native_delivery: bool,
     ) -> Result<GoalInvocationStatus, RuntimeError> {
-        if !request.pause_on_session_switch {
-            return Err(StoreError::GoalAccounting("session_switch_pause_required").into());
-        }
         let session_id = self.active_session()?;
         let goal = self
             .store
@@ -714,6 +718,7 @@ impl RuntimeService {
                     goal_id: request.goal_id,
                     cancellation: cancellation.clone(),
                     pause_requested,
+                    stays: !request.pause_on_session_switch,
                     current_run: None,
                     delivery: native_delivery.then(Default::default),
                     deadline: tokio::time::Instant::now()
@@ -846,9 +851,7 @@ impl RuntimeService {
                     },
                 );
             }
-            if self.supervisor_pause_requested(invocation.session_id, invocation.id)?
-                || self.session_id() != invocation.session_id
-            {
+            if self.supervisor_was_left(invocation.session_id, invocation.id)? {
                 return self.settle_supervisor(
                     &invocation,
                     GoalInvocationState::Incomplete,
@@ -1736,7 +1739,8 @@ impl RuntimeService {
         }
     }
 
-    fn supervisor_pause_requested(
+    /// Whether another chat was opened and the work was asked to stop then.
+    fn supervisor_was_left(
         &self,
         session_id: argentum_domain::SessionId,
         invocation_id: Uuid,
@@ -1747,7 +1751,19 @@ impl RuntimeService {
             .map_err(|_| RuntimeError::StateLockPoisoned)?
             .get(&session_id)
             .filter(|claim| claim.invocation_id == invocation_id)
-            .is_some_and(|claim| claim.pause_requested.load(Ordering::SeqCst)))
+            .map_or_else(
+                || self.session_id() != session_id,
+                |claim| self.claim_was_left(claim, session_id),
+            ))
+    }
+
+    fn claim_was_left(
+        &self,
+        claim: &LiveSupervisorClaim,
+        session_id: argentum_domain::SessionId,
+    ) -> bool {
+        !claim.stays
+            && (claim.pause_requested.load(Ordering::SeqCst) || self.session_id() != session_id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1787,9 +1803,7 @@ impl RuntimeService {
                 },
             ));
         }
-        if claim.pause_requested.load(Ordering::SeqCst)
-            || self.session_id() != invocation.session_id
-        {
+        if self.claim_was_left(claim, invocation.session_id) {
             return Ok(SupervisorCompletionCommit::Stopped(
                 GoalInvocationState::Incomplete,
                 "session_switched",

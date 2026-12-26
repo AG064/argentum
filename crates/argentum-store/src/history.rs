@@ -54,7 +54,8 @@ impl Store {
         let newer = newer && boundary.is_some();
         let comparator = if newer { ">" } else { "<" };
         let order = if newer { "ASC" } else { "DESC" };
-        let sql = format!("SELECT id,run_id,role,status,substr(text,1,?5),length(text)>?5,created_at,rowid FROM conversation_messages WHERE project_id=?1 AND session_id=?2 AND (created_at,rowid) {comparator} (?3,?4) ORDER BY created_at {order},rowid {order} LIMIT ?6");
+        let here = super::run_places::in_chat!("m.run_id");
+        let sql = format!("SELECT m.id,m.run_id,m.role,m.status,substr(m.text,1,?5),length(m.text)>?5,m.created_at,m.rowid FROM conversation_messages m WHERE m.project_id=?1 AND m.session_id=?2 AND (m.created_at,m.rowid) {comparator} (?3,?4) AND {here} ORDER BY m.created_at {order},m.rowid {order} LIMIT ?6");
         let mut query = connection.prepare(&sql)?;
         let mut rows = query.query(params![
             project.to_string(),
@@ -96,7 +97,7 @@ impl Store {
             let Some((time, row)) = position else {
                 return Ok(false);
             };
-            Ok(connection.query_row(&format!("SELECT EXISTS(SELECT 1 FROM conversation_messages WHERE project_id=?1 AND session_id=?2 AND (created_at,rowid) {comparison} (?3,?4))"), params![project.to_string(),session.to_string(),time,row], |r| r.get(0))?)
+            Ok(connection.query_row(&format!("SELECT EXISTS(SELECT 1 FROM conversation_messages m WHERE m.project_id=?1 AND m.session_id=?2 AND (m.created_at,m.rowid) {comparison} (?3,?4) AND {here})"), params![project.to_string(),session.to_string(),time,row], |r| r.get(0))?)
         };
         Ok(HistoryPage {
             project_id: project,

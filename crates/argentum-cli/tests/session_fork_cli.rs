@@ -152,7 +152,6 @@ fn public_fork_command_pins_history_without_selecting_or_changing_workspace() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(inherited.contains("read observed.txt"));
-    assert!(inherited.contains("Historical only"));
     assert!(!inherited.contains("later-parent-only-canary"));
     drop(store);
 

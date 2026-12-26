@@ -31,7 +31,10 @@ use crate::{
 mod adds;
 mod chats;
 mod first;
+mod goal;
 mod market;
+mod panel;
+mod rewind;
 mod search;
 mod voice;
 mod whole;
@@ -752,11 +755,11 @@ fn colours_that_cannot_be_read_are_refused() {
 fn the_chat_follows_the_models_and_the_parts_that_are_set() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| shell.show_session(0, cx));
-    assert!(desk.spot("Context").is_some());
+    assert!(desk.spot("Context used").is_some());
     desk.page(Place::Shown);
     desk.click("Minimal");
     desk.keys("escape escape");
-    assert!(desk.spot("Context").is_none());
+    assert!(desk.spot("Context used").is_none());
     desk.keys("ctrl-,");
     desk.click("Models");
     desk.click("Low");

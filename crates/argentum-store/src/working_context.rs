@@ -562,6 +562,9 @@ pub enum UncoveredPick {
 /// How many windows of sources the first summary of a session reaches back.
 const OLDEST_PICK_WINDOWS: u64 = 4;
 
+/// The most that is read of what a fork goes on from.
+const MAX_FORK_BYTES: usize = 8 * 1024 * 1024;
+
 /// Kind, run, status, source, task, ordinal and consistency of one source.
 type SourceKey = (String, String, String, String, String, u32, bool);
 
@@ -978,7 +981,8 @@ impl Store {
                 "context session scope mismatch".into(),
             ));
         }
-        let source_sql = "SELECT c.rowid AS source_order, g.ordinal AS ordinal, 'group' AS kind,
+        let source_sql = concat!(
+            "SELECT c.rowid AS source_order, g.ordinal AS ordinal, 'group' AS kind,
                 CASE WHEN length(CAST(r.run_id AS BLOB)) = 36 THEN r.run_id ELSE '' END AS run_id, '' AS status,
                 CASE WHEN length(CAST(r.task_id AS BLOB)) = 36 THEN r.task_id ELSE '' END AS task_id,
                 CASE WHEN length(CAST(r.run_id AS BLOB)) = 36 THEN r.run_id ELSE '' END AS source_id,
@@ -986,15 +990,18 @@ impl Store {
                  AND r.next_ordinal = (SELECT COALESCE(MAX(ordinal) + 1, 0) FROM context_groups x WHERE x.run_id = r.run_id)) AS consistent
             FROM context_runs r JOIN context_groups g ON g.run_id = r.run_id
             JOIN conversation_messages c ON c.id = r.user_message_id
-            WHERE r.project_id = ?1 AND r.session_id = ?2 AND (?3 IS NULL OR r.run_id <> ?3)
-            UNION ALL
+            WHERE r.project_id = ?1 AND r.session_id = ?2 AND (?3 IS NULL OR r.run_id <> ?3) AND",
+            super::run_places::for_model!("r.run_id"),
+            "UNION ALL
             SELECT c.rowid, 0, CASE c.role WHEN 'user' THEN 'user' WHEN 'assistant' THEN 'assistant' ELSE 'invalid' END,
                 CASE WHEN length(CAST(c.run_id AS BLOB)) = 36 THEN c.run_id ELSE '' END,
                 CASE c.status WHEN 'complete' THEN 'complete' WHEN 'failed' THEN 'failed' WHEN 'interrupted' THEN 'interrupted' ELSE 'invalid' END,
                 '', CASE WHEN length(CAST(c.id AS BLOB)) = 36 THEN c.id ELSE '' END, 1
             FROM conversation_messages c
             WHERE c.project_id = ?1 AND c.session_id = ?2 AND (?3 IS NULL OR c.run_id <> ?3)
-            AND NOT EXISTS(SELECT 1 FROM context_runs r WHERE r.run_id = c.run_id)";
+            AND NOT EXISTS(SELECT 1 FROM context_runs r WHERE r.run_id = c.run_id) AND",
+            super::run_places::for_model!("c.run_id")
+        );
         let total_sources: u64 = connection.query_row(
             &format!("SELECT COUNT(*) FROM ({source_sql})"),
             params![
@@ -1283,10 +1290,14 @@ impl Store {
             .map_err(|_| StoreError::LockPoisoned)?;
         let connection = connection.unchecked_transaction()?;
         let mut sources = Vec::with_capacity(fork.sources.len());
-        let mut bytes = 0usize;
-        for source in &fork.sources {
+        // The newest are the ones that count when not all of them fit.
+        let mut room = MAX_FORK_BYTES;
+        for source in fork.sources.iter().rev() {
+            let session = source.session(fork.source_session_id);
             let loaded = match source {
-                SessionForkSource::ContextGroup { run_id, ordinal } => {
+                SessionForkSource::ContextGroup {
+                    run_id, ordinal, ..
+                } => {
                     let payload = connection
                         .query_row(
                             "SELECT CASE WHEN length(CAST(g.payload AS BLOB)) <= ?5 THEN g.payload END
@@ -1296,10 +1307,10 @@ impl Store {
                                AND r.run_id = ?3 AND g.ordinal = ?4",
                             params![
                                 fork.project_id.to_string(),
-                                fork.source_session_id.to_string(),
+                                session.to_string(),
                                 run_id.to_string(),
                                 ordinal,
-                                MAX_GROUP_BYTES.saturating_sub(bytes) as i64
+                                MAX_GROUP_BYTES.min(room) as i64
                             ],
                             |row| row.get::<_, Option<String>>(0),
                         )
@@ -1307,12 +1318,12 @@ impl Store {
                         .flatten();
                     match payload {
                         Some(payload) => {
-                            bytes = bytes.saturating_add(payload.len());
+                            room = room.saturating_sub(payload.len());
                             match serde_json::from_str::<ContextGroup>(&payload) {
                                 Ok(group)
                                     if group.validate().is_ok()
                                         && group.project_id == fork.project_id
-                                        && group.session_id == fork.source_session_id
+                                        && group.session_id == session
                                         && group.run_id == *run_id
                                         && group.ordinal == *ordinal =>
                                 {
@@ -1330,7 +1341,7 @@ impl Store {
                         },
                     }
                 }
-                SessionForkSource::LegacyMessage { message_id } => {
+                SessionForkSource::LegacyMessage { message_id, .. } => {
                     let row = connection
                         .query_row(
                             "SELECT run_id, role, status,
@@ -1340,8 +1351,8 @@ impl Store {
                             params![
                                 message_id.to_string(),
                                 fork.project_id.to_string(),
-                                fork.source_session_id.to_string(),
-                                MAX_GROUP_BYTES.saturating_sub(bytes) as i64
+                                session.to_string(),
+                                MAX_GROUP_BYTES.min(room) as i64
                             ],
                             |row| {
                                 Ok((
@@ -1355,9 +1366,9 @@ impl Store {
                         .optional()?;
                     match row {
                         Some((run_id, role, status, Some(text))) => {
-                            bytes = bytes.saturating_add(text.len());
+                            room = room.saturating_sub(text.len());
                             ContextSource::Legacy {
-                                session_id: fork.source_session_id,
+                                session_id: session,
                                 message_id: *message_id,
                                 run_id: run_id.parse().map_err(|_| {
                                     StoreError::InvalidRecord(
@@ -1379,6 +1390,7 @@ impl Store {
             };
             sources.push(loaded);
         }
+        sources.reverse();
         let first_source = fork.sources.first().map(fork_source_identity);
         let last_source = fork.sources.last().map(fork_source_identity);
         Ok(ContextSourceWindow {
@@ -1399,10 +1411,12 @@ impl Store {
 
 fn fork_source_identity(source: &SessionForkSource) -> String {
     match source {
-        SessionForkSource::ContextGroup { run_id, ordinal } => {
+        SessionForkSource::ContextGroup {
+            run_id, ordinal, ..
+        } => {
             format!("{run_id}:{ordinal}:group")
         }
-        SessionForkSource::LegacyMessage { message_id } => {
+        SessionForkSource::LegacyMessage { message_id, .. } => {
             format!("{message_id}:0:legacy")
         }
     }

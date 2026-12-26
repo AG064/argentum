@@ -81,8 +81,20 @@ pub struct ContextPreview {
     pub unsummarized_sources: u64,
     pub summary_checkpoint_id: Option<uuid::Uuid>,
     pub summary_source_count: usize,
+    /// Bytes of the summary in the request.
+    pub summary_bytes: usize,
+    /// What each run takes of the request on its own, oldest first. Runs that the
+    /// summary stands for are not here.
+    pub runs: Vec<RunShare>,
     pub instructions: Option<super::instructions::InstructionPreview>,
     pub instruction_error: Option<String>,
+}
+
+/// What one run takes of a request.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunShare {
+    pub run_id: RunId,
+    pub bytes: usize,
 }
 
 pub(super) struct Projection {
@@ -124,6 +136,8 @@ struct ObservationCounts {
 #[derive(Clone)]
 pub(super) struct ProjectedGroup {
     pub host_summary: bool,
+    /// The run it is from. A summary is from many.
+    pub run: Option<RunId>,
     pub coverage: Vec<argentum_domain::context_summary::SourceCoverage>,
     pub message: ModelMessage,
     /// The whole checkpoint, for the next summary. Requests get a shorter
@@ -175,6 +189,7 @@ fn projected_group(
     }
     Ok(ProjectedGroup {
         host_summary: false,
+        run: None,
         coverage,
         message,
         full_summary: None,
@@ -277,6 +292,7 @@ fn apply_checkpoint(
         start..end,
         [ProjectedGroup {
             host_summary: true,
+            run: None,
             coverage: checkpoint.sources.clone(),
             message: summary_request_message(checkpoint),
             full_summary: Some(summary_message(checkpoint)),
@@ -1238,12 +1254,19 @@ impl RuntimeService {
             unsummarized_sources: 0,
             summary_checkpoint_id: None,
             summary_source_count: 0,
+            summary_bytes: 0,
+            runs: Vec::new(),
             instructions: None,
             instruction_error: None,
         };
         let mut candidates = Vec::new();
         let mut legacy_runs = BTreeSet::new();
         'sources: for source in window.sources {
+            let run = match &source {
+                ContextSource::Unavailable { .. } => None,
+                ContextSource::Legacy { run_id, .. } => Some(*run_id),
+                ContextSource::Group(group) => Some(group.run_id),
+            };
             let (identity, message, counts) = match source {
                 ContextSource::Unavailable { reason, source } => {
                     *preview.omissions.entry(reason.into()).or_default() += 1;
@@ -1496,7 +1519,10 @@ impl RuntimeService {
                     }
                 }
             };
-            candidates.push(projected_group(identity, message, counts)?);
+            candidates.push(ProjectedGroup {
+                run,
+                ..projected_group(identity, message, counts)?
+            });
         }
         // The summary stands for everything before the rest, so it is always
         // kept and the rest shares what room is left.
@@ -1524,6 +1550,7 @@ impl RuntimeService {
         let measure =
             |group: &ProjectedGroup| (message_count(&group.message), message_bytes(&group.message));
         let (summary_messages, summary_bytes) = summary_group.as_ref().map_or((0, 0), measure);
+        preview.summary_bytes = summary_bytes;
         let budget = budget.saturating_sub(summary_bytes);
         let message_room = (bounds.messages - 2).saturating_sub(summary_messages);
         let mut selected_candidates = match pick {
@@ -1553,6 +1580,12 @@ impl RuntimeService {
             let counts = group.counts;
             let count = message_count(&message);
             let bytes = message_bytes(&message);
+            if let Some(run_id) = group.run {
+                match preview.runs.last_mut() {
+                    Some(share) if share.run_id == run_id => share.bytes += bytes,
+                    _ => preview.runs.push(RunShare { run_id, bytes }),
+                }
+            }
             preview.selected_bytes += bytes;
             preview.selected_messages += count;
             preview.retained_observations += counts.retained;
@@ -1576,6 +1609,7 @@ impl RuntimeService {
         preview.omitted_older_sources += left_out;
         selected.reverse();
         groups.reverse();
+        preview.runs.reverse();
         if preview.omitted_older_sources > 0
             || !preview.omissions.is_empty()
             || preview.legacy_runs_with_unavailable_tool_history > 0

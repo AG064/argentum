@@ -4,8 +4,11 @@
 //! A stand-in for the runtime, for pictures, tests and `--sample`. It takes the same
 //! orders and sends the same reports, so the window cannot tell the difference.
 
+mod goal;
 mod market;
+mod rewind;
 mod settings;
+mod side;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -25,6 +28,7 @@ use argentum_view::{
         attachments::MessageAttachment,
         drafts::ComposerDrafts,
         reply_steps::{step_start, thought_mark, tool_mark},
+        session_work::{CompactionMark, Continues},
     },
 };
 use time::{Duration, OffsetDateTime};
@@ -141,8 +145,35 @@ struct Chat {
     messages: Vec<ConversationMessage>,
     traces: Vec<ToolTrace>,
     files: Vec<FileChangeRecord>,
+    /// Where its older messages were summed up.
+    marks: Vec<CompactionMark>,
     /// The files that went with its messages.
     with: Vec<(MessageId, u32, Arc<Loaded>)>,
+    /// The runs that the model does not read.
+    left_out: Vec<RunId>,
+    gone: Option<rewind::Gone>,
+    /// The chat it goes on from.
+    continues: Option<Continues>,
+}
+
+impl Chat {
+    fn new(title: &str, age: Duration, pinned: bool) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            title: title.into(),
+            age,
+            pinned,
+            archived: false,
+            messages: Vec::new(),
+            traces: Vec::new(),
+            files: Vec::new(),
+            marks: Vec::new(),
+            with: Vec::new(),
+            left_out: Vec::new(),
+            gone: None,
+            continues: None,
+        }
+    }
 }
 
 /// A run that goes on after its question is answered.
@@ -165,6 +196,9 @@ pub struct Stage {
     kept: settings::Kept,
     held: Vec<Held>,
     drafts: ComposerDrafts,
+    goals: goal::Goals,
+    /// The chat that was opened last.
+    selected: Option<SessionId>,
 }
 
 /// What comes back, each after a pause in milliseconds.
@@ -207,17 +241,8 @@ fn model(id: &str, label: &str, window: u64) -> ProviderModel {
 impl Stage {
     pub fn new(look: UiPreferences) -> Self {
         let now = OffsetDateTime::now_utc();
-        let chat = |title: &str, hours, pinned| Chat {
-            id: Uuid::new_v4(),
-            title: title.into(),
-            age: Duration::minutes(hours),
-            pinned,
-            archived: false,
-            messages: Vec::new(),
-            traces: Vec::new(),
-            files: Vec::new(),
-            with: Vec::new(),
-        };
+        let chat =
+            |title: &str, minutes, pinned| Chat::new(title, Duration::minutes(minutes), pinned);
         let chats = vec![
             chat("Release checklist", 5 * 24 * 60, true),
             chat("Slow session import", 0, false),
@@ -251,6 +276,8 @@ impl Stage {
             },
             held: Vec::new(),
             drafts: ComposerDrafts::default(),
+            goals: goal::Goals::default(),
+            selected: None,
         };
         for chat in 0..stage.chats.len() {
             stage.store(chat, ASKED_FIRST, FIRST_RUN, 125);
@@ -330,10 +357,19 @@ impl Stage {
 
     fn stored(&self, chat: &Chat) -> ConversationSnapshot {
         ConversationSnapshot {
+            left_out: chat.left_out.clone(),
+            taken_back: chat.gone.as_ref().map(rewind::Gone::told),
+            continues: chat.continues.clone(),
+            compactions: chat.marks.clone(),
             project_id: self.project.id,
             session_id: chat.id,
             messages: chat.messages.clone(),
-            tool_traces: chat.traces.clone(),
+            tool_traces: chat
+                .traces
+                .iter()
+                .filter(|trace| chat.messages.iter().any(|one| one.run_id == trace.run_id))
+                .cloned()
+                .collect(),
             steering: Vec::new(),
             attachments: chat
                 .with
@@ -470,6 +506,9 @@ impl Stage {
                 for &(path, additions, removals, diff) in *edits {
                     let id = Uuid::new_v4();
                     self.diffs.insert(id, (path, diff));
+                    let made = diff.starts_with("@@ -0,0");
+                    let before = self.chats[chat].files.iter();
+                    let number = before.filter(|one| one.relative_path == path).count() as u32;
                     let file = FileChangeRecord {
                         id,
                         change_set_id: run,
@@ -478,10 +517,14 @@ impl Stage {
                         run_id: run,
                         revision: 1,
                         relative_path: path.into(),
-                        kind: FileChangeKind::Modified,
+                        kind: if made {
+                            FileChangeKind::Added
+                        } else {
+                            FileChangeKind::Modified
+                        },
                         origin: FileChangeOrigin::ToolCall,
-                        before: None,
-                        after: None,
+                        before: (!made).then(|| side::state(path, number)).flatten(),
+                        after: side::state(path, number + 1),
                         additions,
                         removals,
                         line_count_availability: Default::default(),
@@ -553,7 +596,7 @@ impl Stage {
         }
     }
 
-    fn end(&self, chat: usize, run: RunId, script: &mut Script) {
+    fn end(&mut self, chat: usize, run: RunId, script: &mut Script) {
         script.push(at_once(AppEvent::ModelUsageUpdated {
             session_id: self.chats[chat].id,
             run_id: run,
@@ -569,6 +612,7 @@ impl Stage {
             })),
         ));
         script.push(at_once(self.conversation(chat)));
+        script.extend(self.goal_after(self.chats[chat].id, run));
         script.push((
             0,
             News::Sent {
@@ -673,27 +717,9 @@ impl Stage {
         let chat = match chat.and_then(|chat| self.place(chat)) {
             Some(chat) => chat,
             None => {
-                self.chats.push(Chat {
-                    id: Uuid::new_v4(),
-                    title: "Show progress".into(),
-                    age: Duration::ZERO,
-                    pinned: false,
-                    archived: false,
-                    messages: Vec::new(),
-                    traces: Vec::new(),
-                    files: Vec::new(),
-                    with: Vec::new(),
-                });
-                let chat = self.chats.len() - 1;
-                script.push(at_once(self.workspace(Some(self.chats[chat].id))));
-                script.push((
-                    0,
-                    News::Sending {
-                        run,
-                        chat: self.chats[chat].id,
-                    },
-                ));
-                chat
+                let id = self.empty_chat(&mut script);
+                script.push((0, News::Sending { run, chat: id }));
+                self.chats.len() - 1
             }
         };
         script.push(at_once(AppEvent::TaskAccepted(Task {
@@ -733,6 +759,16 @@ impl Stage {
         }
         self.held.extend(held);
         script
+    }
+
+    /// A chat nothing was written to.
+    fn empty_chat(&mut self, script: &mut Script) -> SessionId {
+        let chat = Chat::new("Show progress", Duration::ZERO, false);
+        let id = chat.id;
+        self.chats.push(chat);
+        script.push(at_once(self.workspace(Some(id))));
+        self.selected = Some(id);
+        id
     }
 
     /// Goes on with the command only, for a picture of a run that works.
@@ -843,7 +879,17 @@ impl Stage {
                 prompt,
                 files,
                 skill: _,
-            } => return self.send((run, task), chat, &prompt, files),
+                goal: _,
+                back,
+            } => {
+                let mut script = match (chat, back) {
+                    (Some(chat), Some(back)) => self.go_back(chat, &back, run),
+                    _ => Script::new(),
+                };
+                script.extend(self.send((run, task), chat, &prompt, files));
+                return script;
+            }
+            Order::BringBack { chat, files } => return self.bring_back(chat, &files),
             Order::Read { id, raw } => {
                 // Reading takes a moment.
                 let pause = if matches!(raw, Raw::Picture(_)) {
@@ -870,6 +916,7 @@ impl Stage {
                 return vec![(0, News::Output { call, text })];
             }
             Order::Job(job) => return self.job(job),
+            Order::Goal(order) => return self.goal(order),
             Order::Project(folder) => {
                 self.project.name = folder
                     .file_name()
@@ -884,6 +931,15 @@ impl Stage {
             Order::App(command) => command,
             _ => return Script::new(),
         };
+        if let Some(script) = self.goal_command(&command) {
+            return script;
+        }
+        if let Some(events) = self.chat_command(&command) {
+            return events.into_iter().map(at_once).collect();
+        }
+        if let Some(events) = self.side_command(&command) {
+            return events.into_iter().map(at_once).collect();
+        }
         if let Some(events) = self.kept.command(&command, &mut self.profiles) {
             return events.into_iter().map(at_once).collect();
         }
@@ -900,7 +956,7 @@ impl Stage {
                 }
                 events.push(self.preferences());
             }
-            AppCommand::RefreshGitStatus => events.push(git()),
+            AppCommand::RefreshGitStatus => events.push(git(self.git_paths())),
             AppCommand::ListSkillCatalog => events.push(self.skills()),
             AppCommand::ListSessions {
                 query,
@@ -916,7 +972,10 @@ impl Stage {
             }),
             AppCommand::SaveDrafts { drafts } => self.drafts = drafts,
             AppCommand::SelectSession { session_id } => {
+                self.selected = Some(session_id);
                 events.extend(self.place(session_id).map(|chat| self.conversation(chat)));
+                let goal = self.goal_of(session_id);
+                return events.into_iter().map(at_once).chain(goal).collect();
             }
             AppCommand::LoadSessionChanges { session_id } => {
                 if let Some(chat) = self.place(session_id) {
@@ -975,10 +1034,20 @@ impl Stage {
             AppCommand::RejectTool { approval_id } => return self.answered(approval_id, false),
             AppCommand::CancelRun { run_id } => {
                 self.held.retain(|held| held.run != run_id);
-                events.push(AppEvent::RunStatusChanged {
-                    run_id,
-                    lifecycle: TaskLifecycle::Cancelled,
-                });
+                return vec![
+                    at_once(AppEvent::RunStatusChanged {
+                        run_id,
+                        lifecycle: TaskLifecycle::Cancelled,
+                    }),
+                    (
+                        0,
+                        News::Sent {
+                            run: run_id,
+                            taken: true,
+                            error: None,
+                        },
+                    ),
+                ];
             }
             _ => {}
         }
@@ -986,6 +1055,9 @@ impl Stage {
     }
 
     fn job(&mut self, job: Job) -> Script {
+        if let Some(script) = self.side_job(&job) {
+            return script;
+        }
         let mut script = self.kept.job(job, &mut self.profiles);
         let here = self.kept.here();
         if self.here != here {
@@ -1051,18 +1123,16 @@ fn question(id: Uuid, run_id: RunId, command: &str) -> ApprovalRequest {
     }
 }
 
-fn git() -> AppEvent {
-    let file = |path: &str| GitFileStatus {
-        path: path.into(),
-        status: "M".into(),
+fn git(paths: Vec<String>) -> AppEvent {
+    let file = |path: String| GitFileStatus {
+        status: if path.contains("tests") { "?" } else { "M" }.into(),
+        path,
     };
     AppEvent::GitStatusLoaded(GitStatusSnapshot {
         state: GitViewState::Ready,
         message: String::new(),
         branch: "main".into(),
-        files: ["import.rs", "progress.rs", "import_tests.rs"]
-            .map(file)
-            .into(),
+        files: paths.into_iter().map(file).collect(),
         truncated: false,
     })
 }
