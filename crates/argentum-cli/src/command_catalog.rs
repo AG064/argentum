@@ -136,6 +136,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "core",
+        &["page"],
+        "Read a web page as text",
+        Gate::None,
+        false,
+    ),
+    cmd(
+        "core",
         &["serve"],
         "Keep one runtime alive and exchange protocol v1 JSONL on stdin/stdout",
         Gate::None,
@@ -495,6 +502,13 @@ pub const COMMANDS: &[CommandEntry] = &[
         "session",
         &["session", "fork"],
         "Fork a session",
+        Gate::None,
+        true,
+    ),
+    cmd(
+        "session",
+        &["session", "ask"],
+        "Ask about a session without changing it",
         Gate::None,
         true,
     ),

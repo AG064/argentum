@@ -1680,6 +1680,17 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             })
             .await?;
         }
+        Arguments::SessionAsk {
+            options,
+            session_id,
+            question,
+            json,
+        } => {
+            with_one_shot_host(options.host_config()?, move |host| {
+                Box::pin(ask_aside(host, session_id, question, json))
+            })
+            .await?;
+        }
         Arguments::SessionFork {
             options,
             source_session_id,
@@ -1749,6 +1760,11 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
         Arguments::Tools { options, json } => {
             run_tool_list_command(options, json).await?;
         }
+        Arguments::Page {
+            options,
+            address,
+            json,
+        } => read_page(options, address, json).await?,
         Arguments::Learn {
             options,
             command,
@@ -4368,6 +4384,73 @@ async fn run_harness_command(
     .await
 }
 
+/// Prints a web page as text. The page goes to the terminal and to no model.
+async fn read_page(
+    options: CommonOptions,
+    address: String,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let config = options.host_config()?;
+    with_one_shot_host(config, move |host| {
+        Box::pin(async move {
+            let client = host.client();
+            let mut events = client.subscribe();
+            client
+                .dispatch(AppCommand::BrowserNavigate { url: address })
+                .await?;
+            let mut page = None;
+            while let Ok(event) = events.try_recv() {
+                if let argentum_domain::AppEvent::BrowserPageLoaded(loaded) = event {
+                    page = Some(loaded);
+                }
+            }
+            let page = page.ok_or("the command ended without a page")?;
+            if page.state != argentum_domain::BrowserPageState::Ready {
+                return Err(page.message.into());
+            }
+            if json {
+                println!("{}", serde_json::json!({ "page": page }));
+            } else {
+                print!("{}", for_terminal(&page_text(&page)));
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
+fn page_text(page: &argentum_domain::BrowserPage) -> String {
+    use argentum_domain::BrowserBlockKind as Kind;
+    let mut text = String::new();
+    if !page.title.is_empty() {
+        text = format!("{}\n", page.title);
+    }
+    text.push_str(&page.url);
+    text.push('\n');
+    let mut before = None;
+    for block in &page.blocks {
+        if (before, block.kind) != (Some(Kind::ListItem), Kind::ListItem) {
+            text.push('\n');
+        }
+        match block.kind {
+            Kind::Heading1 => text.push_str("# "),
+            Kind::Heading2 => text.push_str("## "),
+            Kind::Heading3 => text.push_str("### "),
+            Kind::ListItem => text.push_str("- "),
+            Kind::Quote => text.push_str("> "),
+            Kind::Rule => text.push_str("---"),
+            Kind::Paragraph | Kind::Code => {}
+        }
+        text.push_str(&block.text);
+        text.push('\n');
+        before = Some(block.kind);
+    }
+    if page.truncated {
+        text.push_str("\nThe page goes on.\n");
+    }
+    text
+}
+
 async fn run_tool_list_command(
     options: CommonOptions,
     json: bool,
@@ -6970,6 +7053,52 @@ async fn print_session_list(
     Ok(())
 }
 
+/// Text of the model without what could move the cursor or change the terminal.
+fn for_terminal(text: &str) -> String {
+    let harmless = |letter: &char| !letter.is_control() || matches!(letter, '\n' | '\t');
+    text.chars().filter(harmless).collect()
+}
+
+/// Asks one question about a session. A terminal shows the answer as it comes.
+async fn ask_aside(
+    host: &CommandHost,
+    session_id: argentum_domain::SessionId,
+    question: String,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use argentum_runtime::AsideNews;
+    use std::io::Write as _;
+    host.inspect_session(session_id)
+        .map_err(|error| missing_record("session", session_id, error))?;
+    let stop = tokio_util::sync::CancellationToken::new();
+    let live = !json && io::stdout().is_terminal();
+    let local = host.local_handle();
+    let asked = local.ask_aside(session_id, &[], &question, &stop, |news| match news {
+        AsideNews::Text(text) if live => {
+            print!("{}", for_terminal(text));
+            let _ = io::stdout().flush();
+        }
+        AsideNews::Again if live => eprintln!("\nThe connection broke. The answer starts again."),
+        _ => {}
+    });
+    let answer = asked.await?;
+    if json {
+        let answer = serde_json::json!({
+            "session_id": session_id,
+            "question": question,
+            "answer": answer.text,
+            "model": answer.model,
+            "tokens": answer.tokens,
+        });
+        println!("{answer}");
+    } else if live {
+        println!();
+    } else {
+        println!("{}", for_terminal(answer.text.trim_end()));
+    }
+    Ok(())
+}
+
 /// What the time and the tokens of a session went to, run by run.
 async fn print_session_work(
     host: &CommandHost,
@@ -7687,6 +7816,12 @@ enum Arguments {
         action: SessionAction,
         json: bool,
     },
+    SessionAsk {
+        options: CommonOptions,
+        session_id: argentum_domain::SessionId,
+        question: String,
+        json: bool,
+    },
     SessionFork {
         options: CommonOptions,
         source_session_id: argentum_domain::SessionId,
@@ -7706,6 +7841,11 @@ enum Arguments {
     },
     Tools {
         options: CommonOptions,
+        json: bool,
+    },
+    Page {
+        options: CommonOptions,
+        address: String,
         json: bool,
     },
     Learn {
@@ -9021,6 +9161,7 @@ where
                                 | "bring-back"
                                 | "leave-out"
                                 | "include"
+                                | "ask"
                         )
                     )
                     && session_target.is_none() =>
@@ -9052,6 +9193,18 @@ where
                     && session_title.is_none() =>
             {
                 session_title = Some(value.to_owned())
+            }
+            value
+                if command == "session"
+                    && session_action.as_deref() == Some("ask")
+                    && session_target.is_some() =>
+            {
+                // The question, with quotes around it or without them.
+                let question = session_title.get_or_insert_with(String::new);
+                if !question.is_empty() {
+                    question.push(' ');
+                }
+                question.push_str(value);
             }
             value if command == "usage" => usage_words.push(value.to_owned()),
             value if command == "provider" && provider_action.is_none() => {
@@ -9168,7 +9321,7 @@ where
             unknown if command == "desktop" && unknown.starts_with('-') => {
                 return Err(format!("unknown desktop option '{unknown}'"));
             }
-            value if matches!(command, "voice" | "learn") => words.push(value.to_owned()),
+            value if matches!(command, "voice" | "learn" | "page") => words.push(value.to_owned()),
             value if command == "desktop" && desktop_action.is_none() => {
                 desktop_action = Some(value.to_owned())
             }
@@ -9329,6 +9482,7 @@ where
                     | "desktop"
                     | "voice"
                     | "learn"
+                    | "page"
                     | "doctor"
                     | "instructions"
                     | "context"
@@ -9442,6 +9596,14 @@ where
             Ok(Arguments::Tools { options, json })
         }
         "tool" => Err("tool requires 'list'".into()),
+        "page" => match <[String; 1]>::try_from(words) {
+            Ok([address]) => Ok(Arguments::Page {
+                options,
+                address,
+                json,
+            }),
+            Err(_) => Err("page requires one ADDRESS".into()),
+        },
         "learn" => {
             let words = words.iter().map(String::as_str).collect::<Vec<_>>();
             Ok(Arguments::Learn {
@@ -9935,6 +10097,18 @@ where
         "session" if session_action.as_deref() != Some("select") => {
             let target = session_target
                 .ok_or_else(|| "session requires a session action and SESSION_ID".to_owned())?;
+            if session_action.as_deref() == Some("ask") {
+                return Ok(Arguments::SessionAsk {
+                    options,
+                    session_id: target,
+                    question: session_title
+                        .filter(|question| !question.trim().is_empty())
+                        .ok_or_else(|| {
+                            "session ask requires SESSION_ID and a question".to_owned()
+                        })?,
+                    json,
+                });
+            }
             if session_action.as_deref() == Some("fork") {
                 return Ok(Arguments::SessionFork {
                     options,
@@ -9993,7 +10167,7 @@ where
                 Some("bring-back") if session_title.is_none() => SessionAction::BringBack {
                     session_id: target,
                 },
-                _ => return Err("session requires 'select ID', 'inspect ID', 'work ID', 'title ID TITLE', 'pin ID', 'unpin ID', 'archive ID', 'unarchive ID', 'back ID RUN_ID', 'bring-back ID', 'leave-out ID RUN_ID', 'include ID RUN_ID', or 'fork ID --title TITLE'".into()),
+                _ => return Err("session requires 'select ID', 'inspect ID', 'work ID', 'title ID TITLE', 'pin ID', 'unpin ID', 'archive ID', 'unarchive ID', 'back ID RUN_ID', 'bring-back ID', 'leave-out ID RUN_ID', 'include ID RUN_ID', 'ask ID QUESTION', or 'fork ID --title TITLE'".into()),
             };
             Ok(Arguments::SessionOrganize { options, action, json })
         }
@@ -11300,6 +11474,7 @@ argentum session fork SOURCE_SESSION_ID --title TITLE [--through RUN_ID] [OPTION
 argentum session back SESSION_ID RUN_ID [OPTIONS]  (takes a message and everything after it back)\n  \
 argentum session bring-back SESSION_ID [OPTIONS]  (undoes the last step back)\n  \
 argentum session leave-out|include SESSION_ID RUN_ID [OPTIONS]  (whether the model reads a message)\n  \
+argentum session ask SESSION_ID QUESTION [--json] [OPTIONS]  (answers from the session, which stays as it is)\n  \
 argentum session export SESSION_ID [--database PATH] [--out FILE]\n  \
 argentum goal status [OPTIONS]\n  \
 argentum goal limits --goal-id GOAL_ID (--limits GOAL_TOKENS,REQUESTS,ITERATIONS,TOOLS,SECONDS,RUN_TOKENS,RUN_REQUESTS,RUN_TOOLS,RUN_SECONDS | --remove-aggregate) [OPTIONS]\n  \
@@ -11373,6 +11548,7 @@ chat        Open the interactive terminal shell\n  \
   setup       Run deterministic first-run onboarding\n  \
 doctor      Read-only workspace, database, provider, harness and recovery diagnostics\n  \
 commands    List the CLI surface, availability and feature gates\n  \
+page        Read a web page as text, with the Page reader module on\n  \
 serve       Keep one runtime alive and exchange protocol v1 JSONL on stdin/stdout\n  \
   run         Submit one task and stream its output; --final-result emits one settled result\n  \
   result      Read one settled run result without launching work\n  \
@@ -12760,6 +12936,13 @@ mod tests {
         assert!(parse_args(["session", "back", session_id]).is_err());
         assert!(parse_args(["session", "back", session_id, "last"]).is_err());
         assert!(parse_args(["session", "fork", session_id]).is_err());
+        assert!(matches!(
+            parse_args(["session", "ask", session_id, "Why", "that file?", "--json"])
+                .expect("a question"),
+            Arguments::SessionAsk { question, json: true, .. } if question == "Why that file?"
+        ));
+        assert!(parse_args(["session", "ask", session_id]).is_err());
+        assert!(parse_args(["session", "ask", session_id, " "]).is_err());
         assert!(parse_args(["version", "extra"]).is_err());
         assert!(parse_args(["session", "select", "invalid"]).is_err());
         #[cfg(not(feature = "benchmark-unattended"))]

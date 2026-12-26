@@ -197,3 +197,175 @@ fn public_fork_command_pins_history_without_selecting_or_changing_workspace() {
         original_file
     );
 }
+
+/// Answers one request to the model, and gives what was sent.
+fn answer_once(listener: &std::net::TcpListener, answer: &str) -> serde_json::Value {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let (mut stream, _) = listener.accept().expect("a request");
+    let mut reader = BufReader::new(stream.try_clone().expect("the same stream"));
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("a header");
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().expect("a length");
+            }
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).expect("the request");
+    let said = serde_json::json!({"choices": [
+        {"index": 0, "delta": {"content": answer}, "finish_reason": "stop"}
+    ]});
+    let used = serde_json::json!({"choices": [], "usage":
+        {"prompt_tokens": 120, "completion_tokens": 8, "total_tokens": 128}});
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {said}\n\ndata: {used}\n\ndata: [DONE]\n\n"
+    )
+    .expect("the answer");
+    serde_json::from_slice(&body).expect("a JSON request")
+}
+
+#[test]
+fn a_question_about_a_session_is_answered_and_the_session_stays() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let workspace = fixture.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("workspace");
+    let database = fixture.path().join("state.db");
+    let store = Store::open(&database).expect("store");
+    let resolution = store.resolve_workspace(&workspace).expect("resolution");
+    let session = resolution.snapshot.active_session_id.expect("a session");
+    append_pair(
+        &store,
+        resolution.snapshot.project.id,
+        session,
+        "Read the note",
+        "The note says seven.",
+    );
+    drop(store);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let endpoint = format!("http://{}/v1/", listener.local_addr().expect("an address"));
+    let run = |arguments: &[&str]| {
+        let output = Command::new(executable())
+            .args(arguments)
+            .args(cli_args(&workspace, &database))
+            .env("RUST_LOG", "off")
+            .output()
+            .expect("the program");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("text")
+    };
+    run(&[
+        "provider",
+        "save",
+        "fixture",
+        "--label",
+        "Fixture",
+        "--kind",
+        "openai-compatible",
+        "--endpoint",
+        &endpoint,
+        "--model",
+        "fixture-model",
+        "--select",
+    ]);
+    run(&[
+        "provider",
+        "budget",
+        "fixture",
+        "--limits",
+        "204800,196608,4096,4096,1024",
+    ]);
+    let id = session.to_string();
+    let before = run(&["session", "inspect", &id]);
+    let server = std::thread::spawn(move || answer_once(&listener, "Seven, it says."));
+    let answer = run(&["session", "ask", &id, "Which number", "was it?"]);
+    let sent = server.join().expect("the server").to_string();
+    assert!(sent.contains("The note says seven.") && sent.contains("Which number was it?"));
+    let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
+    assert_eq!(answer["answer"], "Seven, it says.");
+    assert_eq!(answer["model"], "fixture-model");
+    assert_eq!(answer["question"], "Which number was it?");
+    assert_eq!(run(&["session", "inspect", &id]), before);
+}
+
+/// A page of a server on this computer, and what the command says while the module is
+/// off.
+#[test]
+fn a_page_is_printed_as_text_once_its_module_is_on() {
+    use std::io::{BufRead, BufReader, Write};
+    let folder = tempfile::tempdir().expect("a folder");
+    let command = |arguments: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_argentum"))
+            .args(arguments)
+            .arg("--workspace")
+            .arg(folder.path())
+            .arg("--database")
+            .arg(folder.path().join("state.db"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the command runs")
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("its address").to_string();
+    let off = command(&["page", &address]);
+    assert!(!off.status.success());
+    let why = String::from_utf8_lossy(&off.stderr).into_owned();
+    assert!(why.contains("Turn on the Page reader"), "{why}");
+
+    // The owner's own window turns it on. A script like this one cannot.
+    let on = command(&["harness", "capability", "browser.reader", "enable"]);
+    assert!(!on.status.success(), "{on:?}");
+    tokio::runtime::Runtime::new()
+        .expect("a runtime")
+        .block_on(async {
+            let mut config = argentum_cli::HostConfig::in_memory(folder.path());
+            config.database = Some(folder.path().join("state.db"));
+            let mut host = argentum_cli::CommandHost::start(config).expect("the host");
+            host.local_handle()
+                .dispatch(argentum_domain::AppCommand::SetHarnessCapabilityEnabled {
+                    capability_id: "browser.reader".into(),
+                    enabled: true,
+                })
+                .await
+                .expect("the owner turns it on");
+            host.shutdown().await.expect("closed");
+        });
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a request");
+        let mut lines = BufReader::new(stream.try_clone().expect("the stream")).lines();
+        let asked = lines.next().expect("a line").expect("a request line");
+        while lines
+            .next()
+            .is_some_and(|line| !line.expect("a header").is_empty())
+        {}
+        let page = "<title>Notes</title><h2>Lantern</h2><p>It is <b>lit</b>.\u{1b}[2J</p>\
+                    <ul><li>one<li>two</ul><script>evil()</script>";
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+            page.len()
+        )
+        .expect("the page is sent");
+        asked
+    });
+    let read = command(&["page", &address]);
+    assert!(read.status.success(), "{read:?}");
+    assert!(server.join().expect("the server").starts_with("GET / "));
+    let text = String::from_utf8_lossy(&read.stdout).into_owned();
+    assert!(
+        text.starts_with(&format!("Notes\nhttp://{address}/\n")),
+        "{text}"
+    );
+    assert!(text.contains("## Lantern\n\nIt is lit.") && text.contains("- one\n- two\n"));
+    assert!(!text.contains("evil") && !text.contains('\u{1b}'));
+}

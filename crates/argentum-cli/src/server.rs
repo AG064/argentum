@@ -819,7 +819,6 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::LoadProviderUsage
         | AppCommand::RefreshGitStatus
         | AppCommand::LoadGitFileDiff { .. }
-        | AppCommand::BrowserNavigate { .. }
         | AppCommand::LoadChangeSet { .. }
         | AppCommand::LoadSessionChanges { .. }
         | AppCommand::LoadUnifiedDiff { .. }
@@ -882,6 +881,8 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         // Workspace files are shown to the owner in the app only.
         | AppCommand::ListWorkspaceDirectory { .. }
         | AppCommand::PreviewWorkspaceFile { .. }
+        // A page is loaded only when the owner asks for it, never by a client.
+        | AppCommand::BrowserNavigate { .. }
         // Spend limits are the owner's setting, in the app or the local CLI.
         | AppCommand::SetProviderSpendLimit { .. }
         // The run budget is the owner's setting too: no prompt or client raises it.
