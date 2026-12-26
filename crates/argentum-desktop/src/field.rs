@@ -7,12 +7,12 @@
 use std::{ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-    InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, Role, ScrollEvent,
-    SharedString, Style, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, IntoElement, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, Role,
+    ScrollEvent, SharedString, Style, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -99,6 +99,9 @@ pub enum FieldEvent {
     Submitted,
 }
 
+/// Files or a picture were pasted, which no text field can take itself.
+pub struct Pasted(pub ClipboardItem);
+
 #[derive(Clone)]
 struct Before {
     text: String,
@@ -120,6 +123,8 @@ pub struct Field {
     secret: bool,
     /// Stands in a question, which has its own fixed colours.
     asking: bool,
+    /// Pasted files go to whoever listens.
+    takes_files: bool,
     lines: Rc<Vec<WrappedLine>>,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
@@ -136,6 +141,7 @@ pub struct Field {
 }
 
 impl EventEmitter<FieldEvent> for Field {}
+impl EventEmitter<Pasted> for Field {}
 
 impl Focusable for Field {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -161,6 +167,7 @@ impl Field {
             max_lines,
             secret: false,
             asking: false,
+            takes_files: false,
             lines: Rc::default(),
             bounds: Bounds::default(),
             line_height: px(20.),
@@ -186,6 +193,33 @@ impl Field {
     pub fn asking(mut self) -> Self {
         self.asking = true;
         self
+    }
+
+    /// Hands pasted files and pictures on.
+    pub fn takes_files(mut self) -> Self {
+        self.takes_files = true;
+        self
+    }
+
+    fn paste(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        // A table that was copied is there as a picture too. Its text is what is meant.
+        let says = |entry: &ClipboardEntry| match entry {
+            ClipboardEntry::String(text) => !text.text().trim().is_empty(),
+            _ => false,
+        };
+        let only_text = |entry: &ClipboardEntry| matches!(entry, ClipboardEntry::String(_));
+        if self.takes_files
+            && !item.entries().iter().any(says)
+            && !item.entries().iter().all(only_text)
+        {
+            cx.emit(Pasted(item));
+        } else if let Some(text) = item.text() {
+            let text = text.replace("\r\n", "\n");
+            self.replace(self.selected.clone(), &text, window, cx);
+        }
     }
 
     pub fn label(&self) -> SharedString {
@@ -967,11 +1001,7 @@ impl Render for Field {
                 let range = if this.selected.is_empty() { this.word_before(this.head())..this.head() } else { this.selected.clone() };
                 if !range.is_empty() { this.replace(range, "", window, cx) }
             },
-            Paste => |this, window, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    this.replace(this.selected.clone(), &text.replace("\r\n", "\n"), window, cx)
-                }
-            },
+            Paste => |this, window, cx| this.paste(window, cx),
             Copy => |this, _window, cx| {
                 if let Some(text) = this.chosen() { cx.write_to_clipboard(ClipboardItem::new_string(text)) } else { cx.propagate() }
             },

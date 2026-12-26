@@ -64,7 +64,7 @@ impl Model {
         }
     }
 
-    fn asked(&self) -> Vec<Value> {
+    pub fn asked(&self) -> Vec<Value> {
         self.asked.lock().expect("the requests").clone()
     }
 }

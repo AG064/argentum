@@ -15,9 +15,11 @@ use super::*;
 use crate::{sample::Stage, shell::Open};
 
 impl Desk {
-    /// What was handed over since the last look.
+    /// What was handed over since the last look, without the text that is only kept.
     pub(super) fn sent(&mut self) -> Vec<Order> {
-        self.shell(|shell, _, _| std::mem::take(&mut shell.sent))
+        let mut sent = self.shell(|shell, _, _| std::mem::take(&mut shell.sent));
+        sent.retain(|order| !matches!(order, Order::App(AppCommand::SaveDrafts { .. })));
+        sent
     }
 
     fn commands(&mut self) -> Vec<AppCommand> {
@@ -92,8 +94,8 @@ fn each_answer_covers_what_its_button_says() {
 #[test]
 fn a_question_is_not_answered_by_accident() {
     let mut desk = Desk::new();
-    desk.write("Half a thought");
     desk.shell(|shell, _, cx| shell.show_question(cx));
+    desk.write("Half a thought");
     // The keyboard is still in the message box, so Enter is for what is written. The run
     // takes it after the answer.
     desk.sent();
@@ -162,16 +164,11 @@ fn what_is_written_during_a_run_joins_it_or_waits() {
     assert_eq!(waits(&mut desk), 2);
 
     // What is being written is not lost for a message that waits.
-    desk.write("Something else");
-    desk.click("Edit");
-    assert_eq!(desk.written(), "Something else");
-    desk.shell(|shell, window, cx| {
-        shell.field().clone().update(cx, |field, cx| {
-            field.take(window, cx);
-        })
-    });
+    desk.write("Wait");
     desk.click("Edit");
     assert_eq!(desk.written(), "Then write the notes");
+    let earlier = desk.shell(|shell, _, _| shell.desk().compose.earlier().to_vec());
+    assert_eq!(earlier, ["Wait"]);
     assert_eq!(waits(&mut desk), 1);
     desk.keys("ctrl-enter");
     desk.click("Remove");

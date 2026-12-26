@@ -2886,6 +2886,17 @@ impl LocalCommandHandle {
         self.runtime.submit_bound_task(submission).await
     }
 
+    /// The same with files, which are checked before anything is sent.
+    pub async fn submit_bound_task_with_files(
+        &self,
+        submission: argentum_runtime::TaskSubmission,
+        files: Vec<argentum_domain::attachments::FileAttachment>,
+    ) -> argentum_runtime::TaskSubmissionResult {
+        self.runtime
+            .submit_bound_task_with_files(submission, files)
+            .await
+    }
+
     pub fn provider_credential_configured(&self, profile_id: &str) -> bool {
         self.runtime.provider_credential_configured(profile_id)
     }

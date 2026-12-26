@@ -70,10 +70,7 @@ pub const fn mode_warning(mode: Mode) -> &'static str {
 }
 
 pub fn bind(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("ctrl-f", Find, Some("Settings")),
-        KeyBinding::new("ctrl-k", Find, Some("Settings")),
-    ]);
+    cx.bind_keys([KeyBinding::new("ctrl-f", Find, Some("Settings"))]);
 }
 
 pub enum SettingsEvent {
@@ -227,7 +224,7 @@ impl Focusable for Settings {
     }
 }
 
-const fn page_icon(place: Place) -> &'static str {
+pub const fn page_icon(place: Place) -> &'static str {
     match place {
         Place::General => "sliders-horizontal",
         Place::Appearance => "palette",
@@ -258,7 +255,7 @@ impl Settings {
                 }
                 FieldEvent::Submitted => window.focus_next(cx),
             }),
-            cx.subscribe(&narrow, |_, _, _, cx| cx.notify()),
+            cx.subscribe(&narrow, |_, _, _: &FieldEvent, cx| cx.notify()),
             cx.observe(&shelf, |this, _, cx| this.read_shelf(cx)),
         ];
         let mut settings = Self {
@@ -645,6 +642,13 @@ impl Settings {
             cx.emit(SettingsEvent::Models);
         }
         cx.emit(SettingsEvent::Order(Known::wanted(place)));
+        cx.notify();
+    }
+
+    /// Shows what fits a text, as if it was typed in the search.
+    pub fn look_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.find
+            .update(cx, |field, cx| field.put(text, window, cx));
         cx.notify();
     }
 

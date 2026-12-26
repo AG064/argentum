@@ -16,11 +16,13 @@
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use argentum_domain::attachments::{
-    classify, is_text, size_label, AttachmentKind, FileAttachment, MAX_ATTACHMENTS,
-    MAX_ATTACHMENT_BYTES,
+    classify, describe, is_text, size_label, AttachmentContent, AttachmentKind, FileAttachment,
+    MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES,
 };
+use argentum_view::compose::{Loaded, Seen};
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
@@ -495,6 +497,89 @@ pub fn read_attachment_file(path: &Path) -> Result<FileAttachment, String> {
     })
 }
 
+/// The longest side of the small copy of a picture that stands in a row of files.
+const SMALL_EDGE: u32 = 480;
+
+/// A small copy of a picture. The picture was checked before.
+fn small_picture(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits());
+    let picture = reader.decode().ok()?;
+    if picture.width().max(picture.height()) <= SMALL_EDGE {
+        return Some(bytes.to_vec());
+    }
+    let small = picture.thumbnail(SMALL_EDGE, SMALL_EDGE).to_rgba8();
+    let (width, height) = small.dimensions();
+    encode_png(width, height, small.as_raw(), ExtendedColorType::Rgba8).ok()
+}
+
+/// What a surface shows of a file: its picture, or what it says.
+fn seen(kind: AttachmentKind, bytes: Vec<u8>, pdf_text: Option<String>) -> Seen {
+    match kind {
+        AttachmentKind::Image => Seen {
+            small: small_picture(&bytes).map(Arc::new),
+            picture: Some(Arc::new(bytes)),
+            text: None,
+        },
+        AttachmentKind::Text => Seen {
+            text: String::from_utf8(bytes).ok().map(Into::into),
+            ..Seen::default()
+        },
+        AttachmentKind::Pdf => Seen {
+            text: pdf_text.map(Into::into),
+            ..Seen::default()
+        },
+        AttachmentKind::Other => Seen::default(),
+    }
+}
+
+/// A file with everything a surface needs to show it and to send it.
+fn loaded(file: FileAttachment) -> Result<Loaded, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&file.data_base64)
+        .map_err(|_| format!("{} could not be read.", file.name))?;
+    let meta = describe(&file.name, &bytes, file.pdf_text.as_deref(), file.pdf_pages);
+    Ok(Loaded {
+        seen: seen(meta.kind, bytes, file.pdf_text.clone()),
+        meta,
+        file,
+    })
+}
+
+/// Reads one chosen file, to show it and to send it.
+pub fn load_file(path: &Path) -> Result<Loaded, String> {
+    loaded(read_attachment_file(path)?)
+}
+
+/// Takes a picture that was copied somewhere, to show it and to send it.
+pub fn load_picture(bytes: &[u8], name: &str) -> Result<Loaded, String> {
+    let picture = prepare_image(bytes, name)?;
+    loaded(FileAttachment {
+        name: picture.name,
+        data_base64: encode(&picture.bytes),
+        pdf_text: None,
+        pdf_pages: None,
+    })
+}
+
+/// What a surface shows of a file that is stored with a message.
+pub fn stored_seen(content: AttachmentContent) -> Seen {
+    seen(content.meta.kind, content.bytes, content.text)
+}
+
+/// A file that is stored with a message, to send it once more.
+pub fn stored_file(content: AttachmentContent) -> FileAttachment {
+    let pdf = content.meta.kind == AttachmentKind::Pdf;
+    FileAttachment {
+        name: content.meta.name,
+        data_base64: encode(&content.bytes),
+        pdf_text: content.text.filter(|_| pdf),
+        pdf_pages: pdf.then_some(content.meta.pages),
+    }
+}
+
 /// Reads the chosen files. A folder, a file that cannot be read, a picture that
 /// cannot be used and a file over its size limit are left out, and the notice
 /// says which.
@@ -704,6 +789,65 @@ mod tests {
             .with_guessed_format()
             .expect("format");
         reader.into_dimensions().expect("dimensions")
+    }
+
+    #[test]
+    fn a_loaded_file_is_shown_as_it_is_sent_and_as_it_is_stored() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, bytes).expect("a file");
+            path
+        };
+        let decode = |file: &FileAttachment| {
+            base64::engine::general_purpose::STANDARD
+                .decode(&file.data_base64)
+                .expect("base64")
+        };
+
+        let code = load_file(&write("main.rs", b"fn main() {}")).expect("text");
+        assert_eq!(code.seen.text.as_deref(), Some("fn main() {}"));
+        assert!(code.seen.picture.is_none() && code.seen.small.is_none());
+        assert_eq!(code.meta.kind, AttachmentKind::Text);
+        assert_eq!(decode(&code.file), b"fn main() {}");
+
+        let large = png_of(&DynamicImage::ImageRgb8(noisy(1200, 600)));
+        for picture in [
+            load_file(&write("screen.png", &large)).expect("a picture file"),
+            load_picture(&large, "picture.png").expect("a copied picture"),
+        ] {
+            let whole = picture.seen.picture.as_deref().expect("the picture");
+            assert_eq!(whole, &decode(&picture.file));
+            assert_eq!(dimensions_of(whole), (1200, 600));
+            let small = picture.seen.small.as_deref().expect("a small copy");
+            assert_eq!(dimensions_of(small), (SMALL_EDGE, SMALL_EDGE / 2));
+            assert_eq!(picture.meta.kind, AttachmentKind::Image);
+        }
+        assert!(load_picture(b"not a picture", "picture.png").is_err());
+        assert!(load_file(folder.path()).is_err(), "a folder");
+        assert!(load_file(&folder.path().join("gone.txt")).is_err());
+
+        // A stored file is sent again as it was, with what was read from a PDF.
+        for (kind, text, pages) in [
+            (AttachmentKind::Text, Some("fn main() {}"), 0),
+            (AttachmentKind::Pdf, Some("Page one"), 1),
+        ] {
+            let content = AttachmentContent {
+                meta: argentum_domain::attachments::AttachmentMeta {
+                    kind,
+                    pages,
+                    ..code.meta.clone()
+                },
+                bytes: b"fn main() {}".to_vec(),
+                text: text.map(str::to_owned),
+            };
+            assert_eq!(stored_seen(content.clone()).text.as_deref(), text);
+            let again = stored_file(content);
+            assert_eq!(decode(&again), b"fn main() {}");
+            let pdf = kind == AttachmentKind::Pdf;
+            assert_eq!(again.pdf_text.is_some(), pdf);
+            assert_eq!(again.pdf_pages, pdf.then_some(1));
+        }
     }
 
     #[test]

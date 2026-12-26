@@ -39,6 +39,10 @@ impl Shell {
                 .enumerate()
                 .map(|(ix, note)| self.note(ix, note, &look, cx).into_any_element()),
         );
+        let trouble = self.file_trouble(&look, cx);
+        rows.extend(trouble.map(IntoElement::into_any_element));
+        let pictures = self.no_pictures(&look, cx);
+        rows.extend(pictures.map(IntoElement::into_any_element));
         let mut all: Vec<AnyElement> = Vec::new();
         if !rows.is_empty() {
             all.push(
@@ -348,6 +352,36 @@ impl Shell {
                     .truncate()
                     .child(note.text.lines().next().unwrap_or_default().to_owned()),
             )
+            .children(note.skill.clone().map(|skill| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_size(look.size(12.))
+                    .text_color(look.text_3)
+                    .child(crate::icons::icon_at("book-open", px(13.), look.text_3))
+                    .child(div().max_w(px(140.)).truncate().child(skill))
+            }))
+            .when(!note.files.is_empty(), |row| {
+                let count = note.files.len();
+                row.child(
+                    div()
+                        .id(("note files", ix))
+                        .named(match count {
+                            1 => "1 file".to_owned(),
+                            _ => format!("{count} files"),
+                        })
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(look.size(12.))
+                        .text_color(look.text_3)
+                        .child(crate::icons::icon_at("paperclip", px(13.), look.text_3))
+                        .child(count.to_string()),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -373,14 +407,17 @@ impl Shell {
                 row.child(
                     icon_button(("edit note", ix), "pencil", "Edit", cx).on_click(cx.listener(
                         move |this, _, window, cx| {
-                            // What is being written is not lost for it.
-                            if !this.field.read(cx).text().trim().is_empty() {
-                                this.say("Send or clear what is written first".into(), None, cx);
+                            // Files cannot be kept among the earlier drafts.
+                            if !this.desk.compose.files().is_empty() {
+                                this.say(
+                                    "Send or remove the attached files first".into(),
+                                    None,
+                                    cx,
+                                );
                                 return;
                             }
-                            if let Some(text) = this.desk.take_note(id) {
-                                this.field
-                                    .update(cx, |field, cx| field.put(&text, window, cx));
+                            if let Some(message) = this.desk.take_note(id) {
+                                this.desk.compose.give_back(message);
                                 window.focus(&this.field.focus_handle(cx), cx);
                             }
                             this.settle(cx);

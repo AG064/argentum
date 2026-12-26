@@ -12,6 +12,8 @@ use crate::MessageId;
 
 /// Most files on one message.
 pub const MAX_ATTACHMENTS: usize = 8;
+/// Most pictures among them.
+pub const MAX_PICTURES: usize = 4;
 /// Largest single file. Pictures keep their own, equal, provider limit.
 pub const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
 /// Largest total of the files on one message.

@@ -37,7 +37,7 @@ impl Settings {
         self.first.is_some()
     }
 
-    #[cfg(any(test, feature = "pictures"))]
+    #[cfg(test)]
     pub fn first_step(&self) -> Option<Step> {
         self.first.as_ref().map(First::step)
     }

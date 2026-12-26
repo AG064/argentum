@@ -16,8 +16,10 @@ pub fn terms(text: &str) -> Vec<String> {
 pub fn rank(terms: &[String], name: &str, around: &str) -> Option<usize> {
     let (name, around) = (name.to_lowercase(), around.to_lowercase());
     let starts = |text: &str, term: &str| {
-        text.split(|c: char| !c.is_alphanumeric() && c != '.')
-            .any(|word| word.starts_with(term))
+        // "v4.1" is one word, and so is what someone types with a hyphen in it.
+        let inside = |c: char| c.is_alphanumeric() || c == '.';
+        text.match_indices(term)
+            .any(|(at, _)| !text[..at].ends_with(inside))
     };
     let mut rank = usize::from(!name.starts_with(terms.first()?.as_str()));
     for term in terms {

@@ -7,7 +7,9 @@
 pub mod access;
 pub mod approvals;
 pub mod code;
+pub mod compose;
 pub mod desk;
+pub mod find;
 pub mod first;
 pub mod follow;
 pub mod jobs;

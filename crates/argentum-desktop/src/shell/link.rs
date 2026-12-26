@@ -76,6 +76,16 @@ impl Shell {
             }
             _ => {}
         }
+        if let News::File {
+            message,
+            ordinal,
+            seen,
+        } = &news
+        {
+            let small = seen.as_ref().and_then(|seen| seen.small.clone());
+            self.chat
+                .update(cx, |chat, _| chat.saw(*message, *ordinal, small));
+        }
         // A change that failed is said where it was made.
         let said = self.settings.update(cx, |settings, cx| {
             settings.hear(&news, cx);
@@ -142,6 +152,8 @@ impl Shell {
                 self.pass(order, cx);
             }
         }
+        self.turn_field(cx);
+        self.fill_viewed();
         let chat = self.desk.open();
         let folder = self.folder();
         self.settings.update(cx, |settings, cx| {
@@ -216,7 +228,8 @@ impl Shell {
         let dirty = self.desk.take_dirty();
         let renamed = std::mem::take(&mut self.renamed);
         let count = self.desk.entries().len();
-        let same = self.shown == self.desk.open() && self.chat.read(cx).len() == count;
+        let there = self.shown == self.desk.open();
+        let same = there && self.chat.read(cx).len() == count;
         let desk = &self.desk;
         let one = |ix: usize| {
             let entry = desk.entries().get(ix)?;
@@ -224,6 +237,9 @@ impl Shell {
             Some((desk.turn(ix)?, name))
         };
         self.chat.update(cx, |chat, cx| {
+            if !there {
+                chat.forget_pictures();
+            }
             if (dirty.all || renamed) && same {
                 chat.replace((0..count).filter_map(one).collect(), cx);
             } else if dirty.all {

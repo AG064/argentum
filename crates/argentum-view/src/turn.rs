@@ -7,6 +7,8 @@
 //! changed where it stands. New steps go to the end and nothing ever moves, so a
 //! step cannot show twice or jump when the next model request starts.
 
+use crate::compose::Attached;
+
 /// Identifies a step for the whole run: the model request and the place in it, or
 /// the tool call.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -132,6 +134,8 @@ pub enum Phase {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Turn {
     pub prompt: String,
+    pub files: Vec<Attached>,
+    pub skill: Option<String>,
     pub phase: Phase,
     pub seconds: u32,
     /// Why the run ended without an answer.
@@ -179,6 +183,18 @@ impl Turn {
             prompt: prompt.into(),
             ..Self::default()
         }
+    }
+
+    /// What was sent with the text.
+    /// Whether somebody sent files and wrote nothing.
+    pub fn is_only_files(&self) -> bool {
+        !self.files.is_empty() && crate::compose::stands_for_files(&self.prompt)
+    }
+
+    pub fn with(mut self, files: Vec<Attached>, skill: Option<String>) -> Self {
+        self.files = files;
+        self.skill = skill;
+        self
     }
 
     pub fn steps(&self) -> &[(Key, Step)] {

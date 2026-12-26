@@ -263,10 +263,10 @@ one works. A key is never shown again, only replaced or removed.
 **No silent replacement.** If the chosen model is removed or its engine is off, the
 message box asks for another one. It never sends a message to a different model.
 
-State: all of this exists in the new window. The items, sizes, checksums and prices
-are real and were checked on December 25, 2026. What is installed is sample data,
-and nothing is downloaded yet: the runtime is connected in a later change. Of the
-search services only SearXNG works in the runtime today.
+State: all of this works in the new window, and `argentum market` does the same in a
+terminal. The items, sizes, checksums and prices were checked on December 25, 2026.
+Programs of your own and local models work on Windows only. Servers that need a sign-in
+page are not supported yet.
 
 ## First start
 
@@ -294,6 +294,29 @@ General > Set up again brings it back.
   in without the button. What is brought in is off.
 
 `argentum setup` asks the same in a terminal.
+
+## Files, skills and text that was not sent
+
+- Files come from the plus beside the message box, by dropping them on the window or by
+  pasting. Copied text always stays text, also when a picture of it was copied along.
+- They stand above the text as tiles with their name, kind and size. A click shows the
+  whole file. A file that no model can read is refused at once, with the reason.
+- Pictures need the Images module and a model that reads them. A row above the message
+  box says what is missing and offers it. The message is not sent before that.
+- "/" at the start of a message lists the skills. Arrows choose, Enter takes one, Escape
+  leaves the text as it is. A chosen skill counts for one message.
+- Text that was not sent stays with its chat, also after a restart. Text that looks like
+  a key is not stored. Text that was cleared can be taken back from the plus.
+- A message with files or a skill waits for the end of a run, because a run only takes
+  text.
+
+## Search
+
+Ctrl K opens it from anywhere. It finds chats by name, settings, Marketplace items,
+skills, projects and actions, and from the second letter on chats by what was said in
+them. Everything is searched on this computer. With nothing written it lists the last
+chats and the most used actions. The arrows mark, Enter opens, Escape goes back to the
+text that was being written.
 
 ## Help site
 
@@ -439,11 +462,12 @@ threads of its own, so the window never waits for it.
 | Mode, model, thinking | From the message box. A mode that asks nothing needs a second click |
 | Context ring | From the counts the provider reports |
 | Look | Appearance and Your theme are stored |
+| Settings, Marketplace, first start | Every page works with the runtime |
+| Voice | Dictate, talk, read aloud, a voice of your own |
+| Search, files, skills, drafts | As described above |
 
-Not connected yet, and not shown while the window works with the runtime: the other
-settings, the Marketplace, adding a provider, voice. Not built yet: search, attachments,
-the side panel, continuing in a new chat, a mark where a chat was summed up, and drafts
-for each chat. Only one Argentum can use the data at a time, the current app or the new
+Not built yet: the side panel, continuing in a new chat, and a mark where a chat was
+summed up. Only one Argentum can use the data at a time, the current app or the new
 window.
 
 Checked with a stand-in model on this computer: messages, commands with an approval,

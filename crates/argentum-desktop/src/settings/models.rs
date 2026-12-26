@@ -351,7 +351,7 @@ impl Settings {
                 facts.push("Free".to_owned());
             }
             if let Some(window) = model.window {
-                facts.push(format!("{} tokens", shown_tokens(u64::from(window))));
+                facts.push(format!("{} tokens", shown_tokens(window)));
             }
             rows.push(self.fact(model.name.clone(), facts.join(", "), cx));
         }
@@ -449,7 +449,8 @@ impl Settings {
         };
         let presets: Vec<ProviderPresetSummary> =
             self.known.presets.iter().filter(fits).cloned().collect();
-        let groups: [(&'static str, fn(&ProviderPresetSummary) -> bool); 3] = [
+        type Belongs = fn(&ProviderPresetSummary) -> bool;
+        let groups: [(&'static str, Belongs); 3] = [
             ("Tested with Argentum", |one| one.tested && !one.local),
             ("More", |one| !one.tested && !one.local),
             ("On this computer or your network", |one| one.local),

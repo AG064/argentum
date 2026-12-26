@@ -19,7 +19,11 @@ use std::{
     time::Duration,
 };
 
-use argentum_cli::{CommandHost, HostConfig, HostError, LocalCommandHandle, market::Market};
+use argentum_cli::{
+    CommandHost, HostConfig, HostError, LocalCommandHandle,
+    attach_input::{load_file, load_picture, stored_file, stored_seen},
+    market::Market,
+};
 use argentum_platform::{AppPaths, check_workspace_folder};
 use argentum_runtime::{
     RuntimeError, SteeringSubmission, SubmissionTarget, TaskSubmission, TaskSubmissionResult,
@@ -27,8 +31,9 @@ use argentum_runtime::{
 use argentum_store::{Store, StoreError};
 use argentum_update::addon;
 use argentum_view::{
+    compose::{Attached, Loaded, Place, Raw},
     desk::{News, Order, is_unused},
-    domain::{AppCommand, AppEvent, ProjectId, SessionId},
+    domain::{AppCommand, AppEvent, ProjectId, SessionId, attachments::FileAttachment},
     jobs::Job,
 };
 use tokio::{
@@ -541,6 +546,7 @@ fn in_order(order: &Order) -> bool {
                     | AppCommand::SetSessionTitle { .. }
                     | AppCommand::SetSessionPinned { .. }
                     | AppCommand::SetSessionArchived { .. }
+                    | AppCommand::SaveDrafts { .. }
             )
             | Order::Job(
                 Job::SaveKey { .. }
@@ -590,14 +596,16 @@ impl Desk {
     }
 
     async fn in_order(self: &Arc<Self>, order: Order, runs: &mut JoinSet<()>) {
-        let (run, task, chat, prompt) = match order {
+        let (run, task, chat, prompt, files, skill) = match order {
             Order::Job(job) => return self.job(job, None).await,
             Order::Send {
                 run,
                 task,
                 chat,
                 prompt,
-            } => (run, task, chat, prompt),
+                files,
+                skill,
+            } => (run, task, chat, prompt, files, skill),
             Order::App(command) => {
                 if let AppCommand::SetSessionArchived {
                     session_id,
@@ -614,6 +622,15 @@ impl Desk {
             run,
             taken: false,
             error: Some(error),
+        };
+        let skill = match skill.map(|name| self.local.select_skill(&name)) {
+            Some(Ok(skill)) => Some(skill),
+            None => None,
+            Some(Err(error)) => return self.say(refused(error.to_string())),
+        };
+        let files = match self.files(chat, files).await {
+            Ok(files) => files,
+            Err(error) => return self.say(refused(error)),
         };
         let made = match chat {
             Some(chat) => Ok(chat),
@@ -633,10 +650,10 @@ impl Desk {
             run_id: run,
             target: self.target(chat),
             prompt: prompt.clone(),
-            skill: None,
+            skill: skill.clone(),
             answer_contract: None,
         };
-        let mut started = self.submit(submit()).await;
+        let mut started = self.submit(submit(), files.clone()).await;
         let elsewhere = |result: &TaskSubmissionResult| {
             !result.admitted && matches!(result.result, Err(RuntimeError::SubmissionTargetChanged))
         };
@@ -649,7 +666,7 @@ impl Desk {
             {
                 return self.say(refused(error.to_string()));
             }
-            started = self.submit(submit()).await;
+            started = self.submit(submit(), files).await;
         }
         match started {
             Ok(result) => self.say(ended(result)),
@@ -662,14 +679,43 @@ impl Desk {
 
     /// The runtime decides at the first step whether it takes a message, and in which
     /// chat. After that the run goes on beside the lane, and another chat can open.
-    async fn submit(&self, task: TaskSubmission) -> Result<TaskSubmissionResult, Submission> {
+    async fn submit(
+        &self,
+        task: TaskSubmission,
+        files: Vec<FileAttachment>,
+    ) -> Result<TaskSubmissionResult, Submission> {
         let local = self.local.clone();
-        let mut run: Submission = Box::pin(async move { local.submit_bound_task(task).await });
+        let mut run: Submission =
+            Box::pin(async move { local.submit_bound_task_with_files(task, files).await });
         let first = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
         match first {
             Poll::Ready(result) => Ok(result),
             Poll::Pending => Err(run),
         }
+    }
+
+    /// The files that go with a message. Those of an earlier message are read from there.
+    async fn files(
+        &self,
+        chat: Option<SessionId>,
+        files: Vec<Attached>,
+    ) -> Result<Vec<FileAttachment>, String> {
+        let local = self.local.clone();
+        let read = move || {
+            let one = |file: Attached| match file.place {
+                Place::Here(loaded) => Ok(loaded.file.clone()),
+                Place::Stored(message, ordinal) => chat
+                    .and_then(|chat| {
+                        let stored = local.message_attachment_content(chat, message, ordinal);
+                        stored.ok().flatten()
+                    })
+                    .map(stored_file)
+                    .ok_or_else(|| format!("{} is not here any more", file.meta.name)),
+            };
+            files.into_iter().map(one).collect()
+        };
+        let read = tokio::task::spawn_blocking(read).await;
+        read.unwrap_or_else(|error| Err(error.to_string()))
     }
 
     /// The runtime puts no chat away that is selected.
@@ -754,10 +800,40 @@ impl Desk {
                 let text = self.local.command_output(chat, call).unwrap_or_default();
                 self.say(News::Output { call, text });
             }
+            Order::Read { id, raw } => {
+                let read = tokio::task::spawn_blocking(move || read(&raw)).await;
+                let read = read.unwrap_or_else(|error| Err(error.to_string()));
+                self.say(News::Read { id, read });
+            }
+            Order::File {
+                chat,
+                message,
+                ordinal,
+            } => {
+                let local = self.local.clone();
+                let seen = tokio::task::spawn_blocking(move || {
+                    let content = local.message_attachment_content(chat, message, ordinal);
+                    content.ok().flatten().map(stored_seen)
+                });
+                self.say(News::File {
+                    message,
+                    ordinal,
+                    seen: seen.await.ok().flatten(),
+                });
+            }
             Order::Job(job) => self.job(job, turn).await,
             Order::Send { .. } | Order::Project(_) | Order::Again => {}
         }
     }
+}
+
+/// Reads a file for the message box.
+pub fn read(raw: &Raw) -> Result<Arc<Loaded>, String> {
+    let loaded = match raw {
+        Raw::File(path) => load_file(path),
+        Raw::Picture(bytes) => load_picture(bytes, &raw.name()),
+    };
+    loaded.map(Arc::new)
 }
 
 fn ended(result: TaskSubmissionResult) -> News {

@@ -28,9 +28,11 @@ use crate::{
     words::At,
 };
 
+mod adds;
 mod chats;
 mod first;
 mod market;
+mod search;
 mod voice;
 mod whole;
 

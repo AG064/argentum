@@ -7,6 +7,7 @@
 
 mod chat;
 mod field;
+mod files;
 mod host;
 mod icons;
 mod kit;

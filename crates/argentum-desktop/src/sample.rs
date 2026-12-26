@@ -7,19 +7,23 @@
 mod market;
 mod settings;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use argentum_view::jobs::Job;
 use argentum_view::{
+    compose::{Attached, Loaded, Place, Raw},
     desk::{News, Order},
     domain::{
         AppCommand, AppEvent, ApprovalRequest, ApprovalScope, Capability, ConversationMessage,
         ConversationMessageStatus, ConversationRole, ConversationSnapshot, FileChangeKind,
         FileChangeOrigin, FileChangeRecord, GitFileStatus, GitStatusSnapshot, GitViewState,
-        ModelUsage, Project, ProviderCatalogSource, ProviderKind, ProviderModel, ProviderProfile,
-        RunId, SessionId, SessionSummary, Sha256Digest, Task, TaskId, TaskLifecycle, ThinkingMode,
-        ToolResultState, ToolTrace, UiChangeSource, UiPreferences, UnifiedDiffSnapshot,
-        WorkspaceSnapshot,
+        MessageId, ModelUsage, Project, ProviderCatalogSource, ProviderKind, ProviderModel,
+        ProviderProfile, RunId, SessionArchiveFilter, SessionId, SessionListRow,
+        SessionListSnapshot, SessionSummary, Sha256Digest, SkillSummaryView, Task, TaskId,
+        TaskLifecycle, ThinkingMode, ToolResultState, ToolTrace, UiChangeSource, UiPreferences,
+        UnifiedDiffSnapshot, WorkspaceSnapshot,
+        attachments::MessageAttachment,
+        drafts::ComposerDrafts,
         reply_steps::{step_start, thought_mark, tool_mark},
     },
 };
@@ -137,6 +141,8 @@ struct Chat {
     messages: Vec<ConversationMessage>,
     traces: Vec<ToolTrace>,
     files: Vec<FileChangeRecord>,
+    /// The files that went with its messages.
+    with: Vec<(MessageId, u32, Arc<Loaded>)>,
 }
 
 /// A run that goes on after its question is answered.
@@ -158,6 +164,7 @@ pub struct Stage {
     preferences: UiPreferences,
     kept: settings::Kept,
     held: Vec<Held>,
+    drafts: ComposerDrafts,
 }
 
 /// What comes back, each after a pause in milliseconds.
@@ -209,6 +216,7 @@ impl Stage {
             messages: Vec::new(),
             traces: Vec::new(),
             files: Vec::new(),
+            with: Vec::new(),
         };
         let chats = vec![
             chat("Release checklist", 5 * 24 * 60, true),
@@ -242,6 +250,7 @@ impl Stage {
                 ..look
             },
             held: Vec::new(),
+            drafts: ComposerDrafts::default(),
         };
         for chat in 0..stage.chats.len() {
             stage.store(chat, ASKED_FIRST, FIRST_RUN, 125);
@@ -326,7 +335,15 @@ impl Stage {
             messages: chat.messages.clone(),
             tool_traces: chat.traces.clone(),
             steering: Vec::new(),
-            attachments: Vec::new(),
+            attachments: chat
+                .with
+                .iter()
+                .map(|(message_id, ordinal, file)| MessageAttachment {
+                    message_id: *message_id,
+                    ordinal: *ordinal,
+                    meta: file.meta.clone(),
+                })
+                .collect(),
             usage_totals: Vec::new(),
             has_older: false,
         }
@@ -562,7 +579,96 @@ impl Stage {
         ));
     }
 
-    fn send(&mut self, run: RunId, task: TaskId, chat: Option<SessionId>, prompt: &str) -> Script {
+    fn file(&self, message: MessageId, ordinal: u32) -> Option<&Arc<Loaded>> {
+        let mut all = self.chats.iter().flat_map(|chat| &chat.with);
+        all.find(|(one, at, _)| (*one, *at) == (message, ordinal))
+            .map(|(_, _, file)| file)
+    }
+
+    /// Gives a stored chat files, for its first message.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn attach(&mut self, chat: usize, files: Vec<Arc<Loaded>>) {
+        let chat = &mut self.chats[chat];
+        let message = chat.messages[0].id;
+        chat.with = files
+            .into_iter()
+            .zip(0..)
+            .map(|(file, ordinal)| (message, ordinal, file))
+            .collect();
+    }
+
+    #[cfg(test)]
+    pub fn set_drafts(&mut self, drafts: ComposerDrafts) {
+        self.drafts = drafts;
+    }
+
+    fn skills(&self) -> AppEvent {
+        let skill = |name: &str, about: &str| SkillSummaryView {
+            name: name.into(),
+            description: about.into(),
+            relative_path: String::new(),
+            digest: String::new(),
+            valid: true,
+            error: String::new(),
+        };
+        let skills = if self.chats.is_empty() {
+            Vec::new()
+        } else {
+            vec![
+                skill(
+                    "release-notes",
+                    "Writes the notes for a release from its commits",
+                ),
+                skill(
+                    "frontend-design",
+                    "Designs and builds pages with a look of their own",
+                ),
+                skill("webapp-testing", "Tests a web page in a real browser"),
+            ]
+        };
+        AppEvent::SkillCatalogSnapshot {
+            skills,
+            complete: true,
+        }
+    }
+
+    /// The chats whose title or messages hold these words.
+    fn look_for(&self, query: String, filter: SessionArchiveFilter, limit: u16) -> AppEvent {
+        let words = query.to_lowercase();
+        let row = |chat: &Chat| {
+            let titled = chat.title.to_lowercase().contains(&words);
+            let mut lines = chat.messages.iter().flat_map(|one| one.text.lines());
+            let line = lines.find(|line| line.to_lowercase().contains(&words));
+            (titled || line.is_some()).then(|| SessionListRow {
+                id: chat.id,
+                title: chat.title.clone(),
+                created_at: self.now - chat.age,
+                last_activity_at: self.now - chat.age,
+                pinned: chat.pinned,
+                archived: chat.archived,
+                selected: false,
+                files_changed: 0,
+                matched_text: line.filter(|_| !titled).map(str::to_owned),
+            })
+        };
+        AppEvent::SessionListLoaded(SessionListSnapshot {
+            project_id: self.project.id,
+            rows: self.chats.iter().filter_map(row).collect(),
+            has_more: false,
+            next_cursor: None,
+            query,
+            filter,
+            limit,
+        })
+    }
+
+    fn send(
+        &mut self,
+        (run, task): (RunId, TaskId),
+        chat: Option<SessionId>,
+        prompt: &str,
+        files: Vec<Attached>,
+    ) -> Script {
         let mut script = Script::new();
         let chat = match chat.and_then(|chat| self.place(chat)) {
             Some(chat) => chat,
@@ -576,6 +682,7 @@ impl Stage {
                     messages: Vec::new(),
                     traces: Vec::new(),
                     files: Vec::new(),
+                    with: Vec::new(),
                 });
                 let chat = self.chats.len() - 1;
                 script.push(at_once(self.workspace(Some(self.chats[chat].id))));
@@ -606,6 +713,18 @@ impl Stage {
             ConversationRole::User,
             prompt.into(),
             String::new(),
+        );
+        let files = files.into_iter().filter_map(|file| match file.place {
+            Place::Here(loaded) => Some(loaded),
+            Place::Stored(message, ordinal) => self.file(message, ordinal).cloned(),
+        });
+        let files: Vec<_> = files.collect();
+        let message = self.chats[chat].messages.last().map(|one| one.id);
+        self.chats[chat].with.extend(
+            files
+                .into_iter()
+                .zip(0..)
+                .filter_map(|(file, ordinal)| Some((message?, ordinal, file))),
         );
         let (events, held) = self.play(chat, run, SECOND_RUN, true);
         script.extend(later(events));
@@ -722,7 +841,30 @@ impl Stage {
                 task,
                 chat,
                 prompt,
-            } => return self.send(run, task, chat, &prompt),
+                files,
+                skill: _,
+            } => return self.send((run, task), chat, &prompt, files),
+            Order::Read { id, raw } => {
+                // Reading takes a moment.
+                let pause = if matches!(raw, Raw::Picture(_)) {
+                    0
+                } else {
+                    120
+                };
+                let read = crate::host::read(&raw);
+                return vec![(pause, News::Read { id, read })];
+            }
+            Order::File {
+                message, ordinal, ..
+            } => {
+                let seen = self.file(message, ordinal).map(|file| file.seen.clone());
+                let seen = News::File {
+                    message,
+                    ordinal,
+                    seen,
+                };
+                return vec![(120, seen)];
+            }
             Order::Output { call, .. } => {
                 let text = self.outputs.get(&call).copied().unwrap_or_default().into();
                 return vec![(0, News::Output { call, text })];
@@ -759,6 +901,20 @@ impl Stage {
                 events.push(self.preferences());
             }
             AppCommand::RefreshGitStatus => events.push(git()),
+            AppCommand::ListSkillCatalog => events.push(self.skills()),
+            AppCommand::ListSessions {
+                query,
+                filter,
+                limit,
+                ..
+            } => {
+                let found = self.look_for(query, filter, limit);
+                return vec![(60, News::Event(Box::new(found)))];
+            }
+            AppCommand::LoadDrafts => events.push(AppEvent::DraftsLoaded {
+                drafts: self.drafts.clone(),
+            }),
+            AppCommand::SaveDrafts { drafts } => self.drafts = drafts,
             AppCommand::SelectSession { session_id } => {
                 events.extend(self.place(session_id).map(|chat| self.conversation(chat)));
             }
