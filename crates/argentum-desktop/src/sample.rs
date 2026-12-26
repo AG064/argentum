@@ -4,19 +4,22 @@
 //! A stand-in for the runtime, for pictures, tests and `--sample`. It takes the same
 //! orders and sends the same reports, so the window cannot tell the difference.
 
+mod market;
+mod settings;
+
 use std::collections::HashMap;
 
+use argentum_view::jobs::Job;
 use argentum_view::{
-    access::Mode,
     desk::{News, Order},
     domain::{
         AppCommand, AppEvent, ApprovalRequest, ApprovalScope, Capability, ConversationMessage,
         ConversationMessageStatus, ConversationRole, ConversationSnapshot, FileChangeKind,
         FileChangeOrigin, FileChangeRecord, GitFileStatus, GitStatusSnapshot, GitViewState,
-        HarnessSnapshot, ModelUsage, Project, ProjectOverview, ProviderCatalogSource, ProviderKind,
-        ProviderModel, ProviderProfile, ProviderUsageRow, RunId, SessionId, SessionSummary,
-        Sha256Digest, Task, TaskId, TaskLifecycle, ThinkingMode, ToolResultState, ToolTrace,
-        UiChangeSource, UiPreferences, UnifiedDiffSnapshot, WorkspaceSnapshot,
+        ModelUsage, Project, ProviderCatalogSource, ProviderKind, ProviderModel, ProviderProfile,
+        RunId, SessionId, SessionSummary, Sha256Digest, Task, TaskId, TaskLifecycle, ThinkingMode,
+        ToolResultState, ToolTrace, UiChangeSource, UiPreferences, UnifiedDiffSnapshot,
+        WorkspaceSnapshot,
         reply_steps::{step_start, thought_mark, tool_mark},
     },
 };
@@ -153,7 +156,7 @@ pub struct Stage {
     profiles: Vec<ProviderProfile>,
     here: Vec<(String, String)>,
     preferences: UiPreferences,
-    mode: Mode,
+    kept: settings::Kept,
     held: Vec<Held>,
 }
 
@@ -207,23 +210,26 @@ impl Stage {
             traces: Vec::new(),
             files: Vec::new(),
         };
+        let chats = vec![
+            chat("Release checklist", 5 * 24 * 60, true),
+            chat("Slow session import", 0, false),
+            chat("Retry for the provider check", 12, false),
+            chat("Release notes for 0.1.10", 34, false),
+            chat("Why does clippy flag this", 52, false),
+            chat("Voice chunk timing", 9 * 24 * 60, false),
+            chat("Phone pairing over Wi-Fi", 12 * 24 * 60, false),
+        ];
+        let named = |ix: usize| (chats[ix].id, chats[ix].title.clone());
         let mut stage = Self {
             now,
+            kept: settings::Kept::new(now, [named(1), named(5)]),
             project: Project {
                 id: Uuid::new_v4(),
                 name: "argentum".into(),
                 workspace_root: "A:\\projects\\argentum".into(),
                 created_at: now,
             },
-            chats: vec![
-                chat("Release checklist", 5 * 24 * 60, true),
-                chat("Slow session import", 0, false),
-                chat("Retry for the provider check", 12, false),
-                chat("Release notes for 0.1.10", 34, false),
-                chat("Why does clippy flag this", 52, false),
-                chat("Voice chunk timing", 9 * 24 * 60, false),
-                chat("Phone pairing over Wi-Fi", 12 * 24 * 60, false),
-            ],
+            chats,
             diffs: HashMap::new(),
             outputs: HashMap::new(),
             profiles: vec![
@@ -235,7 +241,6 @@ impl Stage {
                 thinking: ThinkingMode::High,
                 ..look
             },
-            mode: Mode::Guided,
             held: Vec::new(),
         };
         for chat in 0..stage.chats.len() {
@@ -247,7 +252,7 @@ impl Stage {
 
     /// Everything the runtime reports when a project opens.
     pub fn start(&self) -> Script {
-        vec![
+        let mut script = vec![
             at_once(self.workspace(self.chats[1].id)),
             at_once(self.conversation(1)),
             at_once(AppEvent::ProviderProfilesSnapshot {
@@ -255,8 +260,10 @@ impl Stage {
             }),
             at_once(self.harness()),
             at_once(self.models("deepseek".into())),
-            (0, News::Ready),
-        ]
+        ];
+        script.extend(self.kept.start().into_iter().map(at_once));
+        script.push((0, News::Ready));
+        script
     }
 
     #[cfg(any(test, feature = "pictures"))]
@@ -312,17 +319,7 @@ impl Stage {
     }
 
     fn harness(&self) -> AppEvent {
-        AppEvent::HarnessSnapshotLoaded(HarnessSnapshot {
-            diagnostics: None,
-            local_backend: None,
-            modules: Vec::new(),
-            selected_profile_id: String::new(),
-            profiles: Vec::new(),
-            selected_execution_profile_id: self.mode.id().into(),
-            execution_profiles: Vec::new(),
-            capabilities: Vec::new(),
-            surfaces: Vec::new(),
-        })
+        AppEvent::HarnessSnapshotLoaded(self.kept.harness())
     }
 
     fn preferences(&self) -> AppEvent {
@@ -644,7 +641,17 @@ impl Stage {
 
     /// Whether this order ends what is being played.
     pub fn stops(order: &Order) -> bool {
-        matches!(order, Order::App(AppCommand::CancelRun { .. }))
+        matches!(
+            order,
+            Order::App(AppCommand::CancelRun { .. })
+                | Order::Job(
+                    Job::LeaveItem { .. }
+                        | Job::LeaveModel
+                        | Job::LeaveVoice
+                        | Job::StopListening
+                        | Job::StopReading
+                )
+        )
     }
 
     /// The run an order is about.
@@ -659,6 +666,7 @@ impl Stage {
                 let held = self.held.iter().find(|held| held.ask == *approval_id);
                 held.map(|held| held.run)
             }
+            Order::Job(job) => market::run_of(job),
             _ => None,
         }
     }
@@ -698,9 +706,13 @@ impl Stage {
                 let text = self.outputs.get(&call).copied().unwrap_or_default().into();
                 return vec![(0, News::Output { call, text })];
             }
+            Order::Job(job) => return self.job(job),
             Order::App(command) => command,
             _ => return Script::new(),
         };
+        if let Some(events) = self.kept.command(&command, &mut self.profiles) {
+            return events.into_iter().map(at_once).collect();
+        }
         let mut events = Vec::new();
         match command {
             AppCommand::LoadUiPreferences => events.push(self.preferences()),
@@ -714,7 +726,6 @@ impl Stage {
                 }
                 events.push(self.preferences());
             }
-            AppCommand::LoadProviderUsage => events.push(self.month()),
             AppCommand::RefreshGitStatus => events.push(git()),
             AppCommand::SelectSession { session_id } => {
                 events.extend(self.place(session_id).map(|chat| self.conversation(chat)));
@@ -762,14 +773,6 @@ impl Stage {
                     profiles: self.profiles.clone(),
                 });
             }
-            AppCommand::SelectExecutionProfile { profile_id } => {
-                let all = Mode::SCALE.into_iter().chain(Mode::MORE);
-                self.mode = all
-                    .into_iter()
-                    .find(|mode| mode.id() == profile_id)
-                    .unwrap_or(self.mode);
-                events.push(self.harness());
-            }
             AppCommand::SetSessionPinned { session_id, pinned } => {
                 events.extend(self.about(session_id, |chat| chat.pinned = pinned));
             }
@@ -792,6 +795,15 @@ impl Stage {
             _ => {}
         }
         events.into_iter().map(at_once).collect()
+    }
+
+    fn job(&mut self, job: Job) -> Script {
+        let mut script = self.kept.job(job, &mut self.profiles);
+        let here = self.kept.here();
+        if self.here != here {
+            script.extend(self.set_here(here));
+        }
+        script
     }
 
     fn about(&mut self, chat: SessionId, change: impl FnOnce(&mut Chat)) -> Option<AppEvent> {
@@ -826,38 +838,6 @@ impl Stage {
             selected_model: String::new(),
             models,
             source: ProviderCatalogSource::Live,
-        }
-    }
-
-    fn month(&self) -> AppEvent {
-        let row = |profile_id: &str, month_tokens, monthly_limit| ProviderUsageRow {
-            profile_id: profile_id.into(),
-            turns: 212,
-            input_tokens: month_tokens,
-            output_tokens: 0,
-            total_tokens: month_tokens,
-            compaction_tokens: 0,
-            month_tokens,
-            monthly_limit,
-            rate_limits: None,
-        };
-        let project = |name: &str, folder: &str, current| ProjectOverview {
-            name: name.into(),
-            workspace_root: folder.into(),
-            sessions: 7,
-            last_activity: None,
-            input_tokens: 0,
-            output_tokens: 0,
-            current,
-        };
-        AppEvent::ProviderUsageLoaded {
-            rows: vec![row("deepseek", 12_400_000, Some(40_000_000))],
-            daily: Vec::new(),
-            projects: vec![
-                project("argentum", "A:\\projects\\argentum", true),
-                project("website", "A:\\projects\\website", false),
-                project("notes", "A:\\projects\\notes", false),
-            ],
         }
     }
 }

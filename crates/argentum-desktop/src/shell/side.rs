@@ -139,16 +139,14 @@ impl Shell {
                                 this.new_chat(window, cx);
                             })),
                     )
-                    .when(!self.connected(), |list| {
-                        list.child(
-                            self.entry("market", "boxes", "Marketplace", None, cx)
-                                .aria_selected(self.in_market)
-                                .when(self.in_market, |entry| entry.bg(look.pressed))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.show_market(At::Home, window, cx);
-                                })),
-                        )
-                    }),
+                    .child(
+                        self.entry("market", "boxes", "Marketplace", None, cx)
+                            .aria_selected(self.in_market)
+                            .when(self.in_market, |entry| entry.bg(look.pressed))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_market(At::Home, window, cx);
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -656,11 +654,10 @@ impl Shell {
         let of = limit.map(|limit| format!("of {}", short(limit)));
         let month = time::OffsetDateTime::now_utc().month().to_string();
         let provider = self.desk.profile().map_or("", |profile| &profile.label);
-        let opens = self.can(Act::Usage);
         Some(
             div()
                 .id("budget")
-                .role(if opens { Role::Button } else { Role::Status })
+                .role(Role::Button)
                 .named(format!(
                     "{month}, {} tokens {}",
                     short(used),
@@ -692,14 +689,12 @@ impl Shell {
                         look.line_strong,
                     ))
                 }))
-                .when(opens, |line| {
-                    line.tab_index(0)
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(hover))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_settings(Some(Place::Usage), window, cx);
-                        }))
-                }),
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_settings(Some(Place::Usage), window, cx);
+                })),
         )
     }
 }

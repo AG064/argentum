@@ -319,6 +319,7 @@ dependencies = [
  "argentum-store",
  "argentum-tools",
  "argentum-update",
+ "argentum-view",
  "argentum-workspaces",
  "base64 0.23.1",
  "crossterm",
@@ -345,9 +346,15 @@ version = "0.2.0-dev"
 dependencies = [
  "accesskit",
  "argentum-cli",
+ "argentum-devices",
+ "argentum-harness",
  "argentum-platform",
+ "argentum-providers",
  "argentum-runtime",
+ "argentum-security",
+ "argentum-speech",
  "argentum-store",
+ "argentum-update",
  "argentum-view",
  "gpui",
  "gpui_platform",
@@ -355,6 +362,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-util",
  "unicode-segmentation",
  "uuid",
 ]
@@ -671,6 +679,7 @@ version = "0.1.10"
 dependencies = [
  "argentum-domain",
  "pulldown-cmark",
+ "serde_json",
  "time",
  "uuid",
 ]

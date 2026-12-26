@@ -14,15 +14,21 @@ use std::{
 
 use argentum_view::{
     access::Mode,
-    desk::News,
-    domain::{AppEvent, TaskLifecycle, UiPreferences},
-    market::Kind,
+    desk::{News, Order},
+    domain::{
+        AppEvent, ApprovalRequest, ApprovalScope, Capability, Sha256Digest, TaskLifecycle,
+        UiPreferences,
+    },
+    jobs::{FoundModel, Report, Step},
+    market::{By, Kind},
     settings::Place,
 };
 use gpui::{
     AppContext, AsyncApp, Bounds, Context, Pixels, Size, Window, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
 };
+
+use uuid::Uuid;
 
 use crate::{
     icons,
@@ -245,6 +251,28 @@ fn asks_back(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
 }
 
+fn asks_for_tool(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    let run_id = shell.desk().working().expect("a run that works");
+    let input = r#"{"repo":"kite/argentum","title":"Import writes one session at a time","labels":["performance"]}"#;
+    let question = ApprovalRequest {
+        id: Uuid::new_v4(),
+        run_id,
+        tool_id: "extension".into(),
+        action: "Use a connected server".into(),
+        target: "GitHub: create_issue".into(),
+        binding: Sha256Digest(String::new()),
+        reason: format!("Argentum requested permission to use a connected server.\nInput: {input}"),
+        capabilities: vec![Capability::UseExtensions],
+        scope: ApprovalScope::Once,
+        expires_at: None,
+    };
+    let lifecycle = TaskLifecycle::WaitingForApproval;
+    event(shell, AppEvent::RunStatusChanged { run_id, lifecycle }, cx);
+    event(shell, AppEvent::ApprovalRequested(question), cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
 fn failed(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_live(cx);
     let run = shell.desk().working().expect("a run that works");
@@ -320,6 +348,52 @@ page!(memory, Memory);
 page!(corrections, Corrections);
 page!(checks, Checks);
 page!(voice, Voice);
+
+fn dictates(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.field().update(cx, |field, cx| {
+        field.write("Look at the import once more.", window, cx)
+    });
+    shell.show_dictation(7, cx);
+}
+
+fn talks(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_talk(cx);
+}
+
+fn reads(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_reading(cx);
+}
+
+fn no_microphone(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_dictation(0, cx);
+    let words = Err(argentum_view::voice::Trouble {
+        text: "The microphone could not be opened".into(),
+        fix: Some(argentum_view::voice::Fix::Microphone),
+    });
+    shell.hear_one(News::Report(Report::Dictated { id: 1, words }), cx);
+}
+
+/// The voice page while a voice is on its way.
+fn voice_comes(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    voice(shell, window, cx);
+    let own = |stage| {
+        News::Report(Report::OwnVoice(Some(argentum_view::voice::OwnVoice {
+            name: "Warden Titan".into(),
+            bytes: 496_800_000,
+            from: argentum_update::voice::SOURCE.into(),
+            license: argentum_update::voice::LICENSE.into(),
+            stage,
+        })))
+    };
+    // After the page has asked for what is here.
+    cx.defer_in(window, move |shell, _, cx| {
+        shell.hear_one(own(argentum_view::voice::Stage::Coming(212_000_000)), cx);
+    });
+}
 page!(permissions, Permissions);
 page!(tools, Tools);
 page!(approvals, Approvals);
@@ -329,7 +403,7 @@ page!(prices, Prices);
 page!(tool_limits, ToolLimits);
 page!(devices, Devices);
 page!(provider, Models, settings, window, cx, {
-    settings.show_provider(0, window, cx)
+    settings.show_provider("deepseek", window, cx)
 });
 page!(fonts, Appearance, settings, window, cx, {
     settings.open_for_picture("look.font", window, cx)
@@ -427,14 +501,69 @@ place!(new_access, At::Home, |market, window, cx| {
 });
 place!(add_own, At::Home, |market, window, cx| market
     .add_own(window, cx));
-place!(loading, At::Kind(Kind::Model), |market, _, cx| {
-    market.start("model.qwen3.5-9b", cx);
-    market.load_some("model.qwen3.5-9b", cx);
-});
+
+/// A model that is a third of the way here.
+fn loading(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_market(At::Kind(Kind::Model), window, cx);
+    shell.shelf().update(cx, |shelf, cx| {
+        let id = "model.qwen3.5-9b";
+        let _ = shelf.get(id, "Q4_K_M", By::Owner);
+        let total = shelf.loading(id).map_or(0, |loading| loading.total);
+        shelf.hear(&Report::Coming {
+            item: id.into(),
+            step: Step::Downloading,
+            done: total / 3,
+            total,
+        });
+        cx.notify();
+    });
+}
+
+/// What Hugging Face found.
+fn finds_models(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_market(At::Search("oss".into()), window, cx);
+    shell.shelf().update(cx, |shelf, cx| {
+        shelf.ask_hub("oss");
+        let model = |repo: &str, gated| FoundModel {
+            repo: repo.into(),
+            license: "Apache-2.0".into(),
+            gated,
+        };
+        shelf.hear(&Report::Found {
+            text: "oss".into(),
+            models: vec![
+                model("unsloth/gpt-oss-20b-GGUF", false),
+                model("unsloth/gpt-oss-120b-GGUF", false),
+            ],
+        });
+        cx.notify();
+    });
+}
 place!(finds, At::Search("web".into()));
-place!(finds_models, At::Search("oss".into()), |market, _, cx| {
-    market.search_hub(cx)
-});
+place!(server_tools, At::Item("server.context7".into()));
+place!(
+    ask_removal,
+    At::Item("server.context7".into()),
+    |market, window, cx| market.ask_removal("server.context7", window, cx)
+);
+place!(own_program, At::Home, |market, window, cx| market
+    .add_own_program(window, cx));
+
+/// A server that did not start.
+fn trouble(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_market(At::Home, window, cx);
+    shell.shelf().update(cx, |shelf, cx| {
+        let review = shelf.review("server.deepwiki", "remote");
+        let orders = review.and_then(|review| shelf.turn_on(&review, None, By::Owner).ok());
+        for order in orders.into_iter().flatten() {
+            let Order::Job(job) = order else { continue };
+            let why = "The server answered with 503 Service Unavailable.".into();
+            shelf.hear(&Report::Failed { job, why });
+        }
+        cx.notify();
+    });
+    shell.show_market(At::Item("server.deepwiki".into()), window, cx);
+}
 
 const SCENES: &[Scene] = &[
     scene("get-home", "argentum", 1., TALL, market),
@@ -459,6 +588,12 @@ const SCENES: &[Scene] = &[
     scene("get-loading", "argentum", 1., WIDE, loading),
     scene("get-finds", "argentum", 1., WIDE, finds),
     scene("get-hub", "argentum", 1., WIDE, finds_models),
+    scene("get-tools", "argentum", 1., WIDE, server_tools),
+    scene("get-tools-light", "silver", 1., WIDE, server_tools),
+    scene("get-remove", "argentum", 1., WIDE, ask_removal),
+    scene("get-program", "argentum", 1., WIDE, own_program),
+    scene("get-trouble", "argentum", 1., WIDE, trouble),
+    scene("get-trouble-light", "silver", 1., WIDE, trouble),
     scene("get-small-home", "argentum", 1., (520., 900.), market),
     scene("get-small-here", "silver", 1., (520., 900.), installed),
     scene("get-small-item", "argentum", 1., (520., 900.), github),
@@ -491,6 +626,14 @@ const SCENES: &[Scene] = &[
     scene("set-corrections", "argentum", 1., WIDE, corrections),
     scene("set-checks", "argentum", 1., WIDE, checks),
     scene("set-voice", "argentum", 1., WIDE, voice),
+    scene("set-voice-light", "silver", 1., WIDE, voice),
+    scene("set-voice-comes", "argentum", 1., WIDE, voice_comes),
+    scene("voice-dictates", "argentum", 1., WIDE, dictates),
+    scene("voice-dictates-light", "silver", 1., WIDE, dictates),
+    scene("voice-talks", "argentum", 1., WIDE, talks),
+    scene("voice-reads-light", "silver", 1., WIDE, reads),
+    scene("voice-trouble", "argentum", 1., WIDE, no_microphone),
+    scene("voice-small", "argentum", 1.25, (520., 700.), dictates),
     scene("set-permissions", "argentum", 1., WIDE, permissions),
     scene("set-permissions-light", "silver", 1., WIDE, permissions),
     scene("set-full", "argentum", 1., WIDE, full_access),
@@ -554,6 +697,8 @@ const SCENES: &[Scene] = &[
     scene("waits-small", "silver", 1., (520., 760.), waits),
     scene("plan-dark", "argentum", 1., WIDE, plan),
     scene("plan-light", "silver", 1., WIDE, plan),
+    scene("tool-dark", "argentum", 1., WIDE, asks_for_tool),
+    scene("tool-light", "silver", 1., WIDE, asks_for_tool),
     scene("asks-dark", "argentum", 1., WIDE, asks_back),
     scene("asks-light", "silver", 1., WIDE, asks_back),
     scene("failed-dark", "argentum", 1., WIDE, failed),

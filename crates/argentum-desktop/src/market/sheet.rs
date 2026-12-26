@@ -2,16 +2,19 @@
 // Copyright (C) 2026 AG064
 
 //! What is asked over the page: what an item can reach before it is turned on or
-//! updated, the key it needs, and an own server or skill. Like every question about
-//! access it has its own colours, which a theme cannot change.
+//! updated, the key it needs, an own server or skill, and what a removal deletes. Like
+//! every question about access it has its own colours, which a theme cannot change.
 
-use argentum_view::market::{Area, By, Entry, Kind, Need, Refused, Review, Shelf, Text};
+use argentum_view::market::{
+    Area, By, ENGINE, Entry, Item, Kind, Need, PROGRAMS, Refused, Review, Shelf, Text, size,
+};
 use gpui::{
     AnimationExt, AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement,
-    Role, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px, relative,
+    PathPromptOptions, Role, SharedString, Stateful, Window, anchored, deferred, div, point,
+    prelude::*, px, relative,
 };
 
-use super::{Market, MarketEvent, Sheet, pages::lower};
+use super::{Market, Sheet, pages::lower};
 use crate::{
     field::{Field, FieldEvent},
     icons::icon_at,
@@ -23,6 +26,12 @@ use crate::{
 /// Where the buttons of the window stand. They work while something is asked.
 const WINDOW_BUTTONS: f32 = 146.;
 const HEADER: f32 = 48.;
+
+/// The fields of an own server.
+const NAME: usize = 0;
+const ADDRESS: usize = 1;
+const KEY: usize = 2;
+const KEY_NAME: usize = 3;
 
 struct Asked {
     title: SharedString,
@@ -45,10 +54,19 @@ impl Market {
             | Sheet::Key(_, _, need) => vec![typed(need, cx)],
             Sheet::Add { skill: false } => vec![
                 line("Name", "Notes", cx),
-                line("Address or program", "https://mcp.example.com", cx),
+                line(address(), "https://mcp.example.com", cx),
+                cx.new(|cx| {
+                    let field = Field::new("Key, if it needs one", "Paste the key", 1, cx);
+                    field.asking().secret()
+                }),
+                line(
+                    "Variable the program reads the key from",
+                    "NOTES_API_KEY",
+                    cx,
+                ),
             ],
-            Sheet::Add { skill: true } => vec![line("Folder", r"C:\skills\notes", cx)],
-            Sheet::TurnOn(_) | Sheet::Update(_) => Vec::new(),
+            Sheet::Add { skill: true } => vec![line("Folder", folder(), cx)],
+            Sheet::TurnOn(_) | Sheet::Update(_) | Sheet::Remove(..) => Vec::new(),
         };
         self.field_watch = self
             .fields
@@ -78,21 +96,22 @@ impl Market {
         self.fields.clear();
         self.field_watch.clear();
         self.refused = None;
-        self.then_chat = None;
         let back = self.from.take().unwrap_or_else(|| self.focus.clone());
         window.focus(&back, cx);
         cx.notify();
     }
 
+    /// Says why not, and leads to the field it is about.
     fn refuse(
         &mut self,
+        field: usize,
         text: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.refused = Some(text.into());
-        if let Some(first) = self.fields.first() {
-            window.focus(&first.focus_handle(cx), cx);
+        if let Some(field) = self.fields.get(field) {
+            window.focus(&field.focus_handle(cx), cx);
         }
         cx.notify();
     }
@@ -104,6 +123,7 @@ impl Market {
     }
 
     pub(super) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const CHANGED: &str = "This changed. Close it and look again";
         match &self.sheet {
             None => {}
             Some(Sheet::TurnOn(review)) => {
@@ -112,74 +132,109 @@ impl Market {
                 if let Some(need) = &review.need
                     && !need.accepts(&text)
                 {
-                    return self.refuse(missing(need, &text), window, cx);
+                    return self.refuse(0, missing(need, &text), window, cx);
                 }
-                let done = self.change(cx, |shelf| shelf.turn_on(&review, true, By::Owner));
+                let done = self.act(cx, |shelf| shelf.turn_on(&review, Some(&text), By::Owner));
                 if done.is_err() {
-                    return self.refuse("This changed. Close it and look again", window, cx);
+                    return self.refuse(0, CHANGED, window, cx);
                 }
-                if review.need.as_ref().is_some_and(|need| !need.secret) {
-                    cx.emit(MarketEvent::SearchAddress(text));
-                }
-                self.moved = Some(review.item.clone());
+                self.moved = Some(review.item);
                 self.looked = None;
-                let chat = self.then_chat.take();
                 self.close_sheet(window, cx);
-                if let Some(model) = chat {
-                    cx.emit(MarketEvent::Chat(model));
-                }
             }
             Some(Sheet::Update(review)) => {
                 let review = review.clone();
-                let got = self.change(cx, |shelf| {
+                let done = self.act(cx, |shelf| {
                     shelf.update(&review.item, Some(&review), By::Owner)
                 });
-                if got.is_err() {
-                    return self.refuse("This changed. Close it and look again", window, cx);
+                if done.is_err() {
+                    return self.refuse(0, CHANGED, window, cx);
                 }
                 self.close_sheet(window, cx);
-                self.after_update(&review.item, cx);
             }
             Some(Sheet::Key(item, variant, need)) => {
                 let (item, variant) = (item.clone(), variant.clone());
                 let text = self.written(0, cx);
                 if !need.accepts(&text) {
                     let why = missing(need, &text);
-                    return self.refuse(why, window, cx);
+                    return self.refuse(0, why, window, cx);
                 }
-                self.change(cx, |shelf| shelf.answer(&item, &variant, true));
-                self.close_sheet(window, cx);
-                self.say("Saved", cx);
-            }
-            Some(Sheet::Add { skill }) => {
-                let (first, second) = (self.written(0, cx), self.written(1, cx));
-                let skill = *skill;
-                if !skill && first.is_empty() {
-                    return self.refuse("Enter a name", window, cx);
-                }
-                let added = self.change(cx, |shelf| {
-                    if skill {
-                        shelf.add_skill(&first, By::Owner)
-                    } else {
-                        shelf.add_server(&first, &second, By::Owner)
-                    }
+                let saved = self.act(cx, |shelf| {
+                    shelf.save_key(&item, &variant, &text, By::Owner)
                 });
-                match added {
-                    Ok(id) => {
-                        self.close_sheet(window, cx);
-                        self.show_item(id, window, cx);
-                    }
-                    Err(why) => {
-                        let text = match why {
-                            Refused::Name => "There is already one with this name",
-                            _ if skill => "Enter the full path of a folder",
-                            _ => "Enter an https address or a program",
-                        };
-                        self.refuse(text, window, cx);
-                    }
+                if saved.is_err() {
+                    return self.refuse(0, CHANGED, window, cx);
                 }
+                self.close_sheet(window, cx);
             }
+            Some(Sheet::Remove(item, variant)) => {
+                let (item, variant) = (item.clone(), variant.clone());
+                // Nothing to remove is what was wanted.
+                let _ = self.act(cx, |shelf| shelf.remove(&item, &variant, By::Owner));
+                self.close_sheet(window, cx);
+            }
+            Some(Sheet::Add { skill }) => self.add(*skill, window, cx),
         }
+    }
+
+    fn add(&mut self, skill: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let [first, at, key, variable] =
+            [NAME, ADDRESS, KEY, KEY_NAME].map(|ix| self.written(ix, cx));
+        if !skill && first.is_empty() {
+            return self.refuse(NAME, "Enter a name", window, cx);
+        }
+        let added = self.change(cx, |shelf| {
+            if skill {
+                shelf.add_skill(&first, By::Owner)
+            } else {
+                let key = (!key.is_empty()).then_some((&*variable, &*key));
+                shelf.add_server(&first, &at, key, By::Owner)
+            }
+        });
+        let (field, why) = match added {
+            Ok((id, orders)) => {
+                self.send(orders, cx);
+                self.close_sheet(window, cx);
+                return self.show_item(id, window, cx);
+            }
+            Err(Refused::Name) => (NAME, "There is already one with this name"),
+            Err(Refused::Key) => (KEY_NAME, "Enter a name in capitals, such as API_KEY"),
+            Err(_) if skill => (NAME, "Enter the full path of a folder"),
+            Err(_) if PROGRAMS => (ADDRESS, "Enter an https address or a program"),
+            Err(_) => (ADDRESS, "Enter an https address"),
+        };
+        self.refuse(field, why, window, cx);
+    }
+
+    /// Whether a field is there now. A program is told its key by name.
+    pub(super) fn is_asked(&self, field: usize, cx: &App) -> bool {
+        let at = self.written(ADDRESS, cx);
+        let program = !at.is_empty() && !at.contains("://");
+        field != KEY_NAME || (program && !self.written(KEY, cx).is_empty())
+    }
+
+    /// Lets the person choose the folder with the system's own window.
+    fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(folders))) = chosen.await else {
+                return;
+            };
+            let folder = folders.first().map(|folder| folder.display().to_string());
+            this.update_in(cx, |this, window, cx| {
+                let skill = matches!(this.sheet, Some(Sheet::Add { skill: true }));
+                if let (Some(folder), Some(field), true) = (folder, this.fields.first(), skill) {
+                    field.update(cx, |field, cx| field.fill(&folder, window, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(super) fn sheet(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -194,6 +249,7 @@ impl Market {
             Sheet::TurnOn(review) => self.reads(review, cx),
             Sheet::Update(review) => self.compares(review, cx),
             Sheet::Key(..) => self.typing(cx),
+            Sheet::Remove(item, variant) => loses(shelf, item, variant),
             Sheet::Add { skill } => {
                 let choice = segments(
                     "own",
@@ -216,12 +272,11 @@ impl Market {
             .items_center()
             .gap(px(11.))
             .child(icon_at(
-                if matches!(sheet, Sheet::TurnOn(_) | Sheet::Update(_)) {
-                    "shield-check"
-                } else if matches!(sheet, Sheet::Key(..)) {
-                    "key"
-                } else {
-                    "plus"
+                match sheet {
+                    Sheet::TurnOn(_) | Sheet::Update(_) => "shield-check",
+                    Sheet::Key(..) => "key",
+                    Sheet::Add { .. } => "plus",
+                    Sheet::Remove(..) => "trash",
                 },
                 px(19.),
                 trust.mark,
@@ -365,15 +420,20 @@ impl Market {
         window.focus(&self.cancel, cx);
     }
 
-    fn typing(&self, cx: &App) -> Vec<AnyElement> {
-        self.fields
-            .iter()
-            .map(|field| self.typing_line(field, cx))
+    fn typing(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let own = matches!(self.sheet, Some(Sheet::Add { .. }));
+        let shown = (0..self.fields.len()).filter(|ix| !own || self.is_asked(*ix, cx));
+        let shown: Vec<usize> = shown.collect();
+        shown
+            .into_iter()
+            .map(|ix| self.typing_line(ix, cx))
             .collect()
     }
 
-    fn typing_line(&self, field: &Entity<Field>, cx: &App) -> AnyElement {
+    fn typing_line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let trust = trust::colors();
+        let field = &self.fields[ix];
+        let folder = matches!(self.sheet, Some(Sheet::Add { skill: true }));
         div()
             .pt(px(16.))
             .child(
@@ -393,16 +453,26 @@ impl Market {
                     .bg(trust.code)
                     .border_1()
                     .border_color(trust.line)
-                    .child(div().flex_1().min_w_0().child(field.clone())),
+                    .child(div().flex_1().min_w_0().child(field.clone()))
+                    .when(folder, |row| {
+                        row.pr(px(5.)).child(
+                            answer("choose-folder", "Choose", false)
+                                .h(px(28.))
+                                .px(px(11.))
+                                .rounded(px(7.))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_folder(window, cx)
+                                })),
+                        )
+                    }),
             )
             .into_any_element()
     }
 
     /// What it can reach, read before it is turned on.
-    fn reads(&self, review: &Review, cx: &App) -> Vec<AnyElement> {
+    fn reads(&self, review: &Review, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut body = self.typing(cx);
         body.push(table("Can reach", &review.access, None));
-        let trust = trust::colors();
         let shelf = self.shelf.read(cx);
         let variant = shelf
             .find(&review.item)
@@ -412,23 +482,12 @@ impl Market {
             notes.push(format!("Also turns on {parent}").into());
         }
         if let Some(variant) = variant {
+            let requires = variant.requires.as_ref();
+            notes.extend(requires.map(|what| format!("Needs {what}").into()));
             notes.extend(variant.cost.clone().map(Into::into));
-            if variant.unofficial {
-                notes.push("Unofficial, so it may stop working".into());
-            }
         }
         if !notes.is_empty() {
-            body.push(
-                div()
-                    .pt(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .text_size(px(12.5))
-                    .text_color(trust.text_2)
-                    .children(notes)
-                    .into_any_element(),
-            );
+            body.push(notes_below(notes));
         }
         body
     }
@@ -446,6 +505,59 @@ impl Market {
             .filter(|(_, entries, _)| !entries.is_empty())
             .map(|(title, entries, color)| table(title, entries, color))
             .collect()
+    }
+}
+
+fn notes_below(notes: Vec<SharedString>) -> AnyElement {
+    div()
+        .pt(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .text_size(px(12.5))
+        .text_color(trust::colors().text_2)
+        .children(notes)
+        .into_any_element()
+}
+
+const fn address() -> &'static str {
+    if PROGRAMS {
+        "Address or program"
+    } else {
+        "Address"
+    }
+}
+
+const fn folder() -> &'static str {
+    if cfg!(windows) {
+        r"C:\skills\notes"
+    } else {
+        "/home/you/skills/notes"
+    }
+}
+
+/// What goes with an item that is removed.
+fn loses(shelf: &Shelf, item: &Text, variant: &Text) -> Vec<AnyElement> {
+    let Some(item) = shelf.find(item) else {
+        return Vec::new();
+    };
+    vec![notes_below(vec![gone_with(shelf, item, variant).into()])]
+}
+
+fn gone_with(shelf: &Shelf, item: &Item, variant: &str) -> String {
+    let bytes = item.variant(variant).and_then(|one| one.bytes);
+    let frees = bytes.map_or_else(String::new, |bytes| format!("Frees {}. ", size(bytes)));
+    match item.kind {
+        _ if item.id == ENGINE => {
+            "Models that run on this computer stop. Their files stay.".to_owned()
+        }
+        Kind::Model => format!("{frees}Getting it back is a new download."),
+        Kind::Skill if item.own => {
+            "Its copy in this project is deleted. The folder it came from stays.".to_owned()
+        }
+        Kind::Skill => "Its files in this project are deleted.".to_owned(),
+        _ if shelf.is_answered(&item.id, variant) => "Its key is deleted with it.".to_owned(),
+        _ => "The agent can no longer use it in this project.".to_owned(),
     }
 }
 
@@ -505,6 +617,17 @@ fn asked(sheet: &Sheet, shelf: &Shelf) -> Asked {
             yes: "Save",
             no: "Cancel",
         },
+        Sheet::Remove(item, variant) => {
+            let found = shelf.find(item).filter(|item| item.kind == Kind::Model);
+            let which = found.filter(|item| item.variants.len() > 1);
+            let which = which.and_then(|item| item.variant(variant));
+            Asked {
+                title: format!("Remove {}?", called(item)).into(),
+                about: which.map(|variant| variant.name.clone().into()),
+                yes: "Remove",
+                no: "Cancel",
+            }
+        }
         Sheet::Add { .. } => Asked {
             title: "Add your own".into(),
             about: None,

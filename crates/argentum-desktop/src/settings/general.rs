@@ -3,52 +3,41 @@
 
 //! General and the pages inside it, and paired devices.
 
-use argentum_view::settings::{By, Place};
+use argentum_view::{
+    domain::{AppCommand, imports::ImportItemView},
+    jobs::{Job, Pairing, Update},
+    settings::{By, Place},
+};
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px,
 };
 
-use super::Settings;
+use super::{Settings, SettingsEvent, allow::Question, form::Form};
 use crate::{
     icons::{icon, icon_at, logo},
-    kit::{main_button, name, row, switch},
+    kit::{live_dot, main_button, name, row, switch},
     theme::theme,
 };
 
 const SOURCE: &str = "https://github.com/AG064/argentum";
-const FACTS: [(&str, &str); 4] = [
-    ("Version", concat!("Argentum ", env!("CARGO_PKG_VERSION"))),
-    ("Started in", "0.1 s"),
-    ("Memory in use", "98 MB"),
-    ("Drawn with", "Direct3D 11"),
-];
+const VERSION: &str = concat!("Argentum ", env!("CARGO_PKG_VERSION"));
+
+/// What kind of thing another app had.
+fn kind(item: &ImportItemView) -> &'static str {
+    match item.kind.as_str() {
+        "instructions" => "Instructions",
+        "mcp_server" => "MCP server",
+        "skill" => "Skill",
+        _ => "Command",
+    }
+}
 
 impl Settings {
     pub(super) fn general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let update = row(
-            name(FACTS[0].1, None, cx),
-            if self.checked {
-                let look = theme(cx);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(look.size(13.))
-                    .text_color(look.text_2)
-                    .child(icon_at("check", px(14.), look.text_2))
-                    .child("Up to date")
-                    .into_any_element()
-            } else {
-                self.press("check", "Check for updates", cx, |this, _, cx| {
-                    this.checked = true;
-                    cx.notify();
-                })
-            },
-            cx,
-        )
-        .into_any_element();
+        let update = self.update_row(cx);
         let count = self.book.changes().len();
-        let project = self.data.projects.first().map(|project| project.0.into());
+        let here = self.known.projects.iter().find(|project| project.current);
+        let project = here.map(|project| project.name.clone().into());
         vec![
             self.section("", vec![update], cx),
             self.section(
@@ -93,119 +82,260 @@ impl Settings {
         ]
     }
 
+    fn update_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let look = theme(cx).clone();
+        let says = |text: SharedString| {
+            div()
+                .text_size(look.size(13.))
+                .text_color(look.text_2)
+                .child(text)
+        };
+        let (detail, control): (Option<SharedString>, AnyElement) = match &self.known.update {
+            Update::Unknown => (
+                None,
+                self.press("check", "Check for updates", cx, |this, _, cx| {
+                    this.job(Job::CheckUpdate, cx)
+                }),
+            ),
+            Update::Checking => (None, says("Checking".into()).into_any_element()),
+            Update::Current => (
+                None,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(icon_at("check", px(14.), look.text_2))
+                    .child(says("Up to date".into()))
+                    .into_any_element(),
+            ),
+            Update::Found {
+                version,
+                page,
+                by_hand,
+            } => {
+                let detail = match by_hand {
+                    Some(why) => format!("Version {version} is there. {why}"),
+                    None => format!("Version {version} is there"),
+                };
+                let (notes, by_hand) = (page.clone(), by_hand.is_some());
+                let more = self.quiet("new", "What is new", cx, move |_, _, cx| {
+                    cx.open_url(&notes)
+                });
+                let page = page.clone();
+                let label = if by_hand { "Open the page" } else { "Download" };
+                let get = self.press("get", label, cx, move |this, _, cx| {
+                    if by_hand {
+                        cx.open_url(&page);
+                    } else {
+                        this.job(Job::GetUpdate, cx);
+                    }
+                });
+                let end = div().flex().items_center().gap(px(6.));
+                (
+                    Some(detail.into()),
+                    end.child(more).child(get).into_any_element(),
+                )
+            }
+            Update::Loading(percent) => (
+                None,
+                says(format!("Downloading, {percent}%").into()).into_any_element(),
+            ),
+            Update::Ready(version) => (
+                Some(format!("Version {version} is ready").into()),
+                main_button("install", "Restart and update", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.job(Job::InstallUpdate, cx)))
+                    .into_any_element(),
+            ),
+            Update::Installed => (None, says("Restarting".into()).into_any_element()),
+            Update::Failed(why) => (
+                Some(why.clone().into()),
+                self.press("check", "Try again", cx, |this, _, cx| {
+                    this.job(Job::CheckUpdate, cx)
+                }),
+            ),
+        };
+        row(name(VERSION, detail, cx), control, cx).into_any_element()
+    }
+
     pub(super) fn projects(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
-        let rows = self
-            .data
+        let mut rows: Vec<AnyElement> = self
+            .known
             .projects
             .iter()
-            .enumerate()
-            .map(|(ix, (project, folder))| {
-                let project = *project;
-                let end = if ix == 0 {
+            .map(|project| {
+                let (called, folder) = (project.name.clone(), project.workspace_root.clone());
+                let end = if project.current {
                     div()
                         .text_size(look.size(13.))
                         .text_color(look.text_3)
                         .child("Current")
                         .into_any_element()
                 } else {
+                    let (root, gone) = (folder.clone(), called.clone());
+                    let open = folder.clone();
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(self.press(
-                            format!("open {project}"),
-                            "Open",
-                            cx,
-                            move |this, _, cx| {
-                                let projects = &mut this.data.edit().projects;
-                                let project = projects.remove(ix);
-                                projects.insert(0, project);
-                                cx.notify();
-                            },
-                        ))
+                        .child(
+                            self.press(format!("open {folder}"), "Open", cx, move |_, _, cx| {
+                                cx.emit(SettingsEvent::Project(Some(open.clone().into())));
+                            }),
+                        )
                         .child(self.bin(
-                            format!("forget {project}"),
-                            format!("Remove {project} from the list"),
+                            format!("forget {folder}"),
+                            format!("Remove {called} from the list"),
                             cx,
                             move |this, _, cx| {
-                                this.remove(
-                                    format!("{project} removed from the list"),
-                                    cx,
-                                    |data| {
-                                        data.projects.remove(ix);
-                                    },
-                                );
+                                let listed = |listed| AppCommand::SetProjectListed {
+                                    workspace_root: root.clone(),
+                                    listed,
+                                };
+                                let text = format!("{gone} removed from the list");
+                                this.remove(text, listed(false), listed(true), cx);
                             },
                         ))
                         .into_any_element()
                 };
-                row(name(project, Some((*folder).into()), cx), end, cx).into_any_element()
+                row(name(called, Some(folder.into()), cx), end, cx).into_any_element()
             })
             .collect();
+        rows.push(
+            self.pressable("Open a folder".into(), cx, |_, _, cx| {
+                cx.emit(SettingsEvent::Project(None));
+            })
+            .text_color(look.text_2)
+            .child(icon("plus", look.text_2))
+            .child("Open a folder")
+            .into_any_element(),
+        );
         vec![self.section("", rows, cx)]
     }
 
     pub(super) fn bring_in(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let look = theme(cx).clone();
+        let Some(imports) = &self.known.imports else {
+            return vec![
+                div()
+                    .pt(look.space(20.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(look.size(13.5))
+                    .text_color(look.text_3)
+                    .child(live_dot("looking", cx))
+                    .child("Looking for other apps")
+                    .into_any_element(),
+            ];
+        };
         let mut apps: Vec<&'static str> = Vec::new();
-        for one in &self.data.imports {
-            if !apps.contains(&one.app) {
-                apps.push(one.app);
+        for item in &imports.items {
+            if !apps.contains(&item.origin.label()) {
+                apps.push(item.origin.label());
             }
         }
+        let mut sections: Vec<AnyElement> = Vec::new();
         if apps.is_empty() {
-            return vec![self.nothing("Nothing left to bring in", cx)];
+            sections.push(self.nothing("Nothing to bring in", cx));
         }
-        let mut sections: Vec<AnyElement> = apps
-            .into_iter()
-            .map(|app| {
-                let rows = self
-                    .data
-                    .imports
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, one)| one.app == app)
-                    .map(|(ix, one)| {
-                        let id = SharedString::from(format!("{app} {}", one.what));
-                        let moved = self.moved.as_ref() == Some(&id);
-                        let key = id.clone();
-                        row(
-                            name(one.what, None, cx),
-                            switch(id.clone(), id, one.on, moved, cx).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    let one = &mut this.data.edit().imports[ix];
-                                    one.on = !one.on;
-                                    this.moved = Some(key.clone());
-                                    cx.notify();
-                                },
-                            )),
-                            cx,
-                        )
-                        .into_any_element()
-                    })
-                    .collect();
-                self.section(app, rows, cx)
-            })
-            .collect();
-        let chosen = self.data.imports.iter().filter(|one| one.on).count();
-        if chosen > 0 {
-            let look = theme(cx).clone();
+        for app in apps {
+            let items = imports.items.iter().filter(|one| one.origin.label() == app);
+            let rows = items
+                .map(|item| {
+                    let result = imports.results.iter().find(|one| one.id == item.id);
+                    self.import_row(item, result.map(|one| (one.imported, &one.detail)), cx)
+                })
+                .collect();
+            sections.push(self.section(app, rows, cx));
+        }
+        for problem in &imports.problems {
+            sections.push(
+                div()
+                    .pt(look.space(10.))
+                    .text_size(look.size(12.5))
+                    .text_color(look.text_3)
+                    .child(problem.clone())
+                    .into_any_element(),
+            );
+        }
+        let ids = self.to_bring();
+        if !ids.is_empty() {
+            let label = match ids.len() {
+                1 => "Bring in 1".to_owned(),
+                many => format!("Bring in {many}"),
+            };
             sections.push(
                 div()
                     .pt(look.space(18.))
                     .flex()
                     .justify_end()
-                    .child(main_button("bring", "Bring in", cx).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.remove("Added, turned off", cx, |data| {
-                                data.imports.retain(|one| !one.on);
-                            });
+                    .child(main_button("bring", label, cx).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let ids = ids.clone();
+                            this.command(AppCommand::ImportItems { ids }, cx);
                         },
                     )))
                     .into_any_element(),
             );
         }
         sections
+    }
+
+    /// Everything that can be brought in and was not turned off.
+    fn to_bring(&self) -> Vec<String> {
+        let imports = self.known.imports.iter();
+        imports
+            .flat_map(|imports| {
+                let done = |id: &str| {
+                    imports
+                        .results
+                        .iter()
+                        .any(|one| one.id == id && one.imported)
+                };
+                let items = imports.items.iter();
+                items.filter(move |item| item.importable && !done(&item.id))
+            })
+            .map(|item| item.id.clone())
+            .filter(|id| !self.left_out.contains(id))
+            .collect()
+    }
+
+    fn import_row(
+        &self,
+        item: &ImportItemView,
+        result: Option<(bool, &String)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = theme(cx).clone();
+        let detail = match (result, &item.conflict) {
+            (Some((false, why)), _) => why.clone(),
+            (_, Some(conflict)) => conflict.clone(),
+            _ if !item.dropped.is_empty() => {
+                format!("{}, without {}", kind(item), item.dropped.join(", "))
+            }
+            _ => kind(item).to_owned(),
+        };
+        let end = if result.is_some_and(|(imported, _)| imported) {
+            icon("check", look.text_2).into_any_element()
+        } else if item.importable {
+            let id = item.id.clone();
+            let mark = SharedString::from(format!("import {id}"));
+            let moved = self.moved.as_ref() == Some(&mark);
+            let on = !self.left_out.contains(&id);
+            switch(mark.clone(), item.name.clone(), on, moved, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.left_out.remove(&id) {
+                        this.left_out.insert(id.clone());
+                    }
+                    this.moved = Some(mark.clone());
+                    cx.notify();
+                }))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        row(name(item.name.clone(), Some(detail.into()), cx), end, cx).into_any_element()
     }
 
     pub(super) fn changes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -222,6 +352,7 @@ impl Settings {
                 let who = match change.by {
                     By::Owner => "You",
                     By::Agent => "Argentum",
+                    By::Elsewhere => "Another window",
                 };
                 let values = div()
                     .flex()
@@ -264,21 +395,31 @@ impl Settings {
         vec![self.section("", rows, cx)]
     }
 
+    fn facts(&self) -> Vec<(String, String)> {
+        let version = ("Version".to_owned(), VERSION.to_owned());
+        std::iter::once(version)
+            .chain(self.known.facts.iter().cloned())
+            .collect()
+    }
+
     pub(super) fn diagnostics(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let facts = FACTS
+        let facts = self.facts();
+        let rows = facts
             .iter()
-            .map(|(label, value)| self.fact(*label, *value, cx))
+            .map(|(label, value)| self.fact(label.clone(), value.clone(), cx))
             .collect();
         vec![
-            self.section("", facts, cx),
+            self.section("", rows, cx),
             self.section(
                 "",
                 vec![
                     row(
                         name("These details", None, cx),
                         self.press("copy facts", "Copy", cx, |this, _, cx| {
-                            let text = FACTS
+                            let lines = this.facts().into_iter();
+                            let text = lines
                                 .map(|(label, value)| format!("{label}: {value}"))
+                                .collect::<Vec<_>>()
                                 .join("\n");
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
                             this.say("Copied", false, cx);
@@ -308,7 +449,7 @@ impl Settings {
                             div()
                                 .text_size(look.size(17.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(FACTS[0].1),
+                                .child(VERSION),
                         )
                         .child(
                             div()
@@ -343,83 +484,138 @@ impl Settings {
 
     pub(super) fn devices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
+        let mut sections = Vec::new();
+        if let Pairing::Compare { number, other } = &self.known.pairing {
+            let device = other.clone();
+            let mut number = number.clone();
+            if number.len() == 6 {
+                number.insert(3, ' ');
+            }
+            sections.push(
+                self.asks(
+                    Question {
+                        title: format!("Does the other device show {number}?").into(),
+                        command: None,
+                        facts: Vec::new(),
+                        text:
+                            "A paired device can read and steer your chats. Only go on when both \
+                           numbers are the same."
+                                .into(),
+                        yes: "They are the same",
+                    },
+                    cx,
+                    move |this, cx| {
+                        let name = device.clone();
+                        this.job(Job::KeepDevice { name }, cx);
+                    },
+                ),
+            );
+        }
         let mut rows: Vec<AnyElement> = self
-            .data
-            .devices
+            .known
+            .paired()
             .iter()
-            .enumerate()
-            .map(|(ix, (device, seen))| {
-                let device = *device;
+            .map(|device| {
+                let id = device.id.clone();
                 row(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(13.))
                         .child(icon("phone", look.text_2))
-                        .child(name(device, Some((*seen).into()), cx))
+                        .child(name(device.name.clone(), None, cx))
                         .into_any_element(),
-                    self.press(
-                        format!("forget {device}"),
-                        "Forget",
-                        cx,
-                        move |this, _, cx| {
-                            this.remove(format!("{device} forgotten"), cx, |data| {
-                                data.devices.remove(ix);
-                            });
-                        },
-                    ),
+                    self.press(format!("forget {id}"), "Forget", cx, move |this, _, cx| {
+                        this.job(Job::ForgetDevice { id: id.clone() }, cx);
+                    }),
                     cx,
                 )
                 .into_any_element()
             })
             .collect();
-        rows.push(if self.pairing {
-            div()
-                .p(px(16.))
-                .flex()
-                .items_center()
-                .gap(px(16.))
-                .child(
+        match &self.known.pairing {
+            Pairing::Waiting(address) => rows.push(
+                div()
+                    .p(px(16.))
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(name(
+                                "On the other device, open Devices and enter",
+                                None,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .pt(px(4.))
+                                    .font_family(look.mono.clone())
+                                    .font_weight(look.mono_weight)
+                                    .text_size(look.size(17.))
+                                    .child(address.clone()),
+                            ),
+                    )
+                    .child(self.press("stop pairing", "Cancel", cx, |this, _, cx| {
+                        this.close_form(cx);
+                    }))
+                    .into_any_element(),
+            ),
+            Pairing::Connecting => rows.push(
+                row(
                     div()
-                        .flex_1()
-                        .child(name("On the phone, open Devices and enter", None, cx))
-                        .child(
-                            div()
-                                .pt(px(4.))
-                                .font_family(look.mono.clone())
-                                .font_weight(look.mono_weight)
-                                .text_size(look.size(17.))
-                                .child("192.168.1.20:47600"),
-                        ),
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(live_dot("connecting", cx))
+                        .child(name("Connecting", None, cx))
+                        .into_any_element(),
+                    self.press("stop pairing", "Cancel", cx, |this, _, cx| {
+                        this.close_form(cx);
+                    }),
+                    cx,
                 )
-                .child(self.press("stop pairing", "Cancel", cx, |this, _, cx| {
-                    this.pairing = false;
-                    cx.notify();
-                }))
-                .into_any_element()
-        } else {
-            self.pressable("Pair a phone".into(), cx, |this, _, cx| {
-                this.pairing = true;
-                cx.notify();
-            })
-            .text_color(look.text_2)
-            .child(icon("plus", look.text_2))
-            .child("Pair a phone")
-            .into_any_element()
-        });
-        let mut sections = vec![self.section("", rows, cx)];
-        sections.extend(self.group(Place::Devices, "", Vec::new(), cx));
+                .into_any_element(),
+            ),
+            Pairing::Compare { .. } => {}
+            Pairing::Idle | Pairing::Failed(_) => {
+                if let Pairing::Failed(why) = &self.known.pairing {
+                    rows.push(
+                        self.line(why.clone().into(), cx)
+                            .text_color(look.danger)
+                            .into_any_element(),
+                    );
+                }
+                rows.push(
+                    self.pressable("Pair a device".into(), cx, |this, _, cx| {
+                        this.job(Job::WaitForDevice, cx);
+                    })
+                    .text_color(look.text_2)
+                    .child(icon("plus", look.text_2))
+                    .child("Pair a device")
+                    .into_any_element(),
+                );
+                rows.extend(self.adding(Form::Pair, "Enter another device's address", cx));
+            }
+        }
+        sections.push(self.section("", rows, cx));
+        let address = self
+            .known
+            .open_at()
+            .map(|address| self.fact("Address", address.to_owned(), cx));
+        sections.extend(self.group(Place::Devices, "", address.into_iter().collect(), cx));
         sections
     }
 
     /// An empty page says so and nothing more.
-    pub(super) fn nothing(&self, text: &'static str, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn nothing(&self, text: impl Into<SharedString>, cx: &Context<Self>) -> AnyElement {
         let look = theme(cx);
         div()
             .pt(look.space(20.))
             .text_size(look.size(13.5))
             .text_color(look.text_3)
-            .child(text)
+            .child(text.into())
             .into_any_element()
     }
 }

@@ -19,15 +19,22 @@ pictures = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 argentum-cli = { path = "../argentum-cli" }
+argentum-devices = { path = "../argentum-devices" }
+argentum-harness = { path = "../argentum-harness" }
 argentum-platform = { path = "../argentum-platform" }
+argentum-providers = { path = "../argentum-providers" }
 argentum-runtime = { path = "../argentum-runtime" }
+argentum-security = { path = "../argentum-security" }
+argentum-speech = { path = "../argentum-speech" }
 argentum-store = { path = "../argentum-store" }
+argentum-update = { path = "../argentum-update" }
 argentum-view = { path = "../argentum-view" }
 # The version GPUI uses, for describing text to screen readers.
 accesskit = "=0.24.1"
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "windows-manifest"] }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
 time = "0.3"
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }

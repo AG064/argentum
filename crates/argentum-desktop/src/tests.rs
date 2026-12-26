@@ -30,6 +30,7 @@ use crate::{
 
 mod chats;
 mod market;
+mod voice;
 mod whole;
 
 struct Desk {
@@ -668,29 +669,29 @@ fn approvals_go_one_by_one_by_program_or_by_place() {
     assert_eq!(left(&mut desk), all - 1);
     desk.click("Revoke all of cargo");
     assert_eq!(left(&mut desk), all - 5);
-    desk.click("Undo");
-    assert_eq!(left(&mut desk), all - 1);
+    // The runtime gives no approval back. Only a new question can.
+    assert!(desk.spot("Undo").is_none());
     desk.click("Websites");
-    assert!(desk.spot("Revoke all of cargo").is_none());
+    assert!(desk.spot("Revoke all of git").is_none());
     desk.click("All");
     desk.click("Revoke all");
-    assert_eq!(left(&mut desk), all - 2, "only this chat had one");
+    assert_eq!(left(&mut desk), 2, "those of the two chats stay");
 }
 
 #[test]
-fn undo_goes_when_something_else_was_changed_after_it() {
+fn undo_takes_back_one_thing_and_leaves_what_came_after_it() {
     let mut desk = Desk::new();
-    let left =
-        |desk: &mut Desk| desk.shell(|shell, _, cx| shell.settings().read(cx).allowed_count());
-    desk.page(Place::Approvals);
-    let all = left(&mut desk);
-    desk.click("Revoke docs.rs");
-    assert!(desk.spot("Undo").is_some());
-    // An undo would now take the new mode back too.
+    let mode = |desk: &mut Desk| desk.shell(|shell, _, cx| shell.settings().read(cx).mode().id());
+    desk.page(Place::Memory);
+    let name = "Forget: Use rebase for pull requests";
+    desk.click(name);
     desk.page(Place::Permissions);
     desk.click("Observe");
-    assert!(desk.spot("Undo").is_none());
-    assert_eq!(left(&mut desk), all - 1);
+    desk.click("Undo");
+    assert_eq!(mode(&mut desk), "observe");
+    assert!(desk.spot("Undo").is_none(), "once");
+    desk.page(Place::Memory);
+    assert!(desk.spot(name).is_some());
 }
 
 #[test]

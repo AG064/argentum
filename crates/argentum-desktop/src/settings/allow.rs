@@ -4,21 +4,31 @@
 //! Permissions: what each mode lets happen, every tool, and what was always allowed.
 
 use argentum_view::{
-    access::{Access, Area, Mode},
+    access::{Access, Area, Mode, TOOLS},
     approvals::{Allowed, Filter, Kind, Line, ago, groups},
+    domain::AuditId,
     settings::Place,
 };
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, Role, SharedString, Window, div, prelude::*, px,
 };
 
-use super::{Asked, Settings, mode_warning};
+use super::{Asked, Settings, SettingsEvent, mode_warning};
 use crate::{
     icons::icon_at,
     kit::{Named, Segments, icon_button, input, name, panel, row, segments, switch},
     shell::narrow,
     theme::{theme, trust},
 };
+
+/// Something that needs a clear yes.
+pub struct Question {
+    pub title: SharedString,
+    pub command: Option<SharedString>,
+    pub facts: Vec<(SharedString, SharedString)>,
+    pub text: SharedString,
+    pub yes: &'static str,
+}
 
 impl Settings {
     pub(super) fn permissions(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -32,32 +42,30 @@ impl Settings {
         ];
         if let Some(Asked::Mode(mode)) = self.asked {
             sections.push(self.asks(
-                match mode {
-                    Mode::Developer => "Turn on Developer?",
-                    _ => "Turn on Full access?",
+                Question {
+                    title: match mode {
+                        Mode::Developer => "Turn on Developer?".into(),
+                        _ => "Turn on Full access?".into(),
+                    },
+                    command: None,
+                    facts: Vec::new(),
+                    text: mode_warning(mode).into(),
+                    yes: "Turn on",
                 },
-                None,
-                mode_warning(mode),
-                "Turn on",
                 cx,
                 move |this, cx| this.set_mode(mode, cx),
             ));
         }
-        if self.is_custom() {
-            let many = self.data.switched.len();
-            let from = self.data.mode;
-            let differs = if many == 1 {
-                format!("1 tool differs from {}", from.label())
-            } else {
-                format!("{many} tools differ from {}", from.label())
-            };
+        let now = self.known.mode();
+        if now == Some(Mode::Custom) {
+            let detail = Mode::Custom.line();
             sections.push(self.section(
                 "",
                 vec![
                     row(
-                        name("Custom", Some(differs.into()), cx),
-                        self.press("as mode", "Undo", cx, move |this, _, cx| {
-                            this.set_mode(from, cx)
+                        name("Custom", Some(detail.into()), cx),
+                        self.press("leave-custom", "Back to Guided", cx, |this, _, cx| {
+                            this.set_mode(Mode::Guided, cx)
                         }),
                         cx,
                     )
@@ -67,8 +75,8 @@ impl Settings {
             ));
         }
         let folded = "more modes";
-        let more =
-            self.unfolded.iter().any(|name| name == folded) || Mode::MORE.contains(&self.data.mode);
+        let more = self.unfolded.iter().any(|name| name == folded)
+            || now.is_some_and(|now| Mode::MORE.contains(&now));
         let mut modes = vec![
             self.pressable("More modes".into(), cx, move |this, _, cx| {
                 this.fold(folded, cx)
@@ -88,7 +96,7 @@ impl Settings {
         ];
         if more {
             modes.extend(Mode::MORE.into_iter().map(|mode| {
-                let chosen = self.data.mode == mode;
+                let chosen = now == Some(mode);
                 self.pressable(mode.label().into(), cx, move |this, _, cx| {
                     this.choose(mode, cx)
                 })
@@ -106,7 +114,7 @@ impl Settings {
             }));
         }
         sections.push(self.section("", modes, cx));
-        let allowed = self.data.allowed.len();
+        let allowed = self.allowed_count();
         sections.push(self.section(
             "",
             vec![
@@ -136,7 +144,7 @@ impl Settings {
 
     /// The two modes that ask nothing need a clear yes.
     fn choose(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if mode == self.data.mode && !self.is_custom() {
+        if self.known.mode() == Some(mode) {
             return;
         }
         if !mode_warning(mode).is_empty() {
@@ -168,7 +176,7 @@ impl Settings {
                     .child(area.label())
             }));
         let modes = Mode::SCALE.map(|mode| {
-            let chosen = self.data.mode == mode;
+            let chosen = self.known.mode() == Some(mode);
             let (hover, focus) = (look.hover, look.accent_ink);
             let says = Area::ALL
                 .map(|area| format!("{}: {}", area.label(), mode.access(area).label()))
@@ -241,13 +249,17 @@ impl Settings {
     /// A question in fixed colours, so no theme can make it hard to read.
     pub(super) fn asks(
         &self,
-        title: &'static str,
-        command: Option<&'static str>,
-        text: &'static str,
-        yes: &'static str,
+        question: Question,
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        let Question {
+            title,
+            command,
+            facts,
+            text,
+            yes,
+        } = question;
         let look = theme(cx).clone();
         let trust = trust::colors();
         let hover = trust.other_hover;
@@ -281,8 +293,8 @@ impl Settings {
                 div()
                     .id("asks")
                     .role(Role::AlertDialog)
-                    .named(title)
-                    .aria_description(text)
+                    .named(title.clone())
+                    .aria_description(text.clone())
                     .p(px(16.))
                     .rounded(px(12.))
                     .bg(trust.surface)
@@ -316,6 +328,23 @@ impl Settings {
                             .text_size(px(13.))
                             .child(command)
                     }))
+                    .children((!facts.is_empty()).then(|| {
+                        div().pt(px(10.)).flex().flex_col().gap(px(5.)).children(
+                            facts.into_iter().map(|(what, value)| {
+                                div()
+                                    .flex()
+                                    .gap(px(12.))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(128.))
+                                            .text_color(trust.text_2)
+                                            .child(what),
+                                    )
+                                    .child(div().flex_1().min_w_0().child(value))
+                            }),
+                        )
+                    }))
                     .child(div().pt(px(9.)).text_color(trust.text_2).child(text))
                     .child(
                         div()
@@ -329,6 +358,8 @@ impl Settings {
                             .child(button("no", "Cancel", false).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.asked = None;
+                                    this.known.review = None;
+                                    this.close_form(cx);
                                     cx.notify();
                                 },
                             ))),
@@ -347,7 +378,8 @@ impl Settings {
                 names.push(tool.group);
             }
         }
-        names
+        let mode = self.known.mode().unwrap_or(Mode::Guided);
+        let mut sections: Vec<AnyElement> = names
             .into_iter()
             .map(|group| {
                 let rows = self
@@ -355,17 +387,17 @@ impl Settings {
                     .filter(|tool| tool.group == group)
                     .map(|tool| {
                         let id = tool.id;
-                        let on = self.is_on(tool);
+                        let on = self.known.is_on(id);
                         let moved = self.moved.as_deref() == Some(id);
-                        // A tool that was switched on by hand still asks.
-                        let access = self.data.mode.access(tool.area).max(Access::Asks);
+                        let access = mode.access(tool.area);
+                        let says = on && mode != Mode::Custom && access != Access::Off;
                         row(
                             name(tool.label, None, cx),
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(14.))
-                                .when(on, |row| {
+                                .when(says, |row| {
                                     row.child(
                                         div()
                                             .text_size(look.size(12.5))
@@ -379,12 +411,13 @@ impl Settings {
                                 })
                                 .child(switch(id, tool.label, on, moved, cx).on_click(
                                     cx.listener(move |this, _, _, cx| {
-                                        let switched = &mut this.data.edit().switched;
-                                        if !switched.remove(id) {
-                                            switched.insert(id);
-                                        }
                                         this.moved = Some(id.into());
-                                        cx.notify();
+                                        if !on && mode.frees(tool) {
+                                            this.asked = Some(Asked::Tool(id));
+                                            cx.notify();
+                                        } else {
+                                            this.switch_tool(id, !on, cx);
+                                        }
                                     }),
                                 )),
                             cx,
@@ -394,33 +427,68 @@ impl Settings {
                     .collect();
                 self.section(group, rows, cx)
             })
-            .collect()
+            .collect();
+        if let Some(Asked::Tool(id)) = self.asked {
+            let label = TOOLS.iter().find(|tool| tool.id == id);
+            let label = label.map_or("", |tool| tool.label);
+            let asks = self.asks(
+                Question {
+                    title: format!("Turn on {label}?").into(),
+                    command: None,
+                    facts: Vec::new(),
+                    text: "Every tool that is on then runs without asking. Files stay in the \
+                           project."
+                        .into(),
+                    yes: "Turn on",
+                },
+                cx,
+                move |this, cx| this.switch_tool(id, true, cx),
+            );
+            sections.insert(0, asks);
+        }
+        sections
     }
 
     // Always allowed
 
-    fn take_away(&mut self, ids: &[u64], cx: &mut Context<Self>) {
-        let many = ids.len();
-        let text = if many == 1 {
-            let one = self.data.allowed.iter().find(|one| one.id == ids[0]);
+    /// What is allowed without asking, in this chat and wider.
+    fn standing(&self) -> Vec<Allowed> {
+        self.known
+            .allowed(self.chat, time::OffsetDateTime::now_utc())
+    }
+
+    pub fn allowed_count(&self) -> usize {
+        self.standing().len()
+    }
+
+    fn take_away(&mut self, ids: &[AuditId], cx: &mut Context<Self>) {
+        let text = if let [id] = ids {
+            let all = self.standing();
+            let one = all.iter().find(|one| one.id == *id);
             format!("{} asks again", one.map_or("", |one| one.what.as_str()))
         } else {
-            format!("{many} ask again")
+            format!("{} ask again", ids.len())
         };
-        self.remove(text, cx, |data| {
-            data.allowed.retain(|one| !ids.contains(&one.id))
-        });
+        self.revoke(ids, text, cx);
+    }
+
+    /// An approval that is taken away does not come back by itself.
+    pub fn revoke(&mut self, ids: &[AuditId], text: String, cx: &mut Context<Self>) {
+        let orders = self.known.revoke(ids);
+        cx.emit(SettingsEvent::Order(orders));
+        self.say(text, false, cx);
+        cx.notify();
     }
 
     pub(super) fn approvals(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
-        if self.data.allowed.is_empty() {
+        let all = self.standing();
+        if all.is_empty() {
             return vec![self.nothing("Everything asks first", cx)];
         }
-        let project = self.data.projects.first().map_or("", |project| project.0);
         let wanted = self.narrow.read(cx).text().trim().to_owned();
-        let found = groups(&self.data.allowed, project, self.filter, &wanted);
-        let shown: Vec<u64> = found.iter().flat_map(|group| group.ids()).collect();
+        let found = groups(&all, self.filter, &wanted);
+        let shown: Vec<AuditId> = found.iter().flat_map(|group| group.ids()).collect();
         let narrowed = self.filter != Filter::All || !wanted.is_empty();
         let labels = Filter::ALL.map(Filter::label);
         let chosen = Filter::ALL
@@ -555,8 +623,8 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = theme(cx).clone();
-        let ids: Vec<u64> = all.iter().map(|one| one.id).collect();
-        let used = all.iter().map(|one| one.days_since_use).min().unwrap_or(0);
+        let ids: Vec<AuditId> = all.iter().map(|one| one.id).collect();
+        let used = all.iter().map(|one| one.days).min().unwrap_or(0);
         div()
             .flex()
             .items_center()
@@ -623,16 +691,17 @@ impl Settings {
 
     fn allowed(&self, one: &Allowed, inside: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
-        let id = one.id;
+        let id = one.id.clone();
         let mark = match one.kind {
             Kind::Command => "terminal",
             Kind::Website => "globe",
             Kind::Files => "folder",
+            Kind::Other => "sliders-horizontal",
         };
-        let times = if one.uses == 1 {
-            "once".to_owned()
-        } else {
-            format!("{} times", one.uses)
+        let used = match one.uses {
+            0 => "Not used yet".to_owned(),
+            1 => format!("{}, once", ago(one.days)),
+            uses => format!("{}, {uses} times", ago(one.days)),
         };
         div()
             .min_h(look.space(44.))
@@ -646,7 +715,7 @@ impl Settings {
             })
             .child(
                 div()
-                    .id(("allowed", id))
+                    .id(SharedString::from(format!("allowed {id}")))
                     .role(Role::Label)
                     .aria_value(one.what.clone())
                     .flex_1()
@@ -664,11 +733,11 @@ impl Settings {
                     .flex_none()
                     .text_size(look.size(12.5))
                     .text_color(look.text_3)
-                    .child(format!("{}, {times}", ago(one.days_since_use))),
+                    .child(used),
             )
             .child(
                 icon_button(
-                    ("revoke", id as usize),
+                    SharedString::from(format!("revoke {id}")),
                     "x",
                     format!("Revoke {}", one.what),
                     cx,

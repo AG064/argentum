@@ -3,16 +3,20 @@
 
 //! One row for one setting, whatever its kind, and the rows that are not settings.
 
-use argentum_view::market::{ENGINE, Kind as MarketKind};
+use argentum_view::domain::{AppCommand, usage_settings::parse_price};
+use argentum_view::jobs::{Job, Secret};
+use argentum_view::known::room;
 use argentum_view::settings::{Kind, Place, Reach, Refused, SETTINGS, Setting, Unit, Value, find};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    Pixels, Role, SharedString, Window, div, prelude::*, px, uniform_list,
+    AnyElement, App, Context, Div, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
+    Role, SharedString, Window, div, prelude::*, px, uniform_list,
 };
 
-use super::{Drag, Key, Settings, data::VOICES};
+use super::{
+    Drag, Key, Settings,
+    form::{shown_tokens, tokens},
+};
 use crate::{
-    field::Field,
     icons::{icon, icon_at},
     kit::{
         Named, Segments, below, button, floating, icon_button, input, name, panel, part_at,
@@ -28,6 +32,8 @@ pub fn why(id: &str, refused: Refused) -> String {
             format!("From {} to {}", unit.show(min), unit.show(max))
         }
         (Refused::NotANumber, _) => "Not a number".to_owned(),
+        (Refused::Letters { min: 0, max }, _) => format!("Up to {max} characters"),
+        (Refused::Letters { min, max }, _) => format!("From {min} to {max} characters"),
         (Refused::Contrast, _) => "Text would be hard to read".to_owned(),
         _ => "Does not fit here".to_owned(),
     }
@@ -50,6 +56,24 @@ impl Choice {
     }
 }
 
+/// Why something was not taken, under its row.
+pub fn notice(why: SharedString, cx: &App) -> AnyElement {
+    let look = theme(cx);
+    div()
+        .id("refused")
+        .role(Role::Alert)
+        .named(why.clone())
+        .px(px(16.))
+        .pb(look.space(11.))
+        .mt(px(-4.))
+        .flex()
+        .justify_end()
+        .text_size(look.size(12.))
+        .text_color(look.danger)
+        .child(why)
+        .into_any_element()
+}
+
 /// How a value that can be typed stands in its row, and how wide it is.
 #[derive(Clone, Copy)]
 pub enum Stands {
@@ -70,7 +94,7 @@ impl Settings {
     /// A titled group of rows.
     pub fn section(
         &self,
-        title: &'static str,
+        title: impl Into<SharedString>,
         rows: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -79,7 +103,7 @@ impl Settings {
 
     pub fn section_with(
         &self,
-        title: &'static str,
+        title: impl Into<SharedString>,
         right: Option<AnyElement>,
         rows: Vec<AnyElement>,
         cx: &mut Context<Self>,
@@ -88,17 +112,58 @@ impl Settings {
     }
 
     /// The project a group counts for, beside its title.
-    fn only_here(&self, cx: &Context<Self>) -> AnyElement {
+    pub fn only_here(&self, cx: &Context<Self>) -> AnyElement {
         let look = theme(cx);
+        let here = self.known.projects.iter().find(|project| project.current);
         div()
             .flex()
             .items_center()
             .gap(px(5.))
             .text_size(look.size(12.))
             .text_color(look.text_3)
-            .child(icon_at("folder", px(12.), look.text_3))
-            .child(self.data.projects.first().map_or("", |project| project.0))
+            .children(here.map(|project| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(icon_at("folder", px(12.), look.text_3))
+                    .child(SharedString::from(project.name.clone()))
+            }))
             .into_any_element()
+    }
+
+    /// Something that did not work, on top of the page it belongs to.
+    pub fn trouble(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let why = self.failed.clone()?;
+        let look = theme(cx).clone();
+        Some(
+            div()
+                .id("trouble")
+                .role(Role::Alert)
+                .named(why.clone())
+                .mt(look.space(14.))
+                .pl(px(14.))
+                .pr(px(8.))
+                .py(look.space(8.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(look.round(9.))
+                .border_1()
+                .border_color(look.line)
+                .text_size(look.size(13.))
+                .child(icon("triangle-alert", look.danger))
+                .child(div().flex_1().min_w_0().child(why))
+                .child(
+                    icon_button("hide-trouble", "x", "Dismiss", cx)
+                        .size(px(26.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.failed = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// All settings of a page, by group.
@@ -190,7 +255,7 @@ impl Settings {
                     self.picker(setting, &value, list, cx)
                 }
             }
-            Kind::Pick { .. } => self.picker(setting, &value, self.choices(setting, cx), cx),
+            Kind::Pick { .. } => self.picker(setting, &value, self.choices(setting), cx),
             Kind::Amount { min, max, unit, .. } => {
                 let slides = matches!(unit, Unit::Percent | Unit::Pixels | Unit::Step);
                 if let (true, Some(amount)) = (slides, value.amount()) {
@@ -206,34 +271,27 @@ impl Settings {
                 } else {
                     value.word().to_owned().into()
                 };
-                self.text_value(key, setting.label, shown, empty, Stands::Text(px(260.)), cx)
+                self.text_value(
+                    key.clone(),
+                    setting.label,
+                    shown,
+                    empty,
+                    Stands::Text(px(260.)),
+                    cx,
+                )
             }
         };
         let note = (!setting.note.is_empty()).then(|| SharedString::from(setting.note));
         let label = name(setting.label, note, cx);
-        self.with_refusal(key, row(label, control, cx), cx)
+        self.with_refusal(&key, row(label, control, cx), cx)
     }
 
     /// Why a value was not taken, under its row.
-    pub fn with_refusal(&self, key: Key, row: Div, cx: &Context<Self>) -> AnyElement {
-        let look = theme(cx);
-        let refused = self.refused.as_ref().filter(|(at, _)| *at == key);
+    pub fn with_refusal(&self, key: &Key, row: Div, cx: &Context<Self>) -> AnyElement {
+        let refused = self.refused.as_ref().filter(|(at, _)| at == key);
         div()
             .child(row)
-            .children(refused.map(|(_, why)| {
-                div()
-                    .id("refused")
-                    .role(Role::Alert)
-                    .named(why.clone())
-                    .px(px(16.))
-                    .pb(look.space(11.))
-                    .mt(px(-4.))
-                    .flex()
-                    .justify_end()
-                    .text_size(look.size(12.))
-                    .text_color(look.danger)
-                    .child(why.clone())
-            }))
+            .children(refused.map(|(_, why)| notice(why.clone(), cx)))
             .into_any_element()
     }
 
@@ -380,7 +438,7 @@ impl Settings {
         | Stands::Middle(width)
         | Stands::End(width)) = stands;
         let boxed = matches!(stands, Stands::Text(_) | Stands::Number(_));
-        if let Some(field) = self.is_typing(key) {
+        if let Some(field) = self.is_typing(&key) {
             return input(&look)
                 .w(width)
                 .h(look.space(28.))
@@ -417,12 +475,12 @@ impl Settings {
             .hover(move |style| style.bg(hover))
             .focus_visible(move |style| style.border_1().border_color(focus))
             .child(div().min_w_0().truncate().child(shown))
-            .on_click(cx.listener(move |this, _, window, cx| this.begin(key, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.begin(key.clone(), window, cx)))
             .into_any_element()
     }
 
     /// Name, example and text of a field that is about to open.
-    pub fn typed(&self, key: Key) -> (SharedString, SharedString, String) {
+    pub fn typed(&self, key: &Key) -> (SharedString, SharedString, String) {
         let plain = |label: &str, example: &str, text: String| {
             (
                 SharedString::from(label.to_owned()),
@@ -460,47 +518,49 @@ impl Settings {
                 "#D2202E",
                 argentum_view::palette::hex(self.picked()),
             ),
-            Key::Provider(_) | Key::NewProvider(_) => {
-                plain("API key", "Paste the key", String::new())
-            }
+            Key::Secret(_) => plain("API key", "Paste the key", String::new()),
             Key::HuggingFace => plain("Hugging Face token", "Paste the token", String::new()),
-            Key::MonthLimit(ix) => {
-                let limit = self.data.providers.get(ix).and_then(|one| one.limit);
-                let text = limit.map_or_else(String::new, |limit| Unit::Tokens.show(limit));
+            Key::MonthLimit(id) => {
+                let row = self.known.rows.iter().find(|row| row.profile_id == **id);
+                let limit = row.and_then(|row| row.monthly_limit);
+                let text = limit.map_or_else(String::new, |limit| shown_tokens(limit).to_string());
                 plain("Monthly limit", "No limit", text)
             }
-            Key::NewMemory => plain("Add a memory", "Add a memory", String::new()),
-            Key::Memory(ix) => plain(
-                "Memory",
-                "",
-                self.data.memory.get(ix).cloned().unwrap_or_default(),
-            ),
-            Key::NewCorrection => plain(
-                "What should it have done?",
-                "What should it have done?",
-                String::new(),
-            ),
-            Key::NewSource => plain("Address", "https://limits.example.com/you", String::new()),
+            Key::Room(id) => {
+                let room = self.known.budgets.get(id.as_ref());
+                let text = room.map_or_else(String::new, |room| {
+                    shown_tokens(room.usable_context_tokens).to_string()
+                });
+                plain("Context size", "32,768", text)
+            }
+            Key::Memory(id) => {
+                let note = self.known.memory.iter().find(|note| note.id == *id);
+                plain(
+                    "Memory",
+                    "",
+                    note.map_or_else(String::new, |note| note.text.clone()),
+                )
+            }
             Key::Price(model, part) => plain(
                 "Price",
                 "0.00",
-                self.data
-                    .prices
-                    .get(model)
-                    .map_or_else(String::new, |(_, prices)| prices[part].clone()),
+                self.price(model, *part)
+                    .map_or_else(String::new, |price| price.to_string()),
             ),
+            Key::Steps => plain("Steps", "1. Look at the changed files", self.steps()),
         }
     }
 
     /// Takes a typed value, or says why not.
     pub fn accept(
         &mut self,
-        key: Key,
+        key: &Key,
         text: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), SharedString> {
         match key {
             Key::Setting(id) => {
+                let id = *id;
                 let setting = find(id).ok_or("Does not fit here")?;
                 let value = setting.read(text).map_err(|refused| why(id, refused))?;
                 self.set(id, value, cx);
@@ -510,82 +570,71 @@ impl Settings {
                 }
             }
             Key::Three(_) | Key::Token(_) => self.accept_color(text, cx),
-            Key::Provider(ix) => {
+            Key::Secret(provider) => {
                 if text.is_empty() {
                     return Err("Paste a key first".into());
                 }
-                if let Some(provider) = self.data.edit().providers.get_mut(ix) {
-                    provider.key = true;
-                    self.say("Key saved", false, cx);
-                }
+                let provider = provider.to_string();
+                let key = Secret::new(text.to_owned());
+                self.job(Job::SaveKey { provider, key }, cx);
                 Ok(())
             }
-            Key::NewProvider(ix) => self.accept_provider(ix, text, cx),
             Key::HuggingFace => {
                 if text.is_empty() {
                     return Err("Paste a token first".into());
                 }
-                self.data.edit().token = true;
-                self.say("Token saved", false, cx);
+                let token = Secret::new(text.to_owned());
+                self.job(Job::SaveToken { token }, cx);
                 Ok(())
             }
-            Key::MonthLimit(ix) => {
-                let limit = if text.is_empty() {
+            Key::MonthLimit(id) => {
+                let monthly_tokens = if text.is_empty() {
                     None
                 } else {
-                    find("usage.run-tokens")
-                        .and_then(|tokens| tokens.read(text).ok())
-                        .ok_or("From 1,000 to 1,000 million")?
-                        .amount()
+                    let limit = Unit::Tokens.read(text).filter(|limit| *limit >= 1000);
+                    Some(
+                        limit
+                            .and_then(|limit| u64::try_from(limit).ok())
+                            .ok_or("At least 1,000 tokens")?,
+                    )
                 };
-                if let Some(provider) = self.data.edit().providers.get_mut(ix) {
-                    provider.limit = limit;
-                }
+                let profile_id = id.to_string();
+                self.command(
+                    AppCommand::SetProviderSpendLimit {
+                        profile_id,
+                        monthly_tokens,
+                    },
+                    cx,
+                );
                 Ok(())
             }
-            Key::NewMemory => {
-                if !text.is_empty() {
-                    self.data.edit().memory.insert(0, text.to_owned());
-                }
+            Key::Room(id) => {
+                let size = tokens(text).ok_or("From 1,024 to 100 million tokens")?;
+                let (profile_id, limits) = (id.to_string(), room(size));
+                self.command(AppCommand::SaveProviderBudget { profile_id, limits }, cx);
                 Ok(())
             }
-            Key::Memory(ix) => {
-                if let Some(memory) = self
-                    .data
-                    .edit()
-                    .memory
-                    .get_mut(ix)
-                    .filter(|_| !text.is_empty())
-                {
-                    text.clone_into(memory);
+            Key::Memory(id) => {
+                let note = self.known.memory.iter().find(|note| note.id == *id);
+                if !text.is_empty() && note.is_some_and(|note| note.text != text) {
+                    let (id, text) = (*id, text.to_owned());
+                    self.command(AppCommand::UpdateMemoryNote { id, text }, cx);
                 }
-                Ok(())
-            }
-            Key::NewCorrection => {
-                if !text.is_empty() {
-                    self.data.edit().corrections.insert(0, text.to_owned());
-                }
-                Ok(())
-            }
-            Key::NewSource => {
-                if text.is_empty() {
-                    return Ok(());
-                }
-                if !text.starts_with("https://") || text.len() < 12 || text.contains(' ') {
-                    return Err("Starts with https://".into());
-                }
-                self.data.edit().sources.push(text.to_owned());
                 Ok(())
             }
             Key::Price(model, part) => {
-                let price: f64 = text
-                    .replace(',', ".")
-                    .parse()
-                    .ok()
-                    .filter(|price| (0. ..=10_000.).contains(price))
-                    .ok_or("Not a number")?;
-                if let Some((_, prices)) = self.data.edit().prices.get_mut(model) {
-                    prices[part] = format!("{price:.2}");
+                let price = if text.is_empty() {
+                    None
+                } else {
+                    parse_price(&text.replace(',', ".")).map_err(|_| "Not a price")?
+                };
+                self.set_price(model, *part, price, cx);
+                Ok(())
+            }
+            Key::Steps => {
+                if !text.is_empty() && text != self.steps() {
+                    let text = Some(text.to_owned());
+                    self.command(AppCommand::DraftWorkflow { text }, cx);
                 }
                 Ok(())
             }
@@ -594,7 +643,7 @@ impl Settings {
 
     // Lists
 
-    fn choices(&self, setting: &Setting, cx: &App) -> Vec<Choice> {
+    fn choices(&self, setting: &Setting) -> Vec<Choice> {
         let mut list: Vec<Choice> = match setting.id {
             _ if setting.is_font() => {
                 let default = setting.default();
@@ -606,24 +655,21 @@ impl Settings {
                 let others: Vec<Choice> = others.map(|font| Choice::new(font, "")).collect();
                 std::iter::once(best).chain(others).collect()
             }
-            "voice.name" => VOICES
+            "voice.name" => self
+                .known
+                .voices
                 .iter()
-                .map(|(voice, language)| Choice::new(voice, language))
+                .map(|voice| Choice::new(voice, ""))
                 .collect(),
-            _ => {
-                let shelf = self.shelf.read(cx);
-                let models = shelf.here(MarketKind::Model).into_iter();
-                let local = models
-                    .filter(|model| shelf.is_on(ENGINE) && shelf.have(&model.id).is_some())
-                    .map(|model| Choice::new(&model.name, "This computer"));
-                let hosted = self.data.providers.iter().flat_map(|provider| {
-                    provider
-                        .models
-                        .iter()
-                        .map(|(model, _)| Choice::new(model, provider.name))
-                });
-                hosted.chain(local).collect()
-            }
+            _ => self
+                .known
+                .models()
+                .map(|(value, name, provider)| Choice {
+                    value: value.into(),
+                    label: name.to_owned().into(),
+                    detail: provider.to_owned().into(),
+                })
+                .collect(),
         };
         if let Kind::Pick { empty: Some(empty) } = setting.kind {
             list.insert(
@@ -639,14 +685,14 @@ impl Settings {
     }
 
     /// Whether the list of a setting is long enough to have a search.
-    pub fn is_long(&mut self, id: &str, window: &Window, cx: &App) -> bool {
+    pub fn is_long(&mut self, id: &str, window: &Window) -> bool {
         let Some(setting) = find(id).filter(|one| matches!(one.kind, Kind::Pick { .. })) else {
             return false;
         };
         if setting.is_font() {
             self.read_fonts(window);
         }
-        self.choices(setting, cx).len() > SHORT
+        self.choices(setting).len() > SHORT
     }
 
     fn read_fonts(&mut self, window: &Window) {
@@ -676,32 +722,64 @@ impl Settings {
         list: Vec<Choice>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let key = Key::Setting(setting.id);
-        let open = self.open == Some(key);
-        let shown = setting.show(value);
+        let id = setting.id;
+        let shown = match value.word().split_once('/') {
+            Some((provider, model)) if setting.is_model() => self.known.model_name(provider, model),
+            _ => setting.show(value),
+        };
+        let chosen = value.word().to_owned();
+        self.pick(
+            Key::Setting(id),
+            setting.label,
+            shown,
+            (setting.is_font(), chosen.into()),
+            list,
+            cx,
+            move |this, value, cx| this.set(id, Value::Is(value), cx),
+        )
+    }
+
+    /// A list to choose from, under its button.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pick(
+        &self,
+        key: Key,
+        label: &'static str,
+        shown: impl Into<SharedString>,
+        (fonts, chosen): (bool, SharedString),
+        list: Vec<Choice>,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, String, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let open = self.open.as_ref() == Some(&key);
+        let id = match &key {
+            Key::Setting(id) => SharedString::from(*id),
+            key => key.id(),
+        };
         div()
             .relative()
             .min_w_0()
-            .child(
-                select(setting.id, setting.label, shown, open, cx)
-                    .on_click(cx.listener(move |this, _, window, cx| this.toggle(key, window, cx))),
-            )
+            .child(select(id.clone(), label, shown, open, cx).on_click(
+                cx.listener(move |this, _, window, cx| this.toggle(key.clone(), window, cx)),
+            ))
             .when(open, |slot| {
-                slot.child(below(self.list(setting, value.word(), list, cx)))
+                let list = self.list(id, label, (fonts, chosen), list, cx, act);
+                slot.child(below(list))
             })
             .into_any_element()
     }
 
     fn list(
         &self,
-        setting: &'static Setting,
-        chosen: &str,
+        id: SharedString,
+        label: &'static str,
+        (fonts, chosen): (bool, SharedString),
         list: Vec<Choice>,
         cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, String, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
         let look = theme(cx).clone();
-        let id = setting.id;
-        let fonts = setting.is_font();
+        let act = std::rc::Rc::new(act);
         let long = list.len() > SHORT;
         let wanted = self.narrow.read(cx).text().trim().to_lowercase();
         let shown: std::rc::Rc<Vec<Choice>> = std::rc::Rc::new(
@@ -712,13 +790,12 @@ impl Settings {
                 })
                 .collect(),
         );
-        let chosen: SharedString = chosen.to_owned().into();
         let line = {
             let (look, shown) = (look.clone(), shown.clone());
             move |ix: usize, cx: &mut Context<Self>| {
                 let one = &shown[ix];
                 let is = one.value == chosen;
-                let value = one.value.clone();
+                let (value, act) = (one.value.clone(), act.clone());
                 let (hover, focus) = (look.hover, look.accent_ink);
                 div()
                     .id(("choice", ix))
@@ -760,7 +837,7 @@ impl Settings {
                         div().w(px(16.)).into_any_element()
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set(id, Value::Is(value.to_string()), cx);
+                        act(this, value.to_string(), cx);
                         this.close_open(window, cx);
                     }))
             }
@@ -770,7 +847,7 @@ impl Settings {
         let body = div()
             .id("list")
             .role(Role::ListBox)
-            .named(setting.label)
+            .named(label)
             .w(px(if long { 300. } else { 280. }))
             .p(px(5.))
             .on_key_down(|event: &KeyDownEvent, window, cx| {
@@ -821,7 +898,7 @@ impl Settings {
         floating(SharedString::from(format!("list {id}")), body, cx)
     }
 
-    // Rows that are not settings
+    // Rows that are not settings    // Rows that are not settings
 
     /// A row that opens a page.
     pub fn go(
@@ -875,11 +952,12 @@ impl Settings {
     pub fn link(
         &self,
         label: &'static str,
-        address: &'static str,
+        address: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = theme(cx);
-        self.pressable(label.into(), cx, move |_, _, cx| cx.open_url(address))
+        let address = address.into();
+        self.pressable(label.into(), cx, move |_, _, cx| cx.open_url(&address))
             .child(div().flex_1().child(label))
             .child(icon_at("external-link", px(14.), look.text_3))
             .into_any_element()
@@ -945,42 +1023,5 @@ impl Settings {
         icon_button(id.into(), "trash", label.into(), cx)
             .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
             .into_any_element()
-    }
-
-    /// A field that is always open, for adding to a list.
-    pub fn adding(
-        &self,
-        key: Key,
-        label: &'static str,
-        field: Option<&Entity<Field>>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let look = theme(cx);
-        match field {
-            Some(field) => {
-                let frame = div()
-                    .w_full()
-                    .min_h(look.space(50.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .child(
-                        input(look)
-                            .flex_1()
-                            .min_w_0()
-                            .border_color(look.silver)
-                            .child(field.clone()),
-                    );
-                self.with_refusal(key, frame, cx)
-            }
-            None => self
-                .pressable(label.into(), cx, move |this, window, cx| {
-                    this.begin(key, window, cx)
-                })
-                .text_color(look.text_2)
-                .child(icon("plus", look.text_2))
-                .child(label)
-                .into_any_element(),
-        }
     }
 }

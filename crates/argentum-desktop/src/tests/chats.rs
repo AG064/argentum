@@ -371,7 +371,7 @@ fn samples_never_mix_with_real_data() {
     let (mut desk, news, _taken) = connected();
     news.send(News::Ready).unwrap();
     desk.draw();
-    for name in ["Marketplace", "Slow session import", "Speak"] {
+    for name in ["Slow session import", "Speak"] {
         assert!(desk.spot(name).is_none(), "{name}");
     }
     assert!(!desk.sees_any("tokens"));
@@ -381,15 +381,17 @@ fn samples_never_mix_with_real_data() {
     assert_eq!(desk.written(), "hello");
     assert!(desk.spot("Claude Opus 5.6").is_none());
     desk.keys("escape ctrl-,");
-    assert!(desk.spot("Appearance").is_some());
-    for name in [
-        "Models",
-        "Permissions",
-        "General",
-        "Usage and limits",
-        "More themes",
+    // Every page is there, and says nothing the runtime did not report.
+    for (place, sample) in [
+        (Place::Models, "DeepSeek"),
+        (Place::Usage, "Release checklist"),
+        (Place::Approvals, "Revoke docs.rs"),
+        (Place::Memory, "Forget: Use rebase for pull requests"),
+        (Place::Devices, "Forget Pixel 9"),
+        (Place::LocalModels, "Remove gemma-4-12b-it-Q4_K_M"),
     ] {
-        assert!(desk.spot(name).is_none(), "{name}");
+        desk.page(place);
+        assert!(desk.spot(sample).is_none(), "{sample}");
     }
 }
 
@@ -397,9 +399,17 @@ fn samples_never_mix_with_real_data() {
 fn a_change_of_the_look_is_stored_once_when_the_hand_rests() {
     let (mut desk, news, mut taken) = connected();
     news.send(News::Ready).unwrap();
+    news.send(News::Event(Box::new(AppEvent::UiPreferencesLoaded {
+        preferences: Box::default(),
+        source: argentum_view::domain::UiChangeSource::User,
+        summary: String::new(),
+        undo: None,
+    })))
+    .unwrap();
     desk.draw();
     while taken.try_recv().is_ok() {}
-    desk.keys("ctrl-,");
+    desk.page(Place::Appearance);
+    while taken.try_recv().is_ok() {}
     let track = desk.spot("Text size").expect("the slider");
     desk.press(track.center(), 1);
     for step in 1..6 {

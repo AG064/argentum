@@ -28,6 +28,7 @@ icons![
     "arrow-left",
     "arrow-right-left",
     "arrow-up",
+    "audio-lines",
     "book-open",
     "boxes",
     "check",

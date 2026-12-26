@@ -9,15 +9,17 @@ use argentum_view::{
     access::Mode,
     desk::{Desk, Order},
     domain::{ApprovalId, ApprovalScope, RunId, SessionId, UiPreferences},
-    market::{ENGINE, Kind as MarketKind, Shelf},
+    jobs::Job,
+    market::{Shelf, catalog, offered},
     settings::Place,
     turn::Act,
+    voice::{Ear, Voice},
 };
 use gpui::{
-    Anchor, AnimationExt, AnyElement, App, Context, Div, Entity, FocusHandle, Focusable,
-    FontWeight, IntoElement, KeyBinding, ListAlignment, ListState, PathPromptOptions, Render, Role,
-    ScrollHandle, SharedString, Subscription, Task, Window, WindowControlArea, actions, anchored,
-    deferred, div, point, prelude::*, px, relative, rems,
+    Anchor, AnimationExt, AnyElement, AnyWindowHandle, App, Context, Div, Entity, FocusHandle,
+    Focusable, FontWeight, IntoElement, KeyBinding, ListAlignment, ListState, PathPromptOptions,
+    Render, Role, ScrollHandle, SharedString, Subscription, Task, Window, WindowControlArea,
+    actions, anchored, deferred, div, point, prelude::*, px, relative, rems,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -26,7 +28,7 @@ use crate::{
     field::{Field, FieldEvent},
     icons::{icon, icon_alone, logo},
     kit::{Named, button, dot, floating, icon_button, live_dot, main_button},
-    market::{self, At, Market, MarketEvent},
+    market::{At, Market, MarketEvent},
     sample::Stage,
     settings::{Settings, SettingsEvent},
     theme::{arrive, theme},
@@ -37,6 +39,7 @@ mod ask;
 mod composer;
 mod link;
 mod side;
+mod voice;
 
 use link::Link;
 pub use link::now_ms;
@@ -51,7 +54,8 @@ actions!(
         SendAfter,
         NextControl,
         PreviousControl,
-        OpenSettings
+        OpenSettings,
+        Dictate
     ]
 );
 
@@ -61,6 +65,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-enter", SendAfter, None),
+        KeyBinding::new("ctrl-shift-d", Dictate, None),
         KeyBinding::new("escape", StopRun, None),
         KeyBinding::new("tab", NextControl, None),
         KeyBinding::new("shift-tab", PreviousControl, None),
@@ -89,9 +94,6 @@ pub enum Open {
     Title(SessionId),
 }
 
-/// The pages that work with the runtime so far.
-const PLACES: [Place; 2] = [Place::Appearance, Place::YourTheme];
-
 /// A question cannot be answered in its first moment, so a click that was meant for
 /// what stood there before does not answer it.
 const SETTLES: Duration = Duration::from_millis(350);
@@ -115,6 +117,7 @@ struct Toast {
 }
 
 pub struct Shell {
+    window: AnyWindowHandle,
     focus: FocusHandle,
     desk: Desk,
     link: Link,
@@ -129,11 +132,8 @@ pub struct Shell {
     chat: Entity<Chat>,
     /// The chat on screen.
     shown: Option<SessionId>,
-    /// Names of models, or the stored look, came.
+    /// Names of models came.
     renamed: bool,
-    restyled: bool,
-    /// The look was changed here and is not stored yet.
-    resting: Option<Task<()>>,
     field: Entity<Field>,
     lines: Vec<Line>,
     list: ListState,
@@ -161,11 +161,14 @@ pub struct Shell {
     market: Entity<Market>,
     /// The Marketplace stands where the chat does.
     in_market: bool,
+    voice: Voice,
+    /// Counts the seconds of a dictation.
+    ticks: Option<Task<()>>,
     toast: Option<Toast>,
     toast_ends: Option<Task<()>>,
     leaves: bool,
     _minutes: Task<()>,
-    _watch: [Subscription; 8],
+    _watch: [Subscription; 7],
 }
 
 impl Focusable for Shell {
@@ -178,13 +181,7 @@ impl Shell {
     pub fn new(source: Source, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sample = matches!(source, Source::Sample);
         let chat = cx.new(Chat::new);
-        let shelf = cx.new(|_| {
-            if sample {
-                market::shelf()
-            } else {
-                Shelf::default()
-            }
-        });
+        let shelf = cx.new(|_| Shelf::new(if sample { catalog() } else { offered() }));
         let settings =
             cx.new(|cx| Settings::new(UiPreferences::default(), shelf.clone(), window, cx));
         let market = cx.new(|cx| Market::new(shelf.clone(), window, cx));
@@ -207,19 +204,32 @@ impl Shell {
                 window,
                 |this, _, event, window, cx| match event {
                     SettingsEvent::Close => this.leave_settings(window, cx),
-                    SettingsEvent::Look => this.keep_look(cx),
+                    SettingsEvent::Models => {
+                        this.desk.want_models();
+                        this.settle(cx);
+                    }
+                    SettingsEvent::Order(orders) => {
+                        for order in orders.clone() {
+                            this.pass(order, cx);
+                        }
+                        this.settle(cx);
+                    }
                     SettingsEvent::Said(text, undo) => {
                         this.say(text.clone(), undo.then_some(Undo::Settings), cx)
                     }
-                    SettingsEvent::Removed(text) => this.say(text.clone(), Some(Undo::Shelf), cx),
+                    SettingsEvent::Project(Some(folder)) => {
+                        this.leave_settings(window, cx);
+                        this.show_project(folder.clone(), cx);
+                    }
+                    SettingsEvent::Project(None) => this.choose_folder(cx),
                     SettingsEvent::Market(at) => this.show_market(at.clone(), window, cx),
+                    SettingsEvent::TryVoice => this.try_voice(cx),
                 },
             ),
             cx.subscribe_in(&market, window, |this, _, event, window, cx| {
                 this.market_says(event, window, cx)
             }),
             cx.observe(&settings, |this, _, cx| this.follow(cx)),
-            cx.observe(&shelf, |this, _, cx| this.follow_shelf(cx)),
             // A button that is gone after it was pressed takes the keyboard with it.
             cx.on_focus_lost(window, |this, window, cx| {
                 let handle = this.place_focus(cx);
@@ -251,6 +261,7 @@ impl Shell {
             ),
         };
         let mut shell = Self {
+            window: window.window_handle(),
             focus: cx.focus_handle(),
             desk: Desk::default(),
             link,
@@ -262,8 +273,6 @@ impl Shell {
             chat,
             shown: None,
             renamed: false,
-            restyled: false,
-            resting: None,
             field,
             lines: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(300.)),
@@ -283,6 +292,8 @@ impl Shell {
             shelf,
             market,
             in_market: false,
+            voice: Voice::default(),
+            ticks: None,
             toast: None,
             toast_ends: None,
             leaves: false,
@@ -291,10 +302,6 @@ impl Shell {
         };
         match news {
             Some(news) => {
-                shell.settings.update(cx, |settings, cx| {
-                    settings.set_places(&PLACES, cx);
-                });
-                shell.chat.update(cx, |chat, _| chat.set_pages(false));
                 shell.listen(news, cx);
             }
             None => shell.begin_sample(cx),
@@ -308,15 +315,9 @@ impl Shell {
             let script = stage.start();
             self.play(None, script, cx);
         }
-        self.follow_shelf(cx);
         self.settle(cx);
         // The window starts with an empty chat.
         self.show_home(cx);
-    }
-
-    /// Whether the window works with the runtime, so that samples have no place in it.
-    fn connected(&self) -> bool {
-        matches!(self.link, Link::Host(_))
     }
 
     /// Tells the other parts what the settings say.
@@ -326,25 +327,21 @@ impl Shell {
         self.market
             .update(cx, |market, cx| market.set_worn(worn, cx));
         self.chat.update(cx, |chat, cx| chat.set_speaks(speaks, cx));
+        let (listens, choice) = {
+            let settings = self.settings.read(cx);
+            let listens = settings.book().has_module("module.voice-input");
+            (listens, settings.known().voice())
+        };
+        self.voice.allow(listens, speaks);
+        self.voice.choose(choice);
+        for order in std::mem::take(&mut self.voice.out) {
+            self.pass(order, cx);
+        }
         cx.notify();
     }
 
-    /// The models of this computer come and go with the shelf.
-    fn follow_shelf(&mut self, cx: &mut Context<Self>) {
-        let Link::Stage(stage) = &mut self.link else {
-            return;
-        };
-        let shelf = self.shelf.read(cx);
-        let here = shelf.here(MarketKind::Model).into_iter();
-        let here = here
-            .filter(|model| shelf.is_on(ENGINE) && shelf.have(&model.id).is_some())
-            .map(|model| (model.id.to_string(), model.name.to_string()));
-        let script = stage.set_here(here.collect());
-        self.play(None, script, cx);
-        self.settle(cx);
-    }
-
     pub fn show_market(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_voice(cx);
         self.in_settings = false;
         self.in_market = true;
         self.open = None;
@@ -362,7 +359,13 @@ impl Shell {
                 cx.notify();
             }
             MarketEvent::Said(text) => self.say(text.clone(), None, cx),
-            MarketEvent::Removed(text) => self.say(text.clone(), Some(Undo::Shelf), cx),
+            MarketEvent::Off(text) => self.say(text.clone(), Some(Undo::Shelf), cx),
+            MarketEvent::Orders(orders) => {
+                for order in orders.clone() {
+                    self.pass(order, cx);
+                }
+                self.settle(cx);
+            }
             MarketEvent::Wear(name) => {
                 let worn = self
                     .settings
@@ -375,21 +378,26 @@ impl Shell {
                 }
             }
             MarketEvent::Settings(place) => self.show_settings(Some(*place), window, cx),
-            MarketEvent::Chat(model) => {
-                let provider = self.desk.providers().into_iter().find(|one| one.local);
-                let model = provider
-                    .as_ref()
-                    .and_then(|one| one.models.iter().find(|known| known.name == *model));
-                if let (Some(provider), Some(model)) = (&provider, model) {
+            MarketEvent::Start(file) => {
+                // The settings show what would run and ask.
+                self.show_settings(Some(Place::LocalModels), window, cx);
+                let name = file.clone();
+                self.pass(Order::Job(Job::CheckModel { name }), cx);
+                self.settle(cx);
+            }
+            MarketEvent::Chat(file) => {
+                if let Some(here) = self.desk.providers().into_iter().find(|one| one.local) {
                     self.desk.go_home();
-                    self.desk.choose_model(&provider.id, &model.id);
+                    self.desk.choose_model(&here.id, file);
                 }
                 self.new_chat(window, cx);
             }
-            MarketEvent::SearchAddress(address) => self.settings.update(cx, |settings, cx| {
-                settings.set_search_address(address.clone(), cx)
-            }),
         }
+    }
+
+    #[cfg(test)]
+    pub fn voice(&self) -> &Voice {
+        &self.voice
     }
 
     #[cfg(any(test, feature = "pictures"))]
@@ -397,7 +405,7 @@ impl Shell {
         &self.market
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pictures"))]
     pub fn shelf(&self) -> &Entity<Shelf> {
         &self.shelf
     }
@@ -410,10 +418,13 @@ impl Shell {
     /// What is here is as it was when the window opened.
     #[cfg(feature = "pictures")]
     pub fn start_over(&mut self, look: UiPreferences, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |settings, cx| settings.forget_all(cx));
         self.shelf.update(cx, |shelf, cx| {
-            *shelf = market::shelf();
+            *shelf = Shelf::new(catalog());
             cx.notify();
         });
+        self.voice = Voice::default();
         self.toast = None;
         self.playing.clear();
         self.desk = Desk::default();
@@ -453,6 +464,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_voice(cx);
         self.in_settings = true;
         self.open = None;
         self.drawer = false;
@@ -467,8 +479,9 @@ impl Shell {
     }
 
     pub fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_voice(cx);
         self.in_settings = false;
-        self.store_look(cx);
+        self.store_settings(cx);
         let handle = self.place_focus(cx);
         window.focus(&handle, cx);
         cx.notify();
@@ -527,8 +540,11 @@ impl Shell {
     }
 
     fn start_again(&mut self, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |settings, cx| settings.forget_all(cx));
         self.chat.update(cx, |chat, cx| chat.show(Vec::new(), cx));
         self.shown = None;
+        self.voice.start_over();
         self.sort_chats();
         self.settle(cx);
         cx.notify();
@@ -564,6 +580,10 @@ impl Shell {
             ChatEvent::Lines(change) => self.desk.want_lines(change),
             ChatEvent::Output(call) => self.desk.want_output(call),
             ChatEvent::Older => self.desk.want_older(),
+            ChatEvent::Read(row) => {
+                self.read_aloud(*row);
+                cx.notify();
+            }
         }
         self.settle(cx);
     }
@@ -591,17 +611,17 @@ impl Shell {
         cx.notify();
     }
 
-    /// Whether the button leads somewhere.
-    fn can(&self, act: Act) -> bool {
-        !self.connected() || !matches!(act, Act::AddProvider | Act::Usage)
-    }
-
     pub fn live(&self) -> bool {
         self.desk.working().is_some()
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.submit(false, window, cx);
+        // What is being said belongs to the message too.
+        match self.voice.ear() {
+            Ear::Dictating(_) => self.dictate(cx),
+            Ear::Writing => {}
+            Ear::Closed | Ear::Live => self.submit(false, window, cx),
+        }
     }
 
     /// Sends what is written: now, into the run that works, or after it.
@@ -755,7 +775,7 @@ impl Shell {
     /// Closing ends what works, so the first try only says so.
     pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.leaves || !self.desk.is_working() {
-            self.store_look(cx);
+            self.store_settings(cx);
             return true;
         }
         let asked = matches!(&self.toast, Some(toast) if toast.undo == Some(Undo::Close));
@@ -1050,10 +1070,16 @@ impl Shell {
             Undo::Look(ix) => self
                 .settings
                 .update(cx, |settings, cx| settings.undo_change(ix, cx)),
-            Undo::Shelf => self.shelf.update(cx, |shelf, cx| {
-                shelf.take_back();
-                cx.notify();
-            }),
+            Undo::Shelf => {
+                let orders = self.shelf.update(cx, |shelf, cx| {
+                    cx.notify();
+                    shelf.take_back()
+                });
+                for order in orders {
+                    self.pass(order, cx);
+                }
+                self.settle(cx);
+            }
             Undo::Archive(chat) => {
                 self.desk.archive(chat, false);
                 self.settle(cx);
@@ -1071,7 +1097,7 @@ impl Shell {
         // Nothing to undo once the owner changed the same thing again.
         let undo = toast.undo.filter(|undo| match undo {
             Undo::Settings => self.settings.read(cx).can_take_back(),
-            Undo::Shelf => self.shelf.read(cx).can_take_back(),
+            Undo::Shelf => self.shelf.read(cx).took() > 0,
             Undo::Look(ix) => self.settings.read(cx).is_last_change(*ix),
             Undo::Archive(chat) => self.desk.row(*chat).is_some_and(|row| row.archived),
             Undo::Close => true,
@@ -1303,8 +1329,13 @@ impl Render for Shell {
                     cx.notify();
                 } else if this.in_market {
                     this.market.update(cx, |market, cx| market.back(window, cx));
-                } else if this.live() {
+                } else if !this.hush(cx) && this.live() {
                     this.stop(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Dictate, _, cx| {
+                if !this.in_settings && !this.in_market && this.desk.ready() {
+                    this.dictate(cx);
                 }
             }))
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))

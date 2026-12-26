@@ -14,7 +14,12 @@ impl Shell {
         let look = theme(cx).clone();
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.notice(&look, cx).map(IntoElement::into_any_element));
+        rows.extend(
+            self.voice_trouble(&look, cx)
+                .map(IntoElement::into_any_element),
+        );
         rows.extend(self.elsewhere(&look, cx).map(IntoElement::into_any_element));
+        rows.extend(self.speaking(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.plan(&look, cx).map(IntoElement::into_any_element));
         let notes = self.desk.notes();
         rows.extend(
@@ -53,7 +58,7 @@ impl Shell {
         all
     }
 
-    fn bar(&self, look: &Theme) -> Div {
+    pub(super) fn bar(&self, look: &Theme) -> Div {
         div()
             .w_full()
             .min_h(look.space(40.))
@@ -66,7 +71,7 @@ impl Shell {
 
     fn notice(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let notice = self.desk.notice()?;
-        let act = notice.act.filter(|act| self.can(*act));
+        let act = notice.act;
         Some(
             self.bar(look)
                 .child(icon("triangle-alert", look.danger))
@@ -87,7 +92,7 @@ impl Shell {
                     )
                 }))
                 .child(
-                    icon_button("close notice", "x", "Close", cx).on_click(cx.listener(
+                    icon_button("close notice", "x", "Dismiss", cx).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.desk.close_notice();
                             this.settle(cx);

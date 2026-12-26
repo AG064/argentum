@@ -6,9 +6,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use argentum_view::{
-    desk::{News, Order},
-    domain::{AppCommand, AppEvent, RunId},
-    settings::look_change,
+    desk::{News, Order, problem},
+    domain::{AppEvent, RunId},
+    jobs::{Report, Update},
 };
 use gpui::{Context, SharedString};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -22,9 +22,6 @@ pub enum Link {
     /// Shows samples. Nothing leaves the window.
     Stage(Box<Stage>),
 }
-
-/// Changes of the look are sent when the hand rests, not at every step of a slider.
-const REST: Duration = Duration::from_millis(250);
 
 /// Milliseconds since 1970.
 pub fn now_ms() -> i64 {
@@ -51,38 +48,92 @@ impl Shell {
         }));
     }
 
-    pub(super) fn hear(&mut self, news: Vec<News>, cx: &mut Context<Self>) {
+    pub fn hear(&mut self, news: Vec<News>, cx: &mut Context<Self>) {
         for one in news {
-            self.take(one);
+            self.take(one, cx);
         }
         self.settle(cx);
     }
 
-    fn take(&mut self, news: News) {
+    fn take(&mut self, news: News, cx: &mut Context<Self>) {
         match &news {
             News::Names { .. } => self.renamed = true,
-            News::Event(event) => match **event {
-                AppEvent::ProviderModelsSnapshot { .. }
-                | AppEvent::ProviderProfilesSnapshot { .. } => self.renamed = true,
-                AppEvent::UiPreferencesLoaded { .. } => self.restyled = true,
-                _ => {}
-            },
-            // What is on screen is what is stored.
-            News::Failed { order, .. }
-                if matches!(**order, AppCommand::UpdateUiPreferences { .. }) =>
-            {
-                self.restyled = true;
+            News::Report(Report::Note(text)) => self.say(text.clone().into(), None, cx),
+            News::Report(
+                report @ (Report::Dictated { .. }
+                | Report::Phrase { .. }
+                | Report::TalkEnded { .. }
+                | Report::ReadOut { .. }),
+            ) => self.hear_voice(report, cx),
+            News::Report(Report::Update(Update::Installed)) => self.leave_for_newer(cx),
+            News::Event(event) => {
+                self.renamed |= matches!(
+                    **event,
+                    AppEvent::ProviderModelsSnapshot { .. }
+                        | AppEvent::ProviderProfilesSnapshot { .. }
+                );
             }
             _ => {}
         }
-        self.desk.news(news, now_ms());
+        // A change that failed is said where it was made.
+        let said = self.settings.update(cx, |settings, cx| {
+            settings.hear(&news, cx);
+            match &news {
+                News::Failed { order, error } => settings.not_done(order, error, cx),
+                _ => false,
+            }
+        });
+        self.tell_shelf(&news, cx);
+        match &news {
+            News::Failed { .. } if said && self.in_settings => {}
+            News::Failed { error, .. } if said && self.in_market => {
+                self.say(problem(error).text.into(), None, cx);
+            }
+            _ => self.desk.news(news, now_ms()),
+        }
+    }
+
+    /// The Marketplace shows what is here and what works on it.
+    fn tell_shelf(&mut self, news: &News, cx: &mut Context<Self>) {
+        let turned = match news {
+            News::Failed { .. } => true,
+            News::Event(event) => matches!(
+                **event,
+                AppEvent::HarnessSnapshotLoaded(_) | AppEvent::ModuleSettingsSnapshot { .. }
+            ),
+            _ => false,
+        };
+        let report = match news {
+            News::Report(report) => Some(report),
+            _ => None,
+        };
+        if !turned && report.is_none() {
+            return;
+        }
+        let known = turned.then(|| self.settings.read(cx).known().clone());
+        let (said, orders) = self.shelf.update(cx, |shelf, cx| {
+            cx.notify();
+            if let News::Failed { order, .. } = news {
+                shelf.forget(&Order::App((**order).clone()));
+            }
+            let said = report.and_then(|report| shelf.hear(report));
+            (said, known.map(|known| shelf.see(&known)))
+        });
+        if let Some(said) = said {
+            self.say(said.into(), None, cx);
+        }
+        for order in orders.unwrap_or_default() {
+            self.pass(order, cx);
+        }
     }
 
     /// Hands over what is to be done, and draws what changed.
     pub(super) fn settle(&mut self, cx: &mut Context<Self>) {
         loop {
+            self.follow_voice(cx);
             self.show_changes(cx);
-            let orders = std::mem::take(&mut self.desk.out);
+            let mut orders = std::mem::take(&mut self.desk.out);
+            orders.append(&mut self.voice.out);
             if orders.is_empty() {
                 break;
             }
@@ -90,14 +141,12 @@ impl Shell {
                 self.pass(order, cx);
             }
         }
-        if std::mem::take(&mut self.restyled) && self.resting.is_none() {
-            let look = self.desk.preferences().clone();
-            self.settings
-                .update(cx, |settings, cx| settings.wear_stored(look, cx));
-        }
+        let chat = self.desk.open();
+        self.settings
+            .update(cx, |settings, _| settings.set_chat(chat));
     }
 
-    fn pass(&mut self, order: Order, cx: &mut Context<Self>) {
+    pub(super) fn pass(&mut self, order: Order, cx: &mut Context<Self>) {
         #[cfg(test)]
         self.sent.push(order.clone());
         match &mut self.link {
@@ -118,7 +167,7 @@ impl Shell {
     pub(super) fn play(&mut self, run: Option<RunId>, script: Script, cx: &mut Context<Self>) {
         let mut rest = script.into_iter().peekable();
         while let Some((_, news)) = rest.next_if(|(pause, _)| *pause == 0 || self.rush) {
-            self.take(news);
+            self.take(news, cx);
         }
         if rest.peek().is_none() {
             return;
@@ -136,7 +185,8 @@ impl Shell {
                 }
             }
         });
-        let run = run.unwrap_or_default();
+        // What has no name of its own takes nobody's place.
+        let run = run.unwrap_or_else(RunId::new_v4);
         self.playing.retain(|(playing, _)| *playing != run);
         self.playing.push((run, task));
     }
@@ -169,6 +219,11 @@ impl Shell {
             }
         });
         self.shown = self.desk.open();
+        if renamed {
+            let providers = self.desk.providers();
+            self.settings
+                .update(cx, |settings, cx| settings.set_providers(providers, cx));
+        }
         if dirty.list {
             self.sort_chats();
         }
@@ -177,26 +232,24 @@ impl Shell {
         }
     }
 
-    /// The look was changed here. It is stored a moment after the last change.
-    pub(super) fn keep_look(&mut self, cx: &mut Context<Self>) {
-        self.resting = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(REST).await;
-            this.update(cx, |this, cx| this.store_look(cx)).ok();
-        }));
-    }
-
-    pub(super) fn store_look(&mut self, cx: &mut Context<Self>) {
-        if self.resting.take().is_none() {
+    /// Another version is in place. It starts once this window is closed.
+    fn leave_for_newer(&mut self, cx: &mut Context<Self>) {
+        if !self.may_close(cx) {
             return;
         }
-        let book = self.settings.read(cx).book();
-        if let Some(patch) = look_change(self.desk.preferences(), book.look()) {
-            self.desk
-                .out
-                .push(Order::App(AppCommand::UpdateUiPreferences {
-                    patch: Box::new(patch),
-                }));
-            self.settle(cx);
+        let window = self.window;
+        cx.defer(move |cx| {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .ok();
+        });
+    }
+
+    /// Stores the settings now, because nothing waits for them any more.
+    pub(super) fn store_settings(&mut self, cx: &mut Context<Self>) {
+        let orders = self.settings.update(cx, |settings, _| settings.unsaved());
+        for order in orders {
+            self.pass(order, cx);
         }
     }
 }

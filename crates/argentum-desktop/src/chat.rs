@@ -51,6 +51,8 @@ pub enum ChatEvent {
     Output(String),
     /// The first message is close, so what stood before it is wanted.
     Older,
+    /// An answer is to be read aloud, or no longer.
+    Read(usize),
 }
 
 /// Address of the prompt. Steps follow it.
@@ -64,6 +66,8 @@ type Parsed = (usize, Rc<Vec<Block>>);
 pub struct Chat {
     /// Answers can be read aloud.
     speaks: bool,
+    /// The run whose answer is read aloud now.
+    reading: Option<usize>,
     turns: Vec<Arc<Turn>>,
     /// Who answered, shown with the time.
     models: Vec<SharedString>,
@@ -76,7 +80,6 @@ pub struct Chat {
     open: HashSet<(usize, usize)>,
     /// Commands whose output was asked for.
     asked: HashSet<(usize, usize)>,
-    pages: bool,
     /// Work opened or folded by hand. Otherwise it is open while the run works.
     folded: HashMap<usize, bool>,
     parsed: HashMap<(usize, usize), Parsed>,
@@ -121,6 +124,7 @@ impl Chat {
         });
         Self {
             speaks: false,
+            reading: None,
             turns: Vec::new(),
             models: Vec::new(),
             first: FIRST as usize,
@@ -129,7 +133,6 @@ impl Chat {
             selection: Shared::default(),
             open: HashSet::new(),
             asked: HashSet::new(),
-            pages: true,
             folded: HashMap::new(),
             parsed: HashMap::new(),
             copied: None,
@@ -143,6 +146,13 @@ impl Chat {
     pub fn set_speaks(&mut self, speaks: bool, cx: &mut Context<Self>) {
         if self.speaks != speaks {
             self.speaks = speaks;
+            cx.notify();
+        }
+    }
+
+    pub fn set_reading(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
+        if self.reading != row {
+            self.reading = row;
             cx.notify();
         }
     }
@@ -174,11 +184,6 @@ impl Chat {
                 self.set(ix, turn, model, cx);
             }
         }
-    }
-
-    /// Whether problems can lead to pages of the settings.
-    pub fn set_pages(&mut self, pages: bool) {
-        self.pages = pages;
     }
 
     /// These steps were there before, so they do not arrive.
@@ -1449,9 +1454,7 @@ impl Chat {
     fn problem(&self, row: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
         let look = theme(cx).clone();
         let problem = turn.problem.as_ref()?;
-        let act = problem
-            .act
-            .filter(|act| self.pages || !matches!(act, Act::AddProvider | Act::Usage));
+        let act = problem.act;
         Some(
             div()
                 .w_full()
@@ -1500,7 +1503,7 @@ impl Chat {
                 .problem
                 .as_ref()
                 .is_none_or(|problem| problem.act != Some(Act::TryAgain));
-        let ix = self.first + row;
+        let (row_ix, ix) = (row, self.first + row);
         div()
             .flex()
             .items_center()
@@ -1510,7 +1513,15 @@ impl Chat {
                 text.map(|text| self.copy_button(format!("copyturn{ix}"), text.to_owned(), cx)),
             )
             .when(self.speaks && text.is_some(), |row| {
-                row.child(icon_button(("speak", ix), "volume", "Read aloud", cx))
+                let (icon, label) = if self.reading == Some(row_ix) {
+                    ("square", "Stop reading")
+                } else {
+                    ("volume", "Read aloud")
+                };
+                row.child(
+                    icon_button(("speak", ix), icon, label, cx)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Read(row_ix)))),
+                )
             })
             .when(again, |line| {
                 line.child(
