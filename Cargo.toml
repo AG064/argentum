@@ -69,6 +69,7 @@ realfft = "3"
 argentum-browser = { path = "crates/argentum-browser" }
 argentum-gitview = { path = "crates/argentum-gitview" }
 argentum-update = { path = "crates/argentum-update" }
+argentum-view = { path = "crates/argentum-view" }
 argentum-runtime = { path = "crates/argentum-runtime" }
 argentum-security = { path = "crates/argentum-security" }
 argentum-store = { path = "crates/argentum-store" }

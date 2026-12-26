@@ -128,6 +128,7 @@ async fn browser_cli_case(reviewed: bool) {
                     digest(&config_path),
                 ),
             ]),
+            credential_name: None,
         },
         allowed_tools: vec![
             "browser_preview_start",

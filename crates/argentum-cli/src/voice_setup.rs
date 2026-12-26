@@ -90,7 +90,7 @@ mod tests {
             &self,
             _: &argentum_update::addon::Artifact,
             _: &Path,
-            _: &mut dyn FnMut(u64, Option<u64>),
+            _: &mut impl FnMut(u64, Option<u64>),
         ) -> Result<(), argentum_update::UpdateError> {
             panic!("nothing may be downloaded without a yes");
         }

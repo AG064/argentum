@@ -312,6 +312,7 @@ async fn setup(request: &BrowserRequest<'_>) -> Result<(), Error> {
             cwd: request.workspace.to_string_lossy().into_owned(),
             environment,
             inputs,
+            credential_name: None,
         },
         allowed_tools: BROWSER_TOOLS
             .iter()

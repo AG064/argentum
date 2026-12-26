@@ -99,6 +99,7 @@ async fn actual_cli_native_observation_save_verification_feedback_and_teardown()
                 (app.display().to_string(), digest(&app)),
                 (config.display().to_string(), digest(&config)),
             ]),
+            credential_name: None,
         },
         allowed_tools: [
             "desktop_launch",

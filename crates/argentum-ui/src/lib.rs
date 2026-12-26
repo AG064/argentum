@@ -2460,6 +2460,8 @@ impl UiHandle {
                     "complete",
                 );
             }
+            // Only the new window asks for the list.
+            AppEvent::StandingApprovalsLoaded { .. } => {}
             AppEvent::ApprovalGrantRevoked { grant_id, .. } => {
                 {
                     let mut projection = self.projection();

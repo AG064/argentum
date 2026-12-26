@@ -68,6 +68,7 @@ async fn actual_cli_cancellation_revokes_uncertain_call_and_restart_has_no_repla
             cwd: ws.to_string_lossy().into_owned(),
             environment: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            credential_name: None,
         },
         allowed_tools: vec!["echo".into()],
         resource_prefixes: vec![],

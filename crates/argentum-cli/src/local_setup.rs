@@ -789,7 +789,7 @@ mod tests {
             &self,
             artifact: &Artifact,
             destination: &Path,
-            progress: &mut dyn FnMut(u64, Option<u64>),
+            progress: &mut impl FnMut(u64, Option<u64>),
         ) -> Result<(), UpdateError> {
             std::fs::create_dir_all(destination.parent().expect("parent")).expect("staging");
             progress(artifact.size_bytes / 2, Some(artifact.size_bytes));

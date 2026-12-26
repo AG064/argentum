@@ -8,7 +8,6 @@ mod local_addon;
 mod local_run;
 mod market;
 pub mod native_host;
-pub mod remote_control;
 pub mod session_export;
 mod speed_report;
 pub mod startup_error;

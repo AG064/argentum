@@ -833,6 +833,8 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::ResetLayout => true,
         AppCommand::SaveProviderProfile { .. }
         | AppCommand::AddProviderPreset { .. }
+        | AppCommand::RemoveProviderProfile { .. }
+        | AppCommand::SetProjectListed { .. }
         | AppCommand::SelectProviderProfile { .. }
         | AppCommand::SelectProviderModel { .. }
         | AppCommand::SaveProviderBudget { .. }
@@ -865,6 +867,9 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::CompleteOnboarding
         | AppCommand::RequestTool { .. }
         | AppCommand::RevokeApprovalGrant { .. }
+        // What is allowed for good is the owner's list.
+        | AppCommand::ListStandingApprovals
+        | AppCommand::RevokeStandingApproval { .. }
         | AppCommand::ApproveTool { .. }
         | AppCommand::ApproveProjectVerification { .. }
         | AppCommand::SteerRun { .. }

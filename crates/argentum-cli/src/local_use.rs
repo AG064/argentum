@@ -86,6 +86,31 @@ pub fn local_model_files(models_dir: &Path) -> Vec<LocalModelFile> {
     models
 }
 
+/// Deletes a model that [`local_model_files`] lists, with all its parts. Everything else
+/// in the folder stays.
+pub fn delete_model_files(models_dir: &Path, name: &str) -> std::io::Result<()> {
+    let gone = || std::io::Error::from(std::io::ErrorKind::NotFound);
+    let listed = local_model_files(models_dir);
+    let model = listed.iter().find(|model| model.name == name);
+    let name = model.ok_or_else(gone)?.name.as_str();
+    let parts = split_part(name).map(|(stem, _)| {
+        let entries = std::fs::read_dir(models_dir).into_iter().flatten();
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|other| split_part(other).is_some_and(|(other, _)| other == stem))
+            .collect::<Vec<_>>()
+    });
+    // The first part goes last. Until then the model is still listed, and can be
+    // deleted again when a part of it was in use.
+    let mut parts = parts.unwrap_or_else(|| vec![name.to_owned()]);
+    parts.sort_by(|left, right| right.cmp(left));
+    for part in parts {
+        std::fs::remove_file(models_dir.join(part))?;
+    }
+    Ok(())
+}
+
 /// `model-00002-of-00005.gguf` is part 2 of `model`.
 fn split_part(name: &str) -> Option<(&str, u32)> {
     let stem = name.get(..name.len().checked_sub(5)?)?;
@@ -326,6 +351,37 @@ mod tests {
         assert_eq!(models[0].trained_context, None);
         assert_eq!(models[1].trained_context, Some(40_960));
         assert!(local_model_files(&folder.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn a_model_is_deleted_with_all_its_parts_and_nothing_else() {
+        let folder = tempfile::tempdir().unwrap();
+        let names = [
+            "big-00001-of-00002.gguf",
+            "big-00002-of-00002.gguf",
+            "bigger-00001-of-00002.gguf",
+            "mmproj-small.gguf",
+            "notes.txt",
+            "small.gguf",
+        ];
+        for name in names {
+            std::fs::write(folder.path().join(name), b"GGUF").unwrap();
+        }
+        let left = || {
+            let mut left: Vec<_> = std::fs::read_dir(folder.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            left
+        };
+        for refused in ["notes.txt", "mmproj-small.gguf", "../small.gguf", ""] {
+            assert!(delete_model_files(folder.path(), refused).is_err());
+        }
+        assert_eq!(left(), names);
+        delete_model_files(folder.path(), "big-00001-of-00002.gguf").unwrap();
+        delete_model_files(folder.path(), "small.gguf").unwrap();
+        assert_eq!(left(), &names[2..5]);
     }
 
     #[test]

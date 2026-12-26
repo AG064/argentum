@@ -864,7 +864,7 @@ fn wire_host_to_ui(
         crate::devices_ui::DevicesContext {
             database: config.database.clone(),
             secrets: config.secret_store(),
-            remote: Some(crate::remote_control::RemoteHost {
+            remote: Some(argentum_cli::remote_server::RemoteHost {
                 client: host.client(),
                 workspace: host.workspace_root().to_path_buf(),
                 runtime: runtime.handle().clone(),

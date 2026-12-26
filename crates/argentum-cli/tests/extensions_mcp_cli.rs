@@ -58,6 +58,7 @@ async fn actual_cli_discovers_public_mcp_invokes_and_returns_output_to_next_requ
             cwd: workspace.to_string_lossy().into_owned(),
             environment: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            credential_name: None,
         },
         allowed_tools: vec!["increment".into(), "get_value".into()],
         resource_prefixes: vec!["memo://".into()],
