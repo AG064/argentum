@@ -695,7 +695,7 @@ impl Settings {
 
     fn allowed(&self, one: &Allowed, inside: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
-        let id = one.id.clone();
+        let id = one.id;
         let mark = match one.kind {
             Kind::Command => "terminal",
             Kind::Website => "globe",

@@ -397,8 +397,8 @@ impl Kept {
                 tool_limits,
                 run_budget,
             } => {
-                self.tools = tool_limits.clone();
-                self.run = run_budget.clone();
+                self.tools = *tool_limits;
+                self.run = *run_budget;
                 one(self.limits_event())
             }
             AppCommand::LoadUsageSettings => one(self.usage_event()),
@@ -782,9 +782,9 @@ impl Kept {
 
     fn limits_event(&self) -> AppEvent {
         AppEvent::LimitsLoaded {
-            tool_limits: self.tools.clone(),
+            tool_limits: self.tools,
             command_line: ToolLimitOverrides::default(),
-            run_budget: self.run.clone(),
+            run_budget: self.run,
             can_save_tool_limits: true,
         }
     }

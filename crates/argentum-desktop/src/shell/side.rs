@@ -140,6 +140,12 @@ impl Shell {
                             })),
                     )
                     .child(
+                        self.entry("search", "search", "Search", Some("Ctrl K"), cx)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_search(window, cx);
+                            })),
+                    )
+                    .child(
                         self.entry("market", "boxes", "Marketplace", None, cx)
                             .aria_selected(self.in_market)
                             .when(self.in_market, |entry| entry.bg(look.pressed))

@@ -9,6 +9,7 @@ use gpui::{MouseButton, Stateful, uniform_list};
 
 use super::*;
 use crate::{
+    field,
     kit::{Segments, chip, input, ring, segments, tip},
     settings::mode_warning,
 };
@@ -40,19 +41,23 @@ fn short(tokens: u64) -> String {
 }
 
 impl Shell {
-    pub(super) fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let live = self.live();
-        let written = !self.field.read(cx).text().trim().is_empty();
+        let small = narrow(window);
+        let compose = &self.desk.compose;
+        let written = !compose.text().trim().is_empty() || !compose.files().is_empty();
+        let ready = compose.is_ready() && self.blind(cx).is_none();
         let providers = self.desk.providers();
         let local = providers.iter().any(|one| one.selected && one.local);
         let model = self.desk.model_name();
         let level = (!self.desk.levels().is_empty())
             .then(|| self.desk.thinking())
-            .filter(|level| *level != ThinkingMode::Off);
+            .filter(|level| *level != ThinkingMode::Off && !small);
         let dictation = self.dictation(cx);
         let writes = dictation.is_none();
         div()
+            .relative()
             .w_full()
             .max_w(look.chat_width)
             .rounded(look.round(16.))
@@ -60,12 +65,35 @@ impl Shell {
             .border_1()
             .border_color(look.line_strong)
             .shadow(look.floating())
+            .capture_action(cx.listener(|this, _: &field::Up, _, cx| {
+                if this.slash_move(-1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &field::Down, _, cx| {
+                if this.slash_move(1, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &field::Submit, window, cx| {
+                if this.slash_take(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &NextControl, window, cx| {
+                let writes = this.field.focus_handle(cx).is_focused(window);
+                if writes && this.slash_take(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     window.focus(&this.field.focus_handle(cx), cx);
                 }),
             )
+            .children(self.slash_menu(cx))
+            .children(self.attached(cx))
             .child(
                 div()
                     .px(px(17.))
@@ -82,6 +110,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(2.))
+                    .child(self.add_button(cx))
                     .child(
                         div()
                             .relative()
@@ -89,9 +118,11 @@ impl Shell {
                             .child(
                                 chip(
                                     "model",
-                                    model
-                                        .is_some()
-                                        .then_some(if local { "cpu" } else { "server" }),
+                                    (model.is_some() && !small).then_some(if local {
+                                        "cpu"
+                                    } else {
+                                        "server"
+                                    }),
                                     model.unwrap_or_else(|| "Choose a model".to_owned()),
                                     level.map(ThinkingMode::label),
                                     true,
@@ -108,7 +139,7 @@ impl Shell {
                     .children(self.desk.mode().map(|mode| {
                         div()
                             .relative()
-                            .min_w_0()
+                            .flex_none()
                             .child(
                                 chip("mode", Some("shield-check"), mode.label(), None, true, cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -134,7 +165,7 @@ impl Shell {
                     })
                     .children(dictation)
                     .when(writes && (!live || written), |row| {
-                        row.child(self.send_button(live, written, cx))
+                        row.child(self.send_button(live, ready, cx))
                     }),
             )
     }
@@ -168,11 +199,11 @@ impl Shell {
             .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
     }
 
-    fn send_button(&self, live: bool, written: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn send_button(&self, live: bool, ready: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let label = if live { "Add to this run" } else { "Send" };
         let button = self.round("send", label, cx);
-        if !written {
+        if !ready {
             return button
                 .bg(look.pressed)
                 .child(icon_alone("send", px(18.), look.text_3));

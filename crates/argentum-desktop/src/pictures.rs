@@ -639,7 +639,152 @@ fn trouble(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     shell.show_market(At::Item("server.deepwiki".into()), window, cx);
 }
 
+/// A window with a chart, as a bitmap.
+fn screen() -> Vec<u8> {
+    const SIZE: (u32, u32) = (1280, 800);
+    let bytes = SIZE.0 * SIZE.1 * 3;
+    let mut picture = b"BM".to_vec();
+    for part in [54 + bytes, 0, 54, 40, SIZE.0, SIZE.1, 1 | 24 << 16, 0] {
+        picture.extend(part.to_le_bytes());
+    }
+    picture.extend([0; 20]);
+    // From the lowest row up, blue first.
+    for y in (0..SIZE.1).rev() {
+        for x in 0..SIZE.0 {
+            let bar = [320, 260, 410, 180, 90, 60, 40].get((x.max(300) as usize - 300) / 130);
+            let is_bar = x >= 300 && (x - 300) % 130 > 40;
+            picture.extend(match (x, y) {
+                (_, 0..48) => [46, 40, 38],
+                (0..220, _) => [35, 30, 28],
+                _ if is_bar && y < 700 && bar.is_some_and(|high| y > 700 - high) => [247, 162, 122],
+                (260..1240, 700..703) => [94, 84, 80],
+                _ => [25, 21, 20],
+            });
+        }
+    }
+    picture
+}
+
+fn some_files() -> Vec<std::sync::Arc<argentum_view::compose::Loaded>> {
+    use argentum_view::compose::{Loaded, Seen};
+    let text = |name: &str, text: &str| Loaded {
+        file: argentum_view::domain::attachments::FileAttachment {
+            name: name.into(),
+            data_base64: String::new(),
+            pdf_text: None,
+            pdf_pages: None,
+        },
+        meta: argentum_view::domain::attachments::describe(name, text.as_bytes(), None, None),
+        seen: Seen {
+            text: Some(text.into()),
+            ..Seen::default()
+        },
+    };
+    let code = include_str!("files.rs");
+    [
+        argentum_cli::attach_input::load_picture(&screen(), "timings.png").expect("a picture"),
+        text("import.rs", code),
+        text("measurements.csv", "step,seconds\nread,1.2\nwrite,92.8\n"),
+    ]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect()
+}
+
+fn with_files(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    use argentum_view::compose::Raw;
+    shell.show_session(1, cx);
+    shell.attach(
+        vec![
+            Raw::Picture(std::sync::Arc::new(screen())),
+            Raw::File("A:/argentum/crates/argentum-store/src/import.rs".into()),
+        ],
+        cx,
+    );
+}
+
+/// Writes after the text of the chat that was opened is in the field.
+fn write_later(text: &'static str, window: &mut Window, cx: &mut Context<Shell>) {
+    cx.defer_in(window, move |shell, window, cx| {
+        let field = shell.field().clone();
+        field.update(cx, |field, cx| field.write(text, window, cx));
+    });
+}
+
+fn chips(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_files(some_files(), cx);
+    shell.pick_skill("webapp-testing", cx);
+    write_later("Why does writing take so long?", window, cx);
+}
+
+fn sent_files(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_sent_files(some_files(), cx);
+}
+
+fn add_menu(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_adding(crate::shell::Adding::Start, cx);
+}
+
+fn add_skill(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_adding(crate::shell::Adding::Skills, cx);
+}
+
+fn slash(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    write_later("/", window, cx);
+}
+
+fn search_start(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_search("", window, cx);
+}
+
+fn search_word(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_search("mod", window, cx);
+}
+
+fn search_talk(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_search("progress", window, cx);
+}
+
+fn search_none(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_search("zebra", window, cx);
+}
+
+fn view_picture(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    sent_files(shell, window, cx);
+    shell.show_file(0, window, cx);
+}
+
+fn view_code(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    sent_files(shell, window, cx);
+    shell.show_file(1, window, cx);
+}
+
 const SCENES: &[Scene] = &[
+    scene("add-menu", "argentum", 1., WIDE, add_menu),
+    scene("add-skill", "argentum", 1., WIDE, add_skill),
+    scene("add-skill-light", "silver", 1., WIDE, add_skill),
+    scene("add-slash", "argentum", 1., WIDE, slash),
+    scene("add-chips", "argentum", 1., WIDE, chips),
+    scene("add-chips-light", "silver", 1., WIDE, chips),
+    scene("add-chips-large", "argentum", 2., (940., 500.), chips),
+    scene("add-reading", "argentum", 1., WIDE, with_files),
+    scene("add-sent", "argentum", 1., WIDE, sent_files),
+    scene("add-sent-light", "silver", 1., WIDE, sent_files),
+    scene("add-small", "argentum", 1., (520., 760.), chips),
+    scene("find-start", "argentum", 1., WIDE, search_start),
+    scene("find-word", "argentum", 1., WIDE, search_word),
+    scene("find-word-light", "silver", 1., WIDE, search_word),
+    scene("find-talk", "argentum", 1.5, (1100., 660.), search_talk),
+    scene("find-none", "argentum", 1., (520., 760.), search_none),
+    scene("view-picture", "argentum", 1., WIDE, view_picture),
+    scene("view-code", "argentum", 1., WIDE, view_code),
+    scene("view-code-light", "silver", 1., WIDE, view_code),
     scene("get-home", "argentum", 1., TALL, market),
     scene("get-home-light", "silver", 1., TALL, market),
     scene("get-models", "argentum", 1., WIDE, get_models),
@@ -917,7 +1062,9 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
                 .update(cx, |field, cx| field.take(window, cx));
             (scene.set)(shell, window, cx)
         })?;
-        for pause in [30, 30, 450] {
+        // A whole picture is decoded after the frame that asks for it.
+        let decodes = (scene.name == "view-picture").then_some(1500);
+        for pause in [30, 30, 450].into_iter().chain(decodes) {
             frame(window, cx)?;
             cx.background_executor()
                 .timer(Duration::from_millis(pause))

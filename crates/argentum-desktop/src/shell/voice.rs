@@ -21,21 +21,11 @@ fn clock(ms: i64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-/// The words go to the end of what is written already.
-fn with_words(written: &str, words: &str) -> String {
-    let between = if written.is_empty() || written.ends_with(char::is_whitespace) {
-        ""
-    } else {
-        " "
-    };
-    format!("{written}{between}{words}")
-}
-
 impl Shell {
     /// Takes what the microphone or the speakers did.
     pub(super) fn hear_voice(&mut self, report: &Report, cx: &mut Context<Self>) {
         match self.voice.hear(report) {
-            Some(Heard::Write(words)) => self.write(words, cx),
+            Some(Heard::Write(words)) => self.desk.compose.add_words(&words),
             Some(Heard::StopRun) => {
                 if self.live() {
                     self.desk.stop();
@@ -53,20 +43,6 @@ impl Shell {
             self.say(text, None, cx);
         }
         cx.notify();
-    }
-
-    fn write(&mut self, words: String, cx: &mut Context<Self>) {
-        let (window, field) = (self.window, self.field.clone());
-        cx.defer(move |cx| {
-            window
-                .update(cx, |_, window, cx| {
-                    field.update(cx, |field, cx| {
-                        let text = with_words(field.text(), &words);
-                        field.put(&text, window, cx);
-                    });
-                })
-                .ok();
-        });
     }
 
     /// Reads what is to be read, and sends what was said live.
@@ -101,6 +77,9 @@ impl Shell {
     }
 
     pub(super) fn dictate(&mut self, cx: &mut Context<Self>) {
+        if self.voice.ear() == Ear::Closed {
+            self.desk.compose.listen();
+        }
         self.voice.dictate(now_ms());
         // The seconds go on while nothing else happens.
         self.ticks = matches!(self.voice.ear(), Ear::Dictating(_)).then(|| {
@@ -378,10 +357,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spoken_words_join_the_message() {
-        assert_eq!(with_words("", "Add a test."), "Add a test.");
-        assert_eq!(with_words("Fix it.", "Add a test."), "Fix it. Add a test.");
-        assert_eq!(with_words("Fix it.\n", "Then test."), "Fix it.\nThen test.");
+    fn seconds_are_shown_as_on_a_clock() {
         assert_eq!(clock(0), "0:00");
         assert_eq!(clock(67_900), "1:07");
         assert_eq!(clock(-5), "0:00");

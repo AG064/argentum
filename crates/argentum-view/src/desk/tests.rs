@@ -388,7 +388,11 @@ fn text_for_a_run_goes_in_or_waits_for_its_end() {
     assert!(stage.desk.notes().iter().all(|note| note.into.is_none()));
     let second = stage.desk.notes()[1].id;
     assert_eq!(
-        stage.desk.take_note(second).as_deref(),
+        stage
+            .desk
+            .take_note(second)
+            .map(|note| note.text)
+            .as_deref(),
         Some("And then this")
     );
 
@@ -768,4 +772,129 @@ fn a_command_that_is_cut_says_so_in_plain_sight() {
     assert_eq!(ask.what, format!("{start}echo"));
     assert_eq!(ask.notes, ["Only the start of this command is shown"]);
     assert_eq!(ask.always, None);
+}
+
+fn loaded(name: &str, bytes: &[u8]) -> Arc<Loaded> {
+    let meta = argentum_domain::attachments::describe(name, bytes, None, None);
+    Arc::new(Loaded {
+        file: argentum_domain::attachments::FileAttachment {
+            name: meta.name.clone(),
+            data_base64: String::new(),
+            pdf_text: None,
+            pdf_pages: None,
+        },
+        seen: Seen {
+            text: Some(String::from_utf8_lossy(bytes).into()),
+            ..Seen::default()
+        },
+        meta,
+    })
+}
+
+#[test]
+fn files_and_a_skill_go_with_a_message_and_wait_for_a_run() {
+    let mut stage = Stage::new();
+    let path = PathBuf::from("A:/work/notes.md");
+    stage.desk.attach(vec![Raw::File(path.clone())]);
+    let Some(Order::Read { id, raw }) = stage.desk.out.pop() else {
+        panic!("nothing is read");
+    };
+    assert_eq!(raw, Raw::File(path));
+    assert!(stage.desk.compose.take().is_none(), "it is read first");
+    let read = Ok(loaded("notes.md", b"# Notes"));
+    stage.desk.news(News::Read { id, read }, NOW);
+    stage.desk.compose.write("Use these");
+    stage
+        .desk
+        .compose
+        .choose_skill(Some("release-notes".into()));
+    let message = stage.desk.compose.take().expect("a message");
+    assert!(stage.desk.send(message.clone(), NOW));
+    let Some(Order::Send {
+        run,
+        prompt,
+        files,
+        skill,
+        ..
+    }) = stage.desk.out.pop()
+    else {
+        panic!("nothing was sent");
+    };
+    assert_eq!(prompt, "Use these\n\n[skill: release-notes]");
+    assert_eq!(files.len(), 1);
+    assert_eq!(skill.as_deref(), Some("release-notes"));
+    let turn = stage.desk.turn(0).unwrap();
+    assert_eq!(turn.prompt, "Use these");
+    assert_eq!(turn.files[0].meta.name, "notes.md");
+    assert_eq!(turn.skill.as_deref(), Some("release-notes"));
+
+    // A run that works takes only text, so this waits for its end.
+    stage.state(run, TaskLifecycle::Planning);
+    stage.desk.out.clear();
+    assert!(stage.desk.send(message, NOW));
+    assert!(stage.desk.out.is_empty());
+    assert_eq!(stage.desk.notes()[0].files.len(), 1);
+    assert_eq!(stage.desk.notes()[0].into, None);
+    let id = stage.desk.notes()[0].id;
+    let back = stage.desk.take_note(id).expect("it was not given yet");
+    assert_eq!((back.files.len(), back.skill.is_some()), (1, true));
+}
+
+#[test]
+fn stored_files_come_with_their_message_and_are_read_once() {
+    let mut stage = Stage::new();
+    let run = Uuid::new_v4();
+    let text = "Use these\n\n[skill: release-notes]\n\n[attached files: notes.md]";
+    let asked = stage.message(0, run, ConversationRole::User, text);
+    let reply = stage.message(0, run, ConversationRole::Assistant, "Done.");
+    let file = argentum_domain::attachments::MessageAttachment {
+        message_id: asked.id,
+        ordinal: 0,
+        meta: loaded("notes.md", b"# Notes").meta.clone(),
+    };
+    let message = asked.id;
+    let snapshot = ConversationSnapshot {
+        project_id: stage.project.id,
+        session_id: stage.chats[0],
+        messages: vec![asked, reply],
+        tool_traces: Vec::new(),
+        steering: Vec::new(),
+        attachments: vec![file],
+        usage_totals: Vec::new(),
+        has_older: false,
+    };
+    stage.event(AppEvent::ConversationSnapshotLoaded(snapshot));
+    let turn = stage.desk.turn(0).unwrap();
+    assert_eq!(turn.prompt, "Use these");
+    assert_eq!(turn.skill.as_deref(), Some("release-notes"));
+    let file = turn.files[0].clone();
+    assert_eq!(file.place, Place::Stored(message, 0));
+
+    stage.desk.out.clear();
+    assert!(stage.desk.seen(&file).is_none());
+    stage.desk.want_file(&file);
+    stage.desk.want_file(&file);
+    let wanted = Order::File {
+        chat: stage.chats[0],
+        message,
+        ordinal: 0,
+    };
+    assert_eq!(std::mem::take(&mut stage.desk.out), [wanted]);
+    let seen = News::File {
+        message,
+        ordinal: 0,
+        seen: None,
+    };
+    stage.desk.news(seen, NOW);
+    assert_eq!(stage.desk.seen(&file), Some(None), "it is gone");
+    stage.desk.want_file(&file);
+    assert!(stage.desk.out.is_empty());
+
+    // The same again takes the files and the skill along.
+    stage.desk.again(0, NOW);
+    let Some(Order::Send { files, skill, .. }) = stage.desk.out.last() else {
+        panic!("nothing was sent");
+    };
+    assert_eq!(files, &[file]);
+    assert_eq!(skill.as_deref(), Some("release-notes"));
 }

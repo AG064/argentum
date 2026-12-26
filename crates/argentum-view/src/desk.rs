@@ -14,17 +14,18 @@ use std::{
 };
 
 use argentum_domain::{
-    attachments::strip_attachment_note, context_budget::ModelBudget, known_thinking_levels,
-    model_display_name, AppCommand, AppEvent, ConversationMessageStatus, ConversationRole,
-    ConversationSnapshot, FileChangeRecord, GitStatusSnapshot, GitViewState, MessageId, ModelUsage,
-    PlanStep, Project, ProjectOverview, ProviderKind, ProviderModel, ProviderProfile, RunId,
-    SessionId, SteeringLifecycle, TaskId, TaskLifecycle, ThinkingMode, ToolCallId, UiPreferences,
+    context_budget::ModelBudget, known_thinking_levels, model_display_name, AppCommand, AppEvent,
+    ConversationMessageStatus, ConversationRole, ConversationSnapshot, FileChangeRecord,
+    GitStatusSnapshot, GitViewState, MessageId, ModelUsage, PlanStep, Project, ProjectOverview,
+    ProviderKind, ProviderModel, ProviderProfile, RunId, SessionArchiveFilter, SessionId,
+    SteeringLifecycle, TaskId, TaskLifecycle, ThinkingMode, ToolCallId, UiPreferences,
     WorkspaceSnapshot,
 };
 use uuid::Uuid;
 
 use crate::{
     access::Mode,
+    compose::{self, with_skill, Attached, Compose, Loaded, Message, Place, Raw, Seen},
     follow::{record, Follow, Stored},
     jobs::{Job, Report},
     turn::{Act, Change, Outcome, Phase, Problem, Turn},
@@ -46,6 +47,8 @@ pub enum Order {
         task: TaskId,
         chat: Option<SessionId>,
         prompt: String,
+        files: Vec<Attached>,
+        skill: Option<String>,
     },
     /// Adds to a run that works.
     Steer {
@@ -63,6 +66,17 @@ pub enum Order {
     Output {
         chat: SessionId,
         call: ToolCallId,
+    },
+    /// Reads a file for the message box, under its number there.
+    Read {
+        id: u64,
+        raw: Raw,
+    },
+    /// What a file of a message looks like.
+    File {
+        chat: SessionId,
+        message: MessageId,
+        ordinal: u32,
     },
     /// Works in another folder.
     Project(PathBuf),
@@ -108,6 +122,16 @@ pub enum News {
     Output {
         call: ToolCallId,
         text: String,
+    },
+    Read {
+        id: u64,
+        read: Result<Arc<Loaded>, String>,
+    },
+    /// Nothing where the file is gone.
+    File {
+        message: MessageId,
+        ordinal: u32,
+        seen: Option<Seen>,
     },
     /// What came of a job.
     Report(Report),
@@ -163,10 +187,19 @@ struct Live {
 pub struct Note {
     pub id: Uuid,
     pub text: String,
+    pub files: Vec<Attached>,
+    pub skill: Option<String>,
     /// The run reads it at its next step. Otherwise it is sent when the run ends.
     pub into: Option<RunId>,
     /// The run has it. Until then it can be changed and taken back.
     pub given: bool,
+}
+
+/// A skill that can be chosen for a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skill {
+    pub name: String,
+    pub about: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,6 +296,14 @@ pub struct Desk {
     failed: Option<AppCommand>,
     /// The limits a request keeps to, by provider.
     limits: HashMap<String, ModelBudget>,
+    skills: Vec<Skill>,
+    /// What is looked for in old messages, and the chats it was found in.
+    sought: String,
+    messages: Vec<(SessionId, String)>,
+    /// What the files of the open chat look like, as far as it was asked for.
+    seen: HashMap<(MessageId, u32), Option<Seen>>,
+    /// What is written in the message box.
+    pub compose: Compose,
     dirty: Dirty,
     /// What the runtime has to do now, in this order.
     pub out: Vec<Order>,
@@ -512,6 +553,13 @@ impl Desk {
         Some(self.name(&self.profile()?.id, self.model()?))
     }
 
+    /// Whether the model in use is known to read pictures. A provider that says nothing
+    /// about it counts as no.
+    pub fn reads_pictures(&self) -> bool {
+        self.listed()
+            .is_some_and(|model| model.accepts_images == Some(true))
+    }
+
     /// The name people know a model by.
     pub fn name(&self, profile: &str, model: &str) -> String {
         let endpoint = self
@@ -633,6 +681,7 @@ impl Desk {
     pub fn go_home(&mut self) {
         self.leave();
         self.open = None;
+        self.compose.go(None);
         self.loading = false;
         self.dirty.head = true;
         self.dirty.list = true;
@@ -644,6 +693,7 @@ impl Desk {
         self.has_older = false;
         self.asked_older = false;
         self.changes.clear();
+        self.seen.clear();
         let live = &self.live;
         self.turns.retain(|run, _| live.contains_key(run));
         self.dirty.all = true;
@@ -655,6 +705,7 @@ impl Desk {
         }
         self.leave();
         self.open = Some(chat);
+        self.compose.go(Some(chat));
         self.loading = true;
         // The runtime sends the stored messages. A run that works shows at once.
         self.show_live(chat);
@@ -694,30 +745,38 @@ impl Desk {
 
     /// Sends a message. While a run works the text goes into that run, and what the
     /// run cannot take waits for its end.
-    pub fn send(&mut self, text: &str, now: i64) -> bool {
-        let text = text.trim();
-        if text.is_empty() || !self.ready {
+    pub fn send(&mut self, message: impl Into<Message>, now: i64) -> bool {
+        let message = message.into();
+        if message.is_empty() || !self.ready {
             return false;
         }
         match self.working() {
-            Some(run) => self.add(text, Some(run)),
+            Some(run) => {
+                let into = (!message.is_rich()).then_some(run);
+                self.add(message, into)
+            }
             None => {
-                self.start(text, now);
+                self.start(message, now);
                 true
             }
         }
     }
 
     /// Keeps a message until the run ends.
-    pub fn send_after(&mut self, text: &str, now: i64) -> bool {
-        let text = text.trim();
+    pub fn send_after(&mut self, message: impl Into<Message>, now: i64) -> bool {
+        let message = message.into();
         if self.working().is_none() {
-            return self.send(text, now);
+            return self.send(message, now);
         }
-        !text.is_empty() && self.add(text, None)
+        !message.is_empty() && self.add(message, None)
     }
 
-    fn add(&mut self, text: &str, into: Option<RunId>) -> bool {
+    /// Whether one more message can wait behind the run.
+    pub fn has_room(&self) -> bool {
+        self.working().is_none() || (self.open.is_some() && self.notes().len() < MAX_WAITING)
+    }
+
+    fn add(&mut self, message: Message, into: Option<RunId>) -> bool {
         // A chat that is being made has no place for notes yet.
         let Some(chat) = self.open else {
             return false;
@@ -729,7 +788,9 @@ impl Desk {
         let id = Uuid::new_v4();
         notes.push(Note {
             id,
-            text: text.to_owned(),
+            text: message.text,
+            files: message.files,
+            skill: message.skill,
             into,
             given: false,
         });
@@ -759,7 +820,7 @@ impl Desk {
         }
     }
 
-    fn start(&mut self, text: &str, now: i64) {
+    fn start(&mut self, message: Message, now: i64) {
         let (run, task) = (Uuid::new_v4(), Uuid::new_v4());
         if let Some(chat) = self.open {
             self.questions.remove(&chat);
@@ -771,7 +832,8 @@ impl Desk {
             self.making = Some(run);
         }
         self.notice = None;
-        self.turns.insert(run, Arc::new(Turn::new(text)));
+        let turn = Turn::new(&message.text).with(message.files.clone(), message.skill.clone());
+        self.turns.insert(run, Arc::new(turn));
         self.live.insert(
             run,
             Live {
@@ -790,16 +852,18 @@ impl Desk {
             run,
             task,
             chat: self.open,
-            prompt: text.to_owned(),
+            prompt: with_skill(&message.text, message.skill.as_deref()),
+            files: message.files,
+            skill: message.skill,
         });
     }
 
     /// Takes a waiting message back, to edit it.
-    pub fn take_note(&mut self, id: Uuid) -> Option<String> {
+    pub fn take_note(&mut self, id: Uuid) -> Option<Message> {
         let notes = self.notes.get_mut(&self.open?)?;
         let at = notes.iter().position(|note| note.id == id && !note.given)?;
         self.dirty.head = true;
-        Some(notes.remove(at).text)
+        Some(notes.remove(at).message())
     }
 
     /// Sends the first waiting message when nothing works.
@@ -811,8 +875,8 @@ impl Desk {
             return;
         };
         if let Some(at) = notes.iter().position(|note| note.into.is_none()) {
-            let text = notes.remove(at).text;
-            self.start(&text, now);
+            let message = notes.remove(at).message();
+            self.start(message, now);
         }
     }
 
@@ -828,14 +892,94 @@ impl Desk {
             return;
         }
         let Some(turn) = self.turn(ix) else { return };
-        let prompt = turn.prompt.clone();
+        let message = Message {
+            text: turn.prompt.clone(),
+            files: turn.files.clone(),
+            skill: turn.skill.clone(),
+        };
         // A message the runtime never took leaves its place to the new one.
         if self.entries[ix].lost {
             let entry = self.entries.remove(ix);
             self.turns.remove(&entry.run);
             self.dirty.all = true;
         }
-        self.start(&prompt, now);
+        self.start(message, now);
+    }
+
+    /// The skills that can be chosen, by name.
+    pub fn skills(&self) -> &[Skill] {
+        &self.skills
+    }
+
+    pub fn want_skills(&mut self) {
+        self.out.push(Order::App(AppCommand::ListSkillCatalog));
+    }
+
+    /// Looks for words in the messages of every chat.
+    pub fn look_for(&mut self, text: &str) {
+        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text == self.sought {
+            return;
+        }
+        // What is shown for one word more stays until the new answer comes.
+        self.sought.clone_from(&text);
+        // The runtime takes no longer text than this.
+        if text.chars().count() < 2 || text.len() > 256 {
+            self.messages.clear();
+            return;
+        }
+        self.out.push(Order::App(AppCommand::ListSessions {
+            query: text,
+            filter: SessionArchiveFilter::All,
+            limit: 20,
+            cursor: None,
+        }));
+    }
+
+    /// The chats these words were found in, and what stands around them there.
+    pub fn messages(&self, text: &str) -> &[(SessionId, String)] {
+        if text.trim().is_empty() {
+            &[]
+        } else {
+            &self.messages
+        }
+    }
+
+    /// Takes files for the message that is written.
+    pub fn attach(&mut self, files: Vec<Raw>) {
+        let ids = self
+            .compose
+            .add_files(files.iter().map(Raw::name).collect());
+        let orders = ids
+            .into_iter()
+            .zip(files)
+            .map(|(id, raw)| Order::Read { id, raw });
+        self.out.extend(orders);
+        self.dirty.head = true;
+    }
+
+    /// What a file looks like. Nothing while that is not known, and nothing in it where
+    /// the file is gone.
+    pub fn seen<'a>(&'a self, file: &'a Attached) -> Option<Option<&'a Seen>> {
+        match &file.place {
+            Place::Here(loaded) => Some(Some(&loaded.seen)),
+            Place::Stored(message, ordinal) => {
+                self.seen.get(&(*message, *ordinal)).map(Option::as_ref)
+            }
+        }
+    }
+
+    pub fn want_file(&mut self, file: &Attached) {
+        if let (Place::Stored(message, ordinal), Some(chat)) = (&file.place, self.open) {
+            let order = Order::File {
+                chat,
+                message: *message,
+                ordinal: *ordinal,
+            };
+            if !self.seen.contains_key(&(*message, *ordinal)) && !self.out.contains(&order) {
+                self.out.push(order);
+            }
+        }
     }
 
     pub fn answer(&mut self, ask: Uuid, answer: Option<argentum_domain::ApprovalScope>) {
@@ -956,6 +1100,7 @@ impl Desk {
                 self.dirty.head = true;
                 for command in [
                     AppCommand::LoadUiPreferences,
+                    AppCommand::LoadDrafts,
                     AppCommand::LoadProviderUsage,
                     AppCommand::RefreshGitStatus,
                 ] {
@@ -994,7 +1139,35 @@ impl Desk {
                     }
                 }
             }
+            News::Read { id, read } => {
+                self.compose.read(id, read);
+                self.dirty.head = true;
+            }
+            News::File {
+                message,
+                ordinal,
+                seen,
+            } => {
+                self.seen.insert((message, ordinal), seen);
+                for ix in 0..self.entries.len() {
+                    let turn = self.turns.get(&self.entries[ix].run);
+                    let place = Place::Stored(message, ordinal);
+                    if turn.is_some_and(|turn| turn.files.iter().any(|file| file.place == place)) {
+                        self.dirty.changed.insert(ix);
+                    }
+                }
+                self.dirty.head = true;
+            }
             News::Failed { order, error } => {
+                if matches!(
+                    *order,
+                    AppCommand::ListSkillCatalog
+                        | AppCommand::ListSessions { .. }
+                        | AppCommand::LoadDrafts
+                        | AppCommand::SaveDrafts { .. }
+                ) {
+                    return;
+                }
                 if let AppCommand::ApproveTool { approval_id, .. }
                 | AppCommand::RejectTool { approval_id } = *order
                 {
@@ -1028,6 +1201,7 @@ impl Desk {
         if self.making == Some(run) {
             self.making = None;
             self.open = Some(chat);
+            self.compose.made(chat);
             self.opened = true;
             self.dirty.head = true;
         }
@@ -1165,6 +1339,9 @@ impl Desk {
             self.turns.clear();
             self.asks.clear();
             self.git = None;
+            self.skills.clear();
+            self.compose = Compose::default();
+            self.compose.turn();
         }
         self.project = Some(snapshot.project.clone());
         self.rows = snapshot
@@ -1186,9 +1363,18 @@ impl Desk {
                     .is_some_and(|row| !row.archived && !row.is_unused())
             });
             self.loading = self.open.is_some();
+            self.compose.go(self.open);
         }
+        self.find_unused();
         self.dirty.list = true;
         self.dirty.head = true;
+    }
+
+    /// The runtime takes the first chat nothing was written to for a new message.
+    fn find_unused(&mut self) {
+        let unused = |row: &&Row| !row.archived && row.is_unused();
+        let unused = self.rows.iter().find(unused).map(|row| row.id);
+        self.compose.set_unused(unused);
     }
 
     /// Builds the turns of stored messages, in order.
@@ -1196,6 +1382,8 @@ impl Desk {
         struct Part<'a> {
             entry: Entry,
             prompt: String,
+            files: Vec<Attached>,
+            skill: Option<String>,
             asked: i64,
             reply: Option<&'a argentum_domain::ConversationMessage>,
         }
@@ -1216,6 +1404,8 @@ impl Desk {
                             lost: false,
                         },
                         prompt: String::new(),
+                        files: Vec::new(),
+                        skill: None,
                         asked: ms(message.created_at),
                         reply: None,
                     });
@@ -1228,7 +1418,17 @@ impl Desk {
                     if !part.prompt.is_empty() {
                         part.prompt.push_str("\n\n");
                     }
-                    part.prompt.push_str(strip_attachment_note(&message.text));
+                    let (text, skill) = compose::parts(&message.text);
+                    part.prompt.push_str(text);
+                    part.skill = skill.map(str::to_owned).or(part.skill.take());
+                    let files = snapshot
+                        .attachments
+                        .iter()
+                        .filter(|file| file.message_id == message.id);
+                    part.files.extend(files.map(|file| Attached {
+                        meta: file.meta.clone(),
+                        place: Place::Stored(message.id, file.ordinal),
+                    }));
                 }
                 ConversationRole::Assistant => {
                     part.entry.profile.clone_from(&message.profile_id);
@@ -1270,6 +1470,8 @@ impl Desk {
                     .map_or(0, |reply| seconds(part.asked, ms(reply.created_at))),
             }
             .turn();
+            turn.files.clone_from(&part.files);
+            turn.skill.clone_from(&part.skill);
             if let Some(changes) = self.changes.get(&run) {
                 record(&mut turn, changes);
             }
@@ -1363,8 +1565,9 @@ impl Desk {
                 follow: Follow::default(),
             },
         );
-        self.turns
-            .insert(run, Arc::new(Turn::new(strip_attachment_note(&prompt))));
+        let (text, skill) = compose::parts(&prompt);
+        let turn = Turn::new(text).with(Vec::new(), skill.map(str::to_owned));
+        self.turns.insert(run, Arc::new(turn));
         if self.open == Some(chat) && !self.loading {
             let entry = self.fresh(run);
             self.entries.push(entry);
@@ -1398,6 +1601,7 @@ impl Desk {
                     row.title.clone_from(title);
                     (row.pinned, row.archived) = (*pinned, *archived);
                 }
+                self.find_unused();
                 self.dirty.list = true;
                 self.dirty.head = true;
             }
@@ -1413,6 +1617,7 @@ impl Desk {
                     Some(known) => *known = new,
                     None => self.rows.push(new),
                 }
+                self.find_unused();
                 self.dirty.list = true;
                 self.dirty.head = true;
             }
@@ -1616,6 +1821,30 @@ impl Desk {
                 }
                 self.dirty.head = true;
             }
+            AppEvent::SessionListLoaded(list) if list.query == self.sought => {
+                self.messages = list
+                    .rows
+                    .iter()
+                    .filter_map(|row| Some((row.id, row.matched_text.clone()?)))
+                    .collect();
+                self.dirty.head = true;
+            }
+            AppEvent::DraftsLoaded { drafts } => {
+                self.compose.load(drafts);
+                self.dirty.head = true;
+            }
+            AppEvent::SkillCatalogSnapshot { skills, .. } => {
+                self.skills = skills
+                    .iter()
+                    .filter(|skill| skill.valid)
+                    .map(|skill| Skill {
+                        name: skill.name.clone(),
+                        about: skill.description.clone(),
+                    })
+                    .collect();
+                self.skills.sort_by(|one, other| one.name.cmp(&other.name));
+                self.dirty.head = true;
+            }
             AppEvent::UiPreferencesLoaded { preferences, .. } => {
                 self.preferences = (**preferences).clone();
                 self.dirty.head = true;
@@ -1685,6 +1914,16 @@ impl Desk {
         };
         self.change(run, Change::Ended(outcome, seconds(began, now)));
         self.over(run, chat, outcome, now);
+    }
+}
+
+impl Note {
+    fn message(self) -> Message {
+        Message {
+            text: self.text,
+            files: self.files,
+            skill: self.skill,
+        }
     }
 }
 

@@ -4,7 +4,7 @@
 //! The conversation: messages, the work of each run, and answers.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     path::Path,
     rc::Rc,
     sync::Arc,
@@ -13,18 +13,21 @@ use std::{
 
 use argentum_view::{
     code,
+    compose::{Attached, Place},
+    domain::{MessageId, attachments::AttachmentKind},
     markdown::{Align, Block, Rich, blocks},
     turn::{Act, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
 };
 use gpui::{
     AnimationExt, AnyElement, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton,
+    FollowMode, FontWeight, Hsla, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Role, SharedString, Stateful,
     Task, Window, actions, div, linear_color_stop, linear_gradient, list, point, prelude::*, px,
     relative,
 };
 
 use crate::{
+    files::{photo, tile},
     icons::{icon, icon_alone, icon_at},
     kit::{Named, button, counts, dot, icon_button, live_dot},
     theme::{Theme, arrive, theme},
@@ -53,6 +56,22 @@ pub enum ChatEvent {
     Older,
     /// An answer is to be read aloud, or no longer.
     Read(usize),
+    /// A file of a message is to be opened.
+    File(Attached),
+    /// What a picture of a message looks like is wanted.
+    Look(Attached),
+}
+
+pub fn code_color(kind: code::Kind, look: &Theme) -> Hsla {
+    match kind {
+        code::Kind::Word => look.accent_ink,
+        code::Kind::Text | code::Kind::Add => look.add,
+        code::Kind::Number => look.warn,
+        code::Kind::Note => look.text_3,
+        code::Kind::Name => look.text,
+        code::Kind::Type => look.silver,
+        code::Kind::Remove => look.remove,
+    }
 }
 
 /// Address of the prompt. Steps follow it.
@@ -62,6 +81,9 @@ const PROMPT: u32 = 0;
 pub const FIRST: u32 = 1 << 30;
 
 type Parsed = (usize, Rc<Vec<Block>>);
+
+/// A small picture that was asked for, and what came. Nothing comes for a file that is gone.
+type Asked = Option<Option<Arc<Vec<u8>>>>;
 
 pub struct Chat {
     /// Answers can be read aloud.
@@ -89,6 +111,9 @@ pub struct Chat {
     /// Scrolls on while a selection is dragged past the edge.
     pull: Option<Task<()>>,
     drawn: HashSet<(usize, usize)>,
+    /// Small copies of the pictures that are stored with messages. Nothing while one is
+    /// asked for, and nothing in it where it is gone.
+    small: HashMap<(MessageId, u32), Asked>,
     /// Other messages stand here than before, and they may not fill the window.
     fresh: bool,
 }
@@ -139,6 +164,7 @@ impl Chat {
             grab: None,
             pull: None,
             drawn: HashSet::new(),
+            small: HashMap::new(),
             fresh: false,
         }
     }
@@ -171,6 +197,16 @@ impl Chat {
         self.list.reset(self.turns.len());
         self.go_to_end(cx);
         self.fresh = true;
+    }
+
+    /// Another chat has other pictures.
+    pub fn forget_pictures(&mut self) {
+        self.small.clear();
+    }
+
+    /// Takes a small copy of a picture that was asked for.
+    pub fn saw(&mut self, message: MessageId, ordinal: u32, small: Option<Arc<Vec<u8>>>) {
+        self.small.insert((message, ordinal), Some(small));
     }
 
     pub fn len(&self) -> usize {
@@ -292,7 +328,9 @@ impl Chat {
     fn texts(&self, mut each: impl FnMut(At, &str, usize)) {
         for (row, turn) in self.turns.iter().enumerate() {
             let ix = self.first + row;
-            each([ix as u32, PROMPT, 0, 0], &turn.prompt, 1);
+            if !turn.is_only_files() {
+                each([ix as u32, PROMPT, 0, 0], &turn.prompt, 1);
+            }
             let answer = turn.answer();
             let open = self.work_open(ix);
             for (number, (_, step)) in turn.steps().iter().enumerate() {
@@ -610,7 +648,79 @@ impl Chat {
             .into_any_element()
     }
 
-    fn prompt(&self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Div {
+    fn prompt(&mut self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Div {
+        let gap = theme(cx).space(8.);
+        let with = self.attached(ix, turn, cx);
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .children(with)
+            .when(!turn.is_only_files(), |column| {
+                column.child(self.asked_text(ix, turn, cx))
+            })
+    }
+
+    /// The files and the skill that went with a message.
+    fn attached(&mut self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
+        if turn.files.is_empty() && turn.skill.is_none() {
+            return None;
+        }
+        let look = theme(cx).clone();
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap(px(8.));
+        for (number, file) in turn.files.iter().enumerate() {
+            let id = SharedString::from(format!("file {ix}/{number}"));
+            let opens = file.clone();
+            let picture = file.meta.kind == AttachmentKind::Image;
+            let small = match &file.place {
+                Place::Here(loaded) => loaded.seen.small.clone(),
+                Place::Stored(message, ordinal) if picture => {
+                    match self.small.entry((*message, *ordinal)) {
+                        Entry::Occupied(known) => known.get().clone().flatten(),
+                        Entry::Vacant(place) => {
+                            place.insert(None);
+                            cx.emit(ChatEvent::Look(file.clone()));
+                            None
+                        }
+                    }
+                }
+                Place::Stored(..) => None,
+            };
+            let tile = if picture {
+                photo(id, file, small.as_ref(), cx)
+            } else {
+                let hover = look.line_strong;
+                tile(id, &file.meta.name, Some(file), None, cx)
+                    .role(Role::Button)
+                    .cursor_pointer()
+                    .hover(move |style| style.border_color(hover))
+            };
+            row =
+                row.child(tile.tab_index(0).on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::File(opens.clone()))),
+                ));
+        }
+        let skill = turn.skill.clone().map(|name| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .text_size(look.size(12.5))
+                .text_color(look.text_3)
+                .child(icon_at("book-open", px(14.), look.text_3))
+                .child(name)
+        });
+        Some(row.children(skill))
+    }
+
+    fn asked_text(&self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
         div().w_full().flex().justify_end().child(
             div()
@@ -1195,21 +1305,11 @@ impl Chat {
     fn code(&self, at: At, lang: &str, text: &str, cx: &mut Context<Self>) -> Div {
         let look = theme(cx).clone();
         let diff = lang == "diff";
-        let color = |kind: code::Kind| match kind {
-            code::Kind::Word => look.accent_ink,
-            code::Kind::Text => look.add,
-            code::Kind::Number => look.warn,
-            code::Kind::Note => look.text_3,
-            code::Kind::Name => look.text,
-            code::Kind::Type => look.silver,
-            code::Kind::Add => look.add,
-            code::Kind::Remove => look.remove,
-        };
         let looks = code::parts(lang, text)
             .into_iter()
             .map(|(range, kind)| {
                 let part = Look {
-                    color: Some(color(kind)),
+                    color: Some(code_color(kind, &look)),
                     italic: kind == code::Kind::Note && !diff,
                     line: match kind {
                         code::Kind::Add => Some(look.add_bg),

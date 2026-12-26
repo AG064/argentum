@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use argentum_view::{
     access::Mode,
     desk::{Desk, Order},
-    domain::{ApprovalId, ApprovalScope, RunId, SessionId, UiPreferences},
+    domain::{AppCommand, ApprovalId, ApprovalScope, RunId, SessionId, UiPreferences},
     jobs::Job,
     market::{Shelf, catalog, offered},
     settings::Place,
@@ -25,7 +25,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::{
     chat::{Chat, ChatEvent},
-    field::{Field, FieldEvent},
+    field::{Field, FieldEvent, Pasted},
     icons::{icon, icon_alone, logo},
     kit::{Named, button, dot, floating, icon_button, live_dot, main_button},
     market::{At, Market, MarketEvent},
@@ -36,14 +36,20 @@ use crate::{
 
 mod above;
 mod ask;
+mod attach;
 mod composer;
 mod link;
+mod search;
 mod side;
+mod viewer;
 mod voice;
 
+pub use attach::Adding;
+use attach::Slash;
 use link::Link;
 pub use link::now_ms;
 use side::{Line, Renaming};
+use viewer::Viewed;
 
 actions!(
     window,
@@ -55,13 +61,15 @@ actions!(
         NextControl,
         PreviousControl,
         OpenSettings,
-        Dictate
+        Dictate,
+        Search
     ]
 );
 
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-n", NewChat, None),
+        KeyBinding::new("ctrl-k", Search, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-enter", SendAfter, None),
@@ -84,6 +92,8 @@ pub enum Source {
 /// The one thing that is open over the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
+    /// What can go with a message.
+    Add,
     Models,
     Modes,
     /// The wider answers to a question.
@@ -147,6 +157,18 @@ pub struct Shell {
     closed: Option<Open>,
     /// Finds a model in a long list.
     find: Entity<Field>,
+    /// The page of the menu that adds to a message.
+    adding: Adding,
+    slash: Slash,
+    skill_scroll: ScrollHandle,
+    /// Stores what is written, once it stays still.
+    saves: Option<Task<()>>,
+    /// The search over the window, and the row that is marked in it.
+    seek: Entity<Field>,
+    searching: Option<usize>,
+    seek_scroll: ScrollHandle,
+    /// The attached file that is looked at.
+    viewed: Option<Viewed>,
     /// A mode that waits for a clear yes.
     wanted: Option<Mode>,
     /// The plan shows all its steps.
@@ -168,7 +190,7 @@ pub struct Shell {
     toast_ends: Option<Task<()>>,
     leaves: bool,
     _minutes: Task<()>,
-    _watch: [Subscription; 7],
+    _watch: [Subscription; 9],
 }
 
 impl Focusable for Shell {
@@ -185,12 +207,18 @@ impl Shell {
         let settings =
             cx.new(|cx| Settings::new(UiPreferences::default(), shelf.clone(), window, cx));
         let market = cx.new(|cx| Market::new(shelf.clone(), window, cx));
-        let field = cx.new(|cx| Field::new("Message", "Message Argentum", 9, cx));
+        let field = cx.new(|cx| Field::new("Message", "Message Argentum", 9, cx).takes_files());
+        let seek = cx.new(|cx| Field::new("Search", "Search", 1, cx));
         let find = cx.new(|cx| Field::new("Find a model", "Find a model", 1, cx));
         let watch = [
             cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
                 FieldEvent::Submitted => this.send(window, cx),
-                FieldEvent::Changed => cx.notify(),
+                FieldEvent::Changed => this.written(cx),
+            }),
+            cx.subscribe(&field, |this, _, Pasted(item), cx| this.pasted(item, cx)),
+            cx.subscribe_in(&seek, window, |this, _, event, window, cx| match event {
+                FieldEvent::Submitted => this.seek_take(window, cx),
+                FieldEvent::Changed => this.sought(cx),
             }),
             cx.subscribe_in(&find, window, |this, _, event, window, cx| match event {
                 FieldEvent::Submitted => this.choose_first(window, cx),
@@ -293,6 +321,14 @@ impl Shell {
             open: None,
             closed: None,
             find,
+            adding: Adding::Start,
+            slash: Slash::default(),
+            skill_scroll: ScrollHandle::new(),
+            saves: None,
+            seek,
+            searching: None,
+            seek_scroll: ScrollHandle::new(),
+            viewed: None,
             wanted: None,
             unfolded: false,
             asked: None,
@@ -438,8 +474,20 @@ impl Shell {
         self.toast = None;
         self.playing.clear();
         self.desk = Desk::default();
+        self.close_all(cx);
         self.link = Link::Stage(Box::new(Stage::new(look)));
         self.begin_sample(cx);
+    }
+
+    /// Nothing of the last picture lies over the next one.
+    #[cfg(any(test, feature = "pictures"))]
+    fn close_all(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        self.adding = attach::Adding::default();
+        self.slash = attach::Slash::default();
+        self.searching = None;
+        self.viewed = None;
+        self.chat.update(cx, |chat, _| chat.forget_pictures());
     }
 
     #[cfg(test)]
@@ -460,6 +508,26 @@ impl Shell {
     #[cfg(any(test, feature = "pictures"))]
     pub fn settings(&self) -> &Entity<Settings> {
         &self.settings
+    }
+
+    /// Starts over with text that was kept.
+    #[cfg(test)]
+    pub fn reopen(
+        &mut self,
+        drafts: argentum_view::domain::drafts::ComposerDrafts,
+        cx: &mut Context<Self>,
+    ) {
+        if let Link::Stage(stage) = &mut self.link {
+            stage.set_drafts(drafts);
+        }
+        self.desk = Desk::default();
+        self.desk.compose.turn();
+        self.begin_sample(cx);
+    }
+
+    #[cfg(test)]
+    pub fn is_searching(&self) -> bool {
+        self.searching.is_some()
     }
 
     #[cfg(test)]
@@ -532,6 +600,7 @@ impl Shell {
         self.in_market = false;
         self.drawer = false;
         self.open = None;
+        self.searching = None;
         self.unfolded = false;
     }
 
@@ -547,7 +616,10 @@ impl Shell {
     /// Works in another folder. The window starts over with what is there.
     fn show_project(&mut self, folder: std::path::PathBuf, cx: &mut Context<Self>) {
         self.leave_place();
+        self.close_file(cx);
+        self.store_drafts(cx);
         self.desk = Desk::default();
+        self.desk.compose.turn();
         self.desk.out.push(Order::Project(folder));
         self.start_again(cx);
     }
@@ -606,6 +678,8 @@ impl Shell {
             ChatEvent::Lines(change) => self.desk.want_lines(change),
             ChatEvent::Output(call) => self.desk.want_output(call),
             ChatEvent::Older => self.desk.want_older(),
+            ChatEvent::File(file) => self.view_file(file, window, cx),
+            ChatEvent::Look(file) => self.desk.want_file(file),
             ChatEvent::Read(row) => {
                 self.read_aloud(*row);
                 cx.notify();
@@ -650,10 +724,19 @@ impl Shell {
         }
     }
 
+    /// The field says something else now.
+    fn written(&mut self, cx: &mut Context<Self>) {
+        let text = self.field.read(cx).text().to_owned();
+        self.desk.compose.write(&text);
+        self.slash_written();
+        self.draft_written(cx);
+        self.settle(cx);
+        cx.notify();
+    }
+
     /// Sends what is written: now, into the run that works, or after it.
     fn submit(&mut self, after: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.field.read(cx).text().trim().to_owned();
-        if text.is_empty() || !self.desk.ready() {
+        if !self.desk.compose.is_ready() || !self.desk.ready() || self.blind(cx).is_some() {
             return;
         }
         let live = self.live();
@@ -661,22 +744,28 @@ impl Shell {
             // Never another model than the one that was chosen.
             return self.show_open(Open::Models, window, cx);
         }
-        let taken = if after {
-            self.desk.send_after(&text, now_ms())
-        } else {
-            self.desk.send(&text, now_ms())
-        };
-        if taken {
-            self.field.update(cx, |field, cx| {
-                field.take(window, cx);
-            });
-            if !live {
-                self.chat.update(cx, |chat, cx| chat.go_to_end(cx));
+        if !self.desk.has_room() {
+            if self.desk.open().is_some() {
+                self.say("No more messages can wait for this run".into(), None, cx);
             }
-        } else if live && self.desk.open().is_some() {
-            self.say("No more messages can wait for this run".into(), None, cx);
+            return;
+        }
+        let Some(message) = self.desk.compose.take() else {
+            return;
+        };
+        self.field.update(cx, |field, cx| {
+            field.take(window, cx);
+        });
+        if after {
+            self.desk.send_after(message, now_ms());
+        } else {
+            self.desk.send(message, now_ms());
+        }
+        if !live {
+            self.chat.update(cx, |chat, cx| chat.go_to_end(cx));
         }
         self.settle(cx);
+        self.store_drafts(cx);
         cx.notify();
     }
 
@@ -731,6 +820,7 @@ impl Shell {
         self.playing.clear();
         self.link = Link::Stage(Box::new(Stage::never_used(look)));
         self.desk = Desk::default();
+        self.close_all(cx);
         self.settings
             .update(cx, |settings, _| settings.never_used());
         self.shelf
@@ -829,6 +919,7 @@ impl Shell {
     pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.leaves || !self.desk.is_working() {
             self.store_settings(cx);
+            self.store_drafts(cx);
             return true;
         }
         let asked = matches!(&self.toast, Some(toast) if toast.undo == Some(Undo::Close));
@@ -844,6 +935,15 @@ impl Shell {
         } else {
             self.sidebar = shown;
         }
+    }
+
+    fn turn_sidebar(&mut self, window: &Window) {
+        let shown = if narrow(window) {
+            self.drawer
+        } else {
+            self.sidebar
+        };
+        self.show_sidebar(!shown, window);
     }
 
     // What opens over the window
@@ -1011,7 +1111,7 @@ impl Shell {
             })
     }
 
-    fn home(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn home(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let name = self.desk.project().map(|project| project.name.clone());
         div()
@@ -1041,7 +1141,7 @@ impl Shell {
                     }),
             )
             .children(self.above(cx))
-            .child(self.composer(cx))
+            .child(self.composer(window, cx))
             .child(self.recent(cx))
     }
 
@@ -1129,6 +1229,7 @@ impl Shell {
             }
             Undo::Close => {
                 self.leaves = true;
+                self.store_drafts(cx);
                 window.remove_window();
             }
         }
@@ -1213,7 +1314,7 @@ impl Shell {
         )
     }
 
-    fn dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn dock(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_none()
             .w_full()
@@ -1223,7 +1324,7 @@ impl Shell {
             .flex_col()
             .items_center()
             .children(self.above(cx))
-            .child(self.composer(cx))
+            .child(self.composer(window, cx))
     }
 }
 
@@ -1313,6 +1414,7 @@ impl Render for Shell {
             self.asked_scroll = ScrollHandle::new();
         }
         let small = narrow(window);
+        let takes = self.desk.ready() && !self.in_market;
         let main: AnyElement = if self.in_settings {
             div().into_any_element()
         } else if self.in_market {
@@ -1320,7 +1422,7 @@ impl Render for Shell {
         } else if !self.desk.ready() {
             self.closed_project(cx).into_any_element()
         } else if self.desk.is_home() {
-            self.home(cx).into_any_element()
+            self.home(window, cx).into_any_element()
         } else {
             div()
                 .flex_1()
@@ -1328,7 +1430,7 @@ impl Render for Shell {
                 .flex()
                 .flex_col()
                 .child(div().flex_1().min_h_0().child(self.chat.clone()))
-                .child(self.dock(cx))
+                .child(self.dock(window, cx))
                 .into_any_element()
         };
         div()
@@ -1352,12 +1454,7 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
-                let shown = if narrow(window) {
-                    this.drawer
-                } else {
-                    this.sidebar
-                };
-                this.show_sidebar(!shown, window);
+                this.turn_sidebar(window);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
@@ -1365,8 +1462,14 @@ impl Render for Shell {
                     this.show_settings(None, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.toggle_search(window, cx)))
             .on_action(cx.listener(|this, _: &StopRun, window, cx| {
-                if this.in_settings {
+                if this.close_file(cx) {
+                    let handle = this.place_focus(cx);
+                    window.focus(&handle, cx);
+                } else if this.searching.is_some() {
+                    this.close_search(window, cx);
+                } else if this.in_settings {
                     this.settings
                         .update(cx, |settings, cx| settings.back(window, cx));
                 } else if this.open.is_some() {
@@ -1375,6 +1478,7 @@ impl Render for Shell {
                     window.focus(&handle, cx);
                 } else if std::mem::take(&mut this.drawer) {
                     cx.notify();
+                } else if !this.in_market && this.slash_close(cx) {
                 } else if this.in_market {
                     this.market.update(cx, |market, cx| market.back(window, cx));
                 } else if !this.hush(cx) && this.live() {
@@ -1395,16 +1499,19 @@ impl Render for Shell {
                 let shown = self.sidebar && !small && !self.is_closed();
                 row.when(shown, |row| row.child(self.sidebar(cx))).child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .h_full()
                         .flex()
                         .flex_col()
                         .child(self.header(window, cx))
-                        .child(main),
+                        .child(main)
+                        .when(takes && cx.has_active_drag(), |page| {
+                            page.child(self.drop_place(cx))
+                        }),
                 )
             })
-            .children(self.toast(small, cx))
             .when(self.drawer && small, |row| {
                 row.child(
                     div()
@@ -1431,5 +1538,8 @@ impl Render for Shell {
                         ),
                 )
             })
+            .children(self.viewer(window, cx))
+            .children(self.search(window, cx))
+            .children(self.toast(small, cx))
     }
 }

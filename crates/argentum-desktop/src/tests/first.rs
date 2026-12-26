@@ -14,7 +14,7 @@ use argentum_view::{
 use super::*;
 
 impl Desk {
-    fn never_used() -> Self {
+    pub(super) fn never_used() -> Self {
         let mut desk = Self::new();
         desk.shell(|shell, _, cx| shell.never_used(UiPreferences::default(), cx));
         desk.sent();

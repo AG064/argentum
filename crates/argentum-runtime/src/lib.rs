@@ -550,6 +550,14 @@ struct PromptFiles {
     /// The files to save with the prompt's message. Taken once it is saved.
     stored: Vec<argentum_store::StoredAttachment>,
 }
+
+/// The files of one message after every check.
+struct AdmittedFiles {
+    /// What the saved message says about them.
+    note: String,
+    held: PromptFiles,
+    pictures: Vec<argentum_providers::ModelImage>,
+}
 const MAX_VISIBLE_ASSISTANT_BYTES: usize = 512 * 1024;
 const MAX_VISIBLE_REASONING_BYTES: usize = 512 * 1024;
 const MAX_MODEL_TOOL_CALL_ID_BYTES: usize = 256;
@@ -4994,11 +5002,102 @@ impl RuntimeService {
         prompt: String,
         files: Vec<argentum_domain::attachments::FileAttachment>,
     ) -> Result<(), RuntimeError> {
-        use argentum_domain::attachments as att;
-        use base64::Engine;
         if files.is_empty() {
             return self.submit_task(prompt).await;
         }
+        let admitted = self.admit_files(&files)?;
+        let prompt = prompt.trim().to_owned();
+        if prompt.is_empty() || prompt.len() > MAX_PROMPT_BYTES {
+            return self.submit_task(prompt).await;
+        }
+        let submission = TaskSubmission {
+            id: Uuid::new_v4(),
+            run_id: Uuid::new_v4(),
+            prompt,
+            skill: None,
+            answer_contract: None,
+            target: SubmissionTarget {
+                project_id: self.project_id,
+                session_id: self.session_id(),
+                workspace: self.workspace.root().to_path_buf(),
+            },
+        };
+        self.submit_with_admitted_files(submission, admitted)
+            .await
+            .result
+    }
+
+    /// Runs one owner task with files in the session it is bound to. The files go
+    /// through the same checks as with [`AppCommand::SubmitTaskWithFiles`], and a
+    /// refused file refuses the message.
+    pub async fn submit_bound_task_with_files(
+        &self,
+        submission: TaskSubmission,
+        files: Vec<argentum_domain::attachments::FileAttachment>,
+    ) -> TaskSubmissionResult {
+        if files.is_empty() {
+            return self.submit_bound_task(submission).await;
+        }
+        match self.admit_files(&files) {
+            Ok(admitted) => self.submit_with_admitted_files(submission, admitted).await,
+            Err(error) => TaskSubmissionResult {
+                id: submission.id,
+                run_id: submission.run_id,
+                admitted: false,
+                terminal_lifecycle: None,
+                result: Err(error),
+            },
+        }
+    }
+
+    async fn submit_with_admitted_files(
+        &self,
+        mut submission: TaskSubmission,
+        files: AdmittedFiles,
+    ) -> TaskSubmissionResult {
+        // The saved message keeps a note of what was attached, and the files
+        // are saved beside it.
+        submission.prompt = format!("{}{}", submission.prompt.trim(), files.note);
+        let run_id = submission.run_id;
+        let held = self
+            .prompt_files
+            .lock()
+            .map(|mut held| held.insert(run_id, files.held))
+            .is_ok();
+        let shown = files.pictures.is_empty()
+            || self
+                .prompt_images
+                .lock()
+                .map(|mut held| held.insert(run_id, files.pictures))
+                .is_ok();
+        let completion = if held && shown {
+            self.submit_bound_task(submission).await
+        } else {
+            TaskSubmissionResult {
+                id: submission.id,
+                run_id,
+                admitted: false,
+                terminal_lifecycle: None,
+                result: Err(RuntimeError::StateLockPoisoned),
+            }
+        };
+        if let Ok(mut held) = self.prompt_files.lock() {
+            held.remove(&run_id);
+        }
+        if let Ok(mut held) = self.prompt_images.lock() {
+            held.remove(&run_id);
+        }
+        completion
+    }
+
+    /// Checks the files of one message, and makes what the model reads and what is
+    /// saved of them. Nothing is held or sent yet.
+    fn admit_files(
+        &self,
+        files: &[argentum_domain::attachments::FileAttachment],
+    ) -> Result<AdmittedFiles, RuntimeError> {
+        use argentum_domain::attachments as att;
+        use base64::Engine;
         if files.len() > att::MAX_ATTACHMENTS {
             return Err(self.refuse_files(&format!(
                 "Attach at most {} files to one message.",
@@ -5006,7 +5105,7 @@ impl RuntimeService {
             )));
         }
         let mut decoded = Vec::with_capacity(files.len());
-        for file in &files {
+        for file in files {
             if file.data_base64.len() > att::MAX_ATTACHMENT_BYTES / 3 * 4 + 8 {
                 return Err(self.refuse_files(&format!(
                     "{} is over the {} limit for one file.",
@@ -5098,63 +5197,22 @@ impl RuntimeService {
                 att::size_label(att::MAX_MESSAGE_MODEL_TEXT_BYTES as u64)
             )));
         }
-        let prompt = prompt.trim().to_owned();
-        if prompt.is_empty() || prompt.len() > MAX_PROMPT_BYTES {
-            return self.submit_task(prompt).await;
-        }
-        // The saved message keeps a note of what was attached, and the files
-        // are saved beside it.
-        let noted = format!(
-            "{prompt}{}",
-            att::attachment_note(
-                &metas
-                    .iter()
-                    .map(|meta| meta.name.clone())
-                    .collect::<Vec<_>>()
-            )
-        );
-        let run_id = Uuid::new_v4();
-        self.prompt_files
-            .lock()
-            .map_err(|_| RuntimeError::StateLockPoisoned)?
-            .insert(
-                run_id,
-                PromptFiles {
-                    model_text: if blocks.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\n\n{}", blocks.join("\n\n"))
-                    },
-                    stored,
+        let names = metas
+            .iter()
+            .map(|meta| meta.name.clone())
+            .collect::<Vec<_>>();
+        Ok(AdmittedFiles {
+            note: att::attachment_note(&names),
+            held: PromptFiles {
+                model_text: if blocks.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n\n{}", blocks.join("\n\n"))
                 },
-            );
-        if !admitted.is_empty() {
-            self.prompt_images
-                .lock()
-                .map_err(|_| RuntimeError::StateLockPoisoned)?
-                .insert(run_id, admitted);
-        }
-        let completion = self
-            .submit_task_attempt(TaskSubmission {
-                id: Uuid::new_v4(),
-                run_id,
-                prompt: noted,
-                skill: None,
-                answer_contract: None,
-                target: SubmissionTarget {
-                    project_id: self.project_id,
-                    session_id: self.session_id(),
-                    workspace: self.workspace.root().to_path_buf(),
-                },
-            })
-            .await;
-        if let Ok(mut held) = self.prompt_files.lock() {
-            held.remove(&run_id);
-        }
-        if let Ok(mut held) = self.prompt_images.lock() {
-            held.remove(&run_id);
-        }
-        completion.result
+                stored,
+            },
+            pictures: admitted,
+        })
     }
 
     /// The file text the model reads after this run's prompt, or nothing.

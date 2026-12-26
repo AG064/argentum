@@ -760,7 +760,7 @@ pub struct ExtensionImageBinding {
 /// Largest picture the owner can attach to one message.
 pub const MAX_ATTACHED_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 /// Most pictures on one message.
-pub const MAX_ATTACHED_IMAGES: usize = 4;
+pub const MAX_ATTACHED_IMAGES: usize = argentum_domain::attachments::MAX_PICTURES;
 
 /// Media type and dimensions from a PNG or JPEG header, without decoding.
 fn attached_image_header(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {

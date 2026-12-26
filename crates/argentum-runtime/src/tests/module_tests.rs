@@ -654,6 +654,84 @@ async fn a_text_file_reaches_the_model_as_data_and_is_saved_with_the_message() {
 }
 
 #[tokio::test]
+async fn a_file_goes_to_the_chat_it_was_written_for_and_to_no_other() {
+    let fixture = Fixture::new().await;
+    let runtime = &fixture.owner.runtime;
+    let first = runtime.session_id();
+    let folder = fixture._directory.path().join(".agents/skills/notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: notes\ndescription: Writes notes\n---\n\nWrite short notes.\n",
+    )
+    .unwrap();
+    let message = |session_id, file| {
+        let submission = TaskSubmission {
+            id: argentum_domain::TaskId::new_v4(),
+            run_id: RunId::new_v4(),
+            target: SubmissionTarget {
+                project_id: runtime.project_id,
+                session_id,
+                workspace: runtime.workspace.root().to_path_buf(),
+            },
+            prompt: "Use this".into(),
+            skill: Some(runtime.select_skill("notes").expect("the skill")),
+            answer_contract: None,
+        };
+        let runtime = runtime.clone();
+        async move {
+            let done = runtime.submit_bound_task_with_files(submission, vec![file]);
+            tokio::time::timeout(WATCHDOG, done)
+                .await
+                .expect("run watchdog")
+        }
+    };
+    let stored = |session| {
+        let snapshot = runtime.conversation_snapshot(session).expect("snapshot");
+        snapshot.attachments.len()
+    };
+
+    // Another chat is selected meanwhile, so nothing is sent or kept.
+    runtime.dispatch(AppCommand::NewSession).await.unwrap();
+    let second = runtime.session_id();
+    assert_ne!(first, second);
+    let done = message(first, text_file("plan.md", "# Plan")).await;
+    assert!(!done.admitted);
+    assert!(matches!(
+        done.result,
+        Err(RuntimeError::SubmissionTargetChanged)
+    ));
+    assert!(fixture.requests.lock().unwrap().is_empty());
+    assert_eq!((stored(first), stored(second)), (0, 0));
+    assert!(runtime.prompt_files.lock().unwrap().is_empty());
+
+    let select = AppCommand::SelectSession { session_id: first };
+    runtime.dispatch(select).await.unwrap();
+    *fixture.call.lock().unwrap() = None;
+    let done = message(first, text_file("plan.md", "# Plan")).await;
+    assert!(done.admitted, "{:?}", done.result);
+    done.result.expect("a run with a file and a skill");
+    {
+        let requests = fixture.requests.lock().unwrap();
+        assert!(requests[0].prompt.contains("# Plan"));
+        let system = requests[0].system.as_deref().unwrap_or_default();
+        assert!(system.contains("Write short notes."));
+    }
+    assert_eq!((stored(first), stored(second)), (1, 0));
+    assert!(runtime.prompt_files.lock().unwrap().is_empty());
+
+    // A file that cannot be read keeps the whole message back.
+    let zip = argentum_domain::attachments::FileAttachment {
+        data_base64: "UEsDBAAA".into(),
+        ..text_file("export.zip", "")
+    };
+    let done = message(first, zip).await;
+    assert!(!done.admitted);
+    assert!(matches!(done.result, Err(RuntimeError::FilesRefused(_))));
+    assert_eq!(stored(first), 1);
+}
+
+#[tokio::test]
 async fn files_no_model_can_read_are_refused_with_a_reason_before_any_request() {
     let fixture = Fixture::new().await;
     let zip = argentum_domain::attachments::FileAttachment {

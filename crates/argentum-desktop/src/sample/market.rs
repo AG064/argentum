@@ -23,8 +23,11 @@ const SOME: [(&str, &str); 2] = [
     ("read", "Reads one page"),
 ];
 
+/// A file's name, its size and its checksum.
+type HubFile = (&'static str, u64, &'static str);
+
 /// Two models of Hugging Face, with files that are there.
-const FOUND: [(&str, &str, &[(&str, u64, &str)]); 2] = [
+const FOUND: [(&str, &str, &[HubFile]); 2] = [
     (
         "unsloth/gpt-oss-20b-GGUF",
         "Apache-2.0",
