@@ -12,9 +12,10 @@ publish = false
 [dependencies]
 argentum-domain.workspace = true
 pulldown-cmark.workspace = true
+serde_json.workspace = true
 time.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-argentum-harness.workspace = true
+argentum-harness = { workspace = true, features = ["extensions", "desktop-control"] }
 argentum-security.workspace = true

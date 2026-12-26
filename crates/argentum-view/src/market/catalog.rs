@@ -7,9 +7,15 @@
 
 use argentum_domain::UiColor;
 
-use super::{Area, Entry, Fits, Item, Kind, Need, Sign, Text, Variant};
+use super::{Area, Entry, Fits, Item, Kind, Need, Run, Sign, Text, Variant};
 
-pub const CHECKED: &str = "December 25, 2026";
+/// Whether a program of this computer can be a server. Only Windows can hold one to its
+/// limits so far.
+pub const PROGRAMS: bool = cfg!(windows);
+/// Whether models run on this system. llama.cpp is offered for Windows only.
+const MODELS: bool = cfg!(windows);
+
+pub const CHECKED: &str = "December 26, 2026";
 /// The module that MCP servers and skills work through.
 pub const EXTENSIONS: &str = "extension.external";
 /// The module that models of this computer run with.
@@ -110,6 +116,7 @@ fn key(name: &'static str) -> Option<Need> {
         name: t(name),
         example: t("Paste it here"),
         secret: true,
+        variable: t(""),
     })
 }
 
@@ -158,7 +165,7 @@ fn modules() -> Vec<Item> {
             "Finds pages for the agent",
             "The agent looks things up while it works. Choose who runs the search.",
         )
-        .words("internet google searxng tavily brave duckduckgo")
+        .words("internet google searxng tavily brave")
         .choice(
             "Search with",
             vec![
@@ -171,6 +178,7 @@ fn modules() -> Vec<Item> {
                         name: t("Server address"),
                         example: t("https://search.example.com"),
                         secret: false,
+                        variable: t(""),
                     }),
                 ),
                 service(
@@ -187,16 +195,6 @@ fn modules() -> Vec<Item> {
                     "$5 per 1,000 searches, $5 a month free, needs a card",
                     key("Brave Search key"),
                 ),
-                Variant {
-                    unofficial: true,
-                    ..service(
-                        "duckduckgo",
-                        "DuckDuckGo",
-                        "html.duckduckgo.com",
-                        "Free",
-                        None,
-                    )
-                },
             ],
         ),
         item(
@@ -330,16 +328,30 @@ fn modules() -> Vec<Item> {
                     does(Programs, "llama.cpp, reachable from this computer only"),
                     does(Files, "Models it downloaded"),
                 ],
+                run: Run::Engine,
                 ..Variant::default()
             }],
         ),
     ]
 }
 
+/// An MCP server that answers at an address, with nothing to install.
+fn remote(address: &'static str, need: Option<Need>, access: Vec<Entry>) -> Vec<Variant> {
+    vec![Variant {
+        id: t("remote"),
+        need,
+        access,
+        run: Run::Remote(t(address)),
+        ..Variant::default()
+    }]
+}
+
 fn servers() -> Vec<Item> {
     use Area::{Keys, Programs, Sends, Sites, Tools};
     use Kind::Server;
-    let token = || does(Keys, "GitHub token");
+    let tools = || asks(Tools, "Every tool it offers");
+    // The browser that every computer of its kind has.
+    let browser = if cfg!(windows) { "msedge" } else { "chrome" };
     vec![
         item(
             Server,
@@ -349,43 +361,25 @@ fn servers() -> Vec<Item> {
             "Issues, pull requests and code",
             "Works with your repositories: issues, pull requests, reviews and workflow runs.",
         )
-        .by("GitHub", "MIT", "https://github.com/github/github-mcp-server")
+        .by(
+            "GitHub",
+            "MIT",
+            "https://github.com/github/github-mcp-server",
+        )
         .words("git repository issue pr actions")
-        .through(EXTENSIONS)
         .suits(Sign::GitHub, "This project is on GitHub")
         .choice(
-            "Runs",
-            vec![
-                Variant {
-                    id: t("remote"),
-                    name: t("At GitHub"),
-                    need: key("GitHub token"),
-                    access: vec![
-                        does(Sites, "api.githubcopilot.com"),
-                        token(),
-                        does(Sends, "What each tool is given"),
-                        asks(Tools, "Every tool it offers"),
-                    ],
-                    ..Variant::default()
-                },
-                Variant {
-                    id: t("windows-x64"),
-                    name: t("On this computer"),
-                    version: t("2.4.2"),
-                    bytes: Some(10_060_420),
-                    sha256: Some(t(
-                        "56b1fdcaa3a1cb6b596a8ca22a37e5d597846553ad9b7f551eada6651ad63aa0",
-                    )),
-                    need: key("GitHub token"),
-                    access: vec![
-                        does(Programs, "github-mcp-server"),
-                        does(Sites, "api.github.com"),
-                        token(),
-                        asks(Tools, "Every tool it offers"),
-                    ],
-                    ..Variant::default()
-                },
-            ],
+            "",
+            remote(
+                "https://api.githubcopilot.com/mcp/",
+                key("GitHub token"),
+                vec![
+                    does(Sites, "api.githubcopilot.com"),
+                    does(Keys, "GitHub token"),
+                    does(Sends, "What each tool is given"),
+                    tools(),
+                ],
+            ),
         ),
         item(
             Server,
@@ -400,21 +394,25 @@ fn servers() -> Vec<Item> {
             "Apache-2.0",
             "https://github.com/microsoft/playwright-mcp",
         )
-        .words("browser chrome test automation")
-        .through(EXTENSIONS)
+        .words("browser chrome edge test automation")
         .suits(Sign::Browser, "This project has browser tests")
         .choice(
             "",
             vec![Variant {
                 id: t("npm"),
                 version: t("0.0.88"),
-                bytes: Some(101_195),
                 requires: Some(t("Node.js")),
                 access: vec![
                     does(Programs, "Node.js and a browser"),
+                    does(Sites, "registry.npmjs.org, for its own files"),
                     does(Sites, "Any address its browser opens"),
-                    asks(Tools, "Every tool it offers"),
+                    tools(),
                 ],
+                run: Run::Node {
+                    package: t("@playwright/mcp@0.0.88"),
+                    day: t("2026-12-26"),
+                    args: vec![t("--browser"), t(browser)],
+                },
                 ..Variant::default()
             }],
         ),
@@ -428,83 +426,191 @@ fn servers() -> Vec<Item> {
         )
         .by("Upstash", "MIT", "https://github.com/upstash/context7")
         .words("docs api reference packages")
-        .through(EXTENSIONS)
         .choice(
             "",
-            vec![Variant {
-                id: t("remote"),
-                access: vec![
+            remote(
+                "https://mcp.context7.com/mcp",
+                None,
+                vec![
                     does(Sites, "mcp.context7.com"),
                     does(Sends, "The library and the question"),
-                    asks(Tools, "Every tool it offers"),
+                    tools(),
                 ],
-                ..Variant::default()
-            }],
+            ),
         ),
         item(
             Server,
-            "server.postgres",
-            "Pg",
-            "Postgres",
-            "Reads and tunes a database",
-            "Shows tables, runs queries and explains slow ones. It starts in read-only mode.",
+            "server.deepwiki",
+            "Dw",
+            "DeepWiki",
+            "Explains public repositories",
+            "Answers questions about a public GitHub repository from pages written about its code.",
         )
         .by(
-            "Crystal DBA",
-            "MIT",
-            "https://github.com/crystaldba/postgres-mcp",
+            "Cognition",
+            "",
+            "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
         )
-        .words("sql database query index")
-        .through(EXTENSIONS)
-        .suits(Sign::Postgres, "This project uses Postgres")
+        .words("docs github code wiki devin")
         .choice(
             "",
-            vec![Variant {
-                id: t("pypi"),
-                version: t("0.4.0"),
-                requires: Some(t("Python and uv")),
-                need: Some(Need {
-                    name: t("Database address"),
-                    example: t("postgres://"),
-                    secret: true,
-                }),
-                access: vec![
-                    does(Programs, "Python, in read-only mode"),
-                    does(Sites, "The database you enter"),
-                    does(Keys, "Database address"),
-                    asks(Tools, "Every tool it offers"),
+            remote(
+                "https://mcp.deepwiki.com/mcp",
+                None,
+                vec![
+                    does(Sites, "mcp.deepwiki.com"),
+                    does(Sends, "The repository and the question"),
+                    tools(),
                 ],
-                ..Variant::default()
-            }],
+            ),
+        ),
+        item(
+            Server,
+            "server.microsoft-learn",
+            "Ms",
+            "Microsoft Learn",
+            "Documentation of Windows, .NET and Azure",
+            "Searches the documentation of Microsoft and finds code samples in it.",
+        )
+        .by(
+            "Microsoft",
+            "CC-BY-4.0",
+            "https://github.com/MicrosoftDocs/mcp",
+        )
+        .words("docs csharp dotnet windows powershell azure")
+        .suits(Sign::Microsoft, "This project uses .NET")
+        .choice(
+            "",
+            remote(
+                "https://learn.microsoft.com/api/mcp",
+                None,
+                vec![
+                    does(Sites, "learn.microsoft.com"),
+                    does(Sends, "The words it searches for"),
+                    tools(),
+                ],
+            ),
+        ),
+        item(
+            Server,
+            "server.huggingface",
+            "Hf",
+            "Hugging Face",
+            "Finds models, data and papers",
+            "Searches the models, datasets, demos and papers on Hugging Face.",
+        )
+        .by(
+            "Hugging Face",
+            "MIT",
+            "https://github.com/huggingface/hf-mcp-server",
+        )
+        .words("ai datasets spaces hub machine learning")
+        .choice(
+            "",
+            remote(
+                "https://huggingface.co/mcp",
+                None,
+                vec![
+                    does(Sites, "huggingface.co"),
+                    does(Sends, "The words it searches for"),
+                    tools(),
+                ],
+            ),
+        ),
+        item(
+            Server,
+            "server.cloudflare-docs",
+            "Cf",
+            "Cloudflare docs",
+            "Documentation of Cloudflare",
+            "Searches the documentation of Workers, Pages, R2 and the rest of Cloudflare.",
+        )
+        .by(
+            "Cloudflare",
+            "Apache-2.0",
+            "https://github.com/cloudflare/mcp-server-cloudflare",
+        )
+        .words("docs workers pages wrangler")
+        .suits(Sign::Cloudflare, "This project runs on Cloudflare")
+        .choice(
+            "",
+            remote(
+                "https://docs.mcp.cloudflare.com/mcp",
+                None,
+                vec![
+                    does(Sites, "docs.mcp.cloudflare.com"),
+                    does(Sends, "The words it searches for"),
+                    tools(),
+                ],
+            ),
         ),
     ]
+    .into_iter()
+    .map(|server| server.through(EXTENSIONS))
+    .collect()
 }
 
+/// The commit of `anthropics/skills` that was read.
+const SKILLS: &str = "719bc4d770751e89b8937629f83a2f87bcdef070";
+const APACHE: &str = "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362";
+
 fn skills() -> Vec<Item> {
-    let skill = |id, mark, name, line, about, folder: &'static str, bytes| {
-        item(Kind::Skill, id, mark, name, line, about)
-            .by("Anthropic", "Apache-2.0", folder)
+    let skill = |id,
+                 mark,
+                 name,
+                 line,
+                 about,
+                 folder,
+                 bytes,
+                 files: Vec<(&'static str, &'static str)>| {
+        let mut access = vec![does(Area::Files, "Reads its own folder")];
+        // Scripts in a skill run like any other command.
+        if files.iter().any(|(path, _)| path.ends_with(".py")) {
+            access.push(asks(Area::Programs, "Its scripts"));
+        }
+        let mut skill = item(Kind::Skill, id, mark, name, line, about)
+            .by("Anthropic", "Apache-2.0", "")
             .through(EXTENSIONS)
             .choice(
                 "",
                 vec![Variant {
                     id: t("folder"),
-                    version: t("719bc4d"),
+                    version: t(SKILLS.split_at(7).0),
                     bytes: Some(bytes),
-                    access: vec![does(Area::Files, "Reads its own folder")],
+                    access,
+                    run: Run::Files {
+                        base: format!(
+                            "https://raw.githubusercontent.com/anthropics/skills/{SKILLS}/skills/{folder}/"
+                        )
+                        .into(),
+                        files: files.into_iter().map(|(at, sum)| (t(at), t(sum))).collect(),
+                    },
                     ..Variant::default()
                 }],
-            )
+            );
+        let page = format!("https://github.com/anthropics/skills/tree/{SKILLS}/skills/{folder}");
+        skill.source = Some(page.into());
+        skill
     };
-    let mut skills = vec![
+    vec![
         skill(
             "skill.frontend-design",
             "Fd",
             "Frontend design",
             "Layout, type and color of a page",
             "Guides the agent when it designs a page, so the result does not look like a template.",
-            "https://github.com/anthropics/skills/tree/main/skills/frontend-design",
+            "frontend-design",
             19_564,
+            vec![
+                (
+                    "LICENSE.txt",
+                    "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+                ),
+                (
+                    "SKILL.md",
+                    "d91970639e9f5c37682ac7ab60094d35f1c7c1f38d731bd56396563aee10c1d3",
+                ),
+            ],
         )
         .words("ui css web design"),
         skill(
@@ -513,8 +619,31 @@ fn skills() -> Vec<Item> {
             "Web app testing",
             "Tests a local web app in a browser",
             "Shows the agent how to test a web app that runs on this computer, with Playwright.",
-            "https://github.com/anthropics/skills/tree/main/skills/webapp-testing",
+            "webapp-testing",
             22_394,
+            vec![
+                ("LICENSE.txt", APACHE),
+                (
+                    "SKILL.md",
+                    "51b7349e77ec63b7744a6f63647e7566a0b4d2e301121cc10e8c2113af6556a2",
+                ),
+                (
+                    "examples/console_logging.py",
+                    "ea46877289acb82da7e7ce59d0bc37c8977cd57e2a006d0c88d7a1c625bf95da",
+                ),
+                (
+                    "examples/element_discovery.py",
+                    "d63c89604a22f8845d724e95dda45db49b1bf57c25ce0a83afbb7b8da3d402f0",
+                ),
+                (
+                    "examples/static_html_automation.py",
+                    "9d533aafb875ee3ab8b8ebf8f5b9003ac8d999da3d09b285cce252e623140064",
+                ),
+                (
+                    "scripts/with_server.py",
+                    "b0dcf4918935b795f4eda9821579b9902119235ff4447f687a30286e7d0925fd",
+                ),
+            ],
         )
         .words("playwright browser qa"),
         skill(
@@ -523,19 +652,54 @@ fn skills() -> Vec<Item> {
             "MCP builder",
             "Writes a new MCP server",
             "Guides the agent through planning, writing and testing an MCP server.",
-            "https://github.com/anthropics/skills/tree/main/skills/mcp-builder",
+            "mcp-builder",
             159_159,
+            vec![
+                ("LICENSE.txt", APACHE),
+                (
+                    "SKILL.md",
+                    "b483b56d6673134497e45489c317f26ae0f1429c194db0297e43073e17e6748c",
+                ),
+                (
+                    "reference/evaluation.md",
+                    "8c99479f8a2d22a636c38e274537aac3610879e26f34e0709825077c4576f427",
+                ),
+                (
+                    "reference/mcp_best_practices.md",
+                    "80fb4369a349447cf18ecdd7494fe7938b6065377e9f08c077cec411093a3007",
+                ),
+                (
+                    "reference/node_mcp_server.md",
+                    "ee3c95d812e450f6168b734390d0c9ef6f8ebeef041d73a122c972dfbd4d476a",
+                ),
+                (
+                    "reference/node_mcp_server_v2.md",
+                    "49b2fe48f33910b743ae3a56353fffa5d5f252f531053f24f2da4e5914c0d3aa",
+                ),
+                (
+                    "reference/python_mcp_server.md",
+                    "2da52f77e675191014ca2e146a4b95aa04d0ca7dd7e2b100322df15ade685e80",
+                ),
+                (
+                    "scripts/connections.py",
+                    "9403668a2041568772082a8b334122c1f88daf0541fb393af4522d0094a47a6e",
+                ),
+                (
+                    "scripts/evaluation.py",
+                    "49ed1d17cdce5da101b210197740713f49b935c29d4f339542a14b132658e6f7",
+                ),
+                (
+                    "scripts/example_evaluation.xml",
+                    "9272b348ddcc4b06ba562367ccd0770e018158c0068ac5116d5e34aaeff8777a",
+                ),
+                (
+                    "scripts/requirements.txt",
+                    "d5d7558b2368ecea9dfeed7d1fbc71ee9e0750bebd1282faa527d528a344c3c7",
+                ),
+            ],
         )
         .words("tools server python typescript"),
-    ];
-    // Scripts in a skill run like any other command.
-    for skill in &mut skills {
-        if skill.id != "skill.frontend-design" {
-            let runs = asks(Area::Programs, "Its scripts");
-            skill.variants[0].access.push(runs);
-        }
-    }
-    skills
+    ]
 }
 
 struct File(&'static str, u64, &'static str, Fits);
@@ -544,7 +708,13 @@ struct File(&'static str, u64, &'static str, Fits);
 /// runtime replaces them with those of the computer it runs on.
 fn models() -> Vec<Item> {
     use Fits::{Graphics, Split, TooLarge};
-    let model = |id, mark, name, line, about, files: Vec<File>| {
+    let model = |id,
+                 mark,
+                 name,
+                 line,
+                 about,
+                 (repo, stem): (&'static str, &'static str),
+                 files: Vec<File>| {
         let variants = files
             .into_iter()
             .map(|File(name, bytes, sha256, fits)| Variant {
@@ -553,6 +723,10 @@ fn models() -> Vec<Item> {
                 bytes: Some(bytes),
                 sha256: Some(t(sha256)),
                 fits: Some(fits),
+                run: Run::Hub {
+                    repo: t(repo),
+                    file: format!("{stem}-{name}.gguf").into(),
+                },
                 ..Variant::default()
             });
         item(Kind::Model, id, mark, name, line, about)
@@ -566,6 +740,7 @@ fn models() -> Vec<Item> {
             "Qwen3.5 9B",
             "All-round, quick on a graphics card",
             "A small all-round model for chat, code and tools.",
+            ("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B"),
             vec![
                 File(
                     "Q3_K_M",
@@ -605,6 +780,7 @@ fn models() -> Vec<Item> {
             "Qwen3.5 4B",
             "For older graphics cards",
             "A small model for short answers and simple edits.",
+            ("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B"),
             vec![
                 File(
                     "Q4_K_M",
@@ -632,6 +808,7 @@ fn models() -> Vec<Item> {
             "Gemma 4 12B",
             "Writing and languages",
             "A mid-size model that writes well in many languages.",
+            ("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it"),
             vec![
                 File(
                     "Q3_K_M",
@@ -671,6 +848,7 @@ fn models() -> Vec<Item> {
             "Qwen3 Coder Next",
             "Large, for code",
             "A large model for long coding work. It needs a lot of memory.",
+            ("unsloth/Qwen3-Coder-Next-GGUF", "Qwen3-Coder-Next"),
             vec![
                 File(
                     "UD-Q2_K_XL",
@@ -794,5 +972,17 @@ pub fn catalog() -> Vec<Item> {
     items.extend(skills());
     items.extend(models());
     items.extend(themes());
+    items
+}
+
+/// The items that work on this system.
+pub fn offered() -> Vec<Item> {
+    let mut items = catalog();
+    let is_program = |one: &Variant| matches!(one.run, Run::Node { .. } | Run::Program(_));
+    items.retain_mut(|item| {
+        item.variants.retain(|one| PROGRAMS || !is_program(one));
+        let model = item.kind == Kind::Model || item.id == ENGINE;
+        !item.variants.is_empty() && (MODELS || !model)
+    });
     items
 }

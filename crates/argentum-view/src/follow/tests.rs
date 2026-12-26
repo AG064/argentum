@@ -313,6 +313,17 @@ fn typed_text_and_hashes_never_show() {
 }
 
 #[test]
+fn a_tool_of_a_server_goes_by_the_servers_name() {
+    let mut run = Run::default();
+    for target in ["Tickets: its tools", "Tickets: read"] {
+        run.call("extension", target, target, ToolResultState::Succeeded);
+    }
+    let shown = format!("{:?}", run.turn.steps());
+    assert!(shown.contains("Looked at Tickets"), "{shown}");
+    assert!(shown.contains("Used Tickets") && shown.contains("read"));
+}
+
+#[test]
 fn a_search_shows_what_it_looked_for() {
     let mut turn = Turn::new("");
     let mut follow = Follow::default();

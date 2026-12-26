@@ -461,6 +461,12 @@ fn other(tool: &str, target: &str) -> (String, String) {
             "What was typed is hidden".to_owned(),
         );
     }
+    if let Some((server, what)) = target.split_once(": ").filter(|_| tool == "extension") {
+        return match what {
+            "its tools" | "its resources" => (format!("Looked at {server}"), String::new()),
+            what => (format!("Used {server}"), what.to_owned()),
+        };
+    }
     let name = match tool {
         "git_read" => "Looked at Git",
         "git_write" => "Changed Git",
@@ -472,7 +478,7 @@ fn other(tool: &str, target: &str) -> (String, String) {
         "read_output" => "Read more of an output",
         "desktop_look" | "desktop_list_windows" | "desktop_inspect" => "Looked at the open windows",
         "desktop_screenshot" => "Took a picture of a window",
-        "extension" => "Used an extension",
+        "extension" => "Looked at the connected servers",
         _ => "",
     };
     if name.is_empty() {

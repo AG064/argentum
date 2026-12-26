@@ -138,6 +138,33 @@ impl Mode {
     }
 }
 
+/// Tools the Verification mode can take on and stay what it is.
+const VERIFIES: [&str; 12] = [
+    "tool.list-directory",
+    "tool.file-metadata",
+    "tool.read-text",
+    "tool.read-binary-metadata",
+    "tool.search-text",
+    "tool.search-filenames",
+    "tool.read-output",
+    "tool.ui-inspect",
+    "tool.app-inspect",
+    "tool.edit-text",
+    "model.delegate-readonly",
+    "verification.runner",
+];
+
+impl Mode {
+    /// Whether turning this tool on by hand makes a mode of its own, in which what is on
+    /// runs without asking.
+    pub fn frees(self, tool: &Tool) -> bool {
+        !matches!(self, Self::FullAccess | Self::Developer | Self::Custom)
+            && !tool.module
+            && tool.id != "verification.supplemental-rust"
+            && !(self == Self::Verification && VERIFIES.contains(&tool.id))
+    }
+}
+
 /// A tool with its own switch.
 #[derive(Clone, Copy, Debug)]
 pub struct Tool {
@@ -340,6 +367,30 @@ mod tests {
                         decide(&policy, area, git),
                         "{mode:?} {area:?}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_switch_that_ends_the_questions_is_known_as_one() {
+        let registry = HarnessRegistry::built_in().expect("registry");
+        for mode in Mode::SCALE.into_iter().chain(Mode::MORE) {
+            let policy = registry
+                .apply_execution_profile(&HarnessExecutionPolicy::default(), mode.id())
+                .unwrap_or_else(|_| panic!("{}", mode.id()));
+            for tool in TOOLS {
+                if registry.capability_is_enabled(&policy, tool.id) {
+                    continue;
+                }
+                let Ok(next) = registry.owner_set_capability_enabled(&policy, tool.id, true) else {
+                    // It needs another one first.
+                    continue;
+                };
+                let freed = next.runs_without_asking() && !policy.runs_without_asking();
+                assert_eq!(freed, mode.frees(tool), "{mode:?} {}", tool.id);
+                if tool.module && mode.access(Area::Commands) != Access::Off {
+                    assert_eq!(next.profile_id, policy.profile_id, "{mode:?} {}", tool.id);
                 }
             }
         }

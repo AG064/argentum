@@ -8,15 +8,16 @@
 //! policy decides, and the runtime checks each change again.
 
 mod catalog;
+mod shelf;
 
-use std::{borrow::Cow, collections::BTreeMap};
+use std::borrow::Cow;
 
 use argentum_domain::UiColor;
 
 pub use crate::settings::By;
-use crate::words::{rank, terms};
 
-pub use catalog::{catalog, CHECKED, ENGINE, EXTENSIONS};
+pub use catalog::{catalog, offered, CHECKED, ENGINE, EXTENSIONS, PROGRAMS};
+pub use shelf::{agreed_to, Have, Hub, Loading, Shelf};
 
 pub type Text = Cow<'static, str>;
 
@@ -58,11 +59,6 @@ impl Kind {
             Self::Theme => "Theme",
         }
     }
-
-    /// Models and themes are chosen where they are used. The others run or do not.
-    pub fn has_switch(self) -> bool {
-        matches!(self, Self::Module | Self::Server | Self::Skill)
-    }
 }
 
 /// What an entry of the access is about.
@@ -78,6 +74,16 @@ pub enum Area {
 }
 
 impl Area {
+    pub const ALL: [Self; 7] = [
+        Self::Sites,
+        Self::Files,
+        Self::Programs,
+        Self::Device,
+        Self::Sends,
+        Self::Keys,
+        Self::Tools,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Sites => "Websites",
@@ -130,6 +136,8 @@ pub struct Need {
     pub example: Text,
     /// Never shown again after it was typed.
     pub secret: bool,
+    /// The environment variable a program reads it from.
+    pub variable: Text,
 }
 
 impl Need {
@@ -169,6 +177,35 @@ impl Fits {
     }
 }
 
+/// Where an item comes from, and how it runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Run {
+    /// It is part of Argentum.
+    #[default]
+    Built,
+    /// llama.cpp, from its own releases.
+    Engine,
+    /// A model file on Hugging Face.
+    Hub { repo: Text, file: Text },
+    /// An MCP server at an address.
+    Remote(Text),
+    /// An MCP server that Node.js gets and runs. Nothing newer than the day is used.
+    Node {
+        package: Text,
+        day: Text,
+        args: Vec<Text>,
+    },
+    /// A program of this computer, with its arguments.
+    Program(Text),
+    /// Files below an address, each with its checksum.
+    Files {
+        base: Text,
+        files: Vec<(Text, Text)>,
+    },
+    /// A folder of this computer.
+    Folder(Text),
+}
+
 /// One way to have an item: another service, another place to run, another size.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Variant {
@@ -184,8 +221,26 @@ pub struct Variant {
     pub need: Option<Need>,
     pub access: Vec<Entry>,
     pub fits: Option<Fits>,
-    /// Not made with the service, so it may stop working.
-    pub unofficial: bool,
+    pub run: Run,
+}
+
+impl Variant {
+    /// The file of a model.
+    pub fn file(&self) -> Option<&str> {
+        match &self.run {
+            Run::Hub { file, .. } if !file.is_empty() => Some(file),
+            _ => None,
+        }
+    }
+
+    /// What the list has of it now.
+    pub fn release(&self) -> Release {
+        Release {
+            version: self.version.clone(),
+            bytes: self.bytes,
+            access: self.access.clone(),
+        }
+    }
 }
 
 /// What a project shows about itself, found in its own files.
@@ -193,7 +248,8 @@ pub struct Variant {
 pub enum Sign {
     GitHub,
     Browser,
-    Postgres,
+    Microsoft,
+    Cloudflare,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,7 +303,26 @@ impl Item {
 
     /// Whether it is part of Argentum and has nothing to download.
     pub fn comes_along(&self) -> bool {
-        self.kind == Kind::Module && self.variants.iter().all(|one| one.bytes.is_none())
+        self.kind == Kind::Module && self.id != ENGINE
+    }
+
+    /// Whether it is on or off. Models, themes and what runs the models are here or not.
+    pub fn has_switch(&self) -> bool {
+        matches!(self.kind, Kind::Module | Kind::Server | Kind::Skill) && self.id != ENGINE
+    }
+
+    /// Where a model is on Hugging Face.
+    pub fn repo(&self) -> Option<&str> {
+        self.variants.iter().find_map(|variant| match &variant.run {
+            Run::Hub { repo, .. } if !repo.is_empty() => Some(repo.as_ref()),
+            _ => None,
+        })
+    }
+
+    /// The place of a model whose files were not read yet.
+    pub fn unread(&self) -> Option<&str> {
+        let none = self.variants.iter().all(|variant| variant.file().is_none());
+        self.repo().filter(|_| none)
     }
 }
 
@@ -256,36 +331,6 @@ pub struct Release {
     pub version: Text,
     pub bytes: Option<u64>,
     pub access: Vec<Entry>,
-}
-
-/// An item that is here.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Have {
-    pub variant: Text,
-    pub version: Text,
-    pub on: bool,
-    /// The access that was read when it was last turned on.
-    pub agreed: Vec<Entry>,
-    /// The variants whose key or address is saved.
-    pub answered: Vec<Text>,
-    /// The variants that are downloaded.
-    pub ready: Vec<Text>,
-    pub update: Option<Release>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Loading {
-    pub variant: Text,
-    pub done: u64,
-    pub total: u64,
-    /// Set where this replaces an older version.
-    pub release: Option<Release>,
-}
-
-impl Loading {
-    pub fn part(&self) -> f32 {
-        self.done as f32 / self.total.max(1) as f32
-    }
 }
 
 /// Everything there is to read before a yes.
@@ -318,598 +363,10 @@ pub enum Refused {
     Access,
     /// The address or program cannot be used.
     Address,
+    /// The name of a key is not one a program can read.
+    Key,
     /// There is one of that name.
     Name,
-}
-
-/// The items, and what of them is here.
-#[derive(Clone, Debug, Default)]
-pub struct Shelf {
-    items: Vec<Item>,
-    have: BTreeMap<Text, Have>,
-    loading: BTreeMap<Text, Loading>,
-    /// What the last removal or module took.
-    taken: Option<Taken>,
-}
-
-/// What one change took, so that only this comes back.
-#[derive(Clone, Debug)]
-struct Taken {
-    /// It was removed from this place in the list.
-    gone: Option<(usize, Item, Have)>,
-    /// These were turned off.
-    off: Vec<Text>,
-}
-
-impl Shelf {
-    pub fn new(items: Vec<Item>) -> Self {
-        Self {
-            items,
-            ..Self::default()
-        }
-    }
-
-    pub fn items(&self) -> &[Item] {
-        &self.items
-    }
-
-    pub fn find(&self, id: &str) -> Option<&Item> {
-        self.items.iter().find(|item| item.id == id)
-    }
-
-    pub fn have(&self, id: &str) -> Option<&Have> {
-        self.have.get(id)
-    }
-
-    pub fn loading(&self, id: &str) -> Option<&Loading> {
-        self.loading.get(id)
-    }
-
-    pub fn is_on(&self, id: &str) -> bool {
-        self.have(id).is_some_and(|have| have.on)
-    }
-
-    /// Everything of a kind that is here or on its way, by name.
-    pub fn here(&self, kind: Kind) -> Vec<&Item> {
-        let mut here: Vec<&Item> = self
-            .items
-            .iter()
-            .filter(|item| item.kind == kind)
-            .filter(|item| self.have(&item.id).is_some() || self.loading(&item.id).is_some())
-            .collect();
-        here.sort_by_key(|item| item.name.to_lowercase());
-        here
-    }
-
-    /// The modules that are on.
-    pub fn modules(&self) -> impl Iterator<Item = &str> {
-        self.items
-            .iter()
-            .filter(|item| item.kind == Kind::Module && self.is_on(&item.id))
-            .map(|item| item.id.as_ref())
-    }
-
-    /// The variant that is here, or the one to suggest.
-    pub fn chosen<'a>(&'a self, item: &'a Item) -> &'a Variant {
-        self.have(&item.id)
-            .map(|have| have.variant.as_ref())
-            .or_else(|| self.loading(&item.id).map(|one| one.variant.as_ref()))
-            .and_then(|id| item.variant(id))
-            .unwrap_or_else(|| item.best())
-    }
-
-    /// What this project could use and does not have.
-    pub fn suggested(&self, signs: &[Sign]) -> Vec<&Item> {
-        self.items
-            .iter()
-            .filter(|item| self.have(&item.id).is_none() && !item.found)
-            .filter(|item| {
-                item.suits
-                    .as_ref()
-                    .is_some_and(|one| signs.contains(&one.0))
-            })
-            .collect()
-    }
-
-    /// Finds items by name, by what they do and by who makes them. Asks nobody.
-    pub fn search(&self, text: &str, kind: Option<Kind>) -> Vec<&Item> {
-        let terms = terms(text);
-        let mut found: Vec<(usize, &Item)> = self
-            .items
-            .iter()
-            .filter(|item| kind.is_none_or(|kind| item.kind == kind))
-            .filter(|item| !item.found || self.have(&item.id).is_some())
-            .filter_map(|item| {
-                let variants: Vec<&str> = item.variants.iter().map(|one| &*one.name).collect();
-                let around = format!(
-                    "{} {} {} {} {}",
-                    item.line,
-                    item.publisher,
-                    item.words,
-                    item.kind.label(),
-                    variants.join(" ")
-                );
-                rank(&terms, &item.name, &around).map(|rank| (rank, item))
-            })
-            .collect();
-        found.sort_by_key(|(rank, _)| *rank);
-        found.into_iter().map(|(_, item)| item).collect()
-    }
-
-    // Changes
-
-    fn known(&self, id: &str, by: By) -> Result<&Item, Refused> {
-        if by == By::Agent {
-            return Err(Refused::Owner);
-        }
-        self.find(id).ok_or(Refused::Unknown)
-    }
-
-    /// Gets an item. It is off when it arrives.
-    pub fn get(&mut self, id: &str, variant: &str, by: By) -> Result<(), Refused> {
-        let item = self.known(id, by)?;
-        let variant = item.variant(variant).ok_or(Refused::Unknown)?.clone();
-        let id = item.id.clone();
-        self.touched(&id);
-        if let Some(total) = variant.bytes {
-            let started = Loading {
-                variant: variant.id,
-                done: 0,
-                total,
-                release: None,
-            };
-            self.loading.insert(id, started);
-        } else {
-            self.put(id, &variant);
-        }
-        Ok(())
-    }
-
-    /// Something is here. Where another variant runs, that one goes on until the owner
-    /// turns this one on.
-    fn put(&mut self, id: Text, variant: &Variant) {
-        let runs = self.find(&id).is_some_and(|item| item.kind.has_switch());
-        match self.have.get_mut(&id) {
-            Some(have) if runs => {
-                if !have.ready.contains(&variant.id) {
-                    have.ready.push(variant.id.clone());
-                }
-            }
-            _ => {
-                self.have.insert(
-                    id,
-                    Have {
-                        variant: variant.id.clone(),
-                        version: variant.version.clone(),
-                        on: false,
-                        agreed: Vec::new(),
-                        answered: Vec::new(),
-                        ready: vec![variant.id.clone()],
-                        update: None,
-                    },
-                );
-            }
-        }
-    }
-
-    /// More of a download is here. True when it was the last part, checked.
-    pub fn arrived(&mut self, id: &str, bytes: u64) -> bool {
-        let Some(loading) = self.loading.get_mut(id) else {
-            return false;
-        };
-        loading.done = loading.total.min(loading.done + bytes);
-        if loading.done < loading.total {
-            return false;
-        }
-        let (variant, release) = (loading.variant.clone(), loading.release.take());
-        self.loading.remove(id);
-        if let Some(release) = release {
-            self.replace(id, release);
-            return true;
-        }
-        let found = self.find(id).and_then(|item| {
-            let variant = item.variant(&variant)?.clone();
-            Some((item.id.clone(), variant))
-        });
-        if let Some((id, variant)) = found {
-            self.put(id, &variant);
-        }
-        true
-    }
-
-    pub fn cancel(&mut self, id: &str) {
-        self.loading.remove(id);
-    }
-
-    /// What there is to read before an item is turned on with this variant.
-    pub fn review(&self, id: &str, variant: &str) -> Option<Review> {
-        let item = self.find(id)?;
-        let variant = item.variant(variant)?;
-        let have = self.have(id).filter(|have| have.variant == variant.id);
-        let parent = item.parent.as_deref().filter(|parent| !self.is_on(parent));
-        let parent = parent.and_then(|parent| self.find(parent));
-        let mut access = variant.access.clone();
-        // What a module reaches only through this item is already said.
-        access.sort_by_key(|entry| entry.area);
-        let compared = compare(have.map_or(&[], |have| &have.agreed), &access);
-        Some(Review {
-            item: item.id.clone(),
-            variant: variant.id.clone(),
-            access,
-            compared,
-            need: variant
-                .need
-                .clone()
-                .filter(|_| !self.is_answered(id, &variant.id)),
-            parent: parent.map(|parent| parent.name.clone()),
-            update: None,
-        })
-    }
-
-    pub fn is_ready(&self, id: &str, variant: &str) -> bool {
-        self.have(id)
-            .is_some_and(|have| have.ready.iter().any(|one| one == variant))
-    }
-
-    pub fn is_answered(&self, id: &str, variant: &str) -> bool {
-        self.have(id)
-            .is_some_and(|have| have.answered.iter().any(|one| one == variant))
-    }
-
-    /// Whether a switch can turn it on at once: nothing is missing, and it reaches
-    /// nothing that was not agreed to before.
-    pub fn is_agreed(&self, id: &str) -> bool {
-        self.have(id)
-            .and_then(|have| self.review(id, &have.variant))
-            .is_some_and(|review| {
-                review.need.is_none()
-                    && review.parent.is_none()
-                    && review.compared.new.is_empty()
-                    && self.have(id).is_some_and(|have| !have.agreed.is_empty())
-            })
-    }
-
-    /// Turns an item on after its access was read. `answered` says that what it needs
-    /// was typed and saved.
-    pub fn turn_on(&mut self, review: &Review, answered: bool, by: By) -> Result<(), Refused> {
-        let item = self.known(&review.item, by)?;
-        let variant = item.variant(&review.variant).ok_or(Refused::Unknown)?;
-        if !item.kind.has_switch() {
-            return Err(Refused::Unknown);
-        }
-        let now = self
-            .review(&review.item, &review.variant)
-            .ok_or(Refused::Unknown)?;
-        if now.access != review.access || now.parent != review.parent {
-            return Err(Refused::Access);
-        }
-        if now.need.is_some() && !answered {
-            return Err(Refused::Missing);
-        }
-        if variant.bytes.is_some() && !self.is_ready(&review.item, &variant.id) {
-            return Err(Refused::NotHere);
-        }
-        let (id, parent, variant) = (item.id.clone(), item.parent.clone(), variant.clone());
-        self.touched(&id);
-        if let Some(parent) = parent.filter(|parent| !self.is_on(parent)) {
-            let first = self.find(&parent).map(|parent| parent.best().clone());
-            let first = first.ok_or(Refused::Unknown)?;
-            self.touched(&parent);
-            if self.have(&parent).is_none() {
-                self.put(parent.clone(), &first);
-            }
-            if let Some(have) = self.have.get_mut(&parent) {
-                have.on = true;
-                have.agreed = first.access;
-            }
-        }
-        self.put(id.clone(), &variant);
-        if let Some(have) = self.have.get_mut(&id) {
-            if have.variant != variant.id {
-                have.variant = variant.id.clone();
-                have.version = variant.version;
-                have.update = None;
-            }
-            have.on = true;
-            have.agreed = now.access;
-            if variant.need.is_some() && !have.answered.contains(&variant.id) {
-                have.answered.push(variant.id);
-            }
-        }
-        Ok(())
-    }
-
-    /// Notes that a key was saved, or removed. Without it the item cannot run.
-    pub fn answer(&mut self, id: &str, variant: &str, saved: bool) {
-        self.touched(id);
-        if let Some(have) = self.have.get_mut(id) {
-            have.answered.retain(|one| one != variant);
-            if saved {
-                have.answered.push(variant.to_owned().into());
-            } else if have.variant == variant {
-                have.on = false;
-            }
-        }
-    }
-
-    /// Turns an item off, and with a module everything that works through it. Returns
-    /// how many others went off with it, which can be taken back.
-    pub fn turn_off(&mut self, id: &str) -> usize {
-        self.touched(id);
-        let off: Vec<Text> = self
-            .items
-            .iter()
-            .filter(|item| item.id == id || item.parent.as_deref() == Some(id))
-            .filter(|item| self.is_on(&item.id))
-            .map(|item| item.id.clone())
-            .collect();
-        for id in &off {
-            if let Some(have) = self.have.get_mut(id) {
-                have.on = false;
-            }
-        }
-        let others = off.iter().filter(|one| *one != id).count();
-        if others > 0 {
-            self.taken = Some(Taken { gone: None, off });
-        }
-        others
-    }
-
-    /// The owner changed this one since, so what was taken stays as it is now.
-    fn touched(&mut self, id: &str) {
-        let about = |one: &str| {
-            one == id || self.find(one).and_then(|item| item.parent.as_deref()) == Some(id)
-        };
-        let changed = self.taken.as_ref().is_some_and(|taken| {
-            taken.off.iter().any(|one| about(one))
-                || taken
-                    .gone
-                    .as_ref()
-                    .is_some_and(|(_, item, _)| item.id == id || item.parent.as_deref() == Some(id))
-        });
-        if changed {
-            self.taken = None;
-        }
-    }
-
-    // Updates
-
-    /// A newer version was found.
-    pub fn offer(&mut self, id: &str, release: Release) {
-        if let Some(have) = self.have.get_mut(id) {
-            have.update = Some(release);
-        }
-    }
-
-    pub fn updates(&self) -> Vec<&Item> {
-        self.items
-            .iter()
-            .filter(|item| {
-                self.have(&item.id)
-                    .is_some_and(|have| have.update.is_some())
-            })
-            .collect()
-    }
-
-    /// What an update changes in what an item can reach.
-    pub fn update_review(&self, id: &str) -> Option<Review> {
-        let have = self.have(id)?;
-        let update = have.update.as_ref()?;
-        let old = self.find(id)?.variant(&have.variant)?;
-        let mut access = update.access.clone();
-        access.sort_by_key(|entry| entry.area);
-        // One that was never on is compared with what its page says.
-        let before = if have.agreed.is_empty() {
-            &old.access
-        } else {
-            &have.agreed
-        };
-        Some(Review {
-            item: self.find(id)?.id.clone(),
-            variant: have.variant.clone(),
-            compared: compare(before, &access),
-            access,
-            need: None,
-            parent: None,
-            update: Some(update.version.clone()),
-        })
-    }
-
-    /// Whether an update can be put in without a question.
-    pub fn is_plain_update(&self, id: &str) -> bool {
-        self.update_review(id)
-            .is_some_and(|review| review.compared.new.is_empty())
-    }
-
-    /// Gets an update. One that reaches more needs its review read first. The old
-    /// version keeps working until the new one is here.
-    pub fn update(&mut self, id: &str, read: Option<&Review>, by: By) -> Result<(), Refused> {
-        let id = self.known(id, by)?.id.clone();
-        let now = self.update_review(&id).ok_or(Refused::Unknown)?;
-        if !now.compared.new.is_empty() && read != Some(&now) {
-            return Err(Refused::Access);
-        }
-        let have = self.have(&id).ok_or(Refused::Unknown)?;
-        let release = have.update.clone().ok_or(Refused::Unknown)?;
-        if let Some(total) = release.bytes {
-            let started = Loading {
-                variant: have.variant.clone(),
-                done: 0,
-                total,
-                release: Some(release),
-            };
-            self.loading.insert(id, started);
-        } else {
-            self.replace(&id, release);
-        }
-        Ok(())
-    }
-
-    /// The new version is here. What it reaches was read before it was fetched.
-    fn replace(&mut self, id: &str, release: Release) {
-        self.touched(id);
-        let Some(have) = self.have.get_mut(id) else {
-            return;
-        };
-        // One that was found meanwhile waits for its own yes.
-        if have.update.as_ref() == Some(&release) {
-            have.update = None;
-        }
-        have.version = release.version.clone();
-        let mut access = release.access.clone();
-        access.sort_by_key(|entry| entry.area);
-        if !have.agreed.is_empty() {
-            have.agreed = access;
-        }
-        let variant = have.variant.clone();
-        let item = self.items.iter_mut().find(|item| item.id == id);
-        if let Some(variant) =
-            item.and_then(|item| item.variants.iter_mut().find(|one| one.id == variant))
-        {
-            variant.version = release.version;
-            variant.bytes = release.bytes;
-            variant.access = release.access;
-        }
-    }
-
-    /// Removes an item with its key. An item of the owner's own is gone with it.
-    pub fn remove(&mut self, id: &str, by: By) -> Result<(), Refused> {
-        let item = self.known(id, by)?;
-        let (item, own) = (item.clone(), item.own);
-        let at = self.items.iter().position(|one| one.id == id);
-        let have = self.have.get(id).cloned();
-        self.turn_off(id);
-        let off = self.taken.take().map_or(Vec::new(), |taken| taken.off);
-        self.taken = at.zip(have).map(|(at, have)| Taken {
-            gone: Some((at, item, have)),
-            off,
-        });
-        self.have.remove(id);
-        self.loading.remove(id);
-        if own {
-            self.items.retain(|item| item.id != id);
-        }
-        Ok(())
-    }
-
-    /// Whether there is something to put back.
-    pub fn can_take_back(&self) -> bool {
-        self.taken.is_some()
-    }
-
-    /// Puts back what the last removal or module took, and nothing else. Files are kept
-    /// until then.
-    pub fn take_back(&mut self) {
-        let Some(taken) = self.taken.take() else {
-            return;
-        };
-        if let Some((at, item, have)) = taken.gone {
-            let id = item.id.clone();
-            if self.find(&id).is_none() {
-                self.items.insert(at.min(self.items.len()), item);
-            }
-            self.have.insert(id, have);
-        }
-        for id in taken.off {
-            if let Some(have) = self.have.get_mut(&id) {
-                have.on = true;
-            }
-        }
-    }
-
-    /// Adds what another site listed, so it has a page and can be got.
-    pub fn list(&mut self, items: Vec<Item>) {
-        for item in items {
-            if self.find(&item.id).is_none() {
-                self.items.push(item);
-            }
-        }
-    }
-
-    // The owner's own
-
-    fn add(&mut self, item: Item, by: By) -> Result<Text, Refused> {
-        if by == By::Agent {
-            return Err(Refused::Owner);
-        }
-        let taken = |one: &Item| one.id == item.id || one.name == item.name;
-        if item.name.is_empty() || self.items.iter().any(taken) {
-            return Err(Refused::Name);
-        }
-        let id = item.id.clone();
-        self.items.push(item);
-        self.get(&id, "own", by)?;
-        Ok(id)
-    }
-
-    /// Adds an MCP server at an address, or one that is a program with arguments.
-    pub fn add_server(&mut self, name: &str, at: &str, by: By) -> Result<Text, Refused> {
-        let (name, at) = (name.trim(), at.trim());
-        let reaches = |area, what: &str, asks| Entry {
-            area,
-            what: Text::Owned(what.to_owned()),
-            asks,
-        };
-        let first = if at.contains("://") {
-            reaches(Area::Sites, &host(at).ok_or(Refused::Address)?, false)
-        } else if at.is_empty() || at.chars().any(char::is_control) {
-            return Err(Refused::Address);
-        } else {
-            reaches(Area::Programs, at, false)
-        };
-        let item = own(Kind::Server, name, "server", at);
-        let access = vec![first, reaches(Area::Tools, "Every tool it offers", true)];
-        self.add(with_access(item, access), by)
-    }
-
-    /// Adds a skill from a folder. It is called what the folder is called.
-    pub fn add_skill(&mut self, folder: &str, by: By) -> Result<Text, Refused> {
-        let folder = folder.trim().trim_end_matches(['\\', '/']);
-        let name = folder.rsplit(['\\', '/']).next().unwrap_or_default();
-        if !folder.contains(['\\', '/']) || folder.chars().any(char::is_control) {
-            return Err(Refused::Address);
-        }
-        let access = vec![Entry {
-            area: Area::Files,
-            what: format!("Reads {folder}").into(),
-            asks: false,
-        }];
-        let item = own(Kind::Skill, name, "skill", folder);
-        self.add(with_access(item, access), by)
-    }
-}
-
-fn own(kind: Kind, name: &str, of: &str, source: &str) -> Item {
-    let mut letters = name.chars().filter(|letter| letter.is_alphanumeric());
-    let first = letters.next().into_iter().flat_map(char::to_uppercase);
-    let mark: String = first.chain(letters.next()).collect();
-    Item {
-        id: format!("own.{of}.{}", name.to_lowercase()).into(),
-        kind,
-        name: name.to_owned().into(),
-        line: source.to_owned().into(),
-        about: "".into(),
-        mark: mark.into(),
-        publisher: "Added by you".into(),
-        license: "".into(),
-        source: None,
-        words: "".into(),
-        choice: "".into(),
-        variants: vec![Variant {
-            id: "own".into(),
-            ..Variant::default()
-        }],
-        parent: Some(catalog::EXTENSIONS.into()),
-        suits: None,
-        colors: None,
-        own: true,
-        found: false,
-    }
-}
-
-fn with_access(mut item: Item, access: Vec<Entry>) -> Item {
-    item.variants[0].access = access;
-    item
 }
 
 /// The host of an address that can be used: https, or this computer. No name and

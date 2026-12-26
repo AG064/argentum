@@ -20,6 +20,8 @@ pub enum Kind {
     Computer,
     /// Argentum's own settings.
     App,
+    /// A tool of a connected server.
+    Server,
     Other,
 }
 
@@ -54,6 +56,7 @@ impl Ask {
         let kind = match request.tool_id.as_str() {
             "execute_shell" | "execute_argv" => Kind::Command,
             "ui_update" | "argentum_update" | "argentum_inspect" | "ui_inspect" => Kind::App,
+            "extension" => Kind::Server,
             _ if has(Capability::ControlDesktop) => Kind::Computer,
             WEB_FETCH_TOOL | WEB_SEARCH_TOOL | WEB_REQUEST_TOOL => Kind::Web,
             _ if has(Capability::WriteFiles) => Kind::Files,
@@ -75,6 +78,10 @@ impl Ask {
                 "Read Argentum's settings?".to_owned()
             }
             (Kind::App, _) => "Change Argentum's settings?".to_owned(),
+            (Kind::Server, _) => match request.target.split_once(": ") {
+                Some((server, _)) => format!("Use {server}?"),
+                None => "Use a connected server?".to_owned(),
+            },
             (Kind::Other, _) => format!("{}?", request.action.trim_end_matches(['.', '?'])),
         };
         let mut notes = Vec::new();
@@ -95,12 +102,29 @@ impl Ask {
                 }
             }
         }
-        notes.extend(details(&request.reason));
+        let mut reason = details(&request.reason);
+        let mut tool = String::new();
+        if kind == Kind::Server {
+            tool = what
+                .split_once(": ")
+                .map_or("", |(_, tool)| tool)
+                .to_owned();
+            what = tool.clone();
+            // The input is part of what is read, not a note beside it.
+            if let Some(at) = reason.iter().position(|line| line.starts_with(INPUT)) {
+                let input = reason.remove(at);
+                if let Some(input) = shown(&input[INPUT.len()..]) {
+                    what = format!("{what}\n{input}");
+                }
+            }
+        }
+        notes.extend(reason);
         let every = |scope: ApprovalScope, label, place: &str| {
             let what = match kind {
                 Kind::Command => "Every command",
                 Kind::Files => "Every change to files",
                 Kind::Computer => "Every use of other apps",
+                Kind::Server => "Every tool of every server",
                 _ => "Everything that needs the same permission",
             };
             Offer {
@@ -121,11 +145,16 @@ impl Ask {
                 covers: format!("{} in this project", request.target),
                 scope: ApprovalScope::Action,
             }),
+            Kind::Server if !tool.is_empty() => Some(Offer {
+                label: "Always allow",
+                covers: format!("{tool} in this project, with any input"),
+                scope: ApprovalScope::Action,
+            }),
             // The same edit does not come twice, so a lasting answer would do nothing.
             _ => None,
         };
         let wider = match kind {
-            Kind::Command | Kind::Files | Kind::Computer | Kind::Other => vec![
+            Kind::Command | Kind::Files | Kind::Computer | Kind::Server | Kind::Other => vec![
                 every(ApprovalScope::Run, "Allow in this run", "run"),
                 every(ApprovalScope::Session, "Allow in this chat", "chat"),
             ],
@@ -145,6 +174,27 @@ impl Ask {
             wider,
         }
     }
+}
+
+/// What the runtime puts before the input of a server's tool, on a line of its own.
+const INPUT: &str = "Input: ";
+
+/// The input of a tool, one line for each value where it has names.
+fn shown(input: &str) -> Option<String> {
+    let input = input.trim();
+    let Ok(serde_json::Value::Object(values)) = serde_json::from_str(input) else {
+        // Too long to be whole: it is shown as it is.
+        return (!input.is_empty() && input != "null").then(|| input.to_owned());
+    };
+    let line = |(name, value): (&String, &serde_json::Value)| match value {
+        // A name that could pass for something else is shown as it was sent.
+        serde_json::Value::String(text) if !text.contains(char::is_control) => {
+            format!("{name}: {text}")
+        }
+        value => format!("{name}: {value}"),
+    };
+    let lines: Vec<String> = values.iter().map(line).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// "app; timeout 120000 ms; keeps running ...; environment A, B".
