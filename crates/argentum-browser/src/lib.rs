@@ -27,6 +27,7 @@ fn failed(url: &str, message: impl Into<String>) -> BrowserPage {
         state: BrowserPageState::Failed,
         message: message.into(),
         url: url.to_owned(),
+        asked: url.to_owned(),
         title: String::new(),
         blocks: Vec::new(),
         truncated: false,
@@ -68,6 +69,13 @@ pub fn normalize_address(input: &str) -> Result<Url, String> {
 }
 
 pub async fn fetch(address: &str) -> BrowserPage {
+    BrowserPage {
+        asked: address.to_owned(),
+        ..load(address).await
+    }
+}
+
+async fn load(address: &str) -> BrowserPage {
     let url = match normalize_address(address) {
         Ok(url) => url,
         Err(message) => return failed(address, message),
@@ -144,6 +152,7 @@ pub async fn fetch(address: &str) -> BrowserPage {
         state: BrowserPageState::Ready,
         message: String::new(),
         url: final_url.to_string(),
+        asked: address.to_owned(),
         title,
         blocks,
         truncated: truncated || parse_truncated,

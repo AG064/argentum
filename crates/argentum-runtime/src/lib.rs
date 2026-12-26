@@ -97,6 +97,8 @@ use uuid::Uuid;
 
 #[cfg(feature = "extensions")]
 mod added;
+mod aside;
+pub use aside::{AsideAnswer, AsideNews, AsideTurn, MAX_ASIDE_BYTES};
 mod authority;
 mod diagnostics;
 #[cfg(feature = "extensions")]
@@ -161,6 +163,9 @@ pub enum RuntimeError {
     ContextCompaction(&'static str),
     #[error("{0}; no oversized main request was sent")]
     AutomaticCompactionFailed(String),
+    /// A question on the side got no answer.
+    #[error("{0}")]
+    Aside(&'static str),
     #[error(
         "context_budget_invalid: {0}; set model limits in Settings > Providers or with 'argentum provider budget'"
     )]
@@ -633,6 +638,8 @@ pub struct RuntimeService {
     /// The model a session uses instead of the selected one, as
     /// `(profile id, model)`. In memory only; see `session_model`.
     session_models: Arc<Mutex<BTreeMap<SessionId, (String, String)>>>,
+    /// What the working run of a session sent last, for a question on the side.
+    runs_so_far: aside::RunsSoFar,
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
     prompt_images: Arc<Mutex<BTreeMap<RunId, Vec<argentum_providers::ModelImage>>>>,
@@ -1136,6 +1143,7 @@ impl RuntimeService {
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_files: Arc::new(Mutex::new(BTreeMap::new())),
             session_models: Arc::new(Mutex::new(BTreeMap::new())),
+            runs_so_far: aside::RunsSoFar::default(),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
             approval_responder: Arc::new(Mutex::new(None)),
@@ -1212,6 +1220,7 @@ impl RuntimeService {
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_files: Arc::new(Mutex::new(BTreeMap::new())),
             session_models: Arc::new(Mutex::new(BTreeMap::new())),
+            runs_so_far: aside::RunsSoFar::default(),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
             approval_responder: Arc::new(Mutex::new(None)),
@@ -6252,6 +6261,13 @@ impl RuntimeService {
                     request.tools.clear();
                     request.prompt.push_str(NATIVE_HANDOFF_FEEDBACK);
                 }
+                self.keep_run_so_far(
+                    context.session_id,
+                    context.run_id,
+                    &promoted_run_history,
+                    &current_prompt,
+                    &exchanges,
+                );
                 // Validate assembly inside the normal run-error settlement path.
                 argentum_providers::ModelToolContract::validate_catalog(&request.tools)?;
                 // A provider whose rate-limit window is used up gets no new
@@ -8916,6 +8932,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         if let Ok(mut tokens) = self.cancellation_tokens.lock() {
             tokens.remove(&run_id);
         }
+        self.forget_run_so_far(session_id, run_id);
         self.forget_run_tool_limits(run_id);
         self.long_output.forget_run(run_id);
         if let Ok(mut sessions) = self.run_sessions.lock() {
@@ -9030,6 +9047,11 @@ The reply stream broke. Retrying (attempt {} of {}).
                 | AppEvent::SteeringChanged(_)
                 | AppEvent::SummaryTransportObserved { .. }
                 | AppEvent::ExtensionOperationRecorded { .. }
+                // It is no part of the context, and a run may work meanwhile.
+                | AppEvent::CompactionUsageRecorded {
+                    purpose: argentum_domain::session_work::SideWork::Aside,
+                    ..
+                }
         ) {
             self.store
                 .append_context_neutral_event_scoped_record(&scope, &event)?
@@ -15389,6 +15411,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
 #[cfg(test)]
 mod tests {
     mod approval_tests;
+    mod aside_tests;
     mod compaction_accounting_tests;
     mod delegation_tests;
     mod endless_session_tests;

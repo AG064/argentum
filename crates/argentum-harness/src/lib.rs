@@ -50,7 +50,8 @@ const KEEPS_MODULES: [&str; 5] = [
 ];
 /// Switches that give the agent no tool to act with, or that have an owner
 /// decision of their own. Turning one on says nothing about approvals.
-const NOT_A_TOOL: [&str; 4] = [
+const NOT_A_TOOL: [&str; 5] = [
+    argentum_domain::modules::PAGE_READER.capability_id,
     argentum_domain::modules::VOICE_INPUT_CAPABILITY,
     argentum_domain::modules::READ_ALOUD_CAPABILITY,
     argentum_domain::modules::LEARNING_CAPABILITY,
@@ -1083,22 +1084,13 @@ fn built_in_capabilities() -> Vec<CapabilityRegistration> {
             "Fixed read-only Git operations are available.",
             vec![],
         ),
-        if PREVIEW_MODULES {
-            disabled_configurable_capability(
-                "browser.reader",
-                "Page reader",
-                HarnessCapabilityKind::Integration,
-                "Lets you open a web page as text in the Browser module. It runs no scripts and keeps no cookies. Only a direct click fetches anything, and the agent cannot use it.",
-                vec![],
-            )
-        } else {
-            unavailable_capability(
-                "browser.reader",
-                "Page reader",
-                HarnessCapabilityKind::Integration,
-                "Coming soon, with the Browser module.",
-            )
-        },
+        disabled_configurable_capability(
+            "browser.reader",
+            "Page reader",
+            HarnessCapabilityKind::Integration,
+            "Opens web pages as text in the side panel. It runs no scripts, loads no pictures and keeps no cookies. Only your own click loads a page, and the agent cannot use it.",
+            vec![],
+        ),
         configurable_capability(
             "tool.ui-inspect",
             "Interface awareness",
@@ -1337,10 +1329,6 @@ fn unavailable_capability(
     }
 }
 
-/// Modules that are still being built. Release builds list them as coming
-/// soon; debug builds, used for development, keep them working.
-const PREVIEW_MODULES: bool = cfg!(debug_assertions);
-
 fn built_in_surfaces() -> Vec<SurfaceRegistration> {
     vec![
         available_surface(
@@ -1393,18 +1381,11 @@ fn built_in_surfaces() -> Vec<SurfaceRegistration> {
             true,
             "Working tree status and diff from Git. Runs git only when you ask, and needs Git inspection turned on in Settings > Permissions.",
         ),
-        if PREVIEW_MODULES {
-            available_surface(
-                SurfaceId::Browser,
-                true,
-                "Reader-mode pages with no scripts or cookies. Needs the Page reader turned on in Settings > Permissions.",
-            )
-        } else {
-            unavailable_surface(
-                SurfaceId::Browser,
-                "Coming soon: a full web browser in the side panel, with normal pages and sign-in.",
-            )
-        },
+        available_surface(
+            SurfaceId::Browser,
+            true,
+            "Reader-mode pages with no scripts or cookies. Needs the Page reader turned on in Settings > Permissions.",
+        ),
         available_surface(
             SurfaceId::Usage,
             true,
@@ -1550,10 +1531,7 @@ fn built_in_profiles() -> Vec<ProfileRegistration> {
                 Activity,
                 Trajectory,
                 Requests,
-            ]
-            .into_iter()
-            .filter(|surface| PREVIEW_MODULES || !matches!(surface, Browser))
-            .collect::<Vec<_>>(),
+            ],
         ),
     ]
 }
@@ -1787,9 +1765,7 @@ mod tests {
             assert_eq!(surface(id).availability, HarnessAvailability::Unavailable);
             assert!(surface(id).unavailable_reason.starts_with("Coming soon"));
         }
-        // Browser works in development builds and is coming soon in
-        // releases, and the Everything profile still applies in both. Plan
-        // shows the agent's own stages in every build.
+        // The Everything profile has the pages and the agent's own stages.
         let full = registry
             .apply_profile(&LayoutProfile::default(), "full")
             .expect("full profile");
@@ -1798,34 +1774,19 @@ mod tests {
             HarnessAvailability::Available
         );
         assert!(full.visible.get(&SurfaceId::Plan).copied().unwrap_or(false));
-        let browser = surface(SurfaceId::Browser);
         assert_eq!(
-            browser.availability == HarnessAvailability::Available,
-            PREVIEW_MODULES
+            surface(SurfaceId::Browser).availability,
+            HarnessAvailability::Available
         );
-        if !PREVIEW_MODULES {
-            assert!(browser.unavailable_reason.starts_with("Coming soon"));
-        }
-        assert_eq!(
-            full.visible
-                .get(&SurfaceId::Browser)
-                .copied()
-                .unwrap_or(false),
-            PREVIEW_MODULES
-        );
-        // The Page reader permission only serves the Browser module.
+        assert_eq!(full.visible.get(&SurfaceId::Browser), Some(&true));
+        // The pages load only while the Page reader is on, and it is off at first.
         let reader = snapshot
             .capabilities
             .iter()
             .find(|capability| capability.id == "browser.reader")
             .expect("page reader");
-        assert_eq!(
-            reader.availability == HarnessAvailability::Available,
-            PREVIEW_MODULES
-        );
-        if !PREVIEW_MODULES {
-            assert!(reader.unavailable_reason.starts_with("Coming soon"));
-        }
+        assert_eq!(reader.availability, HarnessAvailability::Available);
+        assert!(reader.configurable && !reader.enabled);
     }
 
     #[test]
@@ -2295,13 +2256,12 @@ mod tests {
         policy = registry.reconcile_execution_policy(&policy);
 
         assert_eq!(policy.profile_id, CUSTOM_EXECUTION_PROFILE_ID);
-        // Release builds list the Page reader as coming soon, so it is not
-        // configurable there. The last eight are the Web fetch, Web search,
+        // The last nine are the Page reader and the Web fetch, Web search,
         // Web request, Images, Hooks, Voice input, Read aloud and Learn from
         // corrections agent modules, and the two that read and change Argentum
         // itself are configurable too. A build with extensions, now the
         // default CLI build, also makes `extension.external` configurable.
-        let configurable = if PREVIEW_MODULES { 34 } else { 33 }
+        let configurable = 34
             + usize::from(cfg!(feature = "extensions"))
             + usize::from(cfg!(feature = "desktop-control"));
         assert_eq!(policy.capability_enabled.len(), configurable);

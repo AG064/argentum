@@ -24,8 +24,7 @@ use super::{RuntimeError, RuntimeService};
 const GIT_CAPABILITY: &str = "git.read";
 const BROWSER_CAPABILITY: &str = "browser.reader";
 const GIT_BLOCKED_MESSAGE: &str = "Git runs as an external process, and the current execution profile does not allow it. Turn on Git inspection in Settings > Permissions.";
-const BROWSER_BLOCKED_MESSAGE: &str =
-    "Opening a page needs network access, and the current execution profile does not allow it. Turn on the Page reader in Settings > Permissions.";
+const BROWSER_BLOCKED_MESSAGE: &str = "Turn on the Page reader module to open web pages.";
 
 /// JSON schema for `ui_update`. Enumerations come from the same tables validation
 /// uses, so the model is told exactly what will be accepted.
@@ -448,6 +447,7 @@ impl RuntimeService {
             self.publish_transient(AppEvent::BrowserPageLoaded(BrowserPage {
                 state: BrowserPageState::Blocked,
                 message: BROWSER_BLOCKED_MESSAGE.to_owned(),
+                asked: url.clone(),
                 url,
                 title: String::new(),
                 blocks: Vec::new(),

@@ -122,6 +122,21 @@ pub enum WorkKind {
     Tool(ToolTrace),
 }
 
+/// What a model request was for that is not a part of a run's own work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SideWork {
+    /// It summed up older messages.
+    #[default]
+    Summary,
+    /// It gave the session its title.
+    Title,
+    /// It wrote or tried a workflow from the owner's corrections.
+    Learning,
+    /// It answered a question on the side.
+    Aside,
+}
+
 /// One model request that reported what it used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestWork {
@@ -132,8 +147,9 @@ pub struct RequestWork {
     pub took_ms: Option<u64>,
     pub profile_id: String,
     pub model: String,
-    /// It summed up older messages.
-    pub summary: bool,
+    /// What it was for, when it was not a part of the run's own work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<SideWork>,
     pub input_tokens: u64,
     pub cached_input_tokens: u64,
     pub output_tokens: u64,

@@ -1094,6 +1094,7 @@ impl RuntimeService {
                     profile_id: accounting.profile_id.clone(),
                     model: accounting.model.clone(),
                     usage: usage.clone(),
+                    purpose: argentum_domain::session_work::SideWork::Summary,
                 },
                 operation,
             )?;
