@@ -358,3 +358,15 @@ fn folders_and_files_of_the_project_open_and_say_why_not() {
     stage.desk.find_files("");
     assert_eq!(stage.desk.side().found(), None);
 }
+
+#[test]
+fn the_file_of_a_chat_is_named_after_it() {
+    let mut stage = Stage::new();
+    let chat = stage.chat();
+    stage.workspace(Some(chat));
+    assert_eq!(stage.desk.file_name(chat), "Argentum First.json");
+    let name = file_name("Why? a/b\\c: \"d\"");
+    assert_eq!(name, "Argentum Why a b c d.json");
+    assert_eq!(file_name("..."), "Argentum.json");
+    assert!(file_name(&"long ".repeat(40)).chars().count() < 80);
+}

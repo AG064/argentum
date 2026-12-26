@@ -574,16 +574,6 @@ pub const SETTINGS: &[Setting] = &[
         SW,
     ),
     setting(BAR, Shown, "Status bar", "Status bar", "bottom", SW),
-    setting("bar.model", Shown, "Status bar", "Model", "", SW).needs(BAR),
-    setting(
-        "bar.thinking",
-        Shown,
-        "Status bar",
-        "Thinking level",
-        "",
-        SW,
-    )
-    .needs(BAR),
     setting(
         "bar.context_left",
         Shown,
@@ -1751,7 +1741,9 @@ mod tests {
             DEFAULT_REFRESH_MINUTES.to_string()
         );
         for item in StatusBarItem::ALL {
-            assert!(find(&format!("bar.{}", item.id())).is_some());
+            // The message box shows these two in any case.
+            let above = matches!(item, StatusBarItem::Model | StatusBarItem::Thinking);
+            assert_eq!(find(&format!("bar.{}", item.id())).is_none(), above);
         }
     }
 

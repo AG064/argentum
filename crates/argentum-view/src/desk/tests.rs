@@ -16,7 +16,7 @@ use crate::{
 };
 use argentum_domain::modules::VoiceChoice;
 
-const NOW: i64 = 1_798_200_000_000;
+pub const NOW: i64 = 1_798_200_000_000;
 
 pub(super) fn at(ms: i64) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(ms / 1000).unwrap()

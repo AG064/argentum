@@ -6,14 +6,14 @@
 //!
 //! Only the owner's window can ask for any of it. No tool and no model can.
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, path::PathBuf};
 
 use argentum_domain::{
     added::AddedState, session_work::SessionWork, FileChangeId, SessionId, SessionModelUsage,
 };
 
 use crate::{
-    desk::{Earlier, Found, Returned},
+    desk::{Earlier, Found, Heard, Returned},
     market::{Item, Sign},
     panel::Filled,
     voice::{Manner, OwnVoice, Spoken, Trouble},
@@ -185,6 +185,23 @@ pub enum Job {
     },
     /// Sums up the older messages of a chat now.
     SumUp {
+        chat: SessionId,
+    },
+    /// Writes a chat into a file the owner chose, without saved keys.
+    Export {
+        chat: SessionId,
+        path: PathBuf,
+    },
+    /// Asks the model of a chat something that stays out of it. `earlier` are the
+    /// questions and answers before this one.
+    Ask {
+        chat: SessionId,
+        id: u64,
+        earlier: Vec<(String, String)>,
+        question: String,
+    },
+    /// Stops the answer.
+    LeaveAsk {
         chat: SessionId,
     },
 
@@ -502,6 +519,12 @@ pub enum Report {
         chat: SessionId,
         why: Option<String>,
     },
+    /// What the model says to a question on the side.
+    Aside {
+        chat: SessionId,
+        id: u64,
+        heard: Heard,
+    },
     Voices(Vec<String>),
     /// Nothing where this computer cannot speak with it.
     OwnVoice(Option<OwnVoice>),
@@ -542,6 +565,11 @@ pub enum Report {
         models: Vec<FoundModel>,
     },
     Model(ModelFacts),
+    /// A chat is in the file, or why it is not.
+    Exported {
+        path: PathBuf,
+        trouble: Option<String>,
+    },
     /// Something the owner should know beside that a job is done.
     Note(String),
     Done(Job),

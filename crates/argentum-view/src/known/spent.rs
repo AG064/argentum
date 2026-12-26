@@ -152,9 +152,11 @@ impl Known {
     pub fn accounts(&self) -> Vec<Account> {
         let providers = self.profiles.iter().filter_map(|profile| {
             let (report, trouble) = self.reports.get(&profile.id)?;
-            let report = report.clone().filter(|report| !report.is_empty());
-            // Most providers say nothing, and that is no trouble.
-            let report = report?;
+            let report = report.clone().unwrap_or_default();
+            // Some keys see nothing of the account, and that is no trouble.
+            if report.is_empty() && trouble.is_empty() {
+                return None;
+            }
             Some(Account {
                 name: profile.label.clone(),
                 windows: report.windows,

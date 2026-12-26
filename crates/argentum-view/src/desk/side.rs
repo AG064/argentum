@@ -125,6 +125,8 @@ pub struct Side {
     context: Option<Result<Filled, Problem>>,
     asked_context: Asked,
     used: Vec<SessionModelUsage>,
+    /// Something outside the panel shows what the chat used.
+    follows: bool,
     /// Differences by the first and the last change of a file.
     lines: HashMap<(FileChangeId, FileChangeId), Result<String, String>>,
     pub(super) marks: Vec<CompactionMark>,
@@ -162,6 +164,7 @@ impl Side {
         *self = Self {
             open: self.open,
             tab: self.tab,
+            follows: self.follows,
             ..Self::default()
         };
     }
@@ -234,6 +237,19 @@ impl Side {
     }
 }
 
+/// A title as the name of a file.
+pub(super) fn file_name(title: &str) -> String {
+    let plain = title.chars().map(|letter| match letter {
+        _ if letter.is_alphanumeric() => letter,
+        '-' | '_' | ',' => letter,
+        _ => ' ',
+    });
+    let plain = plain.take(60).collect::<String>();
+    let words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The word in front keeps names apart that Windows has other uses for.
+    format!("Argentum {words}").trim_end().to_owned() + ".json"
+}
+
 impl Desk {
     pub fn side(&self) -> &Side {
         &self.side
@@ -254,13 +270,36 @@ impl Desk {
         self.side.tab
     }
 
+    /// Keeps what the chat used at hand, for places outside the panel.
+    pub fn follow_use(&mut self, on: bool) {
+        if std::mem::replace(&mut self.side.follows, on) != on && on {
+            self.want_context();
+        }
+    }
+
+    fn shows_context(&self) -> bool {
+        self.side.follows || (self.side.open && self.side.tab == Tab::Context)
+    }
+
+    fn want_context(&mut self) {
+        let Some(chat) = self.open.filter(|_| self.ready) else {
+            return;
+        };
+        if self.side.asked_context.want() {
+            self.out.push(Order::Job(Job::LoadContext { chat }));
+        }
+    }
+
     /// Asks for what the open tab shows.
     pub(super) fn want_side(&mut self) {
+        if self.shows_context() {
+            self.want_context();
+        }
         if !self.side.open || !self.ready {
             return;
         }
         match self.side.tab {
-            Tab::Work => self.want_work(),
+            Tab::Work | Tab::Context => self.want_work(),
             Tab::Changes => {
                 self.out.push(Order::App(AppCommand::RefreshGitStatus));
                 self.out.push(Order::App(AppCommand::LoadChangeRecovery));
@@ -272,14 +311,7 @@ impl Desk {
                     self.want_folder(path);
                 }
             }
-            Tab::Context => {
-                self.want_work();
-                if let Some(chat) = self.open {
-                    if self.side.asked_context.want() {
-                        self.out.push(Order::Job(Job::LoadContext { chat }));
-                    }
-                }
-            }
+            Tab::Reader => {}
         }
     }
 
@@ -298,12 +330,15 @@ impl Desk {
 
     /// Something happened in this chat that the panel may show.
     pub(super) fn moved(&mut self, chat: Option<SessionId>) {
-        if chat.is_some() && chat == self.open && self.side.tab != Tab::Files {
-            match self.side.tab {
-                Tab::Work | Tab::Context => self.want_side(),
-                // The changes themselves arrive on their own.
-                Tab::Changes | Tab::Files => {}
-            }
+        if chat.is_none() || chat != self.open {
+            return;
+        }
+        if self.shows_context() {
+            self.want_context();
+        }
+        // Changes arrive on their own.
+        if self.side.open && matches!(self.side.tab, Tab::Work | Tab::Context) {
+            self.want_work();
         }
     }
 
@@ -546,8 +581,9 @@ impl Desk {
             Report::Context { chat, filled, used } if self.open == Some(*chat) => {
                 self.side.context = Some(filled.clone().map_err(|why| trouble::problem(&why)));
                 self.side.used.clone_from(used);
-                if self.side.asked_context.came() && self.side.tab == Tab::Context {
-                    self.want_side();
+                self.dirty.head = true;
+                if self.side.asked_context.came() && self.shows_context() {
+                    self.want_context();
                 }
             }
             Report::Change { first, last, lines } => {
@@ -676,6 +712,7 @@ impl Desk {
                 let why = trouble::problem(error).text;
                 self.side.git_lines.insert(path.clone(), Err(why));
             }
+            AppCommand::BrowserNavigate { url } => self.page_not_taken(url, error),
             AppCommand::LoadChangeRecovery | AppCommand::RefreshGitStatus => {}
             _ => return false,
         }

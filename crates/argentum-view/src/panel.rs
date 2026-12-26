@@ -9,7 +9,7 @@
 
 use argentum_domain::{
     context_budget::RequestAccounting,
-    session_work::{CompactionMark, RequestWork, RunWork, SessionWork, WorkKind},
+    session_work::{CompactionMark, RequestWork, RunWork, SessionWork, SideWork, WorkKind},
     usage_settings::{estimated_cost, TokenCounts, UsageSettings},
     FileChangeId, FileChangeKind, FileChangeRecord, FileSnapshotRef, RunId, SessionModelUsage,
 };
@@ -26,10 +26,18 @@ pub enum Tab {
     Changes,
     Files,
     Context,
+    /// Web pages. It has a module of its own instead of a setting.
+    Reader,
 }
 
 impl Tab {
-    pub const ALL: [Self; 4] = [Self::Work, Self::Changes, Self::Files, Self::Context];
+    pub const ALL: [Self; 5] = [
+        Self::Work,
+        Self::Changes,
+        Self::Files,
+        Self::Context,
+        Self::Reader,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -37,6 +45,7 @@ impl Tab {
             Self::Changes => "Changes",
             Self::Files => "Files",
             Self::Context => "Context",
+            Self::Reader => "Reader",
         }
     }
 
@@ -47,6 +56,7 @@ impl Tab {
             Self::Changes => &["shown.changes", "shown.git"],
             Self::Files => &["shown.files"],
             Self::Context => &["shown.usage", "shown.requests"],
+            Self::Reader => &[],
         }
     }
 }
@@ -404,7 +414,7 @@ pub struct Bar {
     pub written: u64,
     pub ms: Option<u64>,
     pub model: String,
-    pub summary: bool,
+    pub side: Option<SideWork>,
     /// Heights of the two parts, against the largest request here.
     pub cached_height: f32,
     pub new_height: f32,
@@ -434,12 +444,25 @@ pub fn bars(requests: &[RequestWork]) -> Vec<Bar> {
                 written: one.output_tokens,
                 ms: one.took_ms,
                 model: one.model.clone(),
-                summary: one.summary,
+                side: one.side,
                 cached_height: cached as f32 / most,
                 new_height: new as f32 / most,
             }
         })
         .collect()
+}
+
+impl Bar {
+    /// What the request was for, when it was not a part of a run's own work.
+    pub const fn purpose(&self) -> Option<&'static str> {
+        Some(match self.side {
+            None => return None,
+            Some(SideWork::Summary) => "Summary",
+            Some(SideWork::Title) => "Title",
+            Some(SideWork::Learning) => "Learning",
+            Some(SideWork::Aside) => "Side question",
+        })
+    }
 }
 
 /// What the whole chat used.

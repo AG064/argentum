@@ -18,7 +18,7 @@ use crate::{
 
 impl Stage {
     /// The open chat as it is stored: these runs, each with its message.
-    fn stored(&mut self, runs: &[(RunId, &str)], with: impl FnOnce(&mut ConversationSnapshot)) {
+    pub fn stored(&mut self, runs: &[(RunId, &str)], with: impl FnOnce(&mut ConversationSnapshot)) {
         let mut messages = Vec::new();
         for (run, text) in runs {
             messages.push(self.message(0, *run, ConversationRole::User, text));
