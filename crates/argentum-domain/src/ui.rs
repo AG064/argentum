@@ -1264,6 +1264,9 @@ pub struct BrowserPage {
     pub state: BrowserPageState,
     pub message: String,
     pub url: String,
+    /// The address as it was asked for. The page may have moved from there.
+    #[serde(default)]
+    pub asked: String,
     pub title: String,
     pub blocks: Vec<BrowserBlock>,
     pub truncated: bool,

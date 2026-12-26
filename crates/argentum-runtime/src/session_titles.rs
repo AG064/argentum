@@ -263,6 +263,7 @@ impl RuntimeService {
                         profile_id: route_profile.id.clone(),
                         model: route_profile.model.clone(),
                         usage: usage.clone(),
+                        purpose: argentum_domain::session_work::SideWork::Title,
                     },
                     run,
                 )

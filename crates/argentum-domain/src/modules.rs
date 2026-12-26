@@ -254,6 +254,21 @@ pub const MCP_AND_SKILLS: ModuleManifest = ModuleManifest {
     surfaces: &[],
 };
 
+/// Web pages as text for the person. The agent has no part in it: no tool, and no page
+/// reaches a model on its own.
+pub const PAGE_READER: ModuleManifest = ModuleManifest {
+    id: "page-reader",
+    capability_id: "browser.reader",
+    existing_capability: true,
+    label: "Page reader",
+    summary: "Read web pages as text beside the chat. No scripts run, no pictures load and no cookies are kept. A page loads only when you open it, and the agent cannot use it.",
+    access: None,
+    permissions: &[Capability::Network],
+    tools: &[],
+    settings: &[],
+    surfaces: &[SurfaceId::Browser],
+};
+
 /// Owner hooks before or after a tool call and at run start and stop. Hooks
 /// are kept in the owner's settings (`crate::hooks`), not here, and run as
 /// contained processes under the same approvals as shell commands. The module
@@ -376,6 +391,7 @@ pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[
     LEARNING,
     MCP_AND_SKILLS,
     HOOKS,
+    PAGE_READER,
 ];
 
 /// Whether a capability is the switch of a module on the Modules page. The rest

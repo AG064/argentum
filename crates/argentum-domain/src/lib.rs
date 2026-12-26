@@ -3545,8 +3545,8 @@ pub enum AppEvent {
         operation_id: RunId,
         result: Box<context_summary::CompactionResult>,
     },
-    /// The tokens one compaction's summary request reported, kept so usage
-    /// totals and run details include compaction.
+    /// The tokens one request beside the replies reported, such as the summary
+    /// of a compaction, kept so usage totals and run details include it.
     CompactionUsageRecorded {
         session_id: SessionId,
         run_id: RunId,
@@ -3556,6 +3556,8 @@ pub enum AppEvent {
         #[serde(default)]
         model: String,
         usage: goal_accounting::ObservedUsage,
+        #[serde(default)]
+        purpose: session_work::SideWork,
     },
     ContextCompactionProgress {
         session_id: SessionId,

@@ -118,7 +118,7 @@ pub(super) fn session_work(session_id: SessionId, window: SessionEventWindow) ->
                     took_ms: from.map(|from| ms(from, at)),
                     profile_id,
                     model,
-                    summary: false,
+                    side: None,
                     input_tokens: usage.input_tokens,
                     cached_input_tokens: usage.cached_input_tokens.unwrap_or(0),
                     output_tokens: usage.output_tokens,
@@ -129,6 +129,7 @@ pub(super) fn session_work(session_id: SessionId, window: SessionEventWindow) ->
                 profile_id,
                 model,
                 usage,
+                purpose,
                 ..
             } => requests.push(RequestWork {
                 run_id,
@@ -136,7 +137,7 @@ pub(super) fn session_work(session_id: SessionId, window: SessionEventWindow) ->
                 took_ms: None,
                 profile_id,
                 model,
-                summary: true,
+                side: Some(purpose),
                 input_tokens: usage.input_tokens.unwrap_or(0),
                 cached_input_tokens: usage.cached_input_tokens.unwrap_or(0),
                 output_tokens: usage.output_tokens.unwrap_or(0),

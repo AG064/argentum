@@ -564,6 +564,7 @@ impl RuntimeService {
                     profile_id: profile.id.clone(),
                     model: profile.model.clone(),
                     usage: usage.clone(),
+                    purpose: argentum_domain::session_work::SideWork::Learning,
                 },
                 *run,
             )?;
