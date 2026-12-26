@@ -7,7 +7,7 @@
 use argentum_domain::SessionId;
 
 use crate::{
-    desk::{ago, Desk},
+    desk::{ago, Desk, READER},
     market::Shelf,
     panel::Tab,
     settings::{self, Book, Hit, Place},
@@ -28,15 +28,19 @@ pub enum Deed {
     SumUp,
     /// Goes on in a new chat, and leaves this one as it is.
     GoOn,
+    /// Asks something that does not become a part of the chat.
+    Aside,
+    Export,
     Folder,
     Sidebar,
     Market,
     Settings,
     Update,
+    Report,
 }
 
 impl Deed {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 21] = [
         Self::NewChat,
         Self::Attach,
         Self::Model,
@@ -47,13 +51,17 @@ impl Deed {
         Self::Panel(Tab::Changes),
         Self::Panel(Tab::Files),
         Self::Panel(Tab::Context),
+        Self::Panel(Tab::Reader),
         Self::SumUp,
         Self::GoOn,
+        Self::Aside,
+        Self::Export,
         Self::Folder,
         Self::Sidebar,
         Self::Market,
         Self::Settings,
         Self::Update,
+        Self::Report,
     ];
 
     /// What an empty search offers.
@@ -76,11 +84,14 @@ impl Deed {
             Self::Panel(tab) => tab.label(),
             Self::SumUp => "Summarize earlier messages",
             Self::GoOn => "Continue in a new chat",
+            Self::Aside => "Side question",
+            Self::Export => "Export this chat",
             Self::Folder => "Open a folder",
             Self::Sidebar => "Show or hide the sidebar",
             Self::Market => "Marketplace",
             Self::Settings => "Settings",
             Self::Update => "Check for updates",
+            Self::Report => "Report a problem",
         }
     }
 
@@ -96,13 +107,17 @@ impl Deed {
             Self::Panel(Tab::Changes) => "side panel diff git edited files review",
             Self::Panel(Tab::Files) => "side panel folder tree browse open",
             Self::Panel(Tab::Context) => "side panel tokens usage window requests",
+            Self::Panel(Tab::Reader) => "side panel web page browser url address site open",
             Self::SumUp => "compact context shorten tokens summary",
             Self::GoOn => "fork branch copy duplicate session",
+            Self::Export => "save file json download backup session",
+            Self::Aside => "ask quick btw explain clarify separate",
             Self::Folder => "project workspace switch",
             Self::Sidebar => "panel chats list",
             Self::Market => "modules plugins skills servers mcp themes models store",
             Self::Settings => "preferences options configure",
             Self::Update => "version upgrade new",
+            Self::Report => "bug issue github feedback help",
         }
     }
 
@@ -118,8 +133,12 @@ impl Deed {
             Self::Panel(Tab::Changes) => "file-diff",
             Self::Panel(Tab::Files) => "file",
             Self::Panel(Tab::Context) => "gauge",
+            Self::Panel(Tab::Reader) => "globe",
             Self::SumUp => "archive",
             Self::GoOn => "git-fork",
+            Self::Aside => "message-circle-question",
+            Self::Export => "download",
+            Self::Report => "external-link",
             Self::Folder => "folder",
             Self::Sidebar => "panel-left",
             Self::Market => "boxes",
@@ -132,6 +151,7 @@ impl Deed {
         match self {
             Self::NewChat => Some("Ctrl N"),
             Self::Dictate => Some("Ctrl Shift D"),
+            Self::Aside => Some("Ctrl ;"),
             Self::Sidebar => Some("Ctrl B"),
             Self::Settings => Some("Ctrl ,"),
             _ => None,
@@ -193,12 +213,15 @@ impl Around<'_> {
             Deed::Goal => {
                 self.book.get("shown.goal").on() && self.desk.ready() && !self.desk.is_busy()
             }
+            Deed::Panel(Tab::Reader) => self.desk.ready() && self.book.has_module(READER),
             Deed::Panel(tab) => {
                 self.desk.ready() && tab.shown_by().iter().any(|id| self.book.get(id).on())
             }
             Deed::SumUp => {
                 self.desk.open().is_some() && !self.desk.is_busy() && !self.desk.is_summing()
             }
+            Deed::Aside => self.desk.can_ask_aside(),
+            Deed::Export => self.desk.open().is_some() && !self.desk.entries().is_empty(),
             Deed::GoOn => {
                 let open = self.desk.open();
                 open.is_some_and(|chat| self.desk.can_continue_chat(chat))

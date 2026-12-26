@@ -230,7 +230,7 @@ fn a_bar_stands_for_what_was_sent_and_a_total_says_when_a_price_is_missing() {
         took_ms,
         profile_id: "p".into(),
         model: "m".into(),
-        summary: false,
+        side: None,
         input_tokens,
         cached_input_tokens,
         output_tokens: 300,

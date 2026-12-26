@@ -33,14 +33,18 @@ use crate::{
     turn::{Act, Change, Outcome, Phase, Problem, Turn},
 };
 
+mod aside;
 mod ask;
 mod goal;
+mod reader;
 mod rewind;
 mod side;
 mod trouble;
 
+pub use aside::{quoted, quotes, Aside, Heard, Redraw, EXPLAIN};
 pub use ask::{Ask, Kind, Offer};
 pub use goal::ToGoal;
+pub use reader::{Reader, Sheet, READER};
 pub use rewind::{Before, Rewind, Rewriting, Taken};
 pub use side::{Back, Earlier, Folder, Found, Preview, Returned, Side};
 pub use trouble::problem;
@@ -300,6 +304,8 @@ pub struct Desk {
     has_older: bool,
     asked_older: bool,
     live: HashMap<RunId, Live>,
+    /// A run came to its end, and nobody asked yet.
+    ended: bool,
     /// Runs with a hole in what was seen of them.
     holes: HashSet<RunId>,
     /// Runs other surfaces started, before their number is known.
@@ -312,6 +318,8 @@ pub struct Desk {
     /// Every change of the open chat, oldest first.
     changes: Vec<FileChangeRecord>,
     side: Side,
+    reader: Reader,
+    asides: aside::Asides,
     /// Runs of this window that the runtime still puts away. They may look done already.
     unsettled: HashSet<RunId>,
     rewinding: rewind::Rewinding,
@@ -542,6 +550,16 @@ impl Desk {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// A name for the file of a chat.
+    pub fn file_name(&self, chat: SessionId) -> String {
+        side::file_name(self.row(chat).map_or("", |row| row.name()))
+    }
+
+    /// Whether a run came to its end since this was asked last.
+    pub fn take_ended(&mut self) -> bool {
+        std::mem::take(&mut self.ended)
+    }
+
     /// Tokens in the last request, and how many the model can hold.
     pub fn meter(&self) -> Option<(u64, Option<u64>)> {
         let chat = self.open?;
@@ -736,6 +754,7 @@ impl Desk {
         self.asked_older = false;
         self.changes.clear();
         self.side.leave_chat();
+        self.redraw_aside(Redraw::All);
         self.seen.clear();
         let live = &self.live;
         self.turns.retain(|run, _| live.contains_key(run));
@@ -1266,7 +1285,10 @@ impl Desk {
                 self.failed = Some(*order);
             }
             // The pages that asked for anything else say so themselves.
-            News::Report(report) => self.side_report(&report),
+            News::Report(report) => match &report {
+                Report::Aside { chat, id, heard } => self.aside_heard(*chat, *id, heard, now),
+                report => self.side_report(report),
+            },
             News::NotOpened(why) => {
                 self.notice = Some(Problem {
                     text: why,
@@ -1359,6 +1381,7 @@ impl Desk {
     fn over(&mut self, run: RunId, chat: Option<SessionId>, outcome: Outcome, now: i64) {
         self.live.remove(&run);
         self.asks.retain(|ask| ask.run != run);
+        self.ended = true;
         self.dirty.head = true;
         self.dirty.list = true;
         self.out.push(Order::App(AppCommand::RefreshGitStatus));
@@ -1432,6 +1455,7 @@ impl Desk {
             self.asks.clear();
             self.git = None;
             self.side.leave_project();
+            self.leave_asides();
             self.skills.clear();
             self.compose = Compose::default();
             self.compose.turn();
@@ -2002,6 +2026,7 @@ impl Desk {
                     .collect();
                 self.dirty.head = true;
             }
+            AppEvent::BrowserPageLoaded(page) => self.take_page(page),
             AppEvent::GitStatusLoaded(status) => {
                 self.git = Some(status.clone());
                 self.dirty.head = true;

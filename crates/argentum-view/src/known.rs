@@ -42,10 +42,12 @@ use crate::{
 };
 
 mod allowed;
+mod left;
 mod server;
 mod spent;
 
 pub use allowed::Check;
+pub use left::Left;
 pub use server::{host, own_server, room};
 pub use spent::{Account, Day, Share, Spent};
 
@@ -121,6 +123,7 @@ pub struct Known {
     pub rooms: BTreeMap<String, Room>,
     pub sign_in: SignIn,
     pub reports: BTreeMap<String, (Option<UsageReport>, String)>,
+    reads: left::Reads,
     pub rows: Vec<ProviderUsageRow>,
     days: Vec<UsageDayRow>,
     pub projects: Vec<ProjectOverview>,
@@ -439,8 +442,16 @@ impl Known {
                 report,
                 error,
             } => {
-                let report = (report.clone(), error.clone());
-                self.reports.insert(profile_id.clone(), report);
+                self.reads.came(profile_id, error.is_empty());
+                let last = self.reports.remove(profile_id);
+                // What was read before stays when a reading fails.
+                let kept = last.and_then(|(report, _)| report);
+                let report = match error.is_empty() {
+                    true => report.clone(),
+                    false => report.clone().or(kept),
+                };
+                self.reports
+                    .insert(profile_id.clone(), (report, error.clone()));
                 SHOWN
             }
             AppEvent::ProviderUsageLoaded {
@@ -453,6 +464,7 @@ impl Known {
                     | put(&mut known.projects, projects.clone())
             }),
             AppEvent::UsageSourcesLoaded { readings } => {
+                self.reads.sources_came();
                 self.shown(|known| put(&mut known.readings, readings.clone()))
             }
             AppEvent::MemorySnapshot { notes, .. } => {
@@ -546,6 +558,8 @@ impl Known {
             | Report::WentBack { .. }
             | Report::FoundFiles(_)
             | Report::SummedUp { .. }
+            | Report::Exported { .. }
+            | Report::Aside { .. }
             | Report::Note(_)
             | Report::Done(_)
             | Report::Failed { .. } => NOTHING,
@@ -631,9 +645,7 @@ impl Known {
                 AppCommand::ListStandingApprovals,
             ],
             Place::Permissions | Place::Approvals => vec![AppCommand::ListStandingApprovals],
-            Place::Usage => vec![AppCommand::LoadProviderUsage],
-            Place::Sources => vec![AppCommand::LoadUsageSources],
-            Place::Projects => vec![AppCommand::LoadProviderUsage],
+            Place::Usage | Place::Projects => vec![AppCommand::LoadProviderUsage],
             Place::AddProvider => vec![AppCommand::ListProviderPresets],
             Place::BringIn => vec![AppCommand::ScanImports],
             Place::Diagnostics => return vec![Order::Job(Job::LoadFacts)],
@@ -889,7 +901,12 @@ impl Known {
             next.refresh_minutes = minutes;
         }
         for item in StatusBarItem::ALL {
-            let on = book.get(&format!("bar.{}", item.id())).on();
+            let id = format!("bar.{}", item.id());
+            // What has no setting here stays as it is stored.
+            if crate::settings::find(&id).is_none() {
+                continue;
+            }
+            let on = book.get(&id).on();
             let is = next.status_bar.contains(&item);
             if on && !is {
                 next.status_bar.push(item);

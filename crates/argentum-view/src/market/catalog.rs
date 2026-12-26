@@ -212,6 +212,16 @@ fn modules() -> Vec<Item> {
         ]),
         item(
             Module,
+            "browser.reader",
+            "globe",
+            "Page reader",
+            "Opens web pages beside the chat",
+            "Links open as text in the side panel, and a selected part can go into your next message. No scripts run, no pictures load and no cookies are kept. The agent cannot use it.",
+        )
+        .words("internet browser web page url address website link read")
+        .reaches(vec![does(Sites, "The pages you open")]),
+        item(
+            Module,
             "module.web-request",
             "arrow-right-left",
             "Web requests",
