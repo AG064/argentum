@@ -21,6 +21,7 @@ pub mod remote;
 pub mod remote_app;
 pub mod remote_server;
 pub mod server;
+pub mod session_export;
 pub mod tui;
 pub mod voice_setup;
 
@@ -1699,10 +1700,11 @@ impl CommandHost {
         &self,
         source_session_id: argentum_domain::SessionId,
         title: &str,
+        through: Option<argentum_domain::RunId>,
     ) -> Result<argentum_domain::SessionForkPreview, HostError> {
         Ok(self
             .runtime
-            .session_fork_preview(source_session_id, title)?)
+            .session_fork_preview(source_session_id, title, through)?)
     }
 
     pub fn fork_session(
@@ -1710,10 +1712,14 @@ impl CommandHost {
         source_session_id: argentum_domain::SessionId,
         title: &str,
         expected_last_message_id: Option<argentum_domain::MessageId>,
+        through: Option<argentum_domain::RunId>,
     ) -> Result<argentum_domain::SessionForkSnapshot, HostError> {
-        Ok(self
-            .runtime
-            .fork_session(source_session_id, title, expected_last_message_id)?)
+        Ok(self.runtime.fork_session(
+            source_session_id,
+            title,
+            expected_last_message_id,
+            through,
+        )?)
     }
 
     pub fn final_run_result(
@@ -1858,10 +1864,14 @@ impl CommandHost {
         input: &argentum_store::CommandClaimInput,
         title: &str,
         expected_last_message_id: Option<argentum_domain::MessageId>,
+        through_run_id: Option<argentum_domain::RunId>,
     ) -> Result<argentum_store::ForkSessionCommandClaim, HostError> {
-        Ok(self
-            .runtime
-            .claim_durable_fork_session(input, title, expected_last_message_id)?)
+        Ok(self.runtime.claim_durable_fork_session(
+            input,
+            title,
+            expected_last_message_id,
+            through_run_id,
+        )?)
     }
 
     pub fn tool_descriptors(&self) -> Vec<ToolDescriptor> {
@@ -2517,20 +2527,25 @@ impl LocalCommandHandle {
         &self,
         source_session_id: argentum_domain::SessionId,
         title: &str,
+        through: Option<argentum_domain::RunId>,
     ) -> Result<argentum_domain::SessionForkPreview, HostError> {
         Ok(self
             .runtime
-            .session_fork_preview(source_session_id, title)?)
+            .session_fork_preview(source_session_id, title, through)?)
     }
     pub fn fork_session(
         &self,
         source_session_id: argentum_domain::SessionId,
         title: &str,
         expected_last_message_id: Option<argentum_domain::MessageId>,
+        through: Option<argentum_domain::RunId>,
     ) -> Result<argentum_domain::SessionForkSnapshot, HostError> {
-        Ok(self
-            .runtime
-            .fork_session(source_session_id, title, expected_last_message_id)?)
+        Ok(self.runtime.fork_session(
+            source_session_id,
+            title,
+            expected_last_message_id,
+            through,
+        )?)
     }
     pub fn provider_profiles(&self) -> Result<Vec<ProviderProfile>, HostError> {
         Ok(self.runtime.provider_profiles()?)
@@ -2806,6 +2821,17 @@ impl LocalCommandHandle {
         submission: argentum_runtime::TaskSubmission,
         goal_id: argentum_domain::GoalId,
     ) -> argentum_runtime::TaskSubmissionResult {
+        self.submit_goal_entry_with_files(submission, Vec::new(), goal_id)
+            .await
+    }
+
+    /// A message with files that counts towards the goal of its session.
+    pub async fn submit_goal_entry_with_files(
+        &self,
+        submission: argentum_runtime::TaskSubmission,
+        files: Vec<argentum_domain::attachments::FileAttachment>,
+        goal_id: argentum_domain::GoalId,
+    ) -> argentum_runtime::TaskSubmissionResult {
         let binding = (|| -> Result<_, argentum_runtime::RuntimeError> {
             let goal = self
                 .runtime
@@ -2831,7 +2857,7 @@ impl LocalCommandHandle {
         match binding {
             Ok(binding) => {
                 self.runtime
-                    .submit_goal_bound_task(submission, binding)
+                    .submit_goal_bound_task_with_files(submission, files, binding)
                     .await
             }
             Err(error) => argentum_runtime::TaskSubmissionResult {
@@ -2873,6 +2899,66 @@ impl LocalCommandHandle {
             .compact_context(session, operation, deactivate)
             .await?)
     }
+    /// What a session did and when, from what was recorded.
+    pub fn session_work(
+        &self,
+        session: argentum_domain::SessionId,
+    ) -> Result<argentum_domain::session_work::SessionWork, HostError> {
+        Ok(self.runtime.session_work(session)?)
+    }
+
+    /// Tokens by model over every reply of a session.
+    pub fn session_usage(
+        &self,
+        session: argentum_domain::SessionId,
+    ) -> Result<Vec<argentum_domain::SessionModelUsage>, HostError> {
+        Ok(self.runtime.session_usage(session)?)
+    }
+
+    /// Everything that happened to one file from the first change to the last.
+    pub fn change_span_diff(
+        &self,
+        first: argentum_domain::FileChangeId,
+        last: argentum_domain::FileChangeId,
+    ) -> Result<argentum_domain::UnifiedDiffSnapshot, HostError> {
+        Ok(self.runtime.change_span_diff(first, last)?)
+    }
+
+    /// Puts a file back after the owner said yes to exactly this in their own window.
+    pub fn put_back(
+        &self,
+        what: argentum_domain::session_work::PutBack,
+    ) -> Result<argentum_domain::FileChangeRecord, HostError> {
+        Ok(self.runtime.put_back(what)?)
+    }
+
+    pub fn find_files(&self, text: &str) -> Result<(Vec<String>, bool), HostError> {
+        Ok(self.runtime.find_files(text)?)
+    }
+
+    /// A session as a file, without saved keys.
+    pub fn export_session(
+        &self,
+        session: argentum_domain::SessionId,
+        secrets: &dyn SecretStore,
+    ) -> Result<session_export::SessionExport, session_export::SessionExportError> {
+        session_export::export_from_store(self.runtime.store(), secrets, session)
+    }
+
+    /// Takes the message that started `run` back, and everything after it.
+    pub fn go_back(
+        &self,
+        session: argentum_domain::SessionId,
+        run: argentum_domain::RunId,
+    ) -> Result<u32, HostError> {
+        Ok(self.runtime.go_back(session, run)?)
+    }
+
+    /// Undoes the last step back.
+    pub fn bring_back(&self, session: argentum_domain::SessionId) -> Result<u32, HostError> {
+        Ok(self.runtime.bring_back(session)?)
+    }
+
     pub fn context_preview(
         &self,
         session_id: argentum_domain::SessionId,

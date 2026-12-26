@@ -39,6 +39,7 @@ pub mod process_job_contract;
 pub mod recovery;
 pub mod run_budget;
 pub mod secret_mask;
+pub mod session_work;
 mod standing;
 pub mod supplemental;
 pub mod text_contract;
@@ -1009,16 +1010,30 @@ pub enum Density {
     Comfortable,
 }
 
-/// Layouts of the window that shows chats, the context meter, reasoning and search
-/// from the start.
-const LAYOUT_VERSION: u8 = 2;
+/// Version 2 shows chats, the context meter, reasoning and search from the start,
+/// version 3 also what the side panel holds.
+const LAYOUT_VERSION: u8 = 3;
 
-/// What a project shows from the start.
+/// The parts around the conversation that a project shows from the start.
 pub const EVERYDAY_SURFACES: [SurfaceId; 4] = [
     SurfaceId::Sessions,
     SurfaceId::ContextMeter,
     SurfaceId::Reasoning,
     SurfaceId::CommandPalette,
+];
+
+/// The parts of the side panel. They are there from the start, and the panel itself is
+/// closed until somebody opens it.
+pub const PANEL_SURFACES: [SurfaceId; 9] = [
+    SurfaceId::Goal,
+    SurfaceId::Plan,
+    SurfaceId::Activity,
+    SurfaceId::Trajectory,
+    SurfaceId::Changes,
+    SurfaceId::GitDiff,
+    SurfaceId::Files,
+    SurfaceId::Usage,
+    SurfaceId::Requests,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1075,7 +1090,12 @@ impl<'de> Deserialize<'de> for LayoutProfile {
         // about what someone wants. These are shown once, and then stay as they are set.
         let mut visible = wire.visible;
         let mut harness_profile_id = wire.harness_profile_id;
-        if wire.layout_version < LAYOUT_VERSION {
+        if wire.layout_version < 3 {
+            for surface in PANEL_SURFACES {
+                visible.insert(surface, true);
+            }
+        }
+        if wire.layout_version < 2 {
             for surface in EVERYDAY_SURFACES {
                 visible.insert(surface, true);
             }
@@ -1127,8 +1147,9 @@ impl Default for LayoutProfile {
         let visible = SurfaceId::ALL
             .into_iter()
             .map(|surface| {
-                let shown =
-                    surface == SurfaceId::Conversation || EVERYDAY_SURFACES.contains(&surface);
+                let shown = surface == SurfaceId::Conversation
+                    || EVERYDAY_SURFACES.contains(&surface)
+                    || PANEL_SURFACES.contains(&surface);
                 (surface, shown)
             })
             .collect();
@@ -1254,16 +1275,39 @@ pub struct SessionListQuery {
 
 pub const SESSION_FORK_WARNING: &str = "This forks conversation context only. Workspace files are shared and are not restored or copied.";
 
-pub const MAX_SESSION_FORK_SOURCES: usize = 128;
-pub const MAX_SESSION_FORK_MESSAGES: usize = 200;
-pub const MAX_SESSION_FORK_METADATA_BYTES: usize = 64 * 1024;
-pub const MAX_SESSION_FORK_LINEAGE_DEPTH: u8 = 1;
+/// How much a fork refers to. Of a longer session it takes the newest part.
+pub const MAX_SESSION_FORK_SOURCES: usize = 1024;
+pub const MAX_SESSION_FORK_MESSAGES: usize = 16 * 1024;
+pub const MAX_SESSION_FORK_METADATA_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionForkSource {
-    ContextGroup { run_id: RunId, ordinal: u32 },
-    LegacyMessage { message_id: MessageId },
+    ContextGroup {
+        run_id: RunId,
+        ordinal: u32,
+        /// The session it was written in, when that is not the one that was forked:
+        /// a fork of a fork refers to the first one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
+    },
+    LegacyMessage {
+        message_id: MessageId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<SessionId>,
+    },
+}
+
+impl SessionForkSource {
+    /// The session it was written in, for a fork of `forked`.
+    #[must_use]
+    pub fn session(&self, forked: SessionId) -> SessionId {
+        match self {
+            Self::ContextGroup { session_id, .. } | Self::LegacyMessage { session_id, .. } => {
+                session_id.unwrap_or(forked)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1302,6 +1346,26 @@ pub struct SessionForkSnapshot {
     pub source_message_ids: Vec<MessageId>,
     pub omitted_older_sources: u64,
     pub created_at: OffsetDateTime,
+}
+
+impl SessionForkSnapshot {
+    /// Without the names of all messages, for reports. The cutoff says how many it were.
+    #[must_use]
+    pub fn brief(&self) -> Self {
+        Self {
+            version: self.version,
+            project_id: self.project_id,
+            child_session_id: self.child_session_id,
+            source_session_id: self.source_session_id,
+            source_title_at_fork: self.source_title_at_fork.clone(),
+            destination_title: self.destination_title.clone(),
+            cutoff: self.cutoff.clone(),
+            sources: Vec::new(),
+            source_message_ids: Vec::new(),
+            omitted_older_sources: self.omitted_older_sources,
+            created_at: self.created_at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1827,6 +1891,19 @@ pub struct ConversationSnapshot {
     /// Files attached to these messages, by message and position.
     #[serde(default)]
     pub attachments: Vec<attachments::MessageAttachment>,
+    /// Where older messages were summed up for the model while these messages
+    /// were written, oldest first.
+    #[serde(default)]
+    pub compactions: Vec<session_work::CompactionMark>,
+    /// Runs that stay in the chat but that the model no longer reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<RunId>,
+    /// What the last step back took, while it can come back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_back: Option<session_work::TakenBack>,
+    /// The session this one goes on from. Its messages come first here, with its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<session_work::Continues>,
     /// Tokens by model over every stored reply of this session, not only the
     /// loaded page. History a fork inherited is not counted: it was used in
     /// the source session.
@@ -2922,6 +2999,24 @@ pub enum AppCommand {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_last_message_id: Option<MessageId>,
+        /// The new session goes on after this run. Without it, after the last one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_run_id: Option<RunId>,
+    },
+    /// Takes the message that started a run back, and everything after it.
+    GoBack {
+        session_id: SessionId,
+        run_id: RunId,
+    },
+    /// Returns what the last step back took. What was written since is taken back itself.
+    BringBack {
+        session_id: SessionId,
+    },
+    /// Keeps a message and everything done for it from the model, or no longer.
+    KeepFromModel {
+        session_id: SessionId,
+        run_id: RunId,
+        left_out: bool,
     },
     SelectSession {
         session_id: SessionId,
@@ -3480,6 +3575,9 @@ pub enum AppEvent {
         purpose: String,
         accounting: context_budget::RequestAccounting,
     },
+    /// The older messages of a session were summed up for the model. Stored on
+    /// its own, so it can be shown in the chat at any time.
+    SessionCompacted(Box<session_work::CompactionMark>),
     /// Which model a step of a run used, and why. Journaled for run details.
     ModelStepChosen {
         session_id: SessionId,
@@ -3948,6 +4046,7 @@ impl AppEvent {
             Self::ProviderLimitReached { .. } => "provider_limit_reached",
             Self::ModelFallback { .. } => "model_fallback",
             Self::SessionTitleKept { .. } => "session_title_kept",
+            Self::SessionCompacted(_) => "session_compacted",
             Self::LocalResponseTiming { .. } => "local_response_timing",
             Self::ModelStepChosen { .. } => "model_step_chosen",
             Self::SteeringChanged(_) => "steering_changed",
@@ -4406,8 +4505,17 @@ mod tests {
         let layout: LayoutProfile = serde_json::from_value(older).expect("an older layout");
         assert_eq!(layout.harness_profile_id, "standard");
         for (surface, shown) in &layout.visible {
-            assert_eq!(*shown, EVERYDAY_SURFACES.contains(surface), "{surface:?}");
+            let starts = EVERYDAY_SURFACES.contains(surface) || PANEL_SURFACES.contains(surface);
+            assert_eq!(*shown, starts, "{surface:?}");
         }
+        // What was hidden in a layout that already had the everyday parts was a choice.
+        let mut second = serde_json::to_value(LayoutProfile::default()).expect("a layout");
+        second["layout_version"] = 2.into();
+        second["visible"]["Sessions"] = false.into();
+        second["visible"]["Files"] = false.into();
+        let layout: LayoutProfile = serde_json::from_value(second).expect("the second layout");
+        assert!(!layout.visible[&SurfaceId::Sessions]);
+        assert!(layout.visible[&SurfaceId::Files]);
     }
 
     #[test]

@@ -9,6 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use argentum_domain::{UI_PANEL_WIDTH_RANGE, UI_SIDEBAR_WIDTH_RANGE};
+
 use crate::{
     market::ENGINE,
     words::{rank, terms},
@@ -208,6 +210,8 @@ pub enum Unit {
     Minutes,
     Lines,
     Files,
+    /// How many of something, without a word for it.
+    Count,
     Kilobytes,
     /// Steps up and down from normal.
     Step,
@@ -1104,7 +1108,7 @@ impl Unit {
                 (days, 0, 0) => format!("{days} d"),
                 (days, hours, _) => format!("{days} d {hours} h"),
             },
-            Self::Lines | Self::Files => grouped(amount),
+            Self::Lines | Self::Files | Self::Count => grouped(amount),
             Self::Kilobytes if amount >= 1024 && amount % 1024 == 0 => {
                 format!("{} MB", amount / 1024)
             }
@@ -1133,7 +1137,7 @@ impl Unit {
         let times = match (self, unit) {
             (_, "") => 1.,
             (Self::Percent, "%") | (Self::Pixels, "px") => 1.,
-            (Self::Tokens | Self::Lines | Self::Files, "k") => 1e3,
+            (Self::Tokens | Self::Lines | Self::Files | Self::Count, "k") => 1e3,
             (Self::Tokens, "m" | "million") => 1e6,
             (Self::Minutes, "m" | "min" | "minutes") => 1.,
             (Self::Minutes, "h" | "hour" | "hours") => 60.,
@@ -1262,6 +1266,13 @@ pub fn look_change(from: &UiPreferences, to: &UiPreferences) -> Option<UiPatch> 
         reduced_motion,
     );
     (patch != UiPatch::default()).then_some(patch)
+}
+
+/// A side of the window whose width can be dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    Sidebar,
+    Panel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1516,6 +1527,18 @@ impl Book {
             .map_err(|_| Refused::Contrast)?;
         self.note("Theme".to_owned(), from, self.theme_name(), by, before);
         Ok(())
+    }
+
+    /// How wide a side of the window is, as it was dragged. Nobody looks for that among
+    /// the changes of settings, so it is none of them.
+    pub fn set_width(&mut self, side: Width, width: i64) {
+        let within = |(least, most): (u16, u16)| {
+            u16::try_from(width.clamp(least.into(), most.into())).unwrap_or(least)
+        };
+        match side {
+            Width::Sidebar => self.look.sidebar_width = within(UI_SIDEBAR_WIDTH_RANGE),
+            Width::Panel => self.look.panel_width = within(UI_PANEL_WIDTH_RANGE),
+        }
     }
 
     /// The name of the theme, or "Yours" when its colours were changed.

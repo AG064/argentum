@@ -92,7 +92,7 @@ three bars, and Argentum itself is the logo.
 | search | Search | gauge | Limits |
 | boxes | Marketplace | target | Goal |
 | settings | Settings | clock | Waiting to be sent |
-| folder, file | Folder, file | message-circle | Side question |
+| folder, file | Folder, file | message-circle-question | Side question |
 | file-diff | Edited file | text-quote | Quote |
 | terminal | Command | git-fork | Continue in a new chat |
 | globe | Network | git-branch | Git branch |
@@ -100,6 +100,7 @@ three bars, and Argentum itself is the logo.
 | book-open | Skill | pencil | Edit or rename |
 | plug | MCP server | align-left | Recap |
 | volume, mic | Read aloud, talk | external-link | Opens in the browser |
+| message-circle | A chat, in the search | eye, eye-off | The model reads a message, or not |
 
 `scripts/validate-icon-system.ps1` gets a check that every icon used in the
 interface is in the catalog, with one role each.
@@ -130,7 +131,7 @@ Each has a place:
 | Project menu, General > Projects | 6 | Open, change and check the folder |
 | Message box | 17 | Send, stop, drafts, attachments, model, thinking, mode, voice |
 | Rows above the message box | 11 | Waiting messages, steering a run, limits, approvals |
-| Goal | 11 | Set, limits, what counts as done, pause, second model, deliver, report |
+| Goal | 11 | Set, limits, what counts as done, pause, work until the checks pass, confirm, report |
 | Conversation | 14 | Copy, quote, ask on the side, edit and send again, read aloud, older messages, latest message |
 | Panel: Work | 1 | Plan, time and steps of a run |
 | Panel: Changes | 7 | Differences, restore, recovery, Git |
@@ -465,10 +466,16 @@ threads of its own, so the window never waits for it.
 | Settings, Marketplace, first start | Every page works with the runtime |
 | Voice | Dictate, talk, read aloud, a voice of your own |
 | Search, files, skills, drafts | As described above |
+| Side panel | Work, Changes, Files and Context. A run or a file goes back after a question |
+| Summaries | A mark in the chat opens the summary, and the messages stay |
+| Goal | Set from the Add menu or the search, worked on until its checks pass, confirmed in its row |
 
-Not built yet: the side panel, continuing in a new chat, and a mark where a chat was
-summed up. Only one Argentum can use the data at a time, the current app or the new
-window.
+| Going back | A sent message is edited in the message box. The row above it says how many messages and which files go back, and one click returns them |
+| Left out | The Context tab lists the messages by size. The model no longer reads one that is left out, and it stays in the chat |
+| Another chat | Goes on from any answer. A line in it names the chat it came from |
+
+Not built yet: quoting, and asking on the side. Only one Argentum can use the data at a
+time, the current app or the new window.
 
 Checked with a stand-in model on this computer: messages, commands with an approval,
 stop, two chats at once, another project, a restart, and closing in the middle of a run.

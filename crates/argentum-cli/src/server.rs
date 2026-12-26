@@ -555,6 +555,7 @@ where
                     if let AppCommand::ForkSession {
                         title,
                         expected_last_message_id,
+                        through_run_id,
                         ..
                     } = &command
                     {
@@ -562,6 +563,7 @@ where
                             &input,
                             title,
                             *expected_last_message_id,
+                            *through_run_id,
                         ) {
                             Ok(claim) => claim,
                             Err(error) => {
@@ -778,6 +780,9 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::SetSessionTitle { .. }
         | AppCommand::SetSessionPinned { .. }
         | AppCommand::SetSessionArchived { .. }
+        | AppCommand::GoBack { .. }
+        | AppCommand::BringBack { .. }
+        | AppCommand::KeepFromModel { .. }
         | AppCommand::SetGoal { .. }
         | AppCommand::PauseGoal
         | AppCommand::ResumeGoal
@@ -932,6 +937,9 @@ fn protected_command_kind(command: &AppCommand) -> Option<&'static str> {
         AppCommand::SetSessionTitle { .. } => Some("set_session_title"),
         AppCommand::SetSessionPinned { .. } => Some("set_session_pinned"),
         AppCommand::SetSessionArchived { .. } => Some("set_session_archived"),
+        AppCommand::GoBack { .. } => Some("go_back"),
+        AppCommand::BringBack { .. } => Some("bring_back"),
+        AppCommand::KeepFromModel { .. } => Some("keep_from_model"),
         AppCommand::SetGoal { .. } => Some("set_goal"),
         AppCommand::PauseGoal => Some("pause_goal"),
         AppCommand::ResumeGoal => Some("resume_goal"),
@@ -2428,6 +2436,7 @@ mod tests {
                 source_session_id,
                 title: "Focused branch".into(),
                 expected_last_message_id: None,
+                through_run_id: None,
             },
         );
         let responses = serve_requests(host, &[request.clone(), request]).await;

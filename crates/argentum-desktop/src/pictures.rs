@@ -16,11 +16,13 @@ use argentum_view::{
     access::Mode,
     desk::{News, Order},
     domain::{
-        AppEvent, ApprovalRequest, ApprovalScope, Capability, Sha256Digest, TaskLifecycle,
-        UiPreferences,
+        AppEvent, ApprovalRequest, ApprovalScope, Capability, Goal, GoalCompletionReport,
+        GoalReportStatus, Sha256Digest, TaskLifecycle, UiPreferences, VerificationRunnerId,
     },
+    goal::Aim,
     jobs::{FoundModel, Report, Step},
     market::{By, Kind},
+    panel::Tab,
     settings::Place,
 };
 use gpui::{
@@ -122,6 +124,161 @@ fn models(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
 
 fn live(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_live(cx);
+}
+
+fn beside(shell: &mut Shell, tab: Tab, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_panel(Some(tab), cx);
+}
+
+fn panel_work(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    beside(shell, Tab::Work, cx);
+}
+
+fn panel_live(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    shell.show_panel(Some(Tab::Work), cx);
+}
+
+fn panel_changes(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.review(1, cx);
+}
+
+fn an_aim() -> Aim {
+    let mut aim = Aim {
+        text: "Import 100,000 rows in under 3 seconds and keep the order".into(),
+        checks: vec![VerificationRunnerId::CargoTestLocked],
+        ..Aim::default()
+    };
+    aim.limit(0, Some(60));
+    aim
+}
+
+fn goal_works(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    shell.give_goal(&an_aim(), 12, |_| {}, cx);
+    shell.unfold_goal(cx);
+}
+
+fn goal_waits(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.give_goal(&an_aim(), 12, |_| {}, cx);
+}
+
+fn goal_done(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    let aim = Aim {
+        checks: Vec::new(),
+        ..an_aim()
+    };
+    let report = |goal: &mut Goal| {
+        goal.completion_report = Some(GoalCompletionReport {
+            run_id: Uuid::new_v4(),
+            status: GoalReportStatus::Complete,
+            summary: "100,000 rows take 2.1 seconds now, and the order stays as it was. A test \
+                      covers both."
+                .into(),
+            reported_at: time::OffsetDateTime::now_utc(),
+        });
+    };
+    shell.give_goal(&aim, 41, report, cx);
+}
+
+fn goal_dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    let aim = an_aim();
+    shell.aim_for_picture(&aim.text, aim.checks, false, window, cx);
+}
+
+fn goal_limits(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    let aim = an_aim();
+    shell.aim_for_picture(&aim.text, aim.checks, true, window, cx);
+}
+
+/// A goal that works by itself, in the chat where it was set.
+fn goal_run(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_home(cx);
+    shell.set_goal_for_picture(an_aim(), cx);
+}
+
+fn panel_restore(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.restore_run(0, cx);
+}
+
+fn panel_files(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    beside(shell, Tab::Files, cx);
+    shell.unfold_for_picture(
+        &[
+            "crates",
+            "crates/argentum-store",
+            "crates/argentum-store/src",
+        ],
+        cx,
+    );
+}
+
+fn panel_file(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    beside(shell, Tab::Files, cx);
+    shell.look_for_picture("crates/argentum-store/src/import.rs", cx);
+}
+
+fn panel_context(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    beside(shell, Tab::Context, cx);
+}
+
+/// A sent message is in the message box to be sent anew.
+fn edits(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.rewrite(1, window, cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
+/// The first of two messages is written anew, so the second one goes.
+fn edits_first(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.rewrite(0, window, cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to(1, cx));
+}
+
+/// Buttons beside a message that took the place of another.
+fn sent_anew(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.sample().change_the_past(1, true);
+    shell.show_session(1, cx);
+    shell.chat().update(cx, |chat, cx| {
+        chat.shows_beside = true;
+        chat.go_to(1, cx);
+    });
+}
+
+/// Three messages were taken back, and nothing was sent instead.
+fn taken_back(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.sample().change_the_past(1, false);
+    shell.show_session(1, cx);
+}
+
+/// The model does not read the first message.
+fn left_out(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.sample().leave_first_out(1);
+    beside(shell, Tab::Context, cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to(0, cx));
+}
+
+/// A chat that goes on from another.
+fn goes_on(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    let chat = shell.sample().make_later_chat(1);
+    shell.show_chat(chat, cx);
+}
+
+/// Older messages were summed up in this chat.
+fn marks(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.sum_up_for_picture(cx);
+    shell.chat().update(cx, |chat, cx| {
+        chat.read_marks(cx);
+        chat.go_to_end(cx);
+    });
 }
 
 fn selected(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
@@ -945,6 +1102,38 @@ const SCENES: &[Scene] = &[
     scene("home-light", "silver", 1., WIDE, home),
     scene("chat-dark", "argentum", 1., WIDE, chat),
     scene("chat-light", "silver", 1., WIDE, chat),
+    scene("panel-work", "argentum", 1., WIDE, panel_work),
+    scene("panel-work-light", "silver", 1., WIDE, panel_work),
+    scene("panel-live", "argentum", 1., WIDE, panel_live),
+    scene("panel-changes", "argentum", 1., WIDE, panel_changes),
+    scene("panel-changes-light", "silver", 1., WIDE, panel_changes),
+    scene("panel-restore", "argentum", 1., WIDE, panel_restore),
+    scene("panel-files", "argentum", 1., WIDE, panel_files),
+    scene("panel-file", "argentum", 1., WIDE, panel_file),
+    scene("panel-file-light", "silver", 1., WIDE, panel_file),
+    scene("panel-context", "argentum", 1., WIDE, panel_context),
+    scene("edits", "argentum", 1., WIDE, edits),
+    scene("edits-light", "silver", 1., WIDE, edits_first),
+    scene("edits-small", "argentum", 1.5, (620., 760.), edits),
+    scene("sent-anew", "argentum", 1., WIDE, sent_anew),
+    scene("sent-anew-large", "silver", 2., WIDE, sent_anew),
+    scene("taken-back", "argentum", 1., WIDE, taken_back),
+    scene("left-out", "argentum", 1., WIDE, left_out),
+    scene("left-out-light", "silver", 1., WIDE, left_out),
+    scene("goes-on", "argentum", 1., WIDE, goes_on),
+    scene("panel-context-light", "silver", 1., WIDE, panel_context),
+    scene("panel-small", "argentum", 1.5, (520., 760.), panel_context),
+    scene("goal-works", "argentum", 1., WIDE, goal_works),
+    scene("goal-waits-light", "silver", 1., WIDE, goal_waits),
+    scene("goal-done", "argentum", 1., WIDE, goal_done),
+    scene("goal-done-light", "silver", 1., WIDE, goal_done),
+    scene("goal-dialog", "argentum", 1., WIDE, goal_dialog),
+    scene("goal-limits-light", "silver", 1., WIDE, goal_limits),
+    scene("goal-small", "argentum", 1.5, (520., 760.), goal_limits),
+    scene("goal-done-small", "argentum", 1.5, (520., 760.), goal_done),
+    scene("goal-run", "argentum", 1., WIDE, goal_run),
+    scene("marks-dark", "argentum", 1., WIDE, marks),
+    scene("marks-light", "silver", 1., WIDE, marks),
     scene("answer-dark", "argentum", 1., WIDE, first),
     scene("answer-light", "silver", 1., WIDE, first),
     scene("opened-dark", "argentum", 1., (1280., 1000.), opened),

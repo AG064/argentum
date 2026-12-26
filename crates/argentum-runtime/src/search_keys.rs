@@ -25,6 +25,11 @@ fn place(service: SearchService) -> Result<String, RuntimeError> {
     Ok(format!("search/{}", service.id()))
 }
 
+/// Where the key of a search service is kept, if it takes one.
+pub fn search_key_place(service: SearchService) -> Option<String> {
+    place(service).ok()
+}
+
 fn failed(what: &str) -> RuntimeError {
     ToolError::Execution(what.to_owned()).into()
 }

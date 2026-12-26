@@ -4,14 +4,16 @@
 use std::path::PathBuf;
 
 use argentum_domain::{
-    MessageId, ProjectId, Session, SessionForkCutoff, SessionForkPreview, SessionForkSnapshot,
-    SessionForkSource, SessionId, MAX_SESSION_FORK_MESSAGES, MAX_SESSION_FORK_METADATA_BYTES,
-    MAX_SESSION_FORK_SOURCES, SESSION_FORK_WARNING,
+    MessageId, ProjectId, RunId, Session, SessionForkCutoff, SessionForkPreview,
+    SessionForkSnapshot, SessionForkSource, SessionId, MAX_SESSION_FORK_MESSAGES,
+    MAX_SESSION_FORK_METADATA_BYTES, MAX_SESSION_FORK_SOURCES, SESSION_FORK_WARNING,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use super::{
-    append_event_on, insert_session, new_session_record, validate_session_title, Store, StoreError,
+    append_event_on, insert_session, new_session_record,
+    run_places::{for_model, in_chat},
+    validate_session_title, Store, StoreError,
 };
 
 pub const SESSION_FORK_VERSION: u16 = 1;
@@ -49,12 +51,13 @@ impl Store {
         project_id: ProjectId,
         source_session_id: SessionId,
         title: &str,
+        through: Option<RunId>,
     ) -> Result<SessionForkPlan, StoreError> {
         let connection = self
             .connection
             .lock()
             .map_err(|_| StoreError::LockPoisoned)?;
-        build_session_fork_plan_on(&connection, project_id, source_session_id, title)
+        build_session_fork_plan_on(&connection, project_id, source_session_id, title, through)
     }
 
     pub fn create_session_fork_with_event(
@@ -64,6 +67,7 @@ impl Store {
         source_session_id: SessionId,
         title: &str,
         expected_last_message_id: Option<MessageId>,
+        through: Option<RunId>,
     ) -> Result<(Session, SessionForkSnapshot), StoreError> {
         if workspace_key.is_empty() || workspace_key.len() > 32 * 1024 {
             return Err(StoreError::InvalidRecord(
@@ -82,6 +86,7 @@ impl Store {
             source_session_id,
             title,
             expected_last_message_id,
+            through,
         )?;
         transaction.commit()?;
         Ok((session, snapshot))
@@ -107,8 +112,10 @@ pub(crate) fn create_session_fork_on(
     source_session_id: SessionId,
     title: &str,
     expected_last_message_id: Option<MessageId>,
+    through: Option<RunId>,
 ) -> Result<(Session, SessionForkSnapshot), StoreError> {
-    let plan = build_session_fork_plan_on(connection, project_id, source_session_id, title)?;
+    let plan =
+        build_session_fork_plan_on(connection, project_id, source_session_id, title, through)?;
     if expected_last_message_id.is_some_and(|expected| expected != plan.cutoff.last_message_id) {
         return Err(StoreError::InvalidRecord(
             "fork source changed after preview; review the latest settled cutoff again".into(),
@@ -153,16 +160,81 @@ pub(crate) fn create_session_fork_on(
         Some(project_id),
         Some(session.id),
         None,
-        &argentum_domain::AppEvent::SessionForked(snapshot.clone()),
+        &argentum_domain::AppEvent::SessionForked(snapshot.brief()),
     )?;
     Ok((session, snapshot))
 }
 
+pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
+    const TABLE: &str = "CREATE TABLE IF NOT EXISTS session_forks (
+            child_session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            source_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
+            created_at INTEGER NOT NULL,
+            payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB)) <= 1048576),
+            CHECK(child_session_id <> source_session_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_session_forks_source
+            ON session_forks(project_id, source_session_id, created_at);";
+    // Through 0.1.10 the names of the messages of a long session did not fit.
+    let is_small: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                       WHERE type = 'table' AND name = 'session_forks' AND sql LIKE '%<= 65536%')",
+        [],
+        |row| row.get(0),
+    )?;
+    if is_small {
+        connection.execute_batch(&format!(
+            "ALTER TABLE session_forks RENAME TO session_forks_small;
+             DROP INDEX IF EXISTS idx_session_forks_source;
+             {TABLE}
+             INSERT INTO session_forks (
+                 child_session_id, project_id, source_session_id, created_at, payload
+             ) SELECT child_session_id, project_id, source_session_id, created_at, payload
+               FROM session_forks_small;
+             DROP TABLE session_forks_small;"
+        ))?;
+    } else {
+        connection.execute_batch(TABLE)?;
+    }
+    Ok(())
+}
+
+/// Whether something in the session still works, waits, or was not finished writing.
+pub(crate) fn is_busy_on(
+    connection: &Connection,
+    project_id: ProjectId,
+    session_id: SessionId,
+) -> Result<bool, StoreError> {
+    Ok(connection.query_row(
+        "SELECT
+            EXISTS(SELECT 1 FROM runtime_run_ownership
+                   WHERE project_id = ?1 AND session_id = ?2 AND state = 'active')
+            OR EXISTS(SELECT 1 FROM command_identities
+                      WHERE project_id = ?1 AND session_id = ?2
+                        -- These wait for each other already.
+                        AND command_kind NOT IN (
+                            'set_session_title', 'set_session_pinned', 'set_session_archived',
+                            'select_session', 'go_back', 'bring_back', 'keep_from_model')
+                        AND state IN ('accepted', 'executing'))
+            OR EXISTS(SELECT 1 FROM goal_invocations
+                      WHERE project_id = ?1 AND session_id = ?2 AND state = 'active')
+            OR EXISTS(SELECT 1 FROM change_operations
+                      WHERE project_id = ?1 AND session_id = ?2 AND state = 'prepared')",
+        params![project_id.to_string(), session_id.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+/// What a fork goes on from: the newest part of what the model reads in the source,
+/// through one run or through the last. A source that is a fork itself passes on
+/// what it goes on from.
 fn build_session_fork_plan_on(
     connection: &Connection,
     project_id: ProjectId,
     source_session_id: SessionId,
     title: &str,
+    through: Option<RunId>,
 ) -> Result<SessionForkPlan, StoreError> {
     validate_session_title(title)?;
     let source = connection
@@ -181,152 +253,193 @@ fn build_session_fork_plan_on(
             "archived fork sources must be unarchived first".into(),
         ));
     }
-    let nested: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM session_forks WHERE child_session_id = ?1)",
-        [source_session_id.to_string()],
-        |row| row.get(0),
-    )?;
-    if nested {
-        return Err(StoreError::InvalidRecord(
-            "nested conversation forks are not available in this version".into(),
-        ));
-    }
-    let durable_busy: bool = connection.query_row(
-        "SELECT
-            EXISTS(SELECT 1 FROM runtime_run_ownership
-                   WHERE project_id = ?1 AND session_id = ?2 AND state = 'active')
-            OR EXISTS(SELECT 1 FROM command_identities
-                      WHERE project_id = ?1 AND session_id = ?2
-                        AND state IN ('accepted', 'executing'))
-            OR EXISTS(SELECT 1 FROM goal_invocations
-                      WHERE project_id = ?1 AND session_id = ?2 AND state = 'active')
-            OR EXISTS(SELECT 1 FROM change_operations
-                      WHERE project_id = ?1 AND session_id = ?2 AND state = 'prepared')",
-        params![project_id.to_string(), source_session_id.to_string()],
-        |row| row.get(0),
-    )?;
-    if durable_busy {
+    if is_busy_on(connection, project_id, source_session_id)? {
         return Err(StoreError::InvalidRecord(
             "cannot fork a session with admitted, unresolved, or pending work".into(),
         ));
     }
-    let incomplete_context: bool = connection.query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM context_runs r
-            WHERE r.project_id = ?1 AND r.session_id = ?2
-              AND (r.assistant_complete = 0
-                   OR r.next_ordinal <> (SELECT COUNT(*) FROM context_groups g WHERE g.run_id = r.run_id)
-                   OR r.next_ordinal <> (SELECT COALESCE(MAX(ordinal) + 1, 0) FROM context_groups g WHERE g.run_id = r.run_id))
-        )",
-        params![project_id.to_string(), source_session_id.to_string()],
-        |row| row.get(0),
-    )?;
-    if incomplete_context {
-        return Err(StoreError::InvalidRecord(
-            "cannot fork before the source conversation reaches a settled boundary".into(),
-        ));
-    }
 
-    let mut message_statement = connection.prepare(
-        "SELECT id, role FROM conversation_messages
-         WHERE project_id = ?1 AND session_id = ?2
-         ORDER BY created_at ASC, rowid ASC
-         LIMIT ?3",
-    )?;
-    let message_rows = message_statement.query_map(
+    let mut messages: Vec<(MessageId, String)> = Vec::new();
+    let mut sources = Vec::new();
+    let mut omitted = 0;
+    if let Some(parent) = load_session_fork_on(connection, project_id, source_session_id)? {
+        let mut run_of = connection.prepare(
+            "SELECT run_id FROM conversation_messages WHERE id = ?1 AND project_id = ?2",
+        )?;
+        for id in &parent.source_message_ids {
+            let run = run_of
+                .query_row(params![id.to_string(), project_id.to_string()], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            messages.extend(run.map(|run| (*id, run)));
+        }
+        omitted = parent.omitted_older_sources;
+        sources = parent
+            .sources
+            .into_iter()
+            .map(|source| pass_on(source, parent.source_session_id))
+            .collect();
+    }
+    // Everything a run did goes along with its message.
+    let end = through.and_then(|run| {
+        let run = run.to_string();
+        messages.iter().rposition(|(_, known)| *known == run)
+    });
+    let last_row = match (through, end) {
+        (None, _) => i64::MAX,
+        (Some(_), Some(end)) => {
+            messages.truncate(end + 1);
+            sources.retain(|source| match source {
+                SessionForkSource::ContextGroup { run_id, .. } => {
+                    let run = run_id.to_string();
+                    messages.iter().any(|(_, known)| *known == run)
+                }
+                SessionForkSource::LegacyMessage { message_id, .. } => {
+                    messages.iter().any(|(known, _)| known == message_id)
+                }
+            });
+            i64::MIN
+        }
+        (Some(run), None) => connection
+            .query_row(
+                concat!(
+                    "SELECT MAX(m.rowid) FROM conversation_messages m
+                     WHERE m.run_id = ?1 AND m.session_id = ?2 AND m.project_id = ?3 AND",
+                    in_chat!("m.run_id")
+                ),
+                params![
+                    run.to_string(),
+                    source_session_id.to_string(),
+                    project_id.to_string()
+                ],
+                |row| row.get::<_, Option<i64>>(0),
+            )?
+            .ok_or_else(|| {
+                StoreError::InvalidRecord("that message is not in the fork source".into())
+            })?,
+    };
+
+    let mut statement = connection.prepare(concat!(
+        "SELECT m.id, m.run_id FROM conversation_messages m
+         WHERE m.project_id = ?1 AND m.session_id = ?2 AND m.rowid <= ?3 AND",
+        for_model!("m.run_id"),
+        "ORDER BY m.created_at DESC, m.rowid DESC
+         LIMIT ?4"
+    ))?;
+    let rows = statement.query_map(
         params![
             project_id.to_string(),
             source_session_id.to_string(),
-            (MAX_SESSION_FORK_MESSAGES + 1) as i64
+            last_row,
+            MAX_SESSION_FORK_MESSAGES as i64
         ],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     )?;
-    let mut source_message_ids = Vec::new();
-    let mut last_role = String::new();
-    for row in message_rows {
-        let (id, role) = row?;
-        source_message_ids.push(id.parse().map_err(|_| {
+    let mut own = Vec::new();
+    for row in rows {
+        let (id, run) = row?;
+        let id = id.parse().map_err(|_| {
             StoreError::InvalidRecord("fork source message identity is invalid".into())
-        })?);
-        last_role = role;
+        })?;
+        own.push((id, run));
     }
-    if source_message_ids.is_empty() {
+    messages.extend(own.into_iter().rev());
+    if messages.is_empty() {
         return Err(StoreError::InvalidRecord(
             "the source conversation is empty; use a new session instead".into(),
         ));
     }
-    if source_message_ids.len() > MAX_SESSION_FORK_MESSAGES {
-        return Err(StoreError::InvalidRecord(
-            "fork source message count exceeds its configured capacity".into(),
-        ));
-    }
-    if last_role != "assistant" {
-        return Err(StoreError::InvalidRecord(
-            "cannot fork while the latest conversation exchange is unresolved".into(),
-        ));
-    }
+    messages.drain(..messages.len().saturating_sub(MAX_SESSION_FORK_MESSAGES));
 
-    let source_sql = "SELECT c.rowid AS source_order, g.ordinal, 'group' AS kind,
+    // A run whose steps were not all stored is no source of a request either.
+    let own_sources = concat!(
+        "SELECT c.rowid AS source_order, g.ordinal AS ordinal, 'group' AS kind,
             r.run_id AS source_id
         FROM context_runs r
         JOIN context_groups g ON g.run_id = r.run_id
         JOIN conversation_messages c ON c.id = r.user_message_id
-        WHERE r.project_id = ?1 AND r.session_id = ?2
-        UNION ALL
+        WHERE r.project_id = ?1 AND r.session_id = ?2 AND c.rowid <= ?3
+          AND r.next_ordinal = (SELECT COUNT(*) FROM context_groups x WHERE x.run_id = r.run_id)
+          AND r.next_ordinal = (SELECT COALESCE(MAX(ordinal) + 1, 0) FROM context_groups x
+                                WHERE x.run_id = r.run_id) AND",
+        for_model!("r.run_id"),
+        "UNION ALL
         SELECT c.rowid, 0, 'legacy', c.id
         FROM conversation_messages c
-        WHERE c.project_id = ?1 AND c.session_id = ?2
-          AND NOT EXISTS(SELECT 1 FROM context_runs r WHERE r.run_id = c.run_id)
-        ORDER BY source_order ASC, ordinal ASC
-        LIMIT ?3";
-    let mut source_statement = connection.prepare(source_sql)?;
-    let source_rows = source_statement.query_map(
+        WHERE c.project_id = ?1 AND c.session_id = ?2 AND c.rowid <= ?3
+          AND NOT EXISTS(SELECT 1 FROM context_runs r WHERE r.run_id = c.run_id) AND",
+        for_model!("c.run_id")
+    );
+    let count: u64 = connection.query_row(
+        &format!("SELECT COUNT(*) FROM ({own_sources})"),
         params![
             project_id.to_string(),
             source_session_id.to_string(),
-            (MAX_SESSION_FORK_SOURCES + 1) as i64
+            last_row
+        ],
+        |row| row.get(0),
+    )?;
+    let mut statement = connection.prepare(&format!(
+        "SELECT ordinal, kind, source_id FROM ({own_sources})
+         ORDER BY source_order DESC, ordinal DESC LIMIT ?4"
+    ))?;
+    let rows = statement.query_map(
+        params![
+            project_id.to_string(),
+            source_session_id.to_string(),
+            last_row,
+            MAX_SESSION_FORK_SOURCES as i64
         ],
         |row| {
             Ok((
-                row.get::<_, u32>(1)?,
+                row.get::<_, u32>(0)?,
+                row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
             ))
         },
     )?;
-    let mut sources = Vec::new();
-    for row in source_rows {
+    let mut own = Vec::new();
+    for row in rows {
         let (ordinal, kind, source_id) = row?;
-        sources.push(if kind == "group" {
+        own.push(if kind == "group" {
             SessionForkSource::ContextGroup {
                 run_id: source_id.parse().map_err(|_| {
                     StoreError::InvalidRecord("fork context run identity is invalid".into())
                 })?,
                 ordinal,
+                session_id: None,
             }
         } else {
             SessionForkSource::LegacyMessage {
                 message_id: source_id.parse().map_err(|_| {
                     StoreError::InvalidRecord("fork legacy message identity is invalid".into())
                 })?,
+                session_id: None,
             }
         });
     }
-    if sources.is_empty() {
+    omitted += count - own.len() as u64;
+    if count > own.len() as u64 {
+        // What the source goes on from is older than all of this.
+        omitted += sources.len() as u64;
+        sources.clear();
+    }
+    sources.extend(own.into_iter().rev());
+    let excess = sources.len().saturating_sub(MAX_SESSION_FORK_SOURCES);
+    sources.drain(..excess);
+    omitted += excess as u64;
+    let Some(last_source) = sources.last().cloned() else {
         return Err(StoreError::InvalidRecord(
             "the source conversation has no durable context; use a new session instead".into(),
         ));
-    }
-    if sources.len() > MAX_SESSION_FORK_SOURCES {
-        return Err(StoreError::InvalidRecord(
-            "fork source group count exceeds its configured capacity".into(),
-        ));
-    }
+    };
+    let source_message_ids: Vec<_> = messages.into_iter().map(|(id, _)| id).collect();
     let cutoff = SessionForkCutoff {
         last_message_id: *source_message_ids
             .last()
             .expect("non-empty source messages"),
-        last_source: sources.last().expect("non-empty fork sources").clone(),
+        last_source,
         source_count: sources.len(),
         message_count: source_message_ids.len(),
     };
@@ -338,8 +451,26 @@ fn build_session_fork_plan_on(
         cutoff,
         sources,
         source_message_ids,
-        omitted_older_sources: 0,
+        omitted_older_sources: omitted,
     })
+}
+
+/// A source of a fork, for a fork of that fork.
+fn pass_on(source: SessionForkSource, forked: SessionId) -> SessionForkSource {
+    let written_in = Some(source.session(forked));
+    match source {
+        SessionForkSource::ContextGroup {
+            run_id, ordinal, ..
+        } => SessionForkSource::ContextGroup {
+            run_id,
+            ordinal,
+            session_id: written_in,
+        },
+        SessionForkSource::LegacyMessage { message_id, .. } => SessionForkSource::LegacyMessage {
+            message_id,
+            session_id: written_in,
+        },
+    }
 }
 
 pub(crate) fn load_session_fork_on(
@@ -384,9 +515,7 @@ mod tests {
     use argentum_domain::working_context::{
         ContextGroup, GroupBody, Observation, ObservationState, Retention, PROJECTION_VERSION,
     };
-    use argentum_domain::{
-        now, ConversationMessage, ConversationMessageStatus, ConversationRole, RunId,
-    };
+    use argentum_domain::{now, ConversationMessage, ConversationMessageStatus, ConversationRole};
 
     use super::*;
 
@@ -462,7 +591,7 @@ mod tests {
             "first assistant",
         );
         let preview = store
-            .session_fork_plan(project_id, source_session_id, "Branch")
+            .session_fork_plan(project_id, source_session_id, "Branch", None)
             .expect("preview");
         assert_eq!(preview.cutoff.last_message_id, cutoff_message);
         let (_, fork) = store
@@ -472,6 +601,7 @@ mod tests {
                 source_session_id,
                 "Branch",
                 Some(cutoff_message),
+                None,
             )
             .expect("fork");
         assert_eq!(
@@ -501,11 +631,15 @@ mod tests {
         assert!(text.contains("first assistant"));
         assert!(!text.contains("later user"));
         assert!(!text.contains("later assistant"));
-        assert!(text.contains("Historical only"));
+        // They stay messages of the session they were written in.
+        assert!(child
+            .messages
+            .iter()
+            .all(|message| message.session_id == source_session_id));
     }
 
     #[test]
-    fn fork_rejects_unsettled_archived_nested_and_stale_sources() {
+    fn fork_rejects_working_archived_and_stale_sources() {
         let directory = tempfile::tempdir().expect("directory");
         let store = Store::open_in_memory().expect("store");
         let resolution = store
@@ -523,11 +657,37 @@ mod tests {
                 "pending",
             ))
             .expect("pending user");
+        store
+            .connection
+            .lock()
+            .expect("connection")
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF;
+                 INSERT INTO runtime_run_ownership
+                 VALUES ('{run_id}', '{project_id}', '{source_session_id}', 1, 'active', 0, '{{}}');
+                 PRAGMA foreign_keys = ON;"
+            ))
+            .expect("a run that works");
         assert!(store
-            .session_fork_plan(project_id, source_session_id, "Rejected")
+            .session_fork_plan(project_id, source_session_id, "Rejected", None)
             .unwrap_err()
             .to_string()
             .contains("unresolved"));
+        assert!(store
+            .go_back(project_id, source_session_id, run_id)
+            .unwrap_err()
+            .to_string()
+            .contains("still works"));
+        store
+            .connection
+            .lock()
+            .expect("connection")
+            .execute("UPDATE runtime_run_ownership SET state = 'failed'", [])
+            .expect("the run ends");
+        // A message whose run failed has no reply, and is passed on like any other.
+        assert!(store
+            .session_fork_plan(project_id, source_session_id, "Unanswered", None)
+            .is_ok());
         store
             .append_conversation_message(&message(
                 project_id,
@@ -538,7 +698,7 @@ mod tests {
             ))
             .expect("settled assistant");
         let plan = store
-            .session_fork_plan(project_id, source_session_id, "Child")
+            .session_fork_plan(project_id, source_session_id, "Child", None)
             .expect("plan");
         settled_pair(
             &store,
@@ -554,12 +714,13 @@ mod tests {
                 source_session_id,
                 "Child",
                 Some(plan.cutoff.last_message_id),
+                None,
             )
             .unwrap_err()
             .to_string()
             .contains("changed after preview"));
         let latest = store
-            .session_fork_plan(project_id, source_session_id, "Child")
+            .session_fork_plan(project_id, source_session_id, "Child", None)
             .expect("latest plan");
         let (_, fork) = store
             .create_session_fork_with_event(
@@ -568,13 +729,9 @@ mod tests {
                 source_session_id,
                 "Child",
                 Some(latest.cutoff.last_message_id),
+                None,
             )
             .expect("child");
-        assert!(store
-            .session_fork_plan(project_id, fork.child_session_id, "Nested")
-            .unwrap_err()
-            .to_string()
-            .contains("nested"));
         store
             .select_session(project_id, fork.child_session_id)
             .expect("select child");
@@ -587,7 +744,7 @@ mod tests {
             )
             .expect("archive");
         assert!(store
-            .session_fork_plan(project_id, source_session_id, "Archived")
+            .session_fork_plan(project_id, source_session_id, "Archived", None)
             .unwrap_err()
             .to_string()
             .contains("unarchived"));
@@ -623,6 +780,7 @@ mod tests {
                 project_id,
                 source_session_id,
                 "Must roll back",
+                None,
                 None,
             )
             .is_err());
@@ -702,7 +860,7 @@ mod tests {
             ))
             .expect("assistant");
         let plan = store
-            .session_fork_plan(project_id, source_session_id, "Tool history")
+            .session_fork_plan(project_id, source_session_id, "Tool history", None)
             .expect("plan");
         let (_, fork) = store
             .create_session_fork_with_event(
@@ -711,6 +869,7 @@ mod tests {
                 source_session_id,
                 "Tool history",
                 Some(plan.cutoff.last_message_id),
+                None,
             )
             .expect("fork");
         settled_pair(
@@ -738,9 +897,6 @@ mod tests {
             .map(|message| message.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(rendered.contains("Historical tool exchange"));
-        assert!(rendered.contains("not_attempted"));
-        assert!(rendered.contains("No tool is being executed"));
-        assert!(!rendered.contains("later parent"));
+        assert_eq!(rendered, "use a tool\ntool was not executed");
     }
 }

@@ -606,6 +606,10 @@ fn session_usage(ui: &UiHandle) {
     }
     ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
         ConversationSnapshot {
+            left_out: Vec::new(),
+            taken_back: None,
+            continues: None,
+            compactions: Vec::new(),
             project_id,
             session_id,
             tool_traces: Vec::new(),
@@ -1447,6 +1451,10 @@ fn sent_with_files(ui: &UiHandle) {
     ui.set_attachment_loader(move |_, _, ordinal| contents.get(ordinal as usize).cloned());
     ui.apply_event(&argentum_domain::AppEvent::ConversationSnapshotLoaded(
         argentum_domain::ConversationSnapshot {
+            left_out: Vec::new(),
+            taken_back: None,
+            continues: None,
+            compactions: Vec::new(),
             project_id,
             session_id,
             messages: vec![user, reply],

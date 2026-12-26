@@ -18,20 +18,20 @@ use argentum_domain::modules::VoiceChoice;
 
 const NOW: i64 = 1_798_200_000_000;
 
-fn at(ms: i64) -> OffsetDateTime {
+pub(super) fn at(ms: i64) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(ms / 1000).unwrap()
 }
 
 /// The runtime's side of a project with two chats.
-struct Stage {
-    desk: Desk,
+pub(super) struct Stage {
+    pub desk: Desk,
     project: Project,
     chats: [SessionId; 2],
-    now: i64,
+    pub now: i64,
 }
 
 impl Stage {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let project = Project {
             id: Uuid::new_v4(),
             name: "argentum".into(),
@@ -58,11 +58,15 @@ impl Stage {
         stage
     }
 
-    fn event(&mut self, event: AppEvent) {
+    pub fn chat(&self) -> SessionId {
+        self.chats[0]
+    }
+
+    pub fn event(&mut self, event: AppEvent) {
         self.desk.news(News::Event(Box::new(event)), self.now);
     }
 
-    fn workspace(&mut self, active: Option<SessionId>) {
+    pub fn workspace(&mut self, active: Option<SessionId>) {
         let session = |id, title: &str| SessionSummary {
             id,
             title: title.into(),
@@ -83,13 +87,27 @@ impl Stage {
         self.event(AppEvent::WorkspaceStateLoaded(snapshot));
     }
 
-    fn talk(
+    pub fn talk(
         &mut self,
         chat: usize,
         messages: Vec<ConversationMessage>,
         tool_traces: Vec<ToolTrace>,
     ) {
-        let snapshot = ConversationSnapshot {
+        let snapshot = self.snapshot(chat, messages, tool_traces);
+        self.event(AppEvent::ConversationSnapshotLoaded(snapshot));
+    }
+
+    pub fn snapshot(
+        &self,
+        chat: usize,
+        messages: Vec<ConversationMessage>,
+        tool_traces: Vec<ToolTrace>,
+    ) -> ConversationSnapshot {
+        ConversationSnapshot {
+            left_out: Vec::new(),
+            taken_back: None,
+            continues: None,
+            compactions: Vec::new(),
             project_id: self.project.id,
             session_id: self.chats[chat],
             messages,
@@ -98,11 +116,10 @@ impl Stage {
             attachments: Vec::new(),
             usage_totals: Vec::new(),
             has_older: false,
-        };
-        self.event(AppEvent::ConversationSnapshotLoaded(snapshot));
+        }
     }
 
-    fn message(
+    pub fn message(
         &self,
         chat: usize,
         run: RunId,
@@ -126,7 +143,7 @@ impl Stage {
     }
 
     /// Sends, and gives the run that was ordered.
-    fn send(&mut self, text: &str) -> RunId {
+    pub fn send(&mut self, text: &str) -> RunId {
         assert!(self.desk.send(text, self.now));
         let Some(Order::Send { run, .. }) = self
             .desk
@@ -140,11 +157,11 @@ impl Stage {
         *run
     }
 
-    fn state(&mut self, run_id: RunId, lifecycle: TaskLifecycle) {
+    pub fn state(&mut self, run_id: RunId, lifecycle: TaskLifecycle) {
         self.event(AppEvent::RunStatusChanged { run_id, lifecycle });
     }
 
-    fn approval(&mut self, run_id: RunId, tool: &str, target: &str, can: Capability) -> Uuid {
+    pub fn approval(&mut self, run_id: RunId, tool: &str, target: &str, can: Capability) -> Uuid {
         let id = Uuid::new_v4();
         self.event(AppEvent::ApprovalRequested(ApprovalRequest {
             id,
@@ -679,6 +696,10 @@ fn older_messages_come_in_front() {
     let mut stage = Stage::new();
     let (old, new) = (Uuid::new_v4(), Uuid::new_v4());
     let page = |stage: &Stage, run, has_older| ConversationSnapshot {
+        left_out: Vec::new(),
+        taken_back: None,
+        continues: None,
+        compactions: Vec::new(),
         project_id: stage.project.id,
         session_id: stage.chats[0],
         messages: vec![stage.message(0, run, ConversationRole::User, "Text")],
@@ -854,6 +875,10 @@ fn stored_files_come_with_their_message_and_are_read_once() {
     };
     let message = asked.id;
     let snapshot = ConversationSnapshot {
+        left_out: Vec::new(),
+        taken_back: None,
+        continues: None,
+        compactions: Vec::new(),
         project_id: stage.project.id,
         session_id: stage.chats[0],
         messages: vec![asked, reply],
@@ -897,4 +922,234 @@ fn stored_files_come_with_their_message_and_are_read_once() {
     };
     assert_eq!(files, &[file]);
     assert_eq!(skill.as_deref(), Some("release-notes"));
+}
+
+mod goals {
+    use argentum_domain::{
+        goal_supervision::{GoalInvocationState, GoalInvocationStatus},
+        Goal, GoalCompletionReport, GoalLifecycle, GoalReportStatus, VerificationRunnerId,
+    };
+
+    use super::*;
+    use crate::{
+        desk::ToGoal,
+        goal::{Aim, Stand, Whole, Word},
+    };
+
+    impl Stage {
+        fn aims(&mut self, aim: Aim) -> RunId {
+            assert!(self.desk.set_goal(aim));
+            let Some(Order::Goal(ToGoal::Set { by, .. })) = self.desk.out.pop() else {
+                panic!("nothing set the goal");
+            };
+            by
+        }
+
+        fn has_goal(&mut self, goal: Option<&Goal>) {
+            self.event(AppEvent::GoalSnapshotLoaded {
+                session_id: self.chats[0],
+                goal: goal.cloned().map(Box::new),
+            });
+        }
+
+        fn works(&mut self, goal: &Goal, state: GoalInvocationState, why: Option<&str>) {
+            self.event(AppEvent::GoalInvocationSnapshot {
+                session_id: self.chats[0],
+                invocation: Some(GoalInvocationStatus {
+                    version: 1,
+                    id: Uuid::new_v4(),
+                    goal_id: goal.id,
+                    project_id: self.project.id,
+                    session_id: self.chats[0],
+                    workspace_key: "work".into(),
+                    owner_generation: None,
+                    owner_claim_retired: false,
+                    definition_revision: goal.definition_revision,
+                    criteria_version: 1,
+                    accounting_revision: Uuid::new_v4(),
+                    iteration_limit: 16,
+                    elapsed_seconds: 60,
+                    started_at: at(NOW),
+                    deadline_at: at(NOW + 60_000),
+                    state,
+                    attempts: Vec::new(),
+                    evaluated_criteria: Vec::new(),
+                    progress: Vec::new(),
+                    delivery: None,
+                    stop_reason: why.map(str::to_owned),
+                    finished_at: None,
+                }),
+            });
+        }
+    }
+
+    fn aim(text: &str) -> Aim {
+        Aim {
+            text: text.into(),
+            ..Aim::default()
+        }
+    }
+
+    #[test]
+    fn a_goal_without_checks_starts_with_its_own_words() {
+        let mut stage = Stage::new();
+        let chat = stage.chat();
+        let by = stage.aims(aim("Import faster"));
+        assert!(!stage.desk.set_goal(aim("Twice")));
+        let goal = crate::goal::tests::goal("Import faster");
+        stage.has_goal(Some(&goal));
+        let set = News::GoalSet {
+            by,
+            chat: Some(chat),
+            error: None,
+        };
+        stage.desk.news(set, NOW);
+        let Some(Order::Send {
+            prompt,
+            goal: counts,
+            ..
+        }) = stage.desk.out.last()
+        else {
+            panic!("nothing was sent");
+        };
+        assert_eq!((prompt.as_str(), *counts), ("Import faster", Some(goal.id)));
+        assert_eq!(stage.desk.goal_shown(NOW).unwrap().stand, Stand::Working);
+    }
+
+    #[test]
+    fn messages_count_while_the_goal_is_active_and_shown() {
+        let mut stage = Stage::new();
+        let mut goal = crate::goal::tests::goal("Import faster");
+        let sends = |stage: &mut Stage| {
+            let run = stage.send("Go on");
+            stage.desk.news(
+                News::Sent {
+                    run,
+                    taken: true,
+                    error: None,
+                },
+                NOW,
+            );
+            let sent = stage.desk.out.iter().rev().find_map(|order| match order {
+                Order::Send { goal, .. } => Some(*goal),
+                _ => None,
+            });
+            sent.unwrap()
+        };
+        assert_eq!(sends(&mut stage), None);
+        stage.has_goal(Some(&goal));
+        assert_eq!(sends(&mut stage), Some(goal.id));
+        stage.desk.count_goals(false);
+        assert_eq!(sends(&mut stage), None);
+        stage.desk.count_goals(true);
+        goal.lifecycle = GoalLifecycle::Paused;
+        stage.has_goal(Some(&goal));
+        assert_eq!(sends(&mut stage), None);
+    }
+
+    #[test]
+    fn a_goal_with_checks_works_by_itself_and_messages_wait() {
+        let mut stage = Stage::new();
+        let chat = stage.chat();
+        let mut goal = crate::goal::tests::goal("Import faster");
+        goal.time_budget_seconds = Some(600);
+        goal.accounting
+            .as_mut()
+            .unwrap()
+            .counters
+            .elapsed_milliseconds = 540_000;
+        goal.acceptance = Some(
+            argentum_domain::goal_supervision::GoalAcceptanceDefinition {
+                version: 1,
+                criteria: vec![crate::goal::tests::criterion(
+                    VerificationRunnerId::CargoTestLocked,
+                )],
+                owner_attestation_required: true,
+                configured_at: at(NOW),
+            },
+        );
+        stage.has_goal(Some(&goal));
+        stage.desk.go_on(NOW);
+        assert_eq!(
+            stage.desk.out.last(),
+            Some(&Order::Goal(ToGoal::Work {
+                chat,
+                goal: goal.id,
+                runs: 16,
+                seconds: 60,
+            }))
+        );
+        stage.works(&goal, GoalInvocationState::Active, None);
+        assert_eq!(stage.desk.state(chat), State::Live);
+        stage.desk.out.clear();
+        // Between two of its runs a message has to wait, and goes out at the end.
+        assert!(stage.desk.send("Mind the tests", NOW));
+        assert!(stage.desk.out.is_empty());
+        assert_eq!(stage.desk.notes().len(), 1);
+        let stop = Some("owner_attestation_required");
+        stage.works(&goal, GoalInvocationState::ReviewRequired, stop);
+        assert!(stage.desk.notes().is_empty());
+        assert!(matches!(stage.desk.out.last(), Some(Order::Send { .. })));
+    }
+
+    #[test]
+    fn the_person_has_the_last_word() {
+        let mut stage = Stage::new();
+        let chat = stage.chat();
+        let mut goal = crate::goal::tests::goal("Import faster");
+        goal.completion_report = Some(GoalCompletionReport {
+            run_id: Uuid::new_v4(),
+            status: GoalReportStatus::Complete,
+            summary: "It takes 2 seconds now.".into(),
+            reported_at: at(NOW),
+        });
+        stage.has_goal(Some(&goal));
+        assert_eq!(stage.desk.state(chat), State::NeedsYou);
+        let word = stage.desk.goal_shown(NOW).unwrap().word;
+        assert_eq!(word, Some(Word::Reached("It takes 2 seconds now.".into())));
+        stage.desk.answer_goal(true, NOW);
+        let confirm = AppCommand::ConfirmGoalReport { goal_id: goal.id };
+        assert_eq!(stage.desk.out.last(), Some(&Order::App(confirm)));
+        goal.completion_report = None;
+        stage.has_goal(Some(&goal));
+        stage.works(
+            &goal,
+            GoalInvocationState::ReviewRequired,
+            Some("owner_attestation_required"),
+        );
+        stage.desk.answer_goal(true, NOW);
+        let reached = ToGoal::Reached {
+            chat,
+            goal: goal.id,
+        };
+        assert_eq!(stage.desk.out.last(), Some(&Order::Goal(reached)));
+        stage.has_goal(None);
+        assert_eq!(stage.desk.goal_shown(NOW), None);
+    }
+
+    #[test]
+    fn a_goal_in_a_new_chat_opens_that_chat() {
+        let mut stage = Stage::new();
+        stage.desk.go_home();
+        let by = stage.aims(Aim {
+            whole: Whole {
+                tokens: Some(1_000_000),
+                ..Whole::default()
+            },
+            ..aim("Import faster")
+        });
+        assert_eq!(stage.desk.open(), None);
+        let chat = stage.chats[1];
+        stage.desk.news(
+            News::GoalSet {
+                by,
+                chat: Some(chat),
+                error: Some("goal accounting: goal_invocation_active".into()),
+            },
+            NOW,
+        );
+        assert_eq!(stage.desk.open(), Some(chat));
+        assert!(stage.desk.notice().is_some());
+        assert!(!stage.desk.is_busy());
+    }
 }

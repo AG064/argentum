@@ -6,9 +6,9 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Div, ElementId, FontWeight,
-    Hsla, IntoElement, PathBuilder, Pixels, Render, Role, SharedString, Stateful, Window, anchored,
-    canvas, deferred, div, point, prelude::*, px, relative,
+    Anchor, Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Div, ElementId, FocusHandle,
+    FontWeight, Hsla, IntoElement, PathBuilder, Pixels, Render, Role, SharedString, Stateful,
+    Window, anchored, canvas, deferred, div, point, prelude::*, px, relative,
 };
 
 use crate::{
@@ -150,6 +150,78 @@ pub fn main_button(
         .hover(|style| style.opacity(0.88))
         .focus_visible(move |style| style.border_2().border_color(focus))
         .child(label)
+}
+
+/// Where the buttons of the window stand. They work while a dialog is open.
+const WINDOW_BUTTONS: f32 = 146.;
+const HEADER: f32 = 48.;
+
+/// A dialog in the middle of the window, over a shade that takes every click.
+pub fn over_window(card: impl IntoElement, shade: Hsla, window: &Window) -> AnyElement {
+    let whole = window.viewport_size();
+    let over = div()
+        .w(whole.width)
+        .h(whole.height)
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(24.))
+        // The window can still be moved aside, made small or closed.
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .w(px(WINDOW_BUTTONS))
+                .h(px(HEADER))
+                .bg(shade),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right(px(WINDOW_BUTTONS))
+                .h(px(HEADER))
+                .occlude()
+                .bg(shade),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(HEADER))
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .occlude()
+                .bg(shade),
+        )
+        .child(card);
+    deferred(anchored().position(point(px(0.), px(0.))).child(over))
+        .with_priority(3)
+        .into_any_element()
+}
+
+/// The next control inside a dialog. Tab does not leave it while it is open.
+pub fn step_inside(
+    on: bool,
+    inside: &FocusHandle,
+    or: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for _ in 0..500 {
+        if on {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        if inside.contains_focused(window, cx) {
+            return;
+        }
+    }
+    window.focus(or, cx);
 }
 
 /// A button that is only a word.

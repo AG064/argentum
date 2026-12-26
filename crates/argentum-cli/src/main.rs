@@ -1598,13 +1598,21 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                 Box::pin(async move {
                     let target = match &action {
                         SessionAction::Inspect { session_id }
+                        | SessionAction::Work { session_id }
                         | SessionAction::Title { session_id, .. }
                         | SessionAction::Pin { session_id, .. }
-                        | SessionAction::Archive { session_id, .. } => *session_id,
+                        | SessionAction::Archive { session_id, .. }
+                        | SessionAction::Back { session_id, .. }
+                        | SessionAction::BringBack { session_id }
+                        | SessionAction::FromModel { session_id, .. } => *session_id,
                     };
+                    if let SessionAction::Work { session_id } = action {
+                        return print_session_work(host, session_id, json).await;
+                    }
                     let outcome: Result<_, Box<dyn std::error::Error>> = async {
                         Ok(match action {
-                            SessionAction::Inspect { session_id } => {
+                            SessionAction::Inspect { session_id }
+                            | SessionAction::Work { session_id } => {
                                 host.inspect_session(session_id)?
                             }
                             SessionAction::Title { session_id, title } => {
@@ -1631,6 +1639,37 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                                     .await?;
                                 host.inspect_session(session_id)?
                             }
+                            SessionAction::Back { session_id, run_id } => {
+                                let count = host.local_handle().go_back(session_id, run_id)?;
+                                if !json {
+                                    println!(
+                                        "Took back {}. Files stay as they are. Undo it with: argentum session bring-back {session_id}",
+                                        messages(count)
+                                    );
+                                }
+                                host.inspect_session(session_id)?
+                            }
+                            SessionAction::BringBack { session_id } => {
+                                let count = host.local_handle().bring_back(session_id)?;
+                                if !json {
+                                    println!("Brought back {}.", messages(count));
+                                }
+                                host.inspect_session(session_id)?
+                            }
+                            SessionAction::FromModel {
+                                session_id,
+                                run_id,
+                                left_out,
+                            } => {
+                                host.client()
+                                    .dispatch(AppCommand::KeepFromModel {
+                                        session_id,
+                                        run_id,
+                                        left_out,
+                                    })
+                                    .await?;
+                                host.inspect_session(session_id)?
+                            }
                         })
                     }
                     .await;
@@ -1645,12 +1684,13 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             options,
             source_session_id,
             title,
+            through,
             json,
         } => {
             let config = options.host_config()?;
             with_one_shot_host(config, move |host| {
                 Box::pin(async move {
-                    let preview = host.session_fork_preview(source_session_id, &title)?;
+                    let preview = host.session_fork_preview(source_session_id, &title, through)?;
                     if !json {
                         println!("Fork conversation preview");
                         println!("source session: {} ({})", preview.source_session_id, preview.source_title);
@@ -1675,6 +1715,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                         source_session_id,
                         &title,
                         Some(preview.cutoff.last_message_id),
+                        through,
                     )?;
                     if json {
                         println!("{}", serde_json::to_string(&fork)?);
@@ -6929,6 +6970,25 @@ async fn print_session_list(
     Ok(())
 }
 
+/// What the time and the tokens of a session went to, run by run.
+async fn print_session_work(
+    host: &CommandHost,
+    session_id: argentum_domain::SessionId,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let work = host.local_handle().session_work(session_id)?;
+    let text = if json {
+        serde_json::to_string(&work)?
+    } else {
+        argentum_view::panel::as_text(&work)
+    };
+    let mut stdout = tokio::io::stdout();
+    stdout.write_all(text.trim_end().as_bytes()).await?;
+    stdout.write_all(b"\n").await?;
+    stdout.flush().await?;
+    Ok(())
+}
+
 async fn print_session_row(
     row: argentum_domain::SessionListRow,
     json: bool,
@@ -7631,6 +7691,7 @@ enum Arguments {
         options: CommonOptions,
         source_session_id: argentum_domain::SessionId,
         title: String,
+        through: Option<argentum_domain::RunId>,
         json: bool,
     },
     Goal {
@@ -7734,7 +7795,8 @@ fn parse_session_export(values: &[String]) -> Result<Arguments, String> {
     })
 }
 
-/// Writes one session's messages and events as JSON, reading the store only.
+/// Writes one session's messages and events as JSON, without saved keys, reading the
+/// store only.
 fn run_session_export(
     session_id: argentum_domain::SessionId,
     database: Option<PathBuf>,
@@ -7744,8 +7806,13 @@ fn run_session_export(
         Some(path) => path,
         None => AppPaths::discover()?.database,
     };
-    let store = Store::open(database)?;
-    let export = serde_json::to_string_pretty(&store.export_session(session_id)?)?;
+    let secrets = argentum_platform::default_secret_store(argentum_platform::SECRET_SERVICE);
+    let export = argentum_cli::session_export::export_session(
+        Some(&database),
+        secrets.as_ref(),
+        &session_id.to_string(),
+    )?
+    .json;
     match out {
         Some(path) => {
             std::fs::write(&path, export)?;
@@ -8150,6 +8217,9 @@ enum SessionAction {
     Inspect {
         session_id: argentum_domain::SessionId,
     },
+    Work {
+        session_id: argentum_domain::SessionId,
+    },
     Title {
         session_id: argentum_domain::SessionId,
         title: String,
@@ -8162,6 +8232,26 @@ enum SessionAction {
         session_id: argentum_domain::SessionId,
         archived: bool,
     },
+    Back {
+        session_id: argentum_domain::SessionId,
+        run_id: argentum_domain::RunId,
+    },
+    BringBack {
+        session_id: argentum_domain::SessionId,
+    },
+    FromModel {
+        session_id: argentum_domain::SessionId,
+        run_id: argentum_domain::RunId,
+        left_out: bool,
+    },
+}
+
+/// "1 message" or "3 messages".
+fn messages(count: u32) -> String {
+    match count {
+        1 => "1 message".into(),
+        count => format!("{count} messages"),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -8416,6 +8506,7 @@ where
     let mut session_id = None;
     let mut session_target = None;
     let mut session_title = None;
+    let mut session_run: Option<argentum_domain::RunId> = None;
     let mut session_query = String::new();
     let mut session_filter = SessionArchiveFilter::Active;
     let mut session_limit: u16 = 20;
@@ -8533,12 +8624,15 @@ where
                     return Err("--runners may be supplied once".into());
                 }
                 index += 1;
-                goal_runners = Some(
-                    required_value(&values, index, "--runners")?
+                let named = required_value(&values, index, "--runners")?;
+                goal_runners = Some(if named == "none" {
+                    Vec::new()
+                } else {
+                    named
                         .split(',')
                         .map(parse_verification_runner)
-                        .collect::<Result<Vec<_>, _>>()?,
-                );
+                        .collect::<Result<Vec<_>, _>>()?
+                });
             }
             "--owner-attestation-required"
                 if command == "goal" && goal_action.as_deref() == Some("criteria") =>
@@ -8587,6 +8681,17 @@ where
                 compact_percent = Some(parse_compact_percent(required_value(
                     &values, index, "--at",
                 )?)?);
+            }
+            "--through" if command == "session" && session_action.as_deref() == Some("fork") => {
+                if session_run.is_some() {
+                    return Err("session fork accepts --through only once".into());
+                }
+                index += 1;
+                session_run = Some(
+                    required_value(&values, index, "--through")?
+                        .parse()
+                        .map_err(|_| "--through requires a valid run ID".to_owned())?,
+                );
             }
             "--title" if command == "session" && session_action.as_deref() == Some("fork") => {
                 if session_title.is_some() {
@@ -8905,12 +9010,17 @@ where
                         session_action.as_deref(),
                         Some(
                             "inspect"
+                                | "work"
                                 | "title"
                                 | "pin"
                                 | "unpin"
                                 | "archive"
                                 | "unarchive"
                                 | "fork"
+                                | "back"
+                                | "bring-back"
+                                | "leave-out"
+                                | "include"
                         )
                     )
                     && session_target.is_none() =>
@@ -8920,6 +9030,20 @@ where
                         .parse()
                         .map_err(|_| "session command requires a valid session ID".to_owned())?,
                 )
+            }
+            value
+                if command == "session"
+                    && matches!(
+                        session_action.as_deref(),
+                        Some("back" | "leave-out" | "include")
+                    )
+                    && session_target.is_some()
+                    && session_run.is_none() =>
+            {
+                session_run = Some(value.parse().map_err(|_| {
+                    "the message is named by its run ID; argentum session work SESSION_ID lists them"
+                        .to_owned()
+                })?);
             }
             value
                 if command == "session"
@@ -9818,11 +9942,15 @@ where
                     title: session_title.ok_or_else(|| {
                         "session fork requires SOURCE_SESSION_ID --title TITLE".to_owned()
                     })?,
+                    through: session_run,
                     json,
                 });
             }
             let action = match session_action.as_deref() {
                 Some("inspect") if session_title.is_none() => SessionAction::Inspect {
+                    session_id: target,
+                },
+                Some("work") if session_title.is_none() => SessionAction::Work {
                     session_id: target,
                 },
                 Some("title") => SessionAction::Title {
@@ -9847,7 +9975,25 @@ where
                     session_id: target,
                     archived: false,
                 },
-                _ => return Err("session requires 'select ID', 'inspect ID', 'title ID TITLE', 'pin ID', 'unpin ID', 'archive ID', 'unarchive ID', or 'fork ID --title TITLE'".into()),
+                Some(action @ ("back" | "leave-out" | "include")) if session_title.is_none() => {
+                    let run_id = session_run
+                        .ok_or_else(|| format!("session {action} requires SESSION_ID and RUN_ID"))?;
+                    match action {
+                        "back" => SessionAction::Back {
+                            session_id: target,
+                            run_id,
+                        },
+                        action => SessionAction::FromModel {
+                            session_id: target,
+                            run_id,
+                            left_out: action == "leave-out",
+                        },
+                    }
+                }
+                Some("bring-back") if session_title.is_none() => SessionAction::BringBack {
+                    session_id: target,
+                },
+                _ => return Err("session requires 'select ID', 'inspect ID', 'work ID', 'title ID TITLE', 'pin ID', 'unpin ID', 'archive ID', 'unarchive ID', 'back ID RUN_ID', 'bring-back ID', 'leave-out ID RUN_ID', 'include ID RUN_ID', or 'fork ID --title TITLE'".into()),
             };
             Ok(Arguments::SessionOrganize { options, action, json })
         }
@@ -10446,7 +10592,7 @@ mod genesis_polish_parser_tests {
     fn help_text_lists_implemented_subcommands_and_reserved_commands() {
         let text = help_text();
         for expected in [
-            "session inspect|pin|unpin|archive|unarchive SESSION_ID",
+            "session inspect|work|pin|unpin|archive|unarchive SESSION_ID",
             "session title SESSION_ID TITLE",
             "verification inspect",
             "verification approve RUNNER",
@@ -11148,9 +11294,12 @@ argentum workspace hide PATH [OPTIONS]  (takes a project off the list; its chats
 argentum workspace show PATH [OPTIONS]\n  \
 argentum sessions [OPTIONS]\n  \
 argentum session select SESSION_ID [OPTIONS]\n  \
-argentum session inspect|pin|unpin|archive|unarchive SESSION_ID [OPTIONS]\n  \
+argentum session inspect|work|pin|unpin|archive|unarchive SESSION_ID [OPTIONS]\n  \
 argentum session title SESSION_ID TITLE [OPTIONS]\n  \
-argentum session fork SOURCE_SESSION_ID --title TITLE [OPTIONS]\n  \
+argentum session fork SOURCE_SESSION_ID --title TITLE [--through RUN_ID] [OPTIONS]\n  \
+argentum session back SESSION_ID RUN_ID [OPTIONS]  (takes a message and everything after it back)\n  \
+argentum session bring-back SESSION_ID [OPTIONS]  (undoes the last step back)\n  \
+argentum session leave-out|include SESSION_ID RUN_ID [OPTIONS]  (whether the model reads a message)\n  \
 argentum session export SESSION_ID [--database PATH] [--out FILE]\n  \
 argentum goal status [OPTIONS]\n  \
 argentum goal limits --goal-id GOAL_ID (--limits GOAL_TOKENS,REQUESTS,ITERATIONS,TOOLS,SECONDS,RUN_TOKENS,RUN_REQUESTS,RUN_TOOLS,RUN_SECONDS | --remove-aggregate) [OPTIONS]\n  \
@@ -12579,6 +12728,37 @@ mod tests {
                 ..
             } if parsed.to_string() == session_id && title == "Focused branch"
         ));
+        let run_id = "22222222-2222-4222-8222-222222222222";
+        assert!(matches!(
+            parse_args(["session", "fork", session_id, "--title", "Next", "--through", run_id])
+                .expect("a fork at a message"),
+            Arguments::SessionFork { through: Some(run), .. } if run.to_string() == run_id
+        ));
+        for (action, left_out) in [("leave-out", true), ("include", false)] {
+            assert!(matches!(
+                parse_args(["session", action, session_id, run_id]).expect("a message"),
+                Arguments::SessionOrganize {
+                    action: SessionAction::FromModel { left_out: found, .. },
+                    ..
+                } if found == left_out
+            ));
+        }
+        assert!(matches!(
+            parse_args(["session", "back", session_id, run_id]).expect("a message"),
+            Arguments::SessionOrganize {
+                action: SessionAction::Back { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_args(["session", "bring-back", session_id]).expect("a session"),
+            Arguments::SessionOrganize {
+                action: SessionAction::BringBack { .. },
+                ..
+            }
+        ));
+        assert!(parse_args(["session", "back", session_id]).is_err());
+        assert!(parse_args(["session", "back", session_id, "last"]).is_err());
         assert!(parse_args(["session", "fork", session_id]).is_err());
         assert!(parse_args(["version", "extra"]).is_err());
         assert!(parse_args(["session", "select", "invalid"]).is_err());

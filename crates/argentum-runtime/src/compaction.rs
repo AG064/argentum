@@ -919,6 +919,39 @@ impl RuntimeService {
         cancellation: &CancellationToken,
         need: CompactionNeed,
     ) -> Result<CompactionResult, RuntimeError> {
+        let result = Box::pin(self.compact_projection_passes(
+            session,
+            operation,
+            exclude_run,
+            profile,
+            budget,
+            provider,
+            base,
+            instruction_run,
+            cancellation,
+            need,
+        ))
+        .await;
+        if let Ok(result) = &result {
+            self.mark_compaction(session, exclude_run, result);
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn compact_projection_passes(
+        &self,
+        session: SessionId,
+        operation: RunId,
+        exclude_run: Option<RunId>,
+        profile: &ProviderProfile,
+        budget: &ModelBudget,
+        provider: Arc<dyn ModelProvider>,
+        base: &ModelRequest,
+        instruction_run: &mut instructions::InstructionRun,
+        cancellation: &CancellationToken,
+        need: CompactionNeed,
+    ) -> Result<CompactionResult, RuntimeError> {
         let mut keep_recent = KEEP_RECENT_GROUPS;
         let mut committed: Option<CompactionResult> = None;
         for _ in 0..MAX_SUMMARY_PASSES {

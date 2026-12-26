@@ -115,9 +115,10 @@ impl Shell {
         let said = turn
             .as_ref()
             .and_then(|turn| match &turn.steps()[turn.answer()?].1 {
-                Step::Said { text, .. } => Some(text.as_str()),
+                Step::Said { text, .. } => Some(turn.read(text)),
                 _ => None,
-            });
+            })
+            .filter(|text| !text.is_empty());
         if let Some(text) = said {
             self.voice.read(Reading::Reply(run), text);
         }

@@ -5,6 +5,7 @@
 //! are in a temporary folder.
 
 mod market;
+mod rewind;
 mod settings;
 mod voice;
 
@@ -147,6 +148,13 @@ fn reply(mut stream: TcpStream, seen: &Mutex<Vec<Value>>, go: &AtomicBool) -> st
         let call = json!({"tool_calls": [{"index": 0, "id": "call-1", "type": "function",
             "function": {"name": "execute_shell", "arguments": arguments.to_string()}}]});
         say(call, Some("tool_calls"))?;
+    } else if last["role"] != "tool" && words.contains("Write the note: ") {
+        let text = words.split("Write the note: ").last().unwrap_or_default();
+        let text = text.split('.').next().unwrap_or_default();
+        let arguments = json!({"path": "note.txt", "content": text}).to_string();
+        let call = json!({"tool_calls": [{"index": 0, "id": format!("call-{}", messages.len()),
+            "type": "function", "function": {"name": "write_text", "arguments": arguments}}]});
+        say(call, Some("tool_calls"))?;
     } else if words.contains("read the ticket") && !last.to_string().contains("the moon") {
         // It knows the server from what it was told, and asks for the tool by its name.
         let told = messages[0]["content"].as_str().unwrap_or_default();
@@ -172,6 +180,9 @@ fn reply(mut stream: TcpStream, seen: &Mutex<Vec<Value>>, go: &AtomicBool) -> st
         let call = json!({"tool_calls": [{"index": 0, "id": format!("call-{}", messages.len()),
             "type": "function", "function": {"name": "extension", "arguments": arguments}}]});
         say(call, Some("tool_calls"))?;
+    } else if words.contains("bounded_goal_continuation") {
+        let report = json!({"status": "ready", "remaining": [], "summary": "The crate is there."});
+        say(json!({"content": report.to_string()}), Some("stop"))?;
     } else if words.contains("slow") {
         say(json!({"content": "One. "}), None)?;
         let began = Instant::now();

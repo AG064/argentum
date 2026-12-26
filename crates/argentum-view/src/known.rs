@@ -539,6 +539,13 @@ impl Known {
             | Report::Phrase { .. }
             | Report::TalkEnded { .. }
             | Report::ReadOut { .. }
+            | Report::Work { .. }
+            | Report::Context { .. }
+            | Report::Change { .. }
+            | Report::Returned(_)
+            | Report::WentBack { .. }
+            | Report::FoundFiles(_)
+            | Report::SummedUp { .. }
             | Report::Note(_)
             | Report::Done(_)
             | Report::Failed { .. } => NOTHING,

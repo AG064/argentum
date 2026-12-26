@@ -358,6 +358,12 @@ impl Desk {
                 self.report(Report::Facts(facts.await?));
                 Ok(())
             }
+            job @ (Job::LoadWork { .. }
+            | Job::LoadContext { .. }
+            | Job::LoadChange { .. }
+            | Job::PutBack { .. }
+            | Job::FindFiles { .. }
+            | Job::SumUp { .. }) => self.beside_chat(job).await,
             Job::LoadVoices
             | Job::Dictate { .. }
             | Job::TalkLive { .. }

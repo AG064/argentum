@@ -32,9 +32,10 @@ never gathered at the top. Replies saved before 0.1.0 keep their tool calls in
 one list. A shell approval shows the full command that will run, with control
 characters and direction overrides written out.
 
-Everything else is an optional module. New projects start in the Minimal profile,
-with only collapsed reasoning on, so the first screen is the provider chooser and
-the next is a conversation. Modules are harness surfaces (`SurfaceId`).
+Everything else is optional. New projects start in the Standard profile: chats,
+search, the context ring, reasoning, and a side panel that stays closed until it is
+opened. Every part can be switched off by itself. Modules are harness surfaces
+(`SurfaceId`).
 
 | Module ID | Region | What it adds |
 | --- | --- | --- |

@@ -33,7 +33,7 @@ use argentum_update::addon;
 use argentum_view::{
     compose::{Attached, Loaded, Place, Raw},
     desk::{News, Order, is_unused},
-    domain::{AppCommand, AppEvent, ProjectId, SessionId, attachments::FileAttachment},
+    domain::{AppCommand, AppEvent, GoalId, ProjectId, SessionId, attachments::FileAttachment},
     jobs::Job,
 };
 use tokio::{
@@ -48,8 +48,10 @@ use tokio::{
     task::JoinSet,
 };
 
+mod goal;
 mod jobs;
 mod market;
+mod side;
 mod voice;
 use self::market::Turn;
 use self::voice::{Computer, Speech};
@@ -519,6 +521,8 @@ fn in_order(order: &Order) -> bool {
     matches!(
         order,
         Order::Send { .. }
+            | Order::BringBack { .. }
+            | Order::Goal(_)
             | Order::App(
                 AppCommand::SelectSession { .. }
                     | AppCommand::SetSessionModel { .. }
@@ -546,7 +550,14 @@ fn in_order(order: &Order) -> bool {
                     | AppCommand::SetSessionTitle { .. }
                     | AppCommand::SetSessionPinned { .. }
                     | AppCommand::SetSessionArchived { .. }
+                    | AppCommand::ForkSession { .. }
+                    | AppCommand::KeepFromModel { .. }
                     | AppCommand::SaveDrafts { .. }
+                    | AppCommand::PauseGoal
+                    | AppCommand::ResumeGoal
+                    | AppCommand::ClearGoal
+                    | AppCommand::ConfirmGoalReport { .. }
+                    | AppCommand::DismissGoalReport { .. }
             )
             | Order::Job(
                 Job::SaveKey { .. }
@@ -596,8 +607,10 @@ impl Desk {
     }
 
     async fn in_order(self: &Arc<Self>, order: Order, runs: &mut JoinSet<()>) {
-        let (run, task, chat, prompt, files, skill) = match order {
+        let (run, task, chat, prompt, files, skill, goal, back) = match order {
             Order::Job(job) => return self.job(job, None).await,
+            Order::Goal(order) => return self.goal(order, runs).await,
+            Order::BringBack { chat, files } => return self.bring_back(chat, files).await,
             Order::Send {
                 run,
                 task,
@@ -605,7 +618,9 @@ impl Desk {
                 prompt,
                 files,
                 skill,
-            } => (run, task, chat, prompt, files, skill),
+                goal,
+                back,
+            } => (run, task, chat, prompt, files, skill, goal, back),
             Order::App(command) => {
                 if let AppCommand::SetSessionArchived {
                     session_id,
@@ -632,6 +647,13 @@ impl Desk {
             Ok(files) => files,
             Err(error) => return self.say(refused(error)),
         };
+        let went = match (chat, back) {
+            (Some(chat), Some(back)) => match self.go_back(chat, back).await {
+                Ok(went) => Some(went),
+                Err(error) => return self.say(refused(error)),
+            },
+            _ => None,
+        };
         let made = match chat {
             Some(chat) => Ok(chat),
             None => self.new_chat().await,
@@ -653,7 +675,7 @@ impl Desk {
             skill: skill.clone(),
             answer_contract: None,
         };
-        let mut started = self.submit(submit(), files.clone()).await;
+        let mut started = self.submit(submit(), files.clone(), goal).await;
         let elsewhere = |result: &TaskSubmissionResult| {
             !result.admitted && matches!(result.result, Err(RuntimeError::SubmissionTargetChanged))
         };
@@ -664,9 +686,19 @@ impl Desk {
                 .dispatch(AppCommand::SelectSession { session_id: chat })
                 .await
             {
+                if let Some(went) = went {
+                    self.go_forth(chat, went).await;
+                }
                 return self.say(refused(error.to_string()));
             }
-            started = self.submit(submit(), files).await;
+            started = self.submit(submit(), files, goal).await;
+        }
+        if let Some(went) = went {
+            if matches!(&started, Ok(result) if !result.admitted) {
+                self.go_forth(chat, went).await;
+            } else {
+                self.went(chat, went);
+            }
         }
         match started {
             Ok(result) => self.say(ended(result)),
@@ -683,10 +715,15 @@ impl Desk {
         &self,
         task: TaskSubmission,
         files: Vec<FileAttachment>,
+        goal: Option<GoalId>,
     ) -> Result<TaskSubmissionResult, Submission> {
         let local = self.local.clone();
-        let mut run: Submission =
-            Box::pin(async move { local.submit_bound_task_with_files(task, files).await });
+        let mut run: Submission = Box::pin(async move {
+            match goal {
+                Some(goal) => local.submit_goal_entry_with_files(task, files, goal).await,
+                None => local.submit_bound_task_with_files(task, files).await,
+            }
+        });
         let first = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
         match first {
             Poll::Ready(result) => Ok(result),
@@ -822,7 +859,11 @@ impl Desk {
                 });
             }
             Order::Job(job) => self.job(job, turn).await,
-            Order::Send { .. } | Order::Project(_) | Order::Again => {}
+            Order::Send { .. }
+            | Order::BringBack { .. }
+            | Order::Goal(_)
+            | Order::Project(_)
+            | Order::Again => {}
         }
     }
 }

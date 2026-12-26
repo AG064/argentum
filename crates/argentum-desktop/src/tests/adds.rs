@@ -39,7 +39,7 @@ impl Desk {
         self.wait(200);
     }
 
-    fn wait(&mut self, ms: u64) {
+    pub(super) fn wait(&mut self, ms: u64) {
         self.cx.advance_clock(Duration::from_millis(ms));
         self.draw();
     }

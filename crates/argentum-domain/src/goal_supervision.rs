@@ -354,5 +354,7 @@ pub struct SupervisionRequest {
     pub goal_id: Uuid,
     pub iteration_limit: u32,
     pub elapsed_seconds: u64,
+    /// Whether the work stops when another chat is opened. Surfaces that show one chat
+    /// at a time and drop what they do not show need that.
     pub pause_on_session_switch: bool,
 }

@@ -92,6 +92,7 @@ impl Shell {
             cx.processor(|this, ix: usize, _, cx| this.line(ix, cx)),
         );
         div()
+            .relative()
             .flex_none()
             .w(look.sidebar_width)
             .h_full()
@@ -176,6 +177,9 @@ impl Shell {
                             })),
                     ),
             )
+            .when(!self.drawer, |side| {
+                side.child(self.edge(argentum_view::settings::Width::Sidebar, true, cx))
+            })
     }
 
     fn line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -351,7 +355,7 @@ impl Shell {
                 .w(px(280.))
                 .child(input(&look).child(div().flex_1().min_w_0().child(renaming.field.clone()))),
             None => body
-                .w(px(190.))
+                .w(px(214.))
                 .role(Role::Menu)
                 .child(self.choice("rename", "pencil", "Rename", cx).on_click(
                     cx.listener(move |this, _, window, cx| this.begin_rename(chat, window, cx)),
@@ -366,6 +370,18 @@ impl Shell {
                                 cx.notify();
                             })),
                     )
+                })
+                .when(self.desk.can_continue_chat(chat), |menu| {
+                    let label = "Continue in a new chat";
+                    menu.child(self.choice("continue", "git-fork", label, cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.open = None;
+                            this.leave_place();
+                            this.desk.continue_chat(chat);
+                            this.settle(cx);
+                            cx.notify();
+                        }),
+                    ))
                 })
                 .child(
                     self.choice(

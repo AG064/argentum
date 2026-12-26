@@ -17,9 +17,10 @@ use argentum_view::{
 };
 use gpui::{
     Anchor, AnimationExt, AnyElement, AnyWindowHandle, App, Context, Div, Entity, FocusHandle,
-    Focusable, FontWeight, IntoElement, KeyBinding, ListAlignment, ListState, PathPromptOptions,
-    Render, Role, ScrollHandle, SharedString, Subscription, Task, Window, WindowControlArea,
-    actions, anchored, deferred, div, point, prelude::*, px, relative, rems,
+    Focusable, FontWeight, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton,
+    PathPromptOptions, Pixels, Render, Role, ScrollHandle, SharedString, Subscription, Task,
+    Window, WindowControlArea, actions, anchored, deferred, div, point, prelude::*, px, relative,
+    rems,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -37,17 +38,24 @@ use crate::{
 mod above;
 mod ask;
 mod attach;
+mod changes;
 mod composer;
+mod goal;
 mod link;
+mod panel;
+mod rewind;
 mod search;
 mod side;
+mod tree;
 mod viewer;
 mod voice;
 
 pub use attach::Adding;
 use attach::Slash;
+use goal::Aiming;
 use link::Link;
 pub use link::now_ms;
+use panel::Beside;
 use side::{Line, Renaming};
 use viewer::Viewed;
 
@@ -56,6 +64,7 @@ actions!(
     [
         NewChat,
         ToggleSidebar,
+        TogglePanel,
         StopRun,
         SendAfter,
         NextControl,
@@ -71,6 +80,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-n", NewChat, None),
         KeyBinding::new("ctrl-k", Search, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-.", TogglePanel, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-enter", SendAfter, None),
         KeyBinding::new("ctrl-shift-d", Dictate, None),
@@ -117,6 +127,8 @@ enum Undo {
     Look(usize),
     /// Brings a chat back to the list.
     Archive(SessionId),
+    /// Takes back that files were put back.
+    Back,
     /// Closes the window although a run works.
     Close,
 }
@@ -169,10 +181,17 @@ pub struct Shell {
     seek_scroll: ScrollHandle,
     /// The attached file that is looked at.
     viewed: Option<Viewed>,
+    beside: Beside,
+    /// Finds a file of the project.
+    seek_files: Entity<Field>,
     /// A mode that waits for a clear yes.
     wanted: Option<Mode>,
     /// The plan shows all its steps.
     unfolded: bool,
+    /// The goal shows what it used, and its checks.
+    goal_open: bool,
+    /// The goal that is being written down.
+    aiming: Option<Aiming>,
     /// The question on screen, and since when.
     asked: Option<(ApprovalId, Instant)>,
     asked_scroll: ScrollHandle,
@@ -190,7 +209,7 @@ pub struct Shell {
     toast_ends: Option<Task<()>>,
     leaves: bool,
     _minutes: Task<()>,
-    _watch: [Subscription; 9],
+    _watch: [Subscription; 10],
 }
 
 impl Focusable for Shell {
@@ -210,6 +229,7 @@ impl Shell {
         let field = cx.new(|cx| Field::new("Message", "Message Argentum", 9, cx).takes_files());
         let seek = cx.new(|cx| Field::new("Search", "Search", 1, cx));
         let find = cx.new(|cx| Field::new("Find a model", "Find a model", 1, cx));
+        let seek_files = cx.new(|cx| Field::new("Find a file", "Find a file", 1, cx));
         let watch = [
             cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
                 FieldEvent::Submitted => this.send(window, cx),
@@ -223,6 +243,14 @@ impl Shell {
             cx.subscribe_in(&find, window, |this, _, event, window, cx| match event {
                 FieldEvent::Submitted => this.choose_first(window, cx),
                 FieldEvent::Changed => cx.notify(),
+            }),
+            cx.subscribe(&seek_files, |this, field, event, cx| {
+                if matches!(event, FieldEvent::Changed) {
+                    let text = field.read(cx).text().to_owned();
+                    this.desk.find_files(&text);
+                    this.settle(cx);
+                    cx.notify();
+                }
             }),
             cx.subscribe_in(&chat, window, |this, _, event, window, cx| {
                 this.chat_says(event, window, cx)
@@ -329,8 +357,12 @@ impl Shell {
             searching: None,
             seek_scroll: ScrollHandle::new(),
             viewed: None,
+            beside: Beside::default(),
+            seek_files,
             wanted: None,
             unfolded: false,
+            goal_open: false,
+            aiming: None,
             asked: None,
             asked_scroll: ScrollHandle::new(),
             settings,
@@ -486,7 +518,10 @@ impl Shell {
         self.adding = attach::Adding::default();
         self.slash = attach::Slash::default();
         self.searching = None;
+        self.aiming = None;
         self.viewed = None;
+        self.beside = Beside::default();
+        self.desk.show_side(None);
         self.chat.update(cx, |chat, _| chat.forget_pictures());
     }
 
@@ -571,6 +606,8 @@ impl Shell {
             self.settings.focus_handle(cx)
         } else if self.in_market {
             self.market.focus_handle(cx)
+        } else if let Some(aiming) = &self.aiming {
+            aiming.focus(cx)
         } else {
             self.field.focus_handle(cx)
         }
@@ -602,6 +639,8 @@ impl Shell {
         self.open = None;
         self.searching = None;
         self.unfolded = false;
+        self.goal_open = false;
+        self.aiming = None;
     }
 
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -680,6 +719,18 @@ impl Shell {
             ChatEvent::Older => self.desk.want_older(),
             ChatEvent::File(file) => self.view_file(file, window, cx),
             ChatEvent::Look(file) => self.desk.want_file(file),
+            ChatEvent::Review(row) => self.review(*row, cx),
+            ChatEvent::Restore(row) => self.restore_run(*row, cx),
+            ChatEvent::Rewrite(row) => self.rewrite(*row, window, cx),
+            ChatEvent::BringBack => self.bring_back(cx),
+            ChatEvent::Include(row) => self.desk.leave_out(*row, false),
+            ChatEvent::GoOn(row) => self.desk.continue_from(*row),
+            ChatEvent::Source => {
+                let from = self.desk.continues();
+                if let Some(chat) = from.map(|(from, _)| from.session_id) {
+                    self.show_chat(chat, cx);
+                }
+            }
             ChatEvent::Read(row) => {
                 self.read_aloud(*row);
                 cx.notify();
@@ -706,6 +757,13 @@ impl Shell {
             Act::NewChat => self.new_chat(window, cx),
             Act::AddProvider => self.show_settings(Some(Place::Models), window, cx),
             Act::Usage => self.show_settings(Some(Place::Usage), window, cx),
+            Act::Record => {
+                self.settings.update(cx, |settings, cx| {
+                    settings.turn_on("shown.trajectory", cx);
+                });
+                self.store_settings(cx);
+                self.desk.show_side(self.desk.side().tab());
+            }
         }
         self.settle(cx);
         cx.notify();
@@ -756,7 +814,7 @@ impl Shell {
         self.field.update(cx, |field, cx| {
             field.take(window, cx);
         });
-        if after {
+        if after && self.desk.rewriting().is_none() {
             self.desk.send_after(message, now_ms());
         } else {
             self.desk.send(message, now_ms());
@@ -837,9 +895,46 @@ impl Shell {
     }
 
     #[cfg(feature = "pictures")]
+    pub fn sample(&mut self) -> &mut Stage {
+        match &mut self.link {
+            Link::Stage(stage) => stage,
+            Link::Host(_) => panic!("pictures are of the sample"),
+        }
+    }
+
+    #[cfg(feature = "pictures")]
     pub fn pass_for_picture(&mut self, order: Order, cx: &mut Context<Self>) {
         self.pass(order, cx);
         self.settle(cx);
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn unfold_for_picture(&mut self, folders: &[&str], cx: &mut Context<Self>) {
+        for folder in folders {
+            self.desk.unfold(folder, true);
+        }
+        self.settle(cx);
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn look_for_picture(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.desk.look_into(Some(path));
+        self.settle(cx);
+    }
+
+    #[cfg(test)]
+    pub fn sum_up_for_test(&mut self, cx: &mut Context<Self>) {
+        self.desk.sum_up();
+        self.settle(cx);
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn sum_up_for_picture(&mut self, cx: &mut Context<Self>) {
+        self.show_session(1, cx);
+        self.rush = true;
+        self.desk.sum_up();
+        self.settle(cx);
+        self.rush = false;
     }
 
     #[cfg(feature = "pictures")]
@@ -1046,6 +1141,15 @@ impl Shell {
                     })
             }))
             .child(div().flex_1())
+            .when(!self.tabs(cx).is_empty(), |row| {
+                let open = self.tab(cx).is_some();
+                row.child(
+                    icon_button("side panel", "panel-right", "Side panel (Ctrl .)", cx)
+                        .aria_expanded(open)
+                        .when(open, |button| button.bg(look.hover))
+                        .on_click(cx.listener(|this, _, _, cx| this.turn_panel(cx))),
+                )
+            })
             .child(window_buttons(window, cx))
     }
 
@@ -1227,6 +1331,10 @@ impl Shell {
                 self.desk.archive(chat, false);
                 self.settle(cx);
             }
+            Undo::Back => {
+                self.desk.undo_back(std::mem::take(&mut self.beside.back));
+                self.settle(cx);
+            }
             Undo::Close => {
                 self.leaves = true;
                 self.store_drafts(cx);
@@ -1249,6 +1357,7 @@ impl Shell {
             Undo::Shelf => self.shelf.read(cx).took() > 0,
             Undo::Look(ix) => self.settings.read(cx).is_last_change(*ix),
             Undo::Archive(chat) => self.desk.row(*chat).is_some_and(|row| row.archived),
+            Undo::Back => !self.beside.back.is_empty() && self.desk.can_put_back(),
             Undo::Close => true,
         });
         let word = if undo == Some(Undo::Close) {
@@ -1457,6 +1566,24 @@ impl Render for Shell {
                 this.turn_sidebar(window);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &TogglePanel, _, cx| {
+                if !this.in_settings {
+                    this.turn_panel(cx);
+                }
+            }))
+            .when(self.beside.drag.is_some(), |page| {
+                page.cursor_col_resize()
+                    .on_mouse_move(cx.listener(|this, event, window, cx| {
+                        this.drag_edge(event, window, cx);
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.beside.drag = None;
+                            cx.notify();
+                        }),
+                    )
+            })
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 if !this.in_settings {
                     this.show_settings(None, window, cx);
@@ -1472,6 +1599,8 @@ impl Render for Shell {
                 } else if this.in_settings {
                     this.settings
                         .update(cx, |settings, cx| settings.back(window, cx));
+                } else if this.aiming.is_some() {
+                    this.close_goal(window, cx);
                 } else if this.open.is_some() {
                     this.dismiss(cx);
                     let handle = this.place_focus(cx);
@@ -1481,7 +1610,7 @@ impl Render for Shell {
                 } else if !this.in_market && this.slash_close(cx) {
                 } else if this.in_market {
                     this.market.update(cx, |market, cx| market.back(window, cx));
-                } else if !this.hush(cx) && this.live() {
+                } else if !this.hush(cx) && !this.stop_rewriting(cx) && this.live() {
                     this.stop(cx);
                 }
             }))
@@ -1506,7 +1635,29 @@ impl Render for Shell {
                         .flex()
                         .flex_col()
                         .child(self.header(window, cx))
-                        .child(main)
+                        .child({
+                            let covers = self.covers(window, cx);
+                            let panel = self.panel(covers, cx);
+                            let left = look.panel_left && !covers;
+                            let (before, after) = if left { (panel, None) } else { (None, panel) };
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .flex()
+                                .children(before)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .flex()
+                                        .flex_col()
+                                        .child(main),
+                                )
+                                .children(after)
+                        })
                         .when(takes && cx.has_active_drag(), |page| {
                             page.child(self.drop_place(cx))
                         }),
@@ -1539,6 +1690,7 @@ impl Render for Shell {
                 )
             })
             .children(self.viewer(window, cx))
+            .children(self.goal_dialog(window, cx).filter(|_| !self.in_settings))
             .children(self.search(window, cx))
             .children(self.toast(small, cx))
     }

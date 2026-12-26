@@ -111,10 +111,15 @@ mod model_tiers;
 mod modules;
 mod owner_lists;
 mod run_limits;
+mod run_places;
 mod search_keys;
 mod session_model;
 mod session_titles;
+mod session_work;
 pub use authority::RuntimeHostAuthority;
+#[cfg(feature = "extensions")]
+pub use extensions::extension_key_place;
+pub use search_keys::search_key_place;
 
 const TRAJECTORY_ENTRY_LIMIT: usize = 200;
 const TRAJECTORY_TEXT_LIMIT: usize = 320;
@@ -665,6 +670,8 @@ struct LiveSupervisorClaim {
     goal_id: argentum_domain::GoalId,
     cancellation: CancellationToken,
     pause_requested: Arc<AtomicBool>,
+    /// The work goes on when another chat is opened, as any other run does.
+    stays: bool,
     current_run: Option<RunId>,
     delivery: Option<NativeDeliveryControl>,
     deadline: tokio::time::Instant,
@@ -1789,10 +1796,8 @@ impl RuntimeService {
         Ok(())
     }
 
-    fn ensure_session_fork_eligible_in_memory(
-        &self,
-        source_session_id: SessionId,
-    ) -> Result<(), RuntimeError> {
+    /// Refuses while something in the session works or waits for an answer.
+    fn ensure_session_is_settled(&self, source_session_id: SessionId) -> Result<(), RuntimeError> {
         let active_run = self
             .active_session_runs
             .lock()
@@ -1836,7 +1841,7 @@ impl RuntimeService {
             || retained_work > 0
         {
             return Err(StoreError::InvalidRecord(
-                "cannot fork a session with admitted, unresolved, or pending work; settle it first"
+                "the session has admitted, unresolved, or pending work; stop it or wait for it first"
                     .into(),
             )
             .into());
@@ -1848,15 +1853,16 @@ impl RuntimeService {
         &self,
         source_session_id: SessionId,
         title: &str,
+        through: Option<argentum_domain::RunId>,
     ) -> Result<argentum_domain::SessionForkPreview, RuntimeError> {
         let _organization_guard = self
             .session_organization_admission
             .lock()
             .map_err(|_| RuntimeError::StateLockPoisoned)?;
-        self.ensure_session_fork_eligible_in_memory(source_session_id)?;
-        let plan = self
-            .store
-            .session_fork_plan(self.project_id, source_session_id, title)?;
+        self.ensure_session_is_settled(source_session_id)?;
+        let plan =
+            self.store
+                .session_fork_plan(self.project_id, source_session_id, title, through)?;
         Ok(plan.preview(self.workspace.root().to_path_buf()))
     }
 
@@ -1865,20 +1871,22 @@ impl RuntimeService {
         source_session_id: SessionId,
         title: &str,
         expected_last_message_id: Option<argentum_domain::MessageId>,
+        through: Option<argentum_domain::RunId>,
     ) -> Result<argentum_domain::SessionForkSnapshot, RuntimeError> {
         let _organization_guard = self
             .session_organization_admission
             .lock()
             .map_err(|_| RuntimeError::StateLockPoisoned)?;
-        self.ensure_session_fork_eligible_in_memory(source_session_id)?;
+        self.ensure_session_is_settled(source_session_id)?;
         let (_, fork) = self.store.create_session_fork_with_event(
             &self.workspace_key,
             self.project_id,
             source_session_id,
             title,
             expected_last_message_id,
+            through,
         )?;
-        self.publish_transient(AppEvent::SessionForked(fork.clone()));
+        self.publish_transient(AppEvent::SessionForked(fork.brief()));
         self.publish_transient(AppEvent::WorkspaceStateLoaded(
             self.store.workspace_snapshot(self.project_id)?,
         ));
@@ -2733,10 +2741,29 @@ impl RuntimeService {
                 source_session_id,
                 title,
                 expected_last_message_id,
+                through_run_id,
             } => {
-                self.fork_session(source_session_id, &title, expected_last_message_id)?;
+                self.fork_session(
+                    source_session_id,
+                    &title,
+                    expected_last_message_id,
+                    through_run_id,
+                )?;
                 Ok(())
             }
+            AppCommand::GoBack { session_id, run_id } => {
+                self.go_back(session_id, run_id)?;
+                Ok(())
+            }
+            AppCommand::BringBack { session_id } => {
+                self.bring_back(session_id)?;
+                Ok(())
+            }
+            AppCommand::KeepFromModel {
+                session_id,
+                run_id,
+                left_out,
+            } => self.keep_from_model(session_id, run_id, left_out),
             AppCommand::SelectSession { session_id } => {
                 let _organization_guard = self
                     .session_organization_admission
@@ -3440,13 +3467,15 @@ impl RuntimeService {
             AppCommand::ListWorkspaceDirectory { path } => self.list_workspace_directory(&path),
             AppCommand::PreviewWorkspaceFile { path } => self.preview_workspace_file(&path),
             AppCommand::LoadUnifiedDiff { file_change_id } => self.load_change_diff(file_change_id),
-            AppCommand::RequestRestore { file_change_id } => self.request_restore(file_change_id),
+            AppCommand::RequestRestore { file_change_id } => {
+                self.request_restore(file_change_id).map(drop)
+            }
             AppCommand::LoadChangeRecovery => self.load_change_recovery(),
             AppCommand::RetryChangeRecovery { operation_id } => {
                 self.retry_change_recovery(operation_id)
             }
             AppCommand::RequestRecoveryRestore { operation_id } => {
-                self.request_recovery_restore(operation_id)
+                self.request_recovery_restore(operation_id).map(drop)
             }
             AppCommand::SubmitTask { prompt } => self.submit_task(prompt).await,
             AppCommand::SubmitGoalTask { goal_id, prompt } => {
@@ -5022,7 +5051,7 @@ impl RuntimeService {
                 workspace: self.workspace.root().to_path_buf(),
             },
         };
-        self.submit_with_admitted_files(submission, admitted)
+        self.submit_with_admitted_files(submission, admitted, None)
             .await
             .result
     }
@@ -5035,11 +5064,36 @@ impl RuntimeService {
         submission: TaskSubmission,
         files: Vec<argentum_domain::attachments::FileAttachment>,
     ) -> TaskSubmissionResult {
+        self.submit_with_files(submission, files, None).await
+    }
+
+    /// The same for a message that counts towards a goal.
+    pub async fn submit_goal_bound_task_with_files(
+        &self,
+        submission: TaskSubmission,
+        files: Vec<argentum_domain::attachments::FileAttachment>,
+        goal: argentum_domain::goal_accounting::GoalBinding,
+    ) -> TaskSubmissionResult {
+        self.submit_with_files(submission, files, Some(goal)).await
+    }
+
+    async fn submit_with_files(
+        &self,
+        submission: TaskSubmission,
+        files: Vec<argentum_domain::attachments::FileAttachment>,
+        goal: Option<argentum_domain::goal_accounting::GoalBinding>,
+    ) -> TaskSubmissionResult {
         if files.is_empty() {
-            return self.submit_bound_task(submission).await;
+            return match goal {
+                Some(goal) => self.submit_goal_bound_task(submission, goal).await,
+                None => self.submit_bound_task(submission).await,
+            };
         }
         match self.admit_files(&files) {
-            Ok(admitted) => self.submit_with_admitted_files(submission, admitted).await,
+            Ok(admitted) => {
+                self.submit_with_admitted_files(submission, admitted, goal)
+                    .await
+            }
             Err(error) => TaskSubmissionResult {
                 id: submission.id,
                 run_id: submission.run_id,
@@ -5054,6 +5108,7 @@ impl RuntimeService {
         &self,
         mut submission: TaskSubmission,
         files: AdmittedFiles,
+        goal: Option<argentum_domain::goal_accounting::GoalBinding>,
     ) -> TaskSubmissionResult {
         // The saved message keeps a note of what was attached, and the files
         // are saved beside it.
@@ -5071,7 +5126,10 @@ impl RuntimeService {
                 .map(|mut held| held.insert(run_id, files.pictures))
                 .is_ok();
         let completion = if held && shown {
-            self.submit_bound_task(submission).await
+            match goal {
+                Some(goal) => self.submit_goal_bound_task(submission, goal).await,
+                None => self.submit_bound_task(submission).await,
+            }
         } else {
             TaskSubmissionResult {
                 id: submission.id,
@@ -5375,10 +5433,18 @@ impl RuntimeService {
             created_at: now(),
         };
         let task_id = task.id;
+        // Work on a goal is asked for by the app. The chat is named after the goal.
+        let named = if defer_success_terminal {
+            self.store
+                .goal(self.project_id, task.session_id)?
+                .map(|goal| goal.objective)
+        } else {
+            None
+        };
         if let Some(snapshot) = self.store.title_default_session_from_prompt(
             self.project_id,
             task.session_id,
-            &prompt,
+            named.as_deref().unwrap_or(&prompt),
         )? {
             self.publish_transient(AppEvent::WorkspaceStateLoaded(snapshot));
         }
@@ -10014,7 +10080,7 @@ The reply stream broke. Retrying (attempt {} of {}).
     fn request_restore(
         &self,
         file_change_id: argentum_domain::FileChangeId,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<argentum_domain::ApprovalId, RuntimeError> {
         let _organization_guard = self
             .session_organization_admission
             .lock()
@@ -10044,7 +10110,14 @@ The reply stream broke. Retrying (attempt {} of {}).
             record.before.as_ref().map(|_| proposed.as_slice()),
             Some(file_change_id),
         )?;
-        if !snapshot_refs_match(binding.before.as_ref(), record.after.as_ref()) {
+        // Several edits can be taken back at once, as long as nobody else wrote to
+        // the file since the first of them. Otherwise their work would be lost.
+        let changes = self.store.changes_from(&record)?;
+        let unbroken = changes
+            .windows(2)
+            .all(|pair| same_content(pair[0].after.as_ref(), pair[1].before.as_ref()));
+        let newest = changes.last().unwrap_or(&record);
+        if !unbroken || !snapshot_refs_match(binding.before.as_ref(), newest.after.as_ref()) {
             return Err(RuntimeError::StaleApproval);
         }
         self.ensure_path_not_in_recovery(&binding.relative_path)?;
@@ -10224,7 +10297,7 @@ The reply stream broke. Retrying (attempt {} of {}).
     fn request_recovery_restore(
         &self,
         operation_id: argentum_domain::ChangeOperationId,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<argentum_domain::ApprovalId, RuntimeError> {
         let _organization_guard = self
             .session_organization_admission
             .lock()
@@ -10382,7 +10455,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                         approval_id,
                     }));
                 }
-                return self.approve_restore(approval_id, pending);
+                return self.approve_restore(approval_id, pending).map(drop);
             }
             self.emit(AppEvent::Error {
                 message: "No approval is currently pending".into(),
@@ -11453,7 +11526,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         &self,
         approval_id: argentum_domain::ApprovalId,
         pending: PendingRestore,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<argentum_domain::FileChangeRecord, RuntimeError> {
         let _activity = self
             .context_activity
             .try_read()
@@ -11596,7 +11669,51 @@ The reply stream broke. Retrying (attempt {} of {}).
         if let Some(result) = restore_result {
             self.publish_transient(AppEvent::RestoreCompleted(result));
         }
-        Ok(())
+        Ok(record)
+    }
+
+    /// Puts one file back after the owner said yes to it in their own window. The
+    /// request is made, checked and answered in one go, so the answer can only belong
+    /// to this file. Everything that would stop an approved restore stops this one.
+    pub fn put_back(
+        &self,
+        what: argentum_domain::session_work::PutBack,
+    ) -> Result<argentum_domain::FileChangeRecord, RuntimeError> {
+        use argentum_domain::session_work::PutBack;
+        let approval = match what {
+            PutBack::Change(change) => self.request_restore(change)?,
+            PutBack::Interrupted(operation) => self.request_recovery_restore(operation)?,
+        };
+        let pending = self
+            .take_pending_restore(approval)?
+            .ok_or(RuntimeError::StaleApproval)?;
+        self.approve_restore(approval, pending)
+    }
+
+    /// Tokens by model over every reply of a session.
+    pub fn session_usage(
+        &self,
+        session: SessionId,
+    ) -> Result<Vec<argentum_domain::SessionModelUsage>, RuntimeError> {
+        Ok(self.store.session_usage_totals(self.project_id, session)?)
+    }
+
+    /// The database, for what reads it whole, such as the export of a session.
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// Files of the project with these letters in their path, whatever their case. What
+    /// Git ignores is left out. The second value says whether there are more.
+    pub fn find_files(&self, text: &str) -> Result<(Vec<String>, bool), RuntimeError> {
+        const SHOWN: usize = 200;
+        let report = self.workspace.files_with(text.trim(), SHOWN)?;
+        let more = !report.complete;
+        let files = report.matches.into_iter();
+        Ok((
+            files.map(|found| found.path.replace('\\', "/")).collect(),
+            more,
+        ))
     }
 
     fn take_pending_for_run(
@@ -11765,7 +11882,10 @@ The reply stream broke. Retrying (attempt {} of {}).
             }
             AppCommand::SetSessionTitle { session_id, .. }
             | AppCommand::SetSessionPinned { session_id, .. }
-            | AppCommand::SetSessionArchived { session_id, .. } => {
+            | AppCommand::SetSessionArchived { session_id, .. }
+            | AppCommand::GoBack { session_id, .. }
+            | AppCommand::BringBack { session_id }
+            | AppCommand::KeepFromModel { session_id, .. } => {
                 if !self
                     .store
                     .session_belongs_to_project(self.project_id, *session_id)?
@@ -12092,6 +12212,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         input: &CommandClaimInput,
         title: &str,
         expected_last_message_id: Option<argentum_domain::MessageId>,
+        through_run_id: Option<argentum_domain::RunId>,
     ) -> Result<ForkSessionCommandClaim, RuntimeError> {
         if input.project_id != self.project_id {
             return Err(RuntimeError::SubmissionTargetChanged);
@@ -12104,15 +12225,16 @@ The reply stream broke. Retrying (attempt {} of {}).
             .session_organization_admission
             .lock()
             .map_err(|_| RuntimeError::StateLockPoisoned)?;
-        self.ensure_session_fork_eligible_in_memory(source_session_id)?;
+        self.ensure_session_is_settled(source_session_id)?;
         let claim = self.store.claim_fork_session_command(
             &self.workspace_key,
             input,
             title,
             expected_last_message_id,
+            through_run_id,
         )?;
         if let ForkSessionCommandClaim::Claimed { fork, .. } = &claim {
-            self.publish_transient(AppEvent::SessionForked(fork.as_ref().clone()));
+            self.publish_transient(AppEvent::SessionForked(fork.brief()));
             if let Err(error) = self.publish_workspace_state() {
                 warn!(error = %error, "durable fork result committed before workspace projection update failed");
             }
@@ -12347,6 +12469,10 @@ fn snapshot_refs_match(
         (Some(current), Some(expected)) => current.reference.digest == expected.digest,
         _ => false,
     }
+}
+
+fn same_content(one: Option<&FileSnapshotRef>, other: Option<&FileSnapshotRef>) -> bool {
+    one.map(|snapshot| &snapshot.digest) == other.map(|snapshot| &snapshot.digest)
 }
 
 fn canonical_onboarding_workspace(path: &Path) -> Result<PathBuf, RuntimeError> {
@@ -15008,6 +15134,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::ModelRequestAttempt { .. }
         | AppEvent::LocalResponseTiming { .. }
         | AppEvent::ModelStepChosen { .. }
+        | AppEvent::SessionCompacted(_)
         | AppEvent::SummaryTransportObserved { .. }
         | AppEvent::ExtensionOperationRecorded { .. }
         | AppEvent::GoalRequestAccounting { .. }
@@ -15209,6 +15336,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ProjectCreated(_)
         | AppEvent::SessionCreated(_)
         | AppEvent::SessionForked(_)
+        | AppEvent::SessionCompacted(_)
         | AppEvent::SessionMetadataChanged { .. }
         | AppEvent::SessionListLoaded(_)
         | AppEvent::SessionRowUpdated(_)
@@ -16021,8 +16149,9 @@ mod tests {
             .filter(|surface| surface.configurable && surface.visible)
             .map(|surface| surface.id)
             .collect();
-        assert_eq!(on.len(), 4);
+        assert_eq!(on.len(), 4 + argentum_domain::PANEL_SURFACES.len());
         assert!(on.contains(&SurfaceId::Sessions) && on.contains(&SurfaceId::Reasoning));
+        assert!(on.contains(&SurfaceId::Goal) && on.contains(&SurfaceId::Changes));
     }
 
     #[tokio::test]
@@ -16487,21 +16616,22 @@ mod tests {
             .set_retained_session_work(source_session_id, 1)
             .expect("retain work");
         assert!(runtime
-            .session_fork_preview(source_session_id, "Blocked fork")
+            .session_fork_preview(source_session_id, "Blocked fork", None)
             .unwrap_err()
             .to_string()
-            .contains("settle it first"));
+            .contains("wait for it first"));
         runtime
             .set_retained_session_work(source_session_id, 0)
             .expect("clear work");
         let preview = runtime
-            .session_fork_preview(source_session_id, "Focused fork")
+            .session_fork_preview(source_session_id, "Focused fork", None)
             .expect("preview");
         let fork = runtime
             .fork_session(
                 source_session_id,
                 "Focused fork",
                 Some(preview.cutoff.last_message_id),
+                None,
             )
             .expect("fork");
         assert_ne!(fork.child_session_id, source_session_id);
@@ -16820,7 +16950,7 @@ mod tests {
         )
         .expect("runtime");
         let mut profile = LayoutProfile::default();
-        profile.visible.insert(SurfaceId::Changes, true);
+        profile.visible.insert(SurfaceId::Changes, false);
         runtime
             .store
             .save_layout(&runtime.layout_key, &profile)
@@ -16887,6 +17017,13 @@ mod tests {
     #[tokio::test]
     async fn inspector_selection_persists_collapse_and_loads_trajectory_only_when_active() {
         let (runtime, mut events) = runtime_with_providers(ProviderRegistry::default());
+        runtime
+            .dispatch(AppCommand::SelectHarnessProfile {
+                profile_id: "focused".into(),
+            })
+            .await
+            .expect("nothing beside the chat");
+        while events.try_recv().is_ok() {}
 
         runtime
             .dispatch(AppCommand::SetSurfaceVisibility {
@@ -19222,6 +19359,153 @@ mod tests {
             AppEvent::ChangeSetSnapshotLoaded(snapshot)
                 if snapshot.revision == 2 && snapshot.files.len() == 2
         )));
+    }
+
+    #[tokio::test]
+    async fn several_edits_go_back_at_once_unless_somebody_else_wrote_between_them() {
+        let workspace_dir = tempfile::tempdir().expect("workspace");
+        let file = workspace_dir.path().join("note.txt");
+        std::fs::write(&file, "as it was").expect("file");
+        let broker =
+            CapabilityBroker::new(workspace_dir.path(), ApprovalPolicy::default()).expect("broker");
+        let workspace = WorkspaceManager::new(broker);
+        let tools = ToolRegistry::with_builtins(workspace.clone());
+        let runtime = test_runtime(
+            Store::open_in_memory().expect("store"),
+            ProviderRegistry::default(),
+            tools,
+            workspace,
+        );
+        let mut events = runtime.subscribe();
+        let mut write = async |content: &str| {
+            runtime
+                .request_tool(ToolRequest {
+                    call_id: Uuid::new_v4(),
+                    run_id: Uuid::new_v4(),
+                    input: ToolInput::WriteText {
+                        path: "note.txt".into(),
+                        content: content.into(),
+                    },
+                })
+                .await
+                .expect("write request");
+            loop {
+                if let AppEvent::ApprovalRequested(request) = events.recv().await.expect("event") {
+                    runtime
+                        .dispatch(AppCommand::ApproveTool {
+                            approval_id: request.id,
+                            scope: ApprovalScope::Once,
+                        })
+                        .await
+                        .expect("approve");
+                    break;
+                }
+            }
+            drain_events(&mut events)
+                .into_iter()
+                .find_map(|event| match event {
+                    AppEvent::FileChangeRecorded(record) => Some(record),
+                    _ => None,
+                })
+                .expect("change")
+        };
+        let first = write("one").await;
+        write("two").await;
+        write("three").await;
+        let last = write("three again").await;
+        // All of it is one difference, from before the first to after the last.
+        let diff = runtime.change_span_diff(first.id, last.id).expect("diff");
+        assert!(diff.available, "{}", diff.unavailable_reason);
+        assert!(diff.text.contains("-as it was"), "{}", diff.text);
+        assert!(diff.text.contains("+three again"), "{}", diff.text);
+        assert!(!diff.text.contains("two"), "{}", diff.text);
+        let mut events = runtime.subscribe();
+        runtime
+            .dispatch(AppCommand::RequestRestore {
+                file_change_id: first.id,
+            })
+            .await
+            .expect("restore request");
+        let approval = match events.recv().await.expect("restore approval") {
+            AppEvent::ApprovalRequested(request) => request,
+            event => panic!("unexpected event: {event:?}"),
+        };
+        runtime
+            .dispatch(AppCommand::ApproveTool {
+                approval_id: approval.id,
+                scope: ApprovalScope::Once,
+            })
+            .await
+            .expect("approved restore");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "as it was");
+
+        // What somebody else wrote is not thrown away with the edits around it.
+        let mut events = runtime.subscribe();
+        let mut write = async |content: &str| {
+            runtime
+                .request_tool(ToolRequest {
+                    call_id: Uuid::new_v4(),
+                    run_id: Uuid::new_v4(),
+                    input: ToolInput::WriteText {
+                        path: "note.txt".into(),
+                        content: content.into(),
+                    },
+                })
+                .await
+                .expect("write request");
+            loop {
+                match events.recv().await.expect("event") {
+                    AppEvent::ApprovalRequested(request) => runtime
+                        .dispatch(AppCommand::ApproveTool {
+                            approval_id: request.id,
+                            scope: ApprovalScope::Once,
+                        })
+                        .await
+                        .expect("approve"),
+                    AppEvent::FileChangeRecorded(record) => return record,
+                    _ => {}
+                }
+            }
+        };
+        let before = write("four").await;
+        std::fs::write(&file, "by hand").expect("edit by hand");
+        write("five").await;
+        assert!(matches!(
+            runtime
+                .dispatch(AppCommand::RequestRestore {
+                    file_change_id: before.id,
+                })
+                .await,
+            Err(RuntimeError::StaleApproval)
+        ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "five");
+        // The owner's own yes in the window meets the same check.
+        use argentum_domain::session_work::PutBack;
+        assert!(matches!(
+            runtime.put_back(PutBack::Change(before.id)),
+            Err(RuntimeError::StaleApproval)
+        ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "five");
+        let last = write("six").await;
+        let put_back = runtime
+            .put_back(PutBack::Change(last.id))
+            .expect("put back");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "five");
+        assert_eq!(put_back.restored_from, Some(last.id));
+        // And that can be undone the same way. Nothing is left waiting for an answer.
+        runtime
+            .put_back(PutBack::Change(put_back.id))
+            .expect("undone");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "six");
+        assert!(runtime.pending_restores.lock().unwrap().is_empty());
+
+        std::fs::create_dir(workspace_dir.path().join("docs")).expect("folder");
+        std::fs::write(workspace_dir.path().join("docs/Notebook.md"), "").expect("file");
+        let (files, more) = runtime.find_files("NOTE").expect("files");
+        assert_eq!(
+            (files, more),
+            (vec!["docs/Notebook.md".into(), "note.txt".into()], false)
+        );
     }
 
     #[tokio::test]
@@ -22718,6 +23002,71 @@ mod tests {
             .expect("stored invocation");
         assert_eq!(inspected.invocation.expect("invocation").id, status.id);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn work_on_a_goal_can_go_on_while_another_chat_is_open() {
+        let workspace_dir = tempfile::tempdir().expect("workspace");
+        write_format_fixture(workspace_dir.path(), false);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let mut providers = ProviderRegistry::default();
+        providers.register(GatedAnswerProvider {
+            calls: Arc::clone(&calls),
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+            finished: Arc::new(AtomicBool::new(false)),
+        });
+        let broker =
+            CapabilityBroker::new(workspace_dir.path(), ApprovalPolicy::default()).expect("broker");
+        let workspace = WorkspaceManager::new(broker);
+        let tools = ToolRegistry::with_builtins(workspace.clone());
+        let runtime = test_runtime(
+            Store::open_in_memory().expect("store"),
+            providers,
+            tools,
+            workspace,
+        );
+        let goal = configure_format_supervisor(&runtime, "gated-answer", true).await;
+        let original = goal.session_id;
+        let worker_runtime = runtime.runtime.clone();
+        let worker = tokio::spawn(async move {
+            worker_runtime
+                .supervise_goal(argentum_domain::goal_supervision::SupervisionRequest {
+                    goal_id: goal.id,
+                    iteration_limit: 4,
+                    elapsed_seconds: 120,
+                    pause_on_session_switch: false,
+                })
+                .await
+        });
+        started.notified().await;
+        runtime
+            .dispatch(AppCommand::NewSession)
+            .await
+            .expect("another chat");
+        assert_ne!(runtime.session_id(), original);
+        let releases = tokio::spawn(async move {
+            loop {
+                release.notify_one();
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        let status = worker.await.expect("join").expect("a result");
+        releases.abort();
+
+        // It went on after the switch, and stopped for its own reason.
+        assert!(calls.load(Ordering::SeqCst) > 1);
+        assert_ne!(status.stop_reason.as_deref(), Some("session_switched"));
+        assert_eq!(status.session_id, original);
+        let sessions = runtime.workspace_snapshot().expect("snapshot").sessions;
+        let title = &sessions
+            .iter()
+            .find(|session| session.id == original)
+            .expect("the chat of the goal")
+            .title;
+        assert!(!title.contains('{'), "{title}");
     }
 
     #[tokio::test]

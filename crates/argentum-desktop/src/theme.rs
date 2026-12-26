@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use argentum_view::domain::{UiColor, UiPreferences};
+use argentum_view::domain::{UiColor, UiPanelSide, UiPreferences};
 use gpui::{
     Animation, App, Background, BoxShadow, FontWeight, Global, Hsla, Pixels, Rgba, SharedString,
     ease_out_quint, linear_color_stop, linear_gradient, point, px, rgb,
@@ -52,6 +52,12 @@ pub struct Theme {
     /// The owner's messages stand on a filled shape.
     pub bubbles: bool,
     pub sidebar_width: Pixels,
+    pub panel_width: Pixels,
+    /// The panel stands between the sidebar and the chat.
+    pub panel_left: bool,
+    /// Four colours for parts of a whole that can be told apart, also without red and
+    /// green. They stay the same in every theme, so a colour always means the same.
+    pub parts: [Hsla; 4],
 }
 
 impl Global for Theme {}
@@ -128,6 +134,14 @@ impl Theme {
             chat_width: px(f32::from(preferences.chat_width)),
             bubbles: preferences.user_bubbles,
             sidebar_width: px(f32::from(preferences.sidebar_width)),
+            panel_width: px(f32::from(preferences.panel_width)),
+            panel_left: preferences.panel_side == UiPanelSide::Left,
+            parts: if canvas.l > 0.5 {
+                [0x3B6FA8, 0x3E8556, 0x8455A8, 0xA8701A]
+            } else {
+                [0x4F86C6, 0x4E9A66, 0xA06CC4, 0xBD882B]
+            }
+            .map(|color| rgb(color).into()),
         }
     }
 

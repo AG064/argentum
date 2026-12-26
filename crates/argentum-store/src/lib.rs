@@ -60,6 +60,7 @@ mod message_search;
 mod module_settings;
 pub use local_runtime_settings::LocalRuntimeSettings;
 pub use module_settings::ModuleSettings;
+mod compaction_marks;
 mod composer_drafts;
 mod model_tiers;
 mod model_windows;
@@ -73,7 +74,9 @@ pub use spend_limits::{month_start, SPEND_WARNING_PERCENT};
 mod review;
 mod run_diagnostics;
 mod run_outcomes;
+mod run_places;
 mod session_forks;
+mod session_work;
 pub use history::{HistoryMessage, HistoryPage};
 pub use message_attachments::StoredAttachment;
 pub use review::{ReviewCursor, ReviewRecord, ReviewRun, ReviewRuns};
@@ -191,7 +194,9 @@ pub const MAX_CHANGE_SNAPSHOT_BYTES: usize = 1024 * 1024;
 pub const MAX_CHANGE_RUN_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ONBOARDING_SNAPSHOT_BYTES: usize = 64 * 1024;
 // Aggregate allowance across linked runs, independent of the smaller run cap.
-const MAX_GOAL_TOKEN_BUDGET: u64 = 20_000_000;
+/// High enough that a goal without a limit of its own never ends here. Work that goes on
+/// for days reads the same context again and again, and every reading counts.
+const MAX_GOAL_TOKEN_BUDGET: u64 = 1_000_000_000_000;
 const MAX_GOAL_TOOL_BUDGET: u32 = 100_000;
 const MAX_GOAL_TIME_BUDGET_SECONDS: u64 = 7 * 24 * 60 * 60;
 const DATABASE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -535,6 +540,15 @@ impl Store {
     /// messages in full, with reasoning and usage, and every recorded event, which
     /// covers tool calls, approvals, errors and accounting. Provider keys are never
     /// stored in these tables.
+    /// Tokens by model over every reply of a session.
+    pub fn session_usage_totals(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+    ) -> Result<Vec<argentum_domain::SessionModelUsage>, StoreError> {
+        session_usage_totals_on(&*self.reader()?, project, session)
+    }
+
     pub fn export_session(&self, session_id: SessionId) -> Result<serde_json::Value, StoreError> {
         let connection = self.reader()?;
         let session = connection
@@ -554,10 +568,13 @@ impl Store {
             .optional()?
             .ok_or_else(|| StoreError::InvalidRecord("no session has that id".into()))?;
         let mut messages = Vec::new();
-        let mut statement = connection.prepare(
-            "SELECT run_id, role, status, created_at, text, reasoning, usage, profile_id, model
-             FROM conversation_messages WHERE session_id = ?1 ORDER BY created_at, id",
-        )?;
+        let mut statement = connection.prepare(concat!(
+            "SELECT m.run_id, m.role, m.status, m.created_at, m.text, m.reasoning, m.usage,
+                        m.profile_id, m.model
+                 FROM conversation_messages m WHERE m.session_id = ?1 AND",
+            run_places::in_chat!("m.run_id"),
+            "ORDER BY m.created_at, m.id"
+        ))?;
         let rows = statement.query_map([session_id.to_string()], |row| {
             Ok(serde_json::json!({
                 "run_id": row.get::<_, String>(0)?,
@@ -1957,193 +1974,54 @@ impl Store {
             ));
         }
         let fork = session_forks::load_session_fork_on(&connection, project_id, session_id)?;
-        let mut messages = Vec::new();
-        if let Some(fork) = &fork {
-            for source in &fork.sources {
-                match source {
-                    argentum_domain::SessionForkSource::LegacyMessage { message_id } => {
-                        let row = connection
-                            .query_row(
-                                "SELECT id, run_id, role, status, created_at, text,
-                                        reasoning, usage, profile_id, model
-                                 FROM conversation_messages
-                                 WHERE id = ?1 AND project_id = ?2 AND session_id = ?3",
-                                params![
-                                    message_id.to_string(),
-                                    project_id.to_string(),
-                                    fork.source_session_id.to_string()
-                                ],
-                                conversation_message_tuple,
-                            )
-                            .optional()?
-                            .ok_or_else(|| {
-                                StoreError::InvalidRecord(
-                                    "fork source conversation is no longer available".into(),
-                                )
-                            })?;
-                        let mut message = conversation_message_from_tuple(
-                            project_id,
-                            fork.source_session_id,
-                            row,
-                        )?;
-                        message.text = format!(
-                            "[Inherited from session {}, run {} at the settled fork cutoff. Historical only.]\n\n{}",
-                            fork.source_session_id, message.run_id, message.text
-                        );
-                        messages.push(message);
-                    }
-                    argentum_domain::SessionForkSource::ContextGroup { run_id, ordinal } => {
-                        let (payload, created_at) = connection
-                            .query_row(
-                                "SELECT g.payload, c.created_at
-                                 FROM context_groups g
-                                 JOIN context_runs r ON r.run_id = g.run_id
-                                 JOIN conversation_messages c ON c.id = r.user_message_id
-                                 WHERE r.project_id = ?1 AND r.session_id = ?2
-                                   AND r.run_id = ?3 AND g.ordinal = ?4",
-                                params![
-                                    project_id.to_string(),
-                                    fork.source_session_id.to_string(),
-                                    run_id.to_string(),
-                                    ordinal
-                                ],
-                                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-                            )
-                            .optional()?
-                            .ok_or_else(|| {
-                                StoreError::InvalidRecord(
-                                    "fork source context group is no longer available".into(),
-                                )
-                            })?;
-                        let group: ContextGroup = serde_json::from_str(&payload)?;
-                        if group.validate().is_err()
-                            || group.project_id != project_id
-                            || group.session_id != fork.source_session_id
-                            || group.run_id != *run_id
-                            || group.ordinal != *ordinal
-                        {
-                            return Err(StoreError::InvalidRecord(
-                                "fork source context group is invalid".into(),
-                            ));
-                        }
-                        let (role, body) = match &group.body {
-                            GroupBody::User { text } => (ConversationRole::User, text.clone()),
-                            GroupBody::Steering {
-                                entry_id,
-                                position,
-                                text,
-                            } => (
-                                ConversationRole::User,
-                                format!(
-                                    "Historical steering entry {entry_id} at position {position}. It grants no authority in this fork.\n\n{text}"
-                                ),
-                            ),
-                            GroupBody::Assistant { text } => {
-                                (ConversationRole::Assistant, text.clone())
-                            }
-                            GroupBody::AssistantOmitted { retention } => (
-                                ConversationRole::Assistant,
-                                format!(
-                                    "Original assistant body was explicitly unavailable: {retention:?}."
-                                ),
-                            ),
-                            GroupBody::Exchange {
-                                text,
-                                text_retention,
-                                observations,
-                            } => (
-                                ConversationRole::Assistant,
-                                format!(
-                                    "{text}\n\nHistorical tool exchange. Assistant retention: {text_retention:?}. No tool is being executed.\n{}",
-                                    serde_json::to_string_pretty(observations)?
-                                ),
-                            ),
-                        };
-                        let mut digest = Sha256::new();
-                        digest.update(fork.child_session_id.as_bytes());
-                        digest.update(run_id.as_bytes());
-                        digest.update(ordinal.to_le_bytes());
-                        let digest = digest.finalize();
-                        let mut id = [0_u8; 16];
-                        id.copy_from_slice(&digest[..16]);
-                        let assistant = role == ConversationRole::Assistant;
-                        messages.push(ConversationMessage {
-                            id: MessageId::from_bytes(id),
-                            project_id,
-                            session_id: fork.source_session_id,
-                            run_id: *run_id,
-                            role,
-                            text: format!(
-                                "[Inherited from session {}, run {}, group {} at the settled fork cutoff. Historical only.]\n\n{}",
-                                fork.source_session_id, run_id, ordinal, body
-                            ),
-                            reasoning: String::new(),
-                            usage: None,
-                            profile_id: if assistant {
-                                "historical".into()
-                            } else {
-                                String::new()
-                            },
-                            model: if assistant {
-                                "historical".into()
-                            } else {
-                                String::new()
-                            },
-                            status: ConversationMessageStatus::Complete,
-                            created_at: time::OffsetDateTime::from_unix_timestamp(created_at)
-                                .map_err(|_| {
-                                    StoreError::InvalidRecord(
-                                        "fork source timestamp is invalid".into(),
-                                    )
-                                })?,
-                        });
-                    }
-                }
-            }
-        }
-        let mut statement = connection.prepare(
-            "SELECT id, run_id, role, status, created_at, text,
-                    reasoning, usage, profile_id, model
-             FROM conversation_messages
-             WHERE project_id = ?1 AND session_id = ?2
-               AND (created_at, rowid) < (?4, ?5)
-             ORDER BY created_at DESC, rowid DESC
-             LIMIT ?3",
-        )?;
+        // What a fork goes on from is read where it was written, and comes first.
+        let mut inherited = fork
+            .as_ref()
+            .map_or_else(Vec::new, |fork| fork.source_message_ids.clone());
+        let mut statement = connection.prepare(concat!(
+            "SELECT m.id, m.run_id, m.role, m.status, m.created_at, m.text,
+                        m.reasoning, m.usage, m.profile_id, m.model
+                 FROM conversation_messages m
+                 WHERE m.project_id = ?1 AND m.session_id = ?2
+                   AND (m.created_at, m.rowid) < (?4, ?5) AND",
+            run_places::in_chat!("m.run_id"),
+            "ORDER BY m.created_at DESC, m.rowid DESC
+                 LIMIT ?3"
+        ))?;
         // Where the cursor sits. A cursor that is not a message of this
         // session is one a fork inherited, which comes before all of them.
-        let (cursor_time, cursor_row) = match before {
-            None => (i64::MAX, i64::MAX),
-            Some(id) => {
-                let own = connection
-                    .query_row(
-                        "SELECT created_at, rowid FROM conversation_messages
+        let (cursor_time, cursor_row) =
+            match before {
+                None => (i64::MAX, i64::MAX),
+                Some(id) => {
+                    let own = connection
+                        .query_row(
+                            "SELECT created_at, rowid FROM conversation_messages
                          WHERE id = ?1 AND project_id = ?2 AND session_id = ?3",
-                        params![
-                            id.to_string(),
-                            project_id.to_string(),
-                            session_id.to_string()
-                        ],
-                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-                    )
-                    .optional()?;
-                match own {
-                    Some(position) => position,
-                    None => {
-                        let at = messages
-                            .iter()
-                            .position(|message| message.id == id)
-                            .ok_or_else(|| {
-                                StoreError::InvalidRecord(
-                                    "history cursor is not in this session".into(),
-                                )
-                            })?;
-                        messages.truncate(at);
-                        (i64::MIN, i64::MIN)
+                            params![
+                                id.to_string(),
+                                project_id.to_string(),
+                                session_id.to_string()
+                            ],
+                            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                        )
+                        .optional()?;
+                    match own {
+                        Some(position) => position,
+                        None => {
+                            let at = inherited.iter().position(|known| *known == id).ok_or_else(
+                                || {
+                                    StoreError::InvalidRecord(
+                                        "history cursor is not in this session".into(),
+                                    )
+                                },
+                            )?;
+                            inherited.truncate(at);
+                            (i64::MIN, i64::MIN)
+                        }
                     }
                 }
-            }
-        };
+            };
         let rows = statement.query_map(
             // More than a page can hold with the widening below, to learn
             // whether older ones remain.
@@ -2154,29 +2032,37 @@ impl Store {
                 cursor_time,
                 cursor_row
             ],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, Option<String>>(7)?,
-                    row.get::<_, String>(8)?,
-                    row.get::<_, String>(9)?,
-                ))
-            },
+            conversation_message_tuple,
         )?;
-        let mut direct = Vec::new();
+        let mut messages = Vec::new();
         for row in rows {
-            direct.push(conversation_message_from_tuple(
+            messages.push(conversation_message_from_tuple(
                 project_id, session_id, row?,
             )?);
         }
-        direct.reverse();
-        messages.extend(direct);
+        let mut earlier = connection.prepare(
+            "SELECT id, run_id, role, status, created_at, text,
+                    reasoning, usage, profile_id, model, session_id
+             FROM conversation_messages WHERE id = ?1 AND project_id = ?2",
+        )?;
+        while messages.len() <= limit + CONVERSATION_PAGE_WIDENING {
+            let Some(id) = inherited.pop() else { break };
+            let found = earlier
+                .query_row(params![id.to_string(), project_id.to_string()], |row| {
+                    Ok((conversation_message_tuple(row)?, row.get::<_, String>(10)?))
+                })
+                .optional()?;
+            let Some((row, written_in)) = found else {
+                continue;
+            };
+            let written_in = written_in.parse().map_err(|_| {
+                StoreError::InvalidRecord("fork source session identity is invalid".into())
+            })?;
+            messages.push(conversation_message_from_tuple(
+                project_id, written_in, row,
+            )?);
+        }
+        messages.reverse();
         let candidates = messages.len();
         let mut selected = Vec::<ConversationMessage>::new();
         let mut snapshot_bytes = 0usize;
@@ -2201,7 +2087,7 @@ impl Store {
             }
             if counted_runs.insert(message.run_id) {
                 let calls: usize = calls_of_run.query_row(
-                    params![session_id.to_string(), message.run_id.to_string()],
+                    params![message.session_id.to_string(), message.run_id.to_string()],
                     |row| row.get(0),
                 )?;
                 if page_calls > 0 && page_calls + calls > CONVERSATION_PAGE_TOOL_TRACES {
@@ -2218,19 +2104,24 @@ impl Store {
             .iter()
             .map(|message| message.run_id)
             .collect::<std::collections::HashSet<_>>();
+        let sessions = selected
+            .iter()
+            .map(|message| message.session_id.to_string())
+            .collect::<std::collections::BTreeSet<_>>();
+        let sessions = serde_json::to_string(&sessions)?;
         let mut tool_traces = Vec::new();
         let mut statement = connection.prepare(
             "SELECT payload FROM event_log
-             WHERE session_id = ?1 AND event_type = 'tool_finished'
+             WHERE session_id IN (SELECT value FROM json_each(?1))
+               AND event_type = 'tool_finished'
                AND run_id IN (SELECT value FROM json_each(?2))
              ORDER BY id",
         )?;
         // A page takes the calls of its own runs, however long ago they ran.
         let page_runs =
             serde_json::to_string(&runs.iter().map(ToString::to_string).collect::<Vec<_>>())?;
-        let rows = statement.query_map(params![session_id.to_string(), page_runs], |row| {
-            row.get::<_, String>(0)
-        })?;
+        let rows =
+            statement.query_map(params![sessions, page_runs], |row| row.get::<_, String>(0))?;
         for row in rows {
             // A trace this version cannot read is skipped, not fatal: it only
             // decorates the history.
@@ -2244,14 +2135,14 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT g.payload FROM context_groups g
              JOIN context_runs r ON r.run_id = g.run_id
-             WHERE r.project_id = ?1 AND r.session_id = ?2
+             WHERE r.project_id = ?1
+               AND r.session_id IN (SELECT value FROM json_each(?2))
                AND g.payload LIKE '%\"kind\":\"steering\"%'
              ORDER BY g.run_id, g.ordinal",
         )?;
-        let rows = statement.query_map(
-            params![project_id.to_string(), session_id.to_string()],
-            |row| row.get::<_, String>(0),
-        )?;
+        let rows = statement.query_map(params![project_id.to_string(), sessions], |row| {
+            row.get::<_, String>(0)
+        })?;
         for row in rows {
             // Like the traces, a group this version cannot read only loses
             // its marker in the chat.
@@ -2285,6 +2176,32 @@ impl Store {
             None => session_usage_totals_on(&connection, project_id, session_id)?,
             Some(_) => Vec::new(),
         };
+        // A page takes the marks from its first message to the next page, so each
+        // mark is on one page.
+        let compactions = match selected.first() {
+            Some(first) => compaction_marks::between_on(
+                &connection,
+                project_id,
+                session_id,
+                first.created_at.unix_timestamp(),
+                cursor_time,
+            )?,
+            None => Vec::new(),
+        };
+        let continues = match &fork {
+            Some(fork) => Some(argentum_domain::session_work::Continues {
+                session_id: fork.source_session_id,
+                title: connection
+                    .query_row(
+                        "SELECT title FROM sessions WHERE id = ?1",
+                        [fork.source_session_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or_else(|| fork.source_title_at_fork.clone()),
+            }),
+            None => None,
+        };
         Ok(ConversationSnapshot {
             project_id,
             session_id,
@@ -2292,6 +2209,10 @@ impl Store {
             tool_traces,
             steering,
             attachments,
+            compactions,
+            left_out: run_places::left_out_on(&connection, session_id)?,
+            taken_back: run_places::taken_back_on(&connection, session_id)?,
+            continues,
             usage_totals,
             has_older,
         })
@@ -3874,6 +3795,33 @@ impl Store {
             .transpose()
     }
 
+    /// Every recorded change of the same file from this one on, oldest first.
+    pub fn changes_from(
+        &self,
+        record: &FileChangeRecord,
+    ) -> Result<Vec<FileChangeRecord>, StoreError> {
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| StoreError::LockPoisoned)?;
+        let mut statement = connection.prepare(
+            "SELECT payload FROM file_changes
+             WHERE project_id = ?1 AND relative_path = ?2
+               AND (created_at, rowid) >= (
+                   SELECT created_at, rowid FROM file_changes WHERE id = ?3)
+             ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map(
+            params![
+                record.project_id.to_string(),
+                record.relative_path,
+                record.id.to_string()
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
     pub fn change_blob(
         &self,
         project_id: ProjectId,
@@ -4261,16 +4209,6 @@ impl Store {
                  ON sessions(project_id, archived_at, pinned_at, last_activity_at DESC, id ASC);
              CREATE INDEX IF NOT EXISTS idx_sessions_title
                  ON sessions(project_id, title COLLATE NOCASE, id ASC);
-             CREATE TABLE IF NOT EXISTS session_forks (
-                 child_session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-                 project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                 source_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
-                 created_at INTEGER NOT NULL,
-                 payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB)) <= 65536),
-                 CHECK(child_session_id <> source_session_id)
-             );
-             CREATE INDEX IF NOT EXISTS idx_session_forks_source
-                 ON session_forks(project_id, source_session_id, created_at);
              CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_messages_run_role
                  ON conversation_messages(run_id, role);
              CREATE INDEX IF NOT EXISTS idx_goals_project_session
@@ -4449,6 +4387,9 @@ impl Store {
         devices::migrate(&additive)?;
         module_settings::migrate(&additive)?;
         agent_hooks::migrate(&additive)?;
+        compaction_marks::migrate(&additive)?;
+        run_places::migrate(&additive)?;
+        session_forks::migrate(&additive)?;
         local_runtime_settings::migrate(&additive)?;
         additive.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         ensure_column(&additive, "goal_invocations", "owner_generation", "INTEGER")?;
@@ -6706,8 +6647,10 @@ mod tests {
         // hooks, model tiers, run budgets, usage settings, composer drafts and message attachments a table each, with an index for the
         // notes. Local runtime settings, the owner's preset and sampler choices,
         // are one table, listed model windows another, the owner's corrections one, and
-        // the servers and skills the owner added one.
-        assert_eq!((tables, indexes), (52, 32));
+        // the servers and skills the owner added one. The marks of summarized
+        // messages are a table with an index by session, and so are the runs that were
+        // taken back or are kept from the model.
+        assert_eq!((tables, indexes), (54, 34));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

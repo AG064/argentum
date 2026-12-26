@@ -268,6 +268,45 @@ impl Store {
         Ok(goal)
     }
 
+    /// Takes the declared checks away, with everything that was proved by them. The
+    /// goal and what it used stay.
+    pub fn remove_goal_acceptance(
+        &self,
+        project_id: ProjectId,
+        session_id: SessionId,
+        goal_id: Uuid,
+    ) -> Result<Goal, StoreError> {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| StoreError::LockPoisoned)?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut goal = goal_by_id(&tx, goal_id)?;
+        if goal.project_id != project_id || goal.session_id != session_id {
+            return Err(rejected("goal_scope_mismatch"));
+        }
+        let active_claim: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM goal_invocations WHERE goal_id = ?1 AND state = 'active')",
+            [goal_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if active_claim {
+            return Err(rejected("goal_invocation_active"));
+        }
+        if goal.acceptance.is_some() {
+            goal.definition_revision = Uuid::new_v4();
+            goal.acceptance = None;
+            goal.owner_attestation = None;
+            goal.completion = None;
+            if goal.lifecycle == GoalLifecycle::Complete {
+                goal.lifecycle = GoalLifecycle::Active;
+            }
+            write_goal(&tx, &mut goal)?;
+            tx.commit()?;
+        }
+        Ok(goal)
+    }
+
     pub fn attest_goal_acceptance(
         &self,
         project_id: ProjectId,
@@ -345,7 +384,6 @@ impl Store {
                 .is_some_and(|digest| !valid_digest(digest))
             || workspace_key.len() > 32 * 1024
             || owner_claim_id.is_nil()
-            || !request.pause_on_session_switch
             || iteration_limit == 0
             || iteration_limit > MAX_INVOCATION_ITERATIONS
             || elapsed_seconds == 0

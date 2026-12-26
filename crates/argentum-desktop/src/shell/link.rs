@@ -14,7 +14,10 @@ use argentum_view::{
 use gpui::{Context, SharedString};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::sample::{Script, Stage};
+use crate::{
+    chat::Mark,
+    sample::{Script, Stage},
+};
 
 use super::Shell;
 
@@ -140,6 +143,8 @@ impl Shell {
 
     /// Hands over what is to be done, and draws what changed.
     pub(super) fn settle(&mut self, cx: &mut Context<Self>) {
+        let goals = self.is_shown("shown.goal", cx);
+        self.desk.count_goals(goals);
         loop {
             self.follow_voice(cx);
             self.show_changes(cx);
@@ -154,6 +159,8 @@ impl Shell {
         }
         self.turn_field(cx);
         self.fill_viewed();
+        self.fill_panel(cx);
+        self.fill_diffs();
         let chat = self.desk.open();
         let folder = self.folder();
         self.settings.update(cx, |settings, cx| {
@@ -256,6 +263,7 @@ impl Shell {
             }
         });
         self.shown = self.desk.open();
+        self.show_marks(cx);
         if renamed {
             let providers = self.desk.providers();
             self.settings
@@ -267,6 +275,40 @@ impl Shell {
         if dirty.list || dirty.head || dirty.all || renamed {
             cx.notify();
         }
+    }
+
+    /// Draws where older messages were summed up, and what can be put back.
+    fn show_marks(&mut self, cx: &mut Context<Self>) {
+        let marks = self.desk.marks().into_iter().map(|(row, mark)| {
+            let words = |lines: &[String]| -> Vec<SharedString> {
+                lines.iter().map(|line| line.clone().into()).collect()
+            };
+            let summary = &mark.summary;
+            let about = Some(summary.objective.clone()).filter(|about| !about.is_empty());
+            let parts = [
+                ("About", words(about.as_slice())),
+                ("Decided", words(&summary.decisions)),
+                ("Done", words(&summary.done)),
+                ("Still open", words(&summary.open)),
+            ];
+            Mark {
+                id: mark.id,
+                row,
+                line: argentum_view::panel::summed_up(mark).into(),
+                parts: parts
+                    .into_iter()
+                    .filter(|(_, lines)| !lines.is_empty())
+                    .collect(),
+            }
+        });
+        let marks = marks.collect();
+        let stands = self.stands();
+        let (sums, restores) = (self.desk.is_summing(), self.desk.can_put_back());
+        self.chat.update(cx, |chat, cx| {
+            chat.set_marks(marks, sums, cx);
+            chat.set_stands(stands, cx);
+            chat.set_restores(restores, cx);
+        });
     }
 
     /// Another version is in place. It starts once this window is closed.

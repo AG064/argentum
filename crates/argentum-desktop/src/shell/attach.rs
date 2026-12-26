@@ -378,6 +378,11 @@ impl Shell {
                             }),
                         ),
                     )
+                    .when(self.takes_goal(cx), |menu| {
+                        menu.child(self.choice("add goal", "target", "Goal", cx).on_click(
+                            cx.listener(|this, _, window, cx| this.write_goal(window, cx)),
+                        ))
+                    })
                     .when(!self.desk.compose.earlier().is_empty(), |menu| {
                         menu.child(
                             more(self.choice("add earlier", "clock", "Earlier drafts", cx))

@@ -384,15 +384,19 @@ fn files(summary: &str) -> Vec<String> {
         .collect()
 }
 
-fn start(turn: &mut Turn, trace: &ToolTrace, described: Option<&str>) {
-    let key = Key(trace.id.to_string());
+/// What a finished call did.
+pub(crate) fn called(trace: &ToolTrace) -> Call {
+    call(trace, None)
+}
+
+fn call(trace: &ToolTrace, described: Option<&str>) -> Call {
     let target = trace.summary.lines().next().unwrap_or_default().trim();
     // `Searched for "x"` says more than the folder it searched.
     let quoted = described.and_then(|text| {
         let (_, text) = text.split_once('"')?;
         Some(text.strip_suffix('"').unwrap_or(text).to_owned())
     });
-    let call = match trace.tool_id.as_str() {
+    match trace.tool_id.as_str() {
         "read_text" | "file_metadata" | "read_binary_metadata" => {
             Call::Look(Look::Read, target.to_owned())
         }
@@ -421,27 +425,33 @@ fn start(turn: &mut Turn, trace: &ToolTrace, described: Option<&str>) {
         ),
         "execute_shell" | "execute_argv" => Call::Run(command(&trace.summary)),
         tool if EDITS.contains(&tool) => {
-            let paths = files(&trace.summary);
-            let first = paths.first().cloned().unwrap_or_else(|| target.to_owned());
-            turn.apply(Change::CallStarted(key.clone(), Call::Edit(first)));
-            // Every file of the call takes its place at once.
-            for path in paths.into_iter().skip(1) {
-                turn.apply(Change::Edited {
-                    key: key.clone(),
-                    path,
-                    added: 0,
-                    removed: 0,
-                    diff: String::new(),
-                });
-            }
-            return;
+            let first = files(&trace.summary).into_iter().next();
+            Call::Edit(first.unwrap_or_else(|| target.to_owned()))
         }
         tool => {
             let (name, detail) = other(tool, target);
             Call::Other(name, detail)
         }
-    };
-    turn.apply(Change::CallStarted(key, call));
+    }
+}
+
+fn start(turn: &mut Turn, trace: &ToolTrace, described: Option<&str>) {
+    let key = Key(trace.id.to_string());
+    let call = call(trace, described);
+    let edits = matches!(call, Call::Edit(_));
+    turn.apply(Change::CallStarted(key.clone(), call));
+    if edits {
+        // Every file of the call takes its place at once.
+        for path in files(&trace.summary).into_iter().skip(1) {
+            turn.apply(Change::Edited {
+                key: key.clone(),
+                path,
+                added: 0,
+                removed: 0,
+                diff: String::new(),
+            });
+        }
+    }
 }
 
 /// The whole command, with what looks like a secret hidden. The runtime writes the
@@ -513,16 +523,21 @@ fn git(target: &str) -> String {
     text
 }
 
-fn finish(turn: &mut Turn, trace: &ToolTrace) {
-    let key = Key(trace.id.to_string());
-    let outcome = match trace.result {
+/// How a call ended.
+pub(crate) fn outcome(trace: &ToolTrace) -> Outcome {
+    match trace.result {
         ToolResultState::Succeeded | ToolResultState::Running => Outcome::Done,
         ToolResultState::Cancelled => Outcome::Stopped,
         ToolResultState::NotExecuted => Outcome::Skipped,
         // A call the person refused never started.
         ToolResultState::Failed if trace.duration_ms == Some(0) => Outcome::Skipped,
         ToolResultState::Failed => Outcome::Failed,
-    };
+    }
+}
+
+fn finish(turn: &mut Turn, trace: &ToolTrace) {
+    let key = Key(trace.id.to_string());
+    let outcome = outcome(trace);
     if outcome == Outcome::Failed {
         if let Some(why) = why(trace) {
             turn.apply(Change::CallNote(key.clone(), why));

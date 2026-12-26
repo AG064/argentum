@@ -303,17 +303,22 @@ impl VerificationRegistry {
     pub fn inspect(&self) -> Vec<VerificationRunnerInspection> {
         self.runners
             .values()
-            .map(|definition| VerificationRunnerInspection {
-                id: definition.id.id(),
-                origin: match definition.origin {
-                    VerificationRunnerOrigin::BuiltIn => "built_in".into(),
-                    VerificationRunnerOrigin::Project => "project".into(),
-                },
-                available: definition.unavailable_reason.is_none(),
-                approval_required: matches!(definition.origin, VerificationRunnerOrigin::Project),
-                reason: definition.unavailable_reason.clone(),
-                definition_sha256: self.definition_sha256(&definition.id).ok(),
-                input_scope: Some(definition.input_scope.clone()),
+            .map(|definition| {
+                let built_in = matches!(definition.origin, VerificationRunnerOrigin::BuiltIn);
+                // The built-in runners are Cargo's.
+                let reason = definition.unavailable_reason.clone().or_else(|| {
+                    (built_in && !definition.cwd.join("Cargo.toml").is_file())
+                        .then(|| "there is no Cargo.toml in the workspace".into())
+                });
+                VerificationRunnerInspection {
+                    id: definition.id.id(),
+                    origin: if built_in { "built_in" } else { "project" }.into(),
+                    available: reason.is_none(),
+                    approval_required: !built_in,
+                    reason,
+                    definition_sha256: self.definition_sha256(&definition.id).ok(),
+                    input_scope: Some(definition.input_scope.clone()),
+                }
             })
             .collect()
     }

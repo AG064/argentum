@@ -159,7 +159,7 @@ impl RuntimeService {
             ReviewRequest::RestorePreview { run, change } => {
                 let record = self.review_change_record(project, session, run, change)?;
                 let original =
-                    self.recorded_change_diff_with_limit(change, RESTORE_PREVIEW_DIFF_BYTES)?;
+                    self.recorded_change_diff_with_limit(change, None, RESTORE_PREVIEW_DIFF_BYTES)?;
                 let (available, status) = self.change_restore_review_status(&record, &original)?;
                 let sensitive_path = original.available.then_some(record.relative_path.clone());
                 let (reverse, approval_binding) = if available {
@@ -362,20 +362,48 @@ impl RuntimeService {
         &self,
         change: argentum_domain::FileChangeId,
     ) -> Result<argentum_domain::UnifiedDiffSnapshot, RuntimeError> {
-        self.recorded_change_diff_with_limit(change, DIFF_OUTPUT_BYTES)
+        self.recorded_change_diff_with_limit(change, None, DIFF_OUTPUT_BYTES)
+    }
+
+    /// Everything that happened to one file from the first change to the last, as
+    /// one difference.
+    pub fn change_span_diff(
+        &self,
+        first: argentum_domain::FileChangeId,
+        last: argentum_domain::FileChangeId,
+    ) -> Result<argentum_domain::UnifiedDiffSnapshot, RuntimeError> {
+        self.recorded_change_diff_with_limit(first, Some(last), DIFF_OUTPUT_BYTES)
     }
 
     fn recorded_change_diff_with_limit(
         &self,
         change: argentum_domain::FileChangeId,
+        last: Option<argentum_domain::FileChangeId>,
         output_limit: usize,
     ) -> Result<argentum_domain::UnifiedDiffSnapshot, RuntimeError> {
-        let record = self
+        let mut record = self
             .store
             .file_change(self.project_id, change)?
             .ok_or(RuntimeError::ChangeNotFound)?;
         if record.project_id != self.project_id || record.id != change {
             return Err(RuntimeError::ChangeNotFound);
+        }
+        if let Some(last) = last.filter(|last| *last != change) {
+            let last = self
+                .store
+                .file_change(self.project_id, last)?
+                .filter(|last| {
+                    last.project_id == self.project_id
+                        && last.session_id == record.session_id
+                        && last.relative_path == record.relative_path
+                })
+                .ok_or(RuntimeError::ChangeNotFound)?;
+            record.kind = match (&record.before, &last.after) {
+                (None, _) => argentum_domain::FileChangeKind::Added,
+                (Some(_), None) => argentum_domain::FileChangeKind::Deleted,
+                (Some(_), Some(_)) => argentum_domain::FileChangeKind::Modified,
+            };
+            record.after = last.after;
         }
         let unavailable = |reason: &str| argentum_domain::UnifiedDiffSnapshot {
             file_change_id: change,

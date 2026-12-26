@@ -297,3 +297,73 @@ async fn one_long_run_shortens_its_own_old_output_and_finishes() {
         .contains("historical_placeholder"));
     say(&session, "And once more.".into()).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_taken_back_or_left_out_reaches_no_request_and_no_summary() {
+    let session = session(32_000, 1).await;
+    let id = session.runtime.session_id();
+    for turn in 0..3 {
+        say(&session, format!("FACT-{turn} is what I decided. Go on.")).await;
+    }
+    let runs = || -> Vec<RunId> {
+        let page = session.runtime.conversation_snapshot(id).unwrap();
+        let sent = page.messages.iter();
+        sent.filter(|message| message.role == ConversationRole::User)
+            .map(|message| message.run_id)
+            .collect()
+    };
+    let read = || serde_json::to_string(&last_request(&session).history).unwrap();
+    let [first, second, _] = runs()[..] else {
+        panic!("three messages");
+    };
+    // The newest message is there again, the one before it is not read.
+    session.runtime.keep_from_model(id, second, true).unwrap();
+    let preview = session.runtime.context_preview(id).unwrap();
+    assert_eq!(preview.runs.len(), 2);
+    assert!(preview
+        .runs
+        .iter()
+        .all(|share| share.run_id != second && share.bytes > 100));
+    say(&session, "And now?".into()).await;
+    assert!(read().contains("FACT-0 is") && read().contains("FACT-2 is"));
+    assert!(!read().contains("FACT-1 is"));
+
+    // Enough is said that a summary stands for the first message.
+    let mut turn = 3;
+    while session.summaries.load(Ordering::SeqCst) == 0 {
+        say(&session, format!("FACT-{turn} is what I decided. Go on.")).await;
+        turn += 1;
+    }
+    say(&session, "What did I decide first?".into()).await;
+    assert!(read().contains("FACT-0 is the first decision"));
+    let mut events = session.runtime.subscribe();
+    let count = session.runtime.go_back(id, first).unwrap();
+    assert!(count as usize > turn);
+    assert!(drain_events(&mut events).iter().any(|event| matches!(
+        event,
+        AppEvent::ConversationSnapshotLoaded(snapshot)
+            if snapshot.messages.is_empty() && snapshot.taken_back.is_some()
+    )));
+    say(&session, "Something else".into()).await;
+    assert!(!read().contains("FACT-"), "{}", read());
+
+    // It comes back as it was, and what was said instead goes.
+    session.runtime.bring_back(id).unwrap();
+    assert_eq!(runs()[0], first);
+    say(&session, "And what was it?".into()).await;
+    assert!(read().contains("FACT-"));
+    assert!(!read().contains("Something else"));
+
+    // Nothing changes under a run that waits to go on.
+    session.runtime.set_retained_session_work(id, 1).unwrap();
+    for refused in [
+        session.runtime.go_back(id, first).unwrap_err(),
+        session.runtime.bring_back(id).unwrap_err(),
+        session
+            .runtime
+            .keep_from_model(id, first, true)
+            .unwrap_err(),
+    ] {
+        assert!(refused.to_string().contains("wait for it first"));
+    }
+}

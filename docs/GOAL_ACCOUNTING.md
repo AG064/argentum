@@ -56,7 +56,15 @@ not sent.
 
 - Terminal: type `/goal-run GOAL_ID TASK` in chat. Each queued task keeps its own goal ID.
   From the command line, use `argentum run --goal GOAL_ID --prompt TEXT --json`.
-- Desktop and Android: the goal panel sits above the composer. While the Goal module is on
+- The new window (0.2.0): choose Goal in the menu beside the message box, or in the
+  search. Write what should be true at the end and press Start. The row above the message
+  box shows the goal, how much of its limits is used and what was said about it. Messages
+  you send while the goal is active count against it. With "The agent says so" the agent
+  works on it in ordinary runs. With checks chosen under "Done when" Argentum goes on by
+  itself until they pass, for at most 16 runs at a time. This work continues while another
+  chat is open. "I confirm it myself" leaves the last word to you. A field without a number
+  means no limit. Hide goals under Settings > Appearance > What is shown.
+- Current desktop app and Android: the goal panel sits above the composer. While the Goal module is on
   and the goal is active, each task you send counts against the goal. If the goal was
   cleared, replaced or paused, Argentum rejects the task instead of using another goal.
   With the goal paused, or the module off, tasks run as ordinary runs outside the goal.
@@ -76,7 +84,9 @@ argentum goal criteria --goal-id GOAL_ID --runners cargo-fmt-check,cargo-check-l
 
 The runners are `cargo-fmt-check`, `cargo-check-locked`, `cargo-test-locked` and
 `cargo-clippy-strict`. Approved project runners are written `project:ID`. See
-[Goal delivery](NATIVE_DELIVERY.md). Changing the criteria creates a new version. Add
+[Goal delivery](NATIVE_DELIVERY.md). The Cargo runners need a `Cargo.toml` in the
+workspace. Changing the criteria creates a new version. `--runners none` takes the checks
+off the goal. Add
 `--owner-attestation-required` if the work also needs your own sign-off, and give it with
 `goal attest --goal-id GOAL_ID --summary TEXT`.
 
@@ -145,6 +155,9 @@ Common stop reasons are `goal_budget_exhausted`, `goal_request_limit`,
 `goal_iteration_limit`, `goal_tool_limit`, `goal_deadline_exceeded`,
 `goal_usage_unresolved`, `goal_usage_overrun`, `goal_accounting_unresolved` and
 `goal_unfinished_run`.
+
+The goal's token limit can be up to 1,000,000,000,000 and the limit for one run up to
+10,000,000. A run that comes near its own limit hands over to the next one.
 
 Only one Argentum process can run a goal at a time. Another process that tries to use the
 same session is refused. Network drives are not supported for the workspace or database

@@ -118,7 +118,7 @@ impl RuntimeService {
         &self,
         approval: ApprovalRequest,
         pending: PendingRestore,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<argentum_domain::ApprovalId, RuntimeError> {
         let mut entries = self
             .pending_restores
             .lock()
@@ -126,9 +126,10 @@ impl RuntimeService {
         if pending.responder.closed.is_cancelled() {
             return Err(unavailable(&approval, None));
         }
-        let run_id = approval.run_id;
-        entries.insert(approval.id, pending);
-        self.emit_for_run(AppEvent::ApprovalRequested(approval), run_id)
+        let (id, run_id) = (approval.id, approval.run_id);
+        entries.insert(id, pending);
+        self.emit_for_run(AppEvent::ApprovalRequested(approval), run_id)?;
+        Ok(id)
     }
     pub(super) fn register_pending_approval(
         &self,

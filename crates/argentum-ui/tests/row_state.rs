@@ -113,6 +113,10 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
         .set_active_session_id(session_id.to_string().into());
     ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
         ConversationSnapshot {
+            left_out: Vec::new(),
+            taken_back: None,
+            continues: None,
+            compactions: Vec::new(),
             project_id,
             session_id,
             has_older: false,

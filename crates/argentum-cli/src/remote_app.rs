@@ -42,6 +42,9 @@ pub fn allowed_remotely(command: &AppCommand) -> bool {
             | AppCommand::SetSessionTitle { .. }
             | AppCommand::SetSessionPinned { .. }
             | AppCommand::SetSessionArchived { .. }
+            | AppCommand::GoBack { .. }
+            | AppCommand::BringBack { .. }
+            | AppCommand::KeepFromModel { .. }
             | AppCommand::ListProviderProfiles
             | AppCommand::ListToolCatalog
             | AppCommand::ListSkillCatalog

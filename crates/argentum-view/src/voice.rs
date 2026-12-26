@@ -383,6 +383,7 @@ fn reply(turn: &Turn) -> Reply<'_> {
     match turn.phase {
         Phase::Working | Phase::Waiting => Reply::Later,
         Phase::Ended(Outcome::Done) => match turn.answer().map(|number| &turn.steps()[number].1) {
+            Some(Step::Said { text, .. }) if turn.is_report(text) => Reply::None,
             Some(Step::Said { text, .. }) => Reply::Is(text),
             _ => Reply::Later,
         },
