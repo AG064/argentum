@@ -17,8 +17,9 @@ fn until(desk: &mut Desk, what: &str, is: impl Fn(&mut Desk) -> bool) {
     let began = Instant::now();
     while !is(desk) {
         assert!(
-            began.elapsed() < Duration::from_secs(120),
-            "waited for {what}"
+            began.elapsed() < Duration::from_secs(60),
+            "waited for {what}: {:?}",
+            desk.shell(|shell, _, _| (shell.desk().notice().cloned(), shell.sent.clone()))
         );
         std::thread::sleep(Duration::from_millis(10));
         desk.draw();

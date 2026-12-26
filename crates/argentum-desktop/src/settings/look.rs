@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 
 use argentum_view::{
     domain::{UI_COLOR_TOKENS, UI_PRESETS, UiColor, UiPreferences},
-    market::Kind as MarketKind,
     palette::{from_hsv, hex, readings, theme as made_of, to_hsv},
     settings::{By, Place, SETTINGS, Value},
 };
@@ -17,11 +16,10 @@ use gpui::{
     relative,
 };
 
-use super::{Drag, Key, Settings, SettingsEvent};
+use super::{Drag, Key, Settings};
 use crate::{
     icons::{icon_alone, icon_at},
     kit::{Named, Segments, below, floating, input, name, panel, remember, row, segments},
-    market::At,
     theme::{Theme, theme},
 };
 
@@ -243,18 +241,10 @@ impl Settings {
             .gap(px(if small { 10. } else { 8. }))
             .children(tiles)
             .into_any_element();
-        let mut rows = vec![
+        let rows = vec![
             tiles,
             self.go(None, "Your theme", None, Place::YourTheme, cx),
         ];
-        // More of them stand in the Marketplace, which goes with the other pages.
-        if self.book.has_place(Place::General) {
-            rows.push(
-                self.opens(None, "More themes".into(), None, cx, |_, _, cx| {
-                    cx.emit(SettingsEvent::Market(At::Kind(MarketKind::Theme)))
-                }),
-            );
-        }
         self.section("Theme", rows, cx)
     }
 
@@ -329,7 +319,7 @@ impl Settings {
         from_hsv(self.hsv.0, self.hsv.1, self.hsv.2)
     }
 
-    pub(super) fn pick(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn wear_picked(&mut self, cx: &mut Context<Self>) {
         let color = self.picked();
         match self.open {
             Some(Key::Three(ix)) => self.set_three(ix, color, cx),
@@ -370,7 +360,7 @@ impl Settings {
         let text = text.trim_start_matches('#');
         let color = UiColor::parse(&format!("#{text}")).ok_or("Six digits, such as #D2202E")?;
         self.hsv = to_hsv(color);
-        self.pick(cx);
+        self.wear_picked(cx);
         Ok(())
     }
 
@@ -478,10 +468,16 @@ impl Settings {
                                 .text_color(look.text_3)
                                 .child(hex(color)),
                         )
-                        .child(self.any_color(key, token_label(token).into(), color, true, cx)),
+                        .child(self.any_color(
+                            key.clone(),
+                            token_label(token).into(),
+                            color,
+                            true,
+                            cx,
+                        )),
                     cx,
                 );
-                every.push(self.with_refusal(key, line, cx));
+                every.push(self.with_refusal(&key, line, cx));
             }
         }
         sections.push(self.section("", every, cx));
@@ -545,7 +541,8 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = theme(cx).clone();
-        let open = self.open == Some(key);
+        let open = self.open.as_ref() == Some(&key);
+        let opened = key.clone();
         let button = if filled {
             self.dot(label, color, matches!(key, Key::Three(_)) || open, cx)
         } else {
@@ -572,7 +569,7 @@ impl Settings {
                     .relative()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.hsv = to_hsv(color);
-                        this.toggle(key, window, cx);
+                        this.toggle(opened.clone(), window, cx);
                     })),
             )
             .when(open, |slot| slot.child(below(self.color_picker(key, cx))))
@@ -676,7 +673,8 @@ impl Settings {
                     }
                 }),
             );
-        let code = match self.is_typing(key) {
+        let typed = key.clone();
+        let code = match self.is_typing(&key) {
             Some(field) => input(&look)
                 .w_full()
                 .border_color(look.silver)
@@ -692,7 +690,9 @@ impl Settings {
                 .font_family(look.mono.clone())
                 .font_weight(look.mono_weight)
                 .child(hex(color))
-                .on_click(cx.listener(move |this, _, window, cx| this.begin(key, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.begin(typed.clone(), window, cx);
+                }))
                 .into_any_element(),
         };
         let refused = self.refused.as_ref().filter(|(at, _)| *at == key);

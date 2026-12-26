@@ -6,8 +6,12 @@
 use std::collections::BTreeMap;
 
 use argentum_view::{
-    domain::UiPreferences,
-    market::{Area, CHECKED, Entry, Fits, Item, Kind, Shelf, Text, Variant, size},
+    domain::{
+        UiPreferences,
+        added::{AddedProblem, AddedTool},
+    },
+    jobs::Step,
+    market::{Area, By, CHECKED, ENGINE, Entry, Fits, Item, Kind, Shelf, Text, Variant, size},
     palette,
 };
 use gpui::{
@@ -19,8 +23,8 @@ use super::{Market, MarketEvent, Sheet, Tab, settings_of};
 use crate::{
     icons::{icon, icon_alone, icon_at, known},
     kit::{
-        Named, bar, button, button_for, icon_button, input, main_button, name, panel, pressable,
-        quiet, row, section, switch,
+        Named, bar, button, button_for, icon_button, input, live_dot, main_button, name, panel,
+        pressable, quiet, row, section, switch,
     },
     settings::small_window,
     shell::narrow,
@@ -212,10 +216,59 @@ fn quietly(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn how_much(shelf: &Shelf, item: &Item) -> Option<(f32, SharedString)> {
+/// What is being done with an item now.
+struct Progress {
+    /// Nothing where nobody knows how much is left.
+    part: Option<f32>,
+    step: &'static str,
+    text: SharedString,
+    can_stop: bool,
+}
+
+fn how_much(shelf: &Shelf, item: &Item) -> Option<Progress> {
     let loading = shelf.loading(&item.id)?;
-    let text = format!("{} of {}", size(loading.done), size(loading.total));
-    Some((loading.part(), text.into()))
+    let part = loading.part();
+    let step = loading.step.label();
+    Some(Progress {
+        part,
+        step,
+        text: match part {
+            Some(_) => format!("{} of {}", size(loading.done), size(loading.total)).into(),
+            None => step.into(),
+        },
+        can_stop: loading.step != Step::Removing,
+    })
+}
+
+/// Why an item that is here does not work, in a word or two.
+fn trouble(shelf: &Shelf, item: &Item) -> Option<SharedString> {
+    if let Some(problem) = shelf.problem(&item.id) {
+        let need = shelf.chosen(item).need.as_ref();
+        return Some(match problem {
+            AddedProblem::NoKey => {
+                let need = need.map_or_else(|| "key".into(), |need| lower(&need.name));
+                format!("Needs a {need}").into()
+            }
+            AddedProblem::Changed => "Changed".into(),
+            AddedProblem::Missing => "Missing".into(),
+            AddedProblem::ReadOnly => "Not in this mode".into(),
+        });
+    }
+    shelf.failed(&item.id).map(|_| "Failed".into())
+}
+
+/// The first words of a text that somebody else wrote.
+fn brief(text: &str) -> String {
+    const MOST: usize = 150;
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+    let line = line.unwrap_or_default();
+    let Some((end, _)) = line.char_indices().nth(MOST) else {
+        return line.to_owned();
+    };
+    let whole = line[..end]
+        .rsplit_once(' ')
+        .map_or(&line[..end], |(most, _)| most);
+    format!("{}\u{2026}", whole.trim_end_matches([',', '.', ':', ';']))
 }
 
 impl Market {
@@ -450,7 +503,7 @@ impl Market {
         let mut shown: Vec<Text> = Vec::new();
         if self.kind.is_none() {
             let suited: Listed = shelf
-                .suggested(&super::data::SIGNS)
+                .suggested()
                 .into_iter()
                 .map(|item| (item.clone(), item.suits.clone().map(|(_, why)| why)))
                 .collect();
@@ -682,10 +735,19 @@ impl Market {
         let label = match item.kind {
             Kind::Theme if self.worn == item.name.as_ref() => return quietly("In use", cx),
             Kind::Theme => "Use",
-            Kind::Model if have.is_some() => return quietly("Here", cx),
+            Kind::Model if have.is_some() => {
+                let runs = best.file().is_some_and(|file| shelf.is_running(file));
+                return quietly(if runs { "Running" } else { "Installed" }, cx);
+            }
+            // Its sizes are read when it is opened.
+            Kind::Model if item.unread().is_some() => {
+                let mark = icon_at("chevron-right", px(14.), theme(cx).text_3);
+                return mark.into_any_element();
+            }
             Kind::Model if best.fits == Some(Fits::TooLarge) => {
                 return quietly("Too large", cx);
             }
+            _ if item.id == ENGINE && have.is_some() => return quietly("Installed", cx),
             _ => match have {
                 Some(have) if have.on => return quietly("On", cx),
                 Some(_) if !item.comes_along() => return quietly("Off", cx),
@@ -705,7 +767,7 @@ impl Market {
             cx.stop_propagation();
             match label {
                 "Use" => this.wear(&item, cx),
-                "Get" => this.get(&item, &best, cx),
+                "Get" => this.get(&item.id, &best.id, cx),
                 _ => this.turn_on(&item.id, &best.id, window, cx),
             }
         }))
@@ -715,47 +777,59 @@ impl Market {
     fn progress(
         &self,
         item: &Item,
-        (part, text): (f32, SharedString),
+        Progress {
+            part,
+            step,
+            text,
+            can_stop,
+        }: Progress,
         long: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = theme(cx).clone();
         let id = item.id.clone();
+        let works = div()
+            .id(SharedString::from(format!("part {id}")))
+            .role(Role::ProgressIndicator)
+            .named(format!("{step} {}", item.name))
+            .aria_value(text.clone());
+        let works = match part {
+            Some(part) => works.w(px(if long { 130. } else { 52. })).child(bar(
+                part,
+                look.silver,
+                look.line_strong,
+            )),
+            None => works.child(live_dot(SharedString::from(format!("live {id}")), cx)),
+        };
         div()
             .flex_none()
             .flex()
             .items_center()
             .gap(px(if long { 12. } else { 4. }))
-            .when(long, |row| {
+            .when(long || part.is_none(), |row| {
                 row.child(
                     div()
                         .text_size(look.size(12.5))
                         .text_color(look.text_2)
-                        .child(text.clone()),
+                        .child(text),
                 )
             })
-            .child(
-                div()
-                    .id(SharedString::from(format!("part {id}")))
-                    .role(Role::ProgressIndicator)
-                    .named(format!("Downloading {}", item.name))
-                    .aria_value(text)
-                    .w(px(if long { 130. } else { 52. }))
-                    .child(bar(part, look.silver, look.line_strong)),
-            )
-            .child(
-                icon_button(
-                    SharedString::from(format!("cancel {id}")),
-                    "x",
-                    format!("Cancel {}", item.name),
-                    cx,
+            .child(works)
+            .when(can_stop, |row| {
+                row.child(
+                    icon_button(
+                        SharedString::from(format!("cancel {id}")),
+                        "x",
+                        format!("Cancel {}", item.name),
+                        cx,
+                    )
+                    .size(look.space(26.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.cancel(&id, cx);
+                    })),
                 )
-                .size(look.space(26.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.cancel(&id, cx);
-                })),
-            )
+            })
             .into_any_element()
     }
 
@@ -774,13 +848,48 @@ impl Market {
                 sections.push(section(kind.label(), None, body, cx));
             }
         }
-        if found.is_empty() && self.hub.is_none() {
+        if found.is_empty() && self.shelf.read(cx).hub().is_none() {
             sections.push(self.nothing("Nothing found", cx));
         }
-        if self.kind.is_none_or(|kind| kind == Kind::Model) {
+        // Without what runs models there is nothing to look for.
+        let runs = self.shelf.read(cx).find(ENGINE).is_some();
+        if runs && self.kind.is_none_or(|kind| kind == Kind::Model) {
             sections.push(self.hub(text, small, cx));
         }
         sections
+    }
+
+    /// Something that did not work, with what helps.
+    fn notice(
+        &self,
+        text: impl Into<SharedString>,
+        action: Option<AnyElement>,
+        cx: &App,
+    ) -> AnyElement {
+        let look = theme(cx);
+        let text = text.into();
+        panel(
+            vec![
+                div()
+                    .id("notice")
+                    .role(Role::Status)
+                    .named(text.clone())
+                    .min_h(look.space(50.))
+                    .px(px(16.))
+                    .py(look.space(9.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .text_size(look.size(13.5))
+                    .line_height(relative(1.45))
+                    .child(icon("triangle-alert", look.warn))
+                    .child(div().flex_1().min_w_0().child(text))
+                    .children(action)
+                    .into_any_element(),
+            ],
+            cx,
+        )
+        .into_any_element()
     }
 
     fn nothing(&self, text: &'static str, cx: &App) -> AnyElement {
@@ -801,7 +910,8 @@ impl Market {
     /// Models of Hugging Face. Nothing goes there before this row is pressed.
     fn hub(&self, text: &str, small: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
-        let Some(hub) = &self.hub else {
+        let hub = self.shelf.read(cx).hub().cloned();
+        let Some(hub) = hub else {
             let ask = pressable("Search Hugging Face", cx)
                 .child(icon("search", look.text_2))
                 .child(
@@ -817,8 +927,13 @@ impl Market {
         };
         let body = match &hub.found {
             None => self.nothing("Searching", cx),
-            Some(found) if found.is_empty() => self.nothing("Nothing found", cx),
-            Some(found) => {
+            Some(Ok(found)) if found.is_empty() => self.nothing("Nothing found", cx),
+            Some(Err(why)) => {
+                let again = button("hub-again", "Try again", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_hub(cx)));
+                self.notice(why.clone(), Some(again.into_any_element()), cx)
+            }
+            Some(Ok(found)) => {
                 let shelf = self.shelf.read(cx);
                 let items: Listed = found
                     .iter()
@@ -851,8 +966,10 @@ impl Market {
             .filter(|item| is_wanted(item))
             .cloned()
             .collect();
+        // Every theme is here, so there is nothing to say about it.
         let groups: Vec<(Kind, Vec<Item>)> = Kind::ALL
             .into_iter()
+            .filter(|kind| *kind != Kind::Theme)
             .map(|kind| {
                 let items = shelf.here(kind).into_iter().filter(|item| {
                     // A part of Argentum that is off is only in the list of all.
@@ -980,34 +1097,22 @@ impl Market {
         let look = theme(cx).clone();
         let shelf = self.shelf.read(cx);
         let variant = shelf.chosen(item).clone();
-        let misses = shelf.have(&item.id).is_some_and(|have| !have.on)
-            && variant.need.is_some()
-            && !shelf.is_answered(&item.id, &variant.id);
         let detail = match item.kind {
             Kind::Model => variant.name.clone(),
             _ if item.variants.len() > 1 => variant.name.clone(),
             _ => item.line.clone(),
         };
-        let need = variant.need.as_ref().filter(|_| misses && !small);
-        let need = need.map(|need| {
+        let trouble = trouble(shelf, item).filter(|_| !small).map(|why| {
             div()
                 .flex_none()
                 .text_size(look.size(12.5))
                 .text_color(look.warn)
-                .child(format!("Needs a {}", lower(&need.name)))
+                .child(why)
         });
         let id = item.id.clone();
         pressable(item.name.clone(), cx)
             .pl(px(12.))
-            .child(if item.kind == Kind::Theme {
-                div()
-                    .flex_none()
-                    .w(px(52.))
-                    .child(swatches(item, cx))
-                    .into_any_element()
-            } else {
-                plate(&item.mark, 34., cx).into_any_element()
-            })
+            .child(plate(&item.mark, 34., cx))
             .child(
                 div()
                     .flex_1()
@@ -1027,7 +1132,7 @@ impl Market {
                         )
                     }),
             )
-            .children(need)
+            .children(trouble)
             .children(
                 variant
                     .bytes
@@ -1043,14 +1148,10 @@ impl Market {
 
     /// The control of something that is here.
     fn stands(&self, item: &Item, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let shelf = self.shelf.read(cx);
-        if let Some(progress) = how_much(shelf, item).filter(|_| shelf.have(&item.id).is_none()) {
+        if let Some(progress) = how_much(self.shelf.read(cx), item) {
             return Some(self.progress(item, progress, false, cx));
         }
-        if item.kind == Kind::Theme {
-            return Some(self.short(item, cx));
-        }
-        item.kind.has_switch().then(|| self.turns(item, cx))
+        item.has_switch().then(|| self.turns(item, cx))
     }
 
     fn turns(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
@@ -1119,6 +1220,7 @@ impl Market {
                 .into_any_element(),
             self.item_head(item, &variant, small, cx),
         ];
+        page.extend(self.stuck(item, cx));
         if !item.about.is_empty() {
             page.push(
                 div()
@@ -1150,6 +1252,7 @@ impl Market {
             page.push(section(title, None, panel(rows, cx), cx));
         }
         page.extend(self.saved(item, &variant, cx));
+        page.extend(self.tools(item, cx));
         if !variant.access.is_empty() {
             page.push(section(
                 "Can reach",
@@ -1177,15 +1280,20 @@ impl Market {
             panel(self.details(item, &variant, cx), cx),
             cx,
         ));
-        let here = self.shelf.read(cx).have(&item.id).is_some();
-        if here && !item.comes_along() {
-            let gone = item.clone();
+        let shelf = self.shelf.read(cx);
+        // Of a model, the size that is looked at.
+        let there = item.kind != Kind::Model || shelf.is_ready(&item.id, &variant.id);
+        let waits = shelf.loading(&item.id).is_some();
+        if there && !waits && shelf.can_remove(&item.id) {
+            let (gone, which) = (item.clone(), variant.clone());
             let danger = look.danger;
             let remove = pressable(format!("Remove {}", item.name), cx)
                 .text_color(danger)
                 .child(icon("trash", danger))
                 .child("Remove")
-                .on_click(cx.listener(move |this, _, window, cx| this.remove(&gone, window, cx)));
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.remove(&gone, &which, window, cx)),
+                );
             page.push(section(
                 "",
                 None,
@@ -1235,7 +1343,7 @@ impl Market {
                             .text_size(look.size(13.))
                             .text_color(look.text_3)
                             .child(if item.own {
-                                format!("{}, added by you", item.kind.one())
+                                format!("{}, {}", item.kind.one(), lower(&item.publisher))
                             } else {
                                 format!("{} by {}", item.kind.one(), item.publisher)
                             }),
@@ -1269,17 +1377,22 @@ impl Market {
                         cx.listener(move |this, _, window, cx| this.update(&id, window, cx)),
                     ),
                 )
-                .child(self.turns(item, cx))
+                .when(item.has_switch(), |row| row.child(self.turns(item, cx)))
                 .into_any_element();
         }
         let label = match item.kind {
             Kind::Theme if self.worn == item.name.as_ref() => return quietly("In use", cx),
             Kind::Theme => "Use",
-            Kind::Model if ready => "New chat",
+            Kind::Model if ready && variant.file().is_some_and(|file| shelf.is_running(file)) => {
+                "Chat"
+            }
+            Kind::Model if ready => "Start",
+            Kind::Model if item.unread().is_some() => return div().into_any_element(),
             Kind::Model if variant.fits == Some(Fits::TooLarge) => {
                 return quietly(Fits::TooLarge.label(), cx);
             }
             Kind::Model => "Get",
+            _ if item.id == ENGINE && have.is_some() => return quietly("Installed", cx),
             _ if is_it && (on || !item.comes_along()) => return self.turns(item, cx),
             _ if variant.bytes.is_some() && !ready => "Get",
             _ if on => "Switch",
@@ -1289,8 +1402,8 @@ impl Market {
         main_button("main", label, cx)
             .on_click(cx.listener(move |this, _, window, cx| match label {
                 "Use" => this.wear(&item, cx),
-                "New chat" => this.chat(&item, window, cx),
-                "Get" => this.get(&item, &variant, cx),
+                "Chat" | "Start" => this.use_model(&variant, window, cx),
+                "Get" => this.get(&item.id, &variant.id, cx),
                 _ => this.turn_on(&item.id, &variant.id, window, cx),
             }))
             .into_any_element()
@@ -1309,15 +1422,14 @@ impl Market {
         let shelf = self.shelf.read(cx);
         let state = match shelf.have(&item.id) {
             Some(have) if have.variant == variant.id && have.on => "In use",
-            Some(have) if have.variant == variant.id => "Here",
-            Some(_) if variant.bytes.is_some() && shelf.is_ready(&item.id, &variant.id) => "Here",
+            Some(have) if have.variant == variant.id => "Installed",
+            Some(_) if variant.bytes.is_some() && shelf.is_ready(&item.id, &variant.id) => {
+                "Installed"
+            }
             _ => "",
         };
         let mut notes: Vec<SharedString> = Vec::new();
         notes.extend(variant.cost.clone().map(Into::into));
-        if variant.unofficial {
-            notes.push("Unofficial, so it may stop working".into());
-        }
         if item.kind == Kind::Model && !item.found && item.best().id == variant.id {
             notes.push("Recommended".into());
         }
@@ -1405,7 +1517,7 @@ impl Market {
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.change(cx, |shelf| shelf.answer(&gone, &gone_which, false));
+                    let _ = this.act(cx, |shelf| shelf.forget_key(&gone, &gone_which, By::Owner));
                     this.moved = Some(gone.clone());
                 })),
             );
@@ -1416,6 +1528,125 @@ impl Market {
             panel(vec![saved.into_any_element()], cx),
             cx,
         ))
+    }
+
+    /// Why an item does not work, or why the last thing done with it did not.
+    fn stuck(&self, item: &Item, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let look = theme(cx).clone();
+        let shelf = self.shelf.read(cx);
+        if shelf.loading(&item.id).is_some() {
+            return None;
+        }
+        let id = item.id.clone();
+        let variant = shelf.chosen(item).clone();
+        let act = |label: &'static str, cx: &mut Context<Self>, sheet: Option<Sheet>| {
+            let id = id.clone();
+            let variant = variant.id.clone();
+            button("notice-act", label, cx)
+                .on_click(cx.listener(move |this, _, window, cx| match sheet.clone() {
+                    Some(sheet) => this.open_sheet(sheet, window, cx),
+                    None => this.get(&id, &variant, cx),
+                }))
+                .into_any_element()
+        };
+        let review = shelf.review(&item.id, &variant.id).map(Sheet::TurnOn);
+        let (text, action) = if let Some(why) = shelf.failed(&item.id) {
+            // The button of the page does it again. Only reading has none.
+            let read = item.unread().is_some();
+            let why = why.to_owned();
+            let again = read.then(|| {
+                let id = id.clone();
+                button("notice-act", "Try again", cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let orders = this.change(cx, |shelf| shelf.look_at(&id));
+                        this.send(orders, cx);
+                    }))
+                    .into_any_element()
+            });
+            (why, again)
+        } else if let Some(problem) = shelf.problem(&item.id) {
+            match problem {
+                AddedProblem::NoKey => {
+                    let need = variant.need.clone()?;
+                    let text = format!("The {} is missing", lower(&need.name));
+                    let sheet = Sheet::Key(id.clone(), variant.id.clone(), need);
+                    (text, Some(act("Add it", cx, Some(sheet))))
+                }
+                AddedProblem::Changed if item.kind == Kind::Skill => (
+                    "Its text changed since you turned it on".to_owned(),
+                    review.map(|sheet| act("Review", cx, Some(sheet))),
+                ),
+                AddedProblem::Changed => (
+                    "Its program changed since you turned it on".to_owned(),
+                    review.map(|sheet| act("Review", cx, Some(sheet))),
+                ),
+                AddedProblem::Missing if item.kind == Kind::Skill => {
+                    let again = variant.bytes.is_some();
+                    let again = again.then(|| act("Get it again", cx, None));
+                    ("Its files are no longer there".to_owned(), again)
+                }
+                AddedProblem::Missing => ("Its program is no longer there".to_owned(), None),
+                AddedProblem::ReadOnly => (
+                    "It does not run while Argentum may only read".to_owned(),
+                    None,
+                ),
+            }
+        } else if item.unread().is_some() {
+            let reads = div()
+                .id("reads")
+                .role(Role::Status)
+                .named("Looking at its files")
+                .pt(look.space(22.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(look.size(13.))
+                .text_color(look.text_2)
+                .child(live_dot("reading", cx))
+                .child("Looking at its files");
+            return Some(reads.into_any_element());
+        } else {
+            return None;
+        };
+        let notice = div().pt(look.space(20.));
+        Some(
+            notice
+                .child(self.notice(text, action, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// What a server offers. The agent sees the tools that are on.
+    fn tools(&self, item: &Item, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tools = self.shelf.read(cx).have(&item.id)?.tools.clone();
+        if tools.is_empty() {
+            return None;
+        }
+        let on = tools.iter().filter(|tool| tool.on).count();
+        let some = (on < tools.len()).then(|| quietly(format!("{on} of {}", tools.len()), cx));
+        let rows = tools
+            .into_iter()
+            .map(|tool| self.tool_row(&item.id, tool, cx))
+            .collect();
+        Some(section("Tools", some, panel(rows, cx), cx))
+    }
+
+    fn tool_row(&self, item: &Text, tool: AddedTool, cx: &mut Context<Self>) -> AnyElement {
+        let note = brief(&tool.description);
+        let note = (!note.is_empty()).then(|| note.into());
+        let (item, called, on) = (item.clone(), tool.name, tool.on);
+        let control = switch(
+            SharedString::from(format!("tool {called}")),
+            format!("Turn {called} {}", if on { "off" } else { "on" }),
+            on,
+            self.moved.as_deref() == Some(&*called),
+            cx,
+        );
+        let label = name(called.clone(), note, cx);
+        let control = control.on_click(cx.listener(move |this, _, _, cx| {
+            this.set_tool(&item, &called, !on, cx);
+        }));
+        row(label, control, cx).into_any_element()
     }
 
     /// The access in groups: what it is about on the left, what exactly on the right.
@@ -1582,35 +1813,14 @@ impl Market {
     }
 }
 
-/// The three colours of a theme.
-fn swatches(item: &Item, cx: &App) -> Div {
-    let look = theme(cx);
-    let colors = item.colors.into_iter().flatten();
-    div().flex().children(colors.enumerate().map(|(ix, color)| {
-        let channel = |value: u8| f32::from(value) / 255.;
-        div()
-            .size(px(22.))
-            .ml(px(if ix == 0 { 0. } else { -7. }))
-            .rounded_full()
-            .border_1()
-            .border_color(look.line_strong)
-            .bg(gpui::Rgba {
-                r: channel(color.r),
-                g: channel(color.g),
-                b: channel(color.b),
-                a: 1.,
-            })
-    }))
-}
-
 /// A name inside a sentence: "GitHub token" keeps its capital, "Server address" does
 /// not.
 pub(super) fn lower(text: &str) -> String {
-    match text.split_once(' ') {
-        Some(("Server" | "Database", _)) => {
-            let (first, rest) = text.split_at(1);
-            first.to_lowercase() + rest
-        }
-        _ => text.to_owned(),
+    let plain = ["Server", "Key", "Added", "In", "On"];
+    let first = text.split(' ').next().unwrap_or_default();
+    if plain.contains(&first) {
+        first.to_lowercase() + &text[first.len()..]
+    } else {
+        text.to_owned()
     }
 }

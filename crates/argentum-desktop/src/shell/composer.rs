@@ -50,11 +50,8 @@ impl Shell {
         let level = (!self.desk.levels().is_empty())
             .then(|| self.desk.thinking())
             .filter(|level| *level != ThinkingMode::Off);
-        let listens = self
-            .settings
-            .read(cx)
-            .book()
-            .has_module("module.voice-input");
+        let dictation = self.dictation(cx);
+        let writes = dictation.is_none();
         div()
             .w_full()
             .max_w(look.chat_width)
@@ -129,19 +126,20 @@ impl Shell {
                     }))
                     .child(div().flex_1())
                     .children(self.meter(cx))
-                    .when(listens, |row| {
-                        row.child(icon_button("speak", "mic", "Speak", cx))
-                    })
+                    .children(self.speak_buttons(cx))
                     .child(div().w(px(4.)))
                     .when(live, |row| row.child(self.stop_button(cx)))
-                    .when(live && written, |row| row.child(div().w(px(4.))))
-                    .when(!live || written, |row| {
+                    .when(live && (written || !writes), |row| {
+                        row.child(div().w(px(4.)))
+                    })
+                    .children(dictation)
+                    .when(writes && (!live || written), |row| {
                         row.child(self.send_button(live, written, cx))
                     }),
             )
     }
 
-    fn round(&self, id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
+    pub(super) fn round(&self, id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
         let look = theme(cx);
         let focus = look.accent_ink;
         div()

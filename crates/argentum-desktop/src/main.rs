@@ -56,6 +56,9 @@ fn main() {
     if pictures::asked() {
         return;
     }
+    if let Ok(program) = std::env::current_exe() {
+        argentum_update::clean_after_update(&program);
+    }
     // Samples need no data, no provider and no network.
     let sample = std::env::args().any(|arg| arg == "--sample");
     let (host, source) = if sample {
@@ -89,7 +92,18 @@ fn main() {
             cx.activate(true);
         });
     // The window is gone. Runs end and are written down before the program does.
-    if let Some(host) = host {
-        host.close();
+    if host.is_some_and(host::Host::close) {
+        start_newer();
+    }
+}
+
+/// Starts the version that was just put in place. If it cannot start, this one comes back.
+fn start_newer() {
+    let Ok(program) = std::env::current_exe() else {
+        return;
+    };
+    let start = || std::process::Command::new(&program).spawn();
+    if start().is_err() && argentum_update::restore_previous(&program).is_ok() {
+        let _ = start();
     }
 }

@@ -4,7 +4,12 @@
 //! The real runtime with a stand-in model on this computer. The project and its data
 //! are in a temporary folder.
 
+mod market;
+mod settings;
+mod voice;
+
 use std::{
+    collections::HashMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
@@ -14,9 +19,14 @@ use std::{
     time::Instant,
 };
 
+use argentum_platform::{PlatformError, SecretStore};
+use argentum_security::SecretValue;
 use argentum_view::{
     desk::{Desk, State},
     domain::{ApprovalScope, ProviderKind, ProviderProfile, UiPatch},
+    jobs::Report,
+    known::Known,
+    settings::Book,
     turn::{Act, Outcome, Phase, Step, Turn},
 };
 use serde_json::{Value, json};
@@ -24,7 +34,7 @@ use tempfile::TempDir;
 
 use super::*;
 
-const TIME: Duration = Duration::from_secs(120);
+const TIME: Duration = Duration::from_secs(60);
 
 /// Answers like a model: what it says depends on the last message.
 pub struct Model {
@@ -82,6 +92,22 @@ fn read(stream: &mut TcpStream) -> std::io::Result<(String, Vec<u8>)> {
     }
 }
 
+/// The first value of this name, however deep it is.
+fn find(value: &Value, name: &str) -> Option<Value> {
+    match value {
+        Value::Object(all) => all.get(name).cloned().or_else(|| {
+            let mut inside = all.values();
+            inside.find_map(|value| find(value, name))
+        }),
+        Value::Array(all) => all.iter().find_map(|value| find(value, name)),
+        // An answer can hold another one as text.
+        Value::String(text) if text.starts_with('{') => {
+            find(&serde_json::from_str(text).ok()?, name)
+        }
+        _ => None,
+    }
+}
+
 fn reply(mut stream: TcpStream, seen: &Mutex<Vec<Value>>, go: &AtomicBool) -> std::io::Result<()> {
     let (head, body) = read(&mut stream)?;
     if head.starts_with("GET") {
@@ -121,6 +147,31 @@ fn reply(mut stream: TcpStream, seen: &Mutex<Vec<Value>>, go: &AtomicBool) -> st
         let call = json!({"tool_calls": [{"index": 0, "id": "call-1", "type": "function",
             "function": {"name": "execute_shell", "arguments": arguments.to_string()}}]});
         say(call, Some("tool_calls"))?;
+    } else if words.contains("read the ticket") && !last.to_string().contains("the moon") {
+        // It knows the server from what it was told, and asks for the tool by its name.
+        let told = messages[0]["content"].as_str().unwrap_or_default();
+        let mut servers = told
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok());
+        let server = servers.find(|line: &Value| line["name"] == "Tickets");
+        let namespace = server.unwrap_or_default()["namespace"].clone();
+        let answer: Value = last["content"]
+            .as_str()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| serde_json::from_str(line).ok())
+            })
+            .unwrap_or_default();
+        let handle = find(&answer, "handle");
+        let operation = match handle {
+            Some(handle) => json!({"action": "invoke", "namespace": namespace,
+                "handle": handle, "arguments": {"number": 7}}),
+            None => json!({"action": "discover_tools", "namespace": namespace, "tool": "read"}),
+        };
+        let arguments = json!({"operation": operation}).to_string();
+        let call = json!({"tool_calls": [{"index": 0, "id": format!("call-{}", messages.len()),
+            "type": "function", "function": {"name": "extension", "arguments": arguments}}]});
+        say(call, Some("tool_calls"))?;
     } else if words.contains("slow") {
         say(json!({"content": "One. "}), None)?;
         let began = Instant::now();
@@ -140,18 +191,49 @@ fn reply(mut stream: TcpStream, seen: &Mutex<Vec<Value>>, go: &AtomicBool) -> st
     write!(stream, "data: {used}\n\ndata: [DONE]\n\n")
 }
 
+/// Keeps secrets for as long as a test takes.
+#[derive(Default)]
+pub struct Secrets(Mutex<HashMap<String, String>>);
+
+impl SecretStore for Secrets {
+    fn get(&self, key: &str) -> Result<Option<SecretValue>, PlatformError> {
+        let kept = self.0.lock().expect("the secrets").get(key).cloned();
+        Ok(kept.map(SecretValue::new))
+    }
+
+    fn set(&self, key: &str, value: SecretValue) -> Result<(), PlatformError> {
+        let value = value.expose().to_owned();
+        let mut kept = self.0.lock().expect("the secrets");
+        kept.insert(key.to_owned(), value);
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> Result<(), PlatformError> {
+        self.0.lock().expect("the secrets").remove(key);
+        Ok(())
+    }
+}
+
 /// A folder for the project and its data. The data stay when the runtime ends.
 pub fn source(root: &TempDir) -> Source {
+    source_with(root, Arc::default(), Arc::default())
+}
+
+fn source_with(root: &TempDir, secrets: Arc<Secrets>, silent: Arc<voice::Silent>) -> Source {
     let project = root.path().join("project");
     std::fs::create_dir_all(&project).expect("a folder");
     let data = root.path().join("state.db");
+    let folder = root.path().join("data");
+    std::fs::create_dir_all(&folder).expect("a folder");
     Source::Given(
         Box::new(move |folder| {
-            let mut config = HostConfig::in_memory(folder);
+            let mut config = HostConfig::in_memory(folder).with_secret_store(secrets.clone());
             config.database = Some(data.clone());
             config
         }),
         Some(project),
+        Some(folder),
+        silent,
     )
 }
 
@@ -184,12 +266,20 @@ struct Room {
     host: Option<Host>,
     news: UnboundedReceiver<News>,
     desk: Desk,
+    known: Known,
+    book: Book,
+    /// What came of the jobs.
+    reports: Vec<Report>,
+    /// The commands that were refused, and why.
+    refused: Vec<String>,
+    secrets: Arc<Secrets>,
+    silent: Arc<voice::Silent>,
     root: TempDir,
 }
 
 impl Room {
     fn empty() -> Self {
-        Self::open(tempfile::tempdir().expect("a folder"))
+        Self::open(tempfile::tempdir().expect("a folder"), Arc::default())
     }
 
     fn with(model: &Model) -> Self {
@@ -202,12 +292,19 @@ impl Room {
         room
     }
 
-    fn open(root: TempDir) -> Self {
-        let (host, news) = Host::start(source(&root));
+    fn open(root: TempDir, secrets: Arc<Secrets>) -> Self {
+        let silent = Arc::default();
+        let (host, news) = Host::start(source_with(&root, secrets.clone(), Arc::clone(&silent)));
         let mut room = Self {
             host: Some(host),
             news,
             desk: Desk::default(),
+            known: Known::default(),
+            book: Book::default(),
+            reports: Vec::new(),
+            refused: Vec::new(),
+            secrets,
+            silent,
             root,
         };
         room.until("the start", |desk| desk.ready() && desk.project().is_some());
@@ -216,11 +313,18 @@ impl Room {
 
     fn again(mut self) -> Self {
         self.host.take().expect("open").close();
-        Self::open(self.root)
+        Self::open(self.root, self.secrets)
     }
 
     fn pump(&mut self) {
         while let Ok(news) = self.news.try_recv() {
+            self.known.hear(&news, &mut self.book);
+            match &news {
+                News::Ready => self.desk.out.extend(Known::first()),
+                News::Report(report) => self.reports.push(report.clone()),
+                News::Failed { order, error } => self.refused.push(format!("{order:?}: {error}")),
+                _ => {}
+            }
             self.desk.news(news, 0);
         }
         self.desk.take_dirty();

@@ -51,6 +51,7 @@ const fn mark(kind: Kind) -> &'static str {
         Kind::Files => "file-diff",
         Kind::Web => "globe",
         Kind::Computer => "mouse-pointer",
+        Kind::Server => "plug",
         Kind::App | Kind::Other => "shield-check",
     }
 }

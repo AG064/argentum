@@ -8,27 +8,35 @@
 
 mod agent;
 mod allow;
-mod data;
+mod form;
 mod general;
 mod look;
 mod models;
 mod rows;
 mod usage;
+mod voice;
 
-use std::collections::HashMap;
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+    time::Duration,
+};
 
 use argentum_view::{
-    access::{Access, Mode, TOOLS, Tool},
+    access::{Mode, TOOLS, Tool},
     approvals::Filter,
-    domain::UiPreferences,
-    market::{ENGINE, Shelf, Text},
+    desk::{News, Order, Provider, problem},
+    domain::{AppCommand, AppEvent, SessionId, UiPreferences},
+    jobs::{Job, Report, Start},
+    known::Known,
+    market::{ENGINE, Shelf},
     palette,
     settings::{Book, By, Hit, Place, Value, search},
 };
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, IntoElement, KeyBinding, MouseButton, MouseMoveEvent, Pixels, Point, Render, Role,
-    ScrollHandle, SharedString, Subscription, Window, WindowControlArea, actions, div, point,
+    ScrollHandle, SharedString, Subscription, Task, Window, WindowControlArea, actions, div, point,
     prelude::*, px, relative,
 };
 
@@ -40,7 +48,7 @@ use crate::{
     shell::{narrow, window_buttons},
     theme::{Theme, arrive, theme},
 };
-use data::{Data, Kept};
+use form::{Filling, Form};
 pub use look::small_window;
 
 actions!(settings, [Find]);
@@ -66,41 +74,55 @@ pub fn bind(cx: &mut App) {
 }
 
 pub enum SettingsEvent {
+    /// Every provider can be chosen for a task, so all have to say what they offer.
+    Models,
     Close,
-    /// The look was changed here.
-    Look,
+    /// What the runtime is asked for.
+    Order(Vec<Order>),
     /// Something happened. The second part says whether it can be taken back.
     Said(SharedString, bool),
-    /// A model was removed from the shelf.
-    Removed(SharedString),
     /// Something that is added, turned on or removed in the Marketplace.
     Market(At),
+    /// The chosen voice is to be heard, or no longer.
+    TryVoice,
+    /// A project to open. Without one, the owner is asked for a folder.
+    Project(Option<PathBuf>),
 }
 
+#[cfg(test)]
 const SEARCH_ADDRESS: &str = "web.search-address";
+const SEARCH: &str = "module.web-search";
+
+/// How long the settings stay still before they are stored.
+const REST: Duration = Duration::from_millis(250);
 
 /// What a list, a picker or a field belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     Setting(&'static str),
     /// One of the three colours a theme is made of.
     Three(usize),
     Token(&'static str),
-    Provider(usize),
-    MonthLimit(usize),
-    /// A provider that is being added.
-    NewProvider(usize),
+    /// The key of a provider.
+    Secret(SharedString),
+    MonthLimit(SharedString),
+    /// How much a model can hold.
+    Room(SharedString),
     HuggingFace,
-    NewMemory,
-    Memory(usize),
-    NewCorrection,
-    NewSource,
-    Price(usize, usize),
+    Memory(i64),
+    /// A model and one of its three prices.
+    Price(SharedString, usize),
+    /// The steps the agent follows.
+    Steps,
 }
 
 impl Key {
-    fn id(self) -> SharedString {
+    fn id(&self) -> SharedString {
         format!("{self:?}").into()
+    }
+
+    fn is_secret(&self) -> bool {
+        matches!(self, Self::Secret(_) | Self::HuggingFace)
     }
 }
 
@@ -111,10 +133,17 @@ struct Typing {
 }
 
 /// Something that waits for a clear yes, in the fixed colours of a question.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
     Mode(Mode),
-    Check(usize),
+    /// A tool that would end the questions of this mode.
+    Tool(&'static str),
+    RemoveProvider(SharedString),
+    /// A model file of this computer.
+    RemoveModel(SharedString),
+    /// Argentum's own voice.
+    GetVoice,
+    RemoveVoice,
 }
 
 #[derive(Clone, Copy)]
@@ -129,12 +158,20 @@ pub struct Settings {
     book: Book,
     /// What was added to Argentum, and what of it is on.
     shelf: Entity<Shelf>,
-    /// The model of this computer that is loaded.
-    running: Option<Text>,
-    data: Kept,
+    known: Known,
+    /// The chat that is open, for what is allowed in it.
+    chat: Option<SessionId>,
+    /// Stores the settings once they stay still.
+    rest: Option<Task<()>>,
+    /// What brings back the last thing that was removed.
+    back: Vec<Order>,
+    /// Something that did not work, on top of the page it belongs to.
+    failed: Option<SharedString>,
     place: Place,
     /// Which provider its page shows.
-    provider: usize,
+    provider: SharedString,
+    /// The provider whose connection is being tried.
+    testing: Option<SharedString>,
     /// In a small window: the list of pages, before one is chosen.
     list: bool,
     find: Entity<Field>,
@@ -144,8 +181,13 @@ pub struct Settings {
     unfolded: Vec<SharedString>,
     open: Option<Key>,
     typing: Option<Typing>,
+    form: Option<Filling>,
+    /// The last form that was sent, until it is known whether it was taken.
+    sent: Option<Filling>,
     refused: Option<(Key, SharedString)>,
     asked: Option<Asked>,
+    /// The sample of the voice is read right now.
+    tries: bool,
     /// The switch that was just pressed, so that only this one moves.
     moved: Option<SharedString>,
     drag: Option<Drag>,
@@ -157,9 +199,8 @@ pub struct Settings {
     /// Focus from before a list opened.
     from: Option<FocusHandle>,
     fonts: Vec<SharedString>,
-    checked: bool,
-    pairing: bool,
-    tested: bool,
+    /// What is not to be brought in from another app.
+    left_out: BTreeSet<String>,
     week: bool,
     /// The day under the pointer.
     day: Option<usize>,
@@ -208,28 +249,18 @@ impl Settings {
             cx.subscribe(&narrow, |_, _, _, cx| cx.notify()),
             cx.observe(&shelf, |this, _, cx| this.read_shelf(cx)),
         ];
-        let data = Kept::new(Data::default());
-        let mut book = Book::new(look);
-        for (id, value) in [
-            ("models.chat", Value::is("DeepSeek V4.1 Flash")),
-            ("models.planning", Value::is("DeepSeek V4.1 Pro")),
-            ("models.name-chats", Value::On(true)),
-            ("voice.name", Value::is("Warden Titan")),
-            ("devices.remote", Value::On(true)),
-        ] {
-            let loaded = book.load(id, value);
-            debug_assert_eq!(loaded, Ok(()), "{id}");
-        }
-        let _ = book.set("models.compact", Value::Amount(Some(75)), By::Agent);
-        let _ = book.set("usage.refresh", Value::is("60"), By::Owner);
         let mut settings = Self {
             focus: cx.focus_handle(),
-            book,
+            book: Book::new(look),
             shelf,
-            running: Some("model.qwen3-coder-next".into()),
-            data,
+            known: Known::default(),
+            chat: None,
+            rest: None,
+            back: Vec::new(),
+            failed: None,
             place: Place::General,
-            provider: 0,
+            provider: "".into(),
+            testing: None,
             list: true,
             find,
             narrow,
@@ -237,8 +268,11 @@ impl Settings {
             unfolded: Vec::new(),
             open: None,
             typing: None,
+            form: None,
+            sent: None,
             refused: None,
             asked: None,
+            tries: false,
             moved: None,
             drag: None,
             hsv: (0., 0., 0.),
@@ -247,9 +281,7 @@ impl Settings {
             offsets: HashMap::new(),
             from: None,
             fonts: Vec::new(),
-            checked: false,
-            pairing: false,
-            tested: false,
+            left_out: BTreeSet::new(),
             week: false,
             day: None,
             _watch: watch,
@@ -258,14 +290,9 @@ impl Settings {
         settings
     }
 
-    /// What belongs to a module is there while the module is on.
+    /// The themes that were added.
     fn read_shelf(&mut self, cx: &mut Context<Self>) {
         let shelf = self.shelf.read(cx);
-        let modules = shelf.modules().flat_map(|id| {
-            let variant = shelf.have(id).map(|have| format!("{id}/{}", have.variant));
-            [Some(id.to_owned()), variant].into_iter().flatten()
-        });
-        self.book.set_modules(modules.collect());
         let themes = shelf.here(argentum_view::market::Kind::Theme);
         let themes = themes.into_iter().filter_map(|theme| {
             let [background, text, accent] = theme.colors?;
@@ -273,15 +300,170 @@ impl Settings {
             Some((theme.name.to_string(), colors))
         });
         self.book.set_themes(themes.collect());
-        if let Some(running) = &self.running
-            && (shelf.have(running).is_none() || !shelf.is_on(ENGINE))
-        {
-            self.running = None;
+        self.read_modules();
+        cx.notify();
+    }
+
+    /// What belongs to a module is there while the module is on.
+    fn read_modules(&mut self) {
+        let modules = self.known.modules().into_iter();
+        let mut modules: Vec<String> = modules.map(str::to_owned).collect();
+        if modules.iter().any(|id| id == SEARCH) {
+            // A server of one's own has an address to set. The services have none.
+            modules.extend(
+                self.known
+                    .search_service()
+                    .map(|id| format!("{SEARCH}/{id}")),
+            );
         }
+        if self.known.engine.version.is_some() {
+            modules.push(ENGINE.to_owned());
+        }
+        self.book.set_modules(modules);
         if !self.book.has_place(self.place) {
             self.place = self.place.parent().unwrap_or(Place::General);
         }
+    }
+
+    // The runtime
+
+    fn order(&self, order: Order, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::Order(vec![order]));
+    }
+
+    fn command(&self, command: AppCommand, cx: &mut Context<Self>) {
+        self.order(Order::App(command), cx);
+    }
+
+    fn job(&self, job: Job, cx: &mut Context<Self>) {
+        self.order(Order::Job(job), cx);
+    }
+
+    /// Takes what the runtime says.
+    pub fn hear(&mut self, news: &News, cx: &mut Context<Self>) {
+        let look = self.book.look().clone();
+        let took = self.known.hear(news, &mut self.book);
+        match news {
+            News::Ready => cx.emit(SettingsEvent::Order(Known::first())),
+            News::Report(Report::Done(job)) => {
+                self.sent = None;
+                if let Some(text) = job.done() {
+                    self.say(text, false, cx);
+                }
+                if let Some(order) = Known::look_again(job) {
+                    self.order(order, cx);
+                }
+            }
+            News::Report(Report::Failed { job, .. }) if job.of_item() => {}
+            News::Report(Report::Failed { job, why }) => {
+                let why = SharedString::from(problem(why).text);
+                let key = match job {
+                    Job::SaveKey { provider, .. } => Some(Key::Secret(provider.clone().into())),
+                    Job::SaveToken { .. } => Some(Key::HuggingFace),
+                    _ => None,
+                };
+                match key {
+                    Some(key) => self.refused = Some((key, why)),
+                    None => self.not_taken(why, |form| form.sends_job(job)),
+                }
+                if let Some(order) = Known::look_again(job) {
+                    self.order(order, cx);
+                }
+                cx.notify();
+            }
+            News::Event(event) => match &**event {
+                AppEvent::ProviderStatus(status) => {
+                    self.testing.take_if(|id| **id == status.profile_id);
+                }
+                // What was typed is in the list now, or the page says why not.
+                AppEvent::MemorySnapshot { .. }
+                | AppEvent::LearningSnapshot { .. }
+                | AppEvent::ProviderBudgetSnapshot { .. } => self.sent = None,
+                _ => {}
+            },
+            _ => {}
+        }
+        if took.shown || took.values.is_some() {
+            self.read_modules();
+            if self.book.look() != &look {
+                self.draw_look(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Whether this order was one of the settings. Then the page says why it failed,
+    /// and shows again what is stored.
+    pub fn not_done(&mut self, order: &AppCommand, why: &str, cx: &mut Context<Self>) -> bool {
+        if matches!(order, AppCommand::ProbeProvider { .. }) {
+            self.testing = None;
+        }
+        let Some(again) = Known::read_again(order) else {
+            return false;
+        };
+        self.not_taken(problem(why).text.into(), |form| form.sends(order));
+        self.known.forget(&again);
+        self.order(again, cx);
         cx.notify();
+        true
+    }
+
+    /// A form comes back with what was typed. Anything else is said on top of the page.
+    fn not_taken(&mut self, why: SharedString, of: impl Fn(&Form) -> bool) {
+        match self.sent.take().filter(|sent| of(&sent.form)) {
+            Some(mut form) if self.form.is_none() => {
+                form.refused = Some((0, why));
+                self.form = Some(form);
+            }
+            _ => self.failed = Some(why),
+        }
+    }
+
+    pub fn set_providers(&mut self, providers: Vec<Provider>, cx: &mut Context<Self>) {
+        self.known.providers = providers;
+        cx.notify();
+    }
+
+    pub fn known(&self) -> &Known {
+        &self.known
+    }
+
+    pub fn set_chat(&mut self, chat: Option<SessionId>) {
+        self.chat = chat;
+    }
+
+    /// Another project is open. Nothing that was read before holds for it.
+    pub fn forget_all(&mut self, cx: &mut Context<Self>) {
+        self.known = Known::default();
+        self.rest = None;
+        self.back.clear();
+        self.failed = None;
+        self.form = None;
+        self.sent = None;
+        self.asked = None;
+        self.read_modules();
+        cx.notify();
+    }
+
+    /// What was changed is stored once it stays still.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.rest = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let _ = this.update(cx, |this, cx| this.store(cx));
+        }));
+    }
+
+    fn store(&mut self, cx: &mut Context<Self>) {
+        let orders = self.unsaved();
+        if !orders.is_empty() {
+            cx.emit(SettingsEvent::Order(orders));
+        }
+    }
+
+    /// What stores the changes that are not stored yet.
+    pub fn unsaved(&mut self) -> Vec<Order> {
+        self.rest = None;
+        self.known.store(&self.book)
     }
 
     /// Puts an added theme on. Returns the place of the change, to take it back.
@@ -305,6 +487,7 @@ impl Settings {
     }
 
     /// The address of the owner's search server, typed in the Marketplace.
+    #[cfg(test)]
     pub fn set_search_address(&mut self, address: String, cx: &mut Context<Self>) {
         self.set(SEARCH_ADDRESS, Value::Is(address), cx);
     }
@@ -313,31 +496,9 @@ impl Settings {
         &self.book
     }
 
-    /// Only these pages are there.
-    pub fn set_places(&mut self, places: &[Place], cx: &mut Context<Self>) {
-        self.book.set_places(places);
-        if let Some(first) = places.first() {
-            self.place = *first;
-        }
-        cx.notify();
-    }
-
-    /// The look as it is stored.
-    pub fn wear_stored(&mut self, look: UiPreferences, cx: &mut Context<Self>) {
-        if self.book.look() != &look {
-            self.book.set_look(look);
-            self.draw_look(cx);
-            cx.notify();
-        }
-    }
-
     #[cfg(test)]
     pub fn mode(&self) -> Mode {
-        if self.is_custom() {
-            Mode::Custom
-        } else {
-            self.data.mode
-        }
+        self.known.mode().unwrap_or(Mode::Guided)
     }
 
     #[cfg(any(test, feature = "pictures"))]
@@ -353,7 +514,15 @@ impl Settings {
             ..UiPreferences::default()
         };
         self.show(Place::General, window, cx);
+        let known = std::mem::take(&mut self.known);
         *self = Self::new(look, self.shelf.clone(), window, cx);
+        self.known = known;
+        for (id, value) in self.known.read() {
+            if !id.starts_with("look.") {
+                let _ = self.book.load(id, value);
+            }
+        }
+        self.read_modules();
     }
 
     #[cfg(feature = "pictures")]
@@ -370,14 +539,14 @@ impl Settings {
     pub fn pick_for_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle(Key::Three(2), window, cx);
         self.hsv = (0.47, 0.72, 0.62);
-        self.pick(cx);
+        self.wear_picked(cx);
     }
 
     #[cfg(feature = "pictures")]
     pub fn forget_for_picture(&mut self, cx: &mut Context<Self>) {
-        self.remove("Forgotten", cx, |data| {
-            data.memory.remove(1);
-        });
+        if let Some(note) = self.known.memory.get(1).cloned() {
+            self.forget(note, cx);
+        }
     }
 
     #[cfg(feature = "pictures")]
@@ -435,9 +604,16 @@ impl Settings {
         self.moved = None;
         self.refused = None;
         self.asked = None;
-        self.pairing = false;
-        self.tested = false;
+        self.form = None;
+        self.failed = None;
+        if !matches!(self.known.start, Start::Starting(_)) {
+            self.known.start = Start::Idle;
+        }
         window.focus(&self.focus, cx);
+        if place == Place::Models {
+            cx.emit(SettingsEvent::Models);
+        }
+        cx.emit(SettingsEvent::Order(Known::wanted(place)));
         cx.notify();
     }
 
@@ -449,10 +625,7 @@ impl Settings {
 
     /// One step back: a list, a field, the search, a page inside, then the settings.
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.asked.take().is_some()
-            || self.typing.take().is_some()
-            || std::mem::take(&mut self.pairing)
-        {
+        if self.asked.take().is_some() || self.typing.take().is_some() || self.close_form(cx) {
             self.refused = None;
             window.focus(&self.focus, cx);
         } else if self.open.is_some() {
@@ -479,21 +652,25 @@ impl Settings {
     fn remove(
         &mut self,
         text: impl Into<SharedString>,
+        order: AppCommand,
+        back: AppCommand,
         cx: &mut Context<Self>,
-        act: impl FnOnce(&mut Data),
     ) {
-        self.data.remove(act);
+        self.back = vec![Order::App(back)];
+        self.command(order, cx);
         self.say(text, true, cx);
         cx.notify();
     }
 
     pub fn take_back(&mut self, cx: &mut Context<Self>) {
-        self.data.take_back();
-        cx.notify();
+        let back = std::mem::take(&mut self.back);
+        if !back.is_empty() {
+            cx.emit(SettingsEvent::Order(back));
+        }
     }
 
     pub fn can_take_back(&self) -> bool {
-        self.data.can_take_back()
+        !self.back.is_empty()
     }
 
     // Changes
@@ -501,32 +678,22 @@ impl Settings {
     fn set(&mut self, id: &'static str, value: Value, cx: &mut Context<Self>) {
         let key = Key::Setting(id);
         match self.book.set(id, value, By::Owner) {
-            Ok(()) => self.refused = None,
+            Ok(()) => {
+                self.refused = None;
+                self.changed(cx);
+            }
             Err(refused) => self.refused = Some((key, rows::why(id, refused).into())),
         }
         if id.starts_with("look.") {
-            self.apply(cx);
-        }
-        if id == SEARCH_ADDRESS && self.refused.is_none() {
-            // The search has nothing to ask without it.
-            let there = !self.book.get(id).word().is_empty();
-            self.shelf.update(cx, |shelf, cx| {
-                shelf.answer("module.web-search", "searxng", there);
-                cx.notify();
-            });
+            self.draw_look(cx);
         }
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub fn allowed_count(&self) -> usize {
-        self.data.allowed.len()
-    }
-
     /// The look that is set now is to be shown and stored.
-    fn apply(&self, cx: &mut Context<Self>) {
+    fn apply(&mut self, cx: &mut Context<Self>) {
         self.draw_look(cx);
-        cx.emit(SettingsEvent::Look);
+        self.changed(cx);
     }
 
     /// Shows the look in every window at once.
@@ -536,56 +703,54 @@ impl Settings {
         cx.refresh_windows();
     }
 
-    fn is_on(&self, tool: &Tool) -> bool {
-        let usual = if tool.module {
-            self.book.has_module(tool.id) && self.data.mode != Mode::Conversation
-        } else {
-            self.data.mode.access(tool.area) != Access::Off
-                || (self.data.mode == Mode::Verification && tool.id == "verification.runner")
-        };
-        usual != self.data.switched.contains(tool.id)
-    }
-
-    /// Full access and Developer say how things run, not which tools there are, so a
-    /// switched tool does not end them.
-    fn is_custom(&self) -> bool {
-        !self.data.switched.is_empty()
-            && !matches!(self.data.mode, Mode::FullAccess | Mode::Developer)
-    }
-
     fn tools_count(&self) -> String {
-        let on = self.tools_here().filter(|tool| self.is_on(tool)).count();
+        let on = self
+            .tools_here()
+            .filter(|tool| self.known.is_on(tool.id))
+            .count();
         format!("{on} of {} on", self.tools_here().count())
     }
 
     /// The tools there are. Those of a module come with it.
     fn tools_here(&self) -> impl Iterator<Item = &'static Tool> {
-        TOOLS
-            .iter()
-            .filter(|tool| !tool.module || self.book.has_module(tool.id))
+        TOOLS.iter().filter(|tool| {
+            self.known.has_tool(tool.id) && (!tool.module || self.known.is_on(tool.id))
+        })
     }
 
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        let data = self.data.edit();
-        data.mode = mode;
-        data.switched.clear();
         self.asked = None;
+        let profile_id = mode.id().to_owned();
+        self.command(AppCommand::SelectExecutionProfile { profile_id }, cx);
+        cx.notify();
+    }
+
+    fn switch_tool(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        self.asked = None;
+        let capability_id = id.to_owned();
+        self.command(
+            AppCommand::SetHarnessCapabilityEnabled {
+                capability_id,
+                enabled,
+            },
+            cx,
+        );
         cx.notify();
     }
 
     // Lists
 
     fn toggle(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open == Some(key) {
+        if self.open.as_ref() == Some(&key) {
             self.close_open(window, cx);
             return;
         }
         self.typing = None;
         self.refused = None;
         self.from = window.focused(cx);
-        self.open = Some(key);
+        self.open = Some(key.clone());
         if let Key::Setting(id) = key
-            && self.is_long(id, window, cx)
+            && self.is_long(id, window)
         {
             // Typing finds an entry at once.
             window.focus(&self.narrow.focus_handle(cx), cx);
@@ -613,11 +778,8 @@ impl Settings {
 
     /// Turns a value into a field with that value selected.
     fn begin(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        let (label, example, text) = self.typed(key);
-        let secret = matches!(
-            key,
-            Key::Provider(_) | Key::NewProvider(_) | Key::HuggingFace
-        );
+        let (label, example, text) = self.typed(&key);
+        let secret = key.is_secret();
         let field = cx.new(|cx| {
             let field = Field::new(label, example, 1, cx);
             if secret { field.secret() } else { field }
@@ -650,10 +812,10 @@ impl Settings {
         cx.notify();
     }
 
-    fn is_typing(&self, key: Key) -> Option<&Entity<Field>> {
+    fn is_typing(&self, key: &Key) -> Option<&Entity<Field>> {
         self.typing
             .as_ref()
-            .filter(|typing| typing.key == key)
+            .filter(|typing| typing.key == *key)
             .map(|typing| &typing.field)
     }
 
@@ -661,17 +823,13 @@ impl Settings {
     /// stays and says why.
     fn commit(&mut self, entered: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(typing) = &self.typing else { return };
-        let key = typing.key;
+        let key = typing.key.clone();
         let text = typing.field.read(cx).text().trim().to_owned();
         // A key is only taken when it is confirmed.
-        let secret = matches!(
-            key,
-            Key::Provider(_) | Key::NewProvider(_) | Key::HuggingFace
-        );
-        let taken = if secret && !entered {
+        let taken = if key.is_secret() && !entered {
             Ok(())
         } else {
-            self.accept(key, &text, cx)
+            self.accept(&key, &text, cx)
         };
         match taken {
             Err(why) if entered => self.refused = Some((key, why)),
@@ -703,11 +861,11 @@ impl Settings {
                     |at: Pixels, from: Pixels, size: Pixels| ((at - from) / size).clamp(0., 1.);
                 self.hsv.1 = part(at.x, area.left(), area.size.width);
                 self.hsv.2 = 1. - part(at.y, area.top(), area.size.height);
-                self.pick(cx);
+                self.wear_picked(cx);
             }
             Drag::Hue(area) => {
                 self.hsv.0 = ((at.x - area.left()) / area.size.width).clamp(0., 0.999);
-                self.pick(cx);
+                self.wear_picked(cx);
             }
         }
     }
@@ -846,11 +1004,9 @@ impl Settings {
     fn title(&self) -> SharedString {
         match self.place {
             Place::Provider => self
-                .data
-                .providers
-                .get(self.provider)
-                .map_or("Provider", |provider| provider.name)
-                .into(),
+                .known
+                .profile(&self.provider)
+                .map_or_else(|| "Provider".into(), |one| one.label.clone().into()),
             place => place.label().into(),
         }
     }
@@ -875,7 +1031,8 @@ impl Settings {
             Place::Memory => self.memory(cx),
             Place::Corrections => self.corrections(cx),
             Place::Checks => self.checks(cx),
-            Place::Voice | Place::ToolLimits => self.groups(self.place, cx),
+            Place::Voice => self.voice(cx),
+            Place::ToolLimits => self.groups(self.place, cx),
             Place::Permissions => self.permissions(window, cx),
             Place::Tools => self.tools(cx),
             Place::Approvals => self.approvals(cx),
@@ -888,10 +1045,10 @@ impl Settings {
 
     fn found(&self, text: &str, cx: &mut Context<Self>) -> (SharedString, Vec<AnyElement>) {
         let mut pages = Vec::new();
-        for (ix, provider) in self.data.providers.iter().enumerate() {
-            let name = provider.name.to_lowercase();
+        for profile in &self.known.profiles {
+            let name = profile.label.to_lowercase();
             if name.starts_with(&text.trim().to_lowercase()) {
-                pages.push(self.provider_row(ix, provider, cx));
+                pages.push(self.provider_row(profile, cx));
             }
         }
         // The settings stand under the page they are on.
@@ -1082,6 +1239,7 @@ impl Settings {
                                         ))
                                     }),
                             )
+                            .children(self.trouble(cx))
                             .children(body)
                             .with_animation(key, arrive(), |page, time| {
                                 page.opacity(0.4 + 0.6 * time)

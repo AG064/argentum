@@ -10,21 +10,26 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::Poll,
     thread::JoinHandle,
     time::Duration,
 };
 
-use argentum_cli::{CommandHost, HostConfig, HostError, LocalCommandHandle};
+use argentum_cli::{CommandHost, HostConfig, HostError, LocalCommandHandle, market::Market};
 use argentum_platform::{AppPaths, check_workspace_folder};
 use argentum_runtime::{
     RuntimeError, SteeringSubmission, SubmissionTarget, TaskSubmission, TaskSubmissionResult,
 };
 use argentum_store::{Store, StoreError};
+use argentum_update::addon;
 use argentum_view::{
     desk::{News, Order, is_unused},
     domain::{AppCommand, AppEvent, ProjectId, SessionId},
+    jobs::Job,
 };
 use tokio::{
     sync::{
@@ -38,6 +43,13 @@ use tokio::{
     task::JoinSet,
 };
 
+mod jobs;
+mod market;
+mod voice;
+use self::market::Turn;
+use self::voice::{Computer, Speech};
+use jobs::Tools;
+
 #[cfg(test)]
 pub mod tests;
 
@@ -49,9 +61,14 @@ const CLOSED: &str = "Argentum is closing";
 pub enum Source {
     /// The owner's own data, and the project that was open last.
     Own,
-    /// A test's own.
+    /// A test's own, with the first project and the folder for downloads.
     #[cfg(test)]
-    Given(Box<dyn Fn(&Path) -> HostConfig + Send>, Option<PathBuf>),
+    Given(
+        Box<dyn Fn(&Path) -> HostConfig + Send>,
+        Option<PathBuf>,
+        Option<PathBuf>,
+        Arc<dyn Speech>,
+    ),
 }
 
 impl Source {
@@ -66,7 +83,7 @@ impl Source {
                     .map_err(|_| "The last project could not be read.".to_owned())
             }
             #[cfg(test)]
-            Self::Given(_, folder) => Ok(folder.clone()),
+            Self::Given(_, folder, ..) => Ok(folder.clone()),
         }
     }
 
@@ -74,7 +91,24 @@ impl Source {
         match self {
             Self::Own => HostConfig::discover(folder).map_err(|error| why_not(&error)),
             #[cfg(test)]
-            Self::Given(config, _) => Ok(config(folder)),
+            Self::Given(config, ..) => Ok(config(folder)),
+        }
+    }
+
+    /// The folder with the engine, the models and downloads.
+    fn data(&self) -> Option<PathBuf> {
+        match self {
+            Self::Own => AppPaths::discover().ok().map(|paths| paths.data_dir),
+            #[cfg(test)]
+            Self::Given(_, _, data, _) => data.clone(),
+        }
+    }
+
+    fn speech(&self) -> Arc<dyn Speech> {
+        match self {
+            Self::Own => Arc::new(Computer),
+            #[cfg(test)]
+            Self::Given(.., speech) => speech.clone(),
         }
     }
 
@@ -92,6 +126,8 @@ pub struct Host {
     /// Gone once the host has to end.
     open: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    /// Whether another version was put in place while this one ran.
+    updated: Arc<AtomicBool>,
 }
 
 /// What the window asks for, until the host is closed. The window may keep its end for
@@ -126,6 +162,8 @@ impl Host {
             open: Some(closed),
         };
         let failed = to_window.clone();
+        let updated = Arc::new(AtomicBool::new(false));
+        let newer = updated.clone();
         let thread = std::thread::Builder::new()
             .name("argentum-host".into())
             .spawn(move || {
@@ -134,7 +172,7 @@ impl Host {
                     .thread_name("argentum-work")
                     .build();
                 match runtime {
-                    Ok(runtime) => runtime.block_on(serve(source, from_window, to_window)),
+                    Ok(runtime) => runtime.block_on(serve(source, from_window, to_window, newer)),
                     Err(error) => {
                         let _ = to_window.send(News::NotStarted(error.to_string()));
                     }
@@ -147,6 +185,7 @@ impl Host {
             orders,
             open: Some(open),
             thread: thread.ok(),
+            updated,
         };
         (host, news)
     }
@@ -155,9 +194,11 @@ impl Host {
         self.orders.clone()
     }
 
-    /// Stops what runs, writes it down and waits for it.
-    pub fn close(mut self) {
+    /// Stops what runs, writes it down and waits for it. Says whether another version
+    /// is in place now and has to start.
+    pub fn close(mut self) -> bool {
         self.stop();
+        self.updated.load(Ordering::SeqCst)
     }
 
     fn stop(&mut self) {
@@ -174,13 +215,28 @@ impl Drop for Host {
     }
 }
 
+/// How long closing waits for changes that are not stored yet.
+const LAST: Duration = Duration::from_secs(3);
+
+/// What goes one after the other.
+enum InLine {
+    Order(Order),
+    /// Everything before it was done.
+    End(oneshot::Sender<()>),
+}
+
 /// What ends the work in one project.
 enum Next {
     Project(PathBuf),
     Close,
 }
 
-async fn serve(source: Source, mut orders: Orders, news: UnboundedSender<News>) {
+async fn serve(
+    source: Source,
+    mut orders: Orders,
+    news: UnboundedSender<News>,
+    updated: Arc<AtomicBool>,
+) {
     let mut open: Option<PathBuf> = None;
     let mut next = match source.first() {
         Ok(folder) => folder,
@@ -203,8 +259,8 @@ async fn serve(source: Source, mut orders: Orders, news: UnboundedSender<News>) 
                 None => return,
             }
         };
-        let host = match start(&source, &folder, open.as_deref()).await {
-            Ok(host) => host,
+        let (host, tools) = match start(&source, &folder, open.as_deref(), &updated).await {
+            Ok(started) => started,
             Err(why) => {
                 let _ = news.send(match &open {
                     // The project that was open comes back, with the reason.
@@ -225,7 +281,7 @@ async fn serve(source: Source, mut orders: Orders, news: UnboundedSender<News>) 
         };
         source.remember(&folder);
         open = Some(folder);
-        match work(host, &mut orders, &news).await {
+        match work(host, tools, &mut orders, &news).await {
             Next::Project(folder) => next = Some(folder),
             Next::Close => return,
         }
@@ -269,7 +325,8 @@ async fn start(
     source: &Source,
     folder: &Path,
     before: Option<&Path>,
-) -> Result<CommandHost, String> {
+    updated: &Arc<AtomicBool>,
+) -> Result<(CommandHost, Tools), String> {
     let folder =
         check_workspace_folder(folder).map_err(|_| "The folder is not there.".to_owned())?;
     let mut config = source.config(&folder)?;
@@ -288,13 +345,40 @@ async fn start(
             Err(_) => return Err("The saved data could not be checked.".to_owned()),
         }
     }
-    CommandHost::start_composed(config)
+    let secrets = config.secret_store();
+    let database = config.database.clone();
+    let host = CommandHost::start_composed(config)
         .await
-        .map_err(|error| why_not(&error))
+        .map_err(|error| why_not(&error))?;
+    let data = source.data();
+    let market = data.as_deref().zip(database.as_deref());
+    let market = market.and_then(|(data, database)| {
+        Market::new(host.local_handle(), host.workspace_root(), data, database).ok()
+    });
+    if let Some(layout) = data.as_deref().and_then(argentum_cli::local_setup::layout) {
+        // Parts of an installation that was cut off go. Nothing else touches them yet.
+        let recovered = tokio::task::spawn_blocking(move || addon::recover(&layout)).await;
+        if let Ok(Err(error)) = recovered {
+            eprintln!("Parts of an earlier download are still there: {error}");
+        }
+    }
+    let speech = source.speech();
+    let tools = Tools::new(&host, secrets, data, market, speech, updated.clone());
+    if let Some(folder) = tools.voice_folder() {
+        // What a download that was cut off left behind is of no use.
+        let _ = argentum_update::voice::recover(&folder);
+        argentum_speech::set_own_voice_folder(folder);
+    }
+    Ok((host, tools))
 }
 
 /// Works in one project until another is chosen or the window closes.
-async fn work(mut host: CommandHost, orders: &mut Orders, news: &UnboundedSender<News>) -> Next {
+async fn work(
+    mut host: CommandHost,
+    tools: Tools,
+    orders: &mut Orders,
+    news: &UnboundedSender<News>,
+) -> Next {
     host.ask_beside_applications(&tokio::runtime::Handle::current());
     let observer = host.lifecycle_observer();
     let (own, after) = unbounded_channel();
@@ -327,15 +411,20 @@ async fn work(mut host: CommandHost, orders: &mut Orders, news: &UnboundedSender
             .map(|snapshot| snapshot.project.id)
             .unwrap_or_default(),
         news: own,
+        tools,
     });
     let mut tasks = JoinSet::new();
-    let (lane, mut line) = unbounded_channel::<Order>();
+    tasks.spawn(desk.clone().tell_access());
+    let (lane, mut line) = unbounded_channel::<InLine>();
     let next = {
         // What depends on order goes through one lane.
         let ordered = async {
             let mut runs = JoinSet::new();
-            while let Some(order) = line.recv().await {
-                desk.in_order(order, &mut runs).await;
+            while let Some(next) = line.recv().await {
+                match next {
+                    InLine::Order(order) => desk.in_order(order, &mut runs).await,
+                    InLine::End(end) => drop(end.send(())),
+                }
                 while runs.try_join_next().is_some() {}
             }
             runs
@@ -345,16 +434,25 @@ async fn work(mut host: CommandHost, orders: &mut Orders, news: &UnboundedSender
                 match orders.recv().await {
                     Some(Order::Project(folder)) => break Next::Project(folder),
                     Some(order) if in_order(&order) => {
-                        let _ = lane.send(order);
+                        let _ = lane.send(InLine::Order(order));
                     }
                     Some(order) => {
+                        let turn = match &order {
+                            Order::Job(job) => desk.tools.expect(job),
+                            _ => None,
+                        };
                         let desk = desk.clone();
-                        tasks.spawn(async move { desk.beside(order).await });
+                        tasks.spawn(async move { desk.beside(order, turn).await });
                         while tasks.try_join_next().is_some() {}
                     }
                     None => break Next::Close,
                 }
             };
+            // What was changed just before is still stored.
+            let (end, done) = oneshot::channel();
+            let _ = lane.send(InLine::End(end));
+            let _ = tokio::time::timeout(LAST, done).await;
+            desk.tools.close();
             // Runs end first, so nothing below waits for them.
             let _ = host.request_shutdown();
             drop(lane);
@@ -410,7 +508,8 @@ async fn relay(
     }
 }
 
-/// A message has to see the chat, the model and the permissions chosen before it.
+/// A message has to see everything that was set before it, and a value that is changed
+/// twice has to end as the second one.
 fn in_order(order: &Order) -> bool {
     matches!(
         order,
@@ -423,9 +522,36 @@ fn in_order(order: &Order) -> bool {
                     | AppCommand::SetThinkingMode { .. }
                     | AppCommand::UpdateUiPreferences { .. }
                     | AppCommand::SelectExecutionProfile { .. }
+                    | AppCommand::SetHarnessCapabilityEnabled { .. }
+                    | AppCommand::SetSurfaceVisibility { .. }
+                    | AppCommand::SetModuleSetting { .. }
+                    | AppCommand::SetLocalPreset { .. }
+                    | AppCommand::SaveLimits { .. }
+                    | AppCommand::SaveUsageSettings { .. }
+                    | AppCommand::SaveModelTiers { .. }
+                    | AppCommand::SaveProviderProfile { .. }
+                    | AppCommand::SaveProviderBudget { .. }
+                    | AppCommand::ResetProviderBudget { .. }
+                    | AppCommand::SaveProviderContext { .. }
+                    | AppCommand::SetProviderSpendLimit { .. }
+                    | AppCommand::RevokeStandingApproval { .. }
+                    | AppCommand::AddMemoryNote { .. }
+                    | AppCommand::UpdateMemoryNote { .. }
+                    | AppCommand::DeleteMemoryNote { .. }
                     | AppCommand::SetSessionTitle { .. }
                     | AppCommand::SetSessionPinned { .. }
                     | AppCommand::SetSessionArchived { .. }
+            )
+            | Order::Job(
+                Job::SaveKey { .. }
+                    | Job::RemoveKey { .. }
+                    | Job::AddProvider { .. }
+                    | Job::RemoveProvider { .. }
+                    | Job::AddSource { .. }
+                    | Job::RemoveSource { .. }
+                    | Job::SetLocal { .. }
+                    | Job::SaveSearchKey { .. }
+                    | Job::RemoveSearchKey { .. }
             )
     )
 }
@@ -438,6 +564,7 @@ struct Desk {
     folder: PathBuf,
     project: ProjectId,
     news: UnboundedSender<News>,
+    tools: Tools,
 }
 
 impl Desk {
@@ -464,6 +591,7 @@ impl Desk {
 
     async fn in_order(self: &Arc<Self>, order: Order, runs: &mut JoinSet<()>) {
         let (run, task, chat, prompt) = match order {
+            Order::Job(job) => return self.job(job, None).await,
             Order::Send {
                 run,
                 task,
@@ -581,7 +709,7 @@ impl Desk {
             .ok_or_else(|| "the new chat was not made".to_owned())
     }
 
-    async fn beside(self: Arc<Self>, order: Order) {
+    async fn beside(self: Arc<Self>, order: Order, turn: Option<Turn>) {
         match order {
             Order::App(command) => self.app(command).await,
             Order::Steer {
@@ -626,6 +754,7 @@ impl Desk {
                 let text = self.local.command_output(chat, call).unwrap_or_default();
                 self.say(News::Output { call, text });
             }
+            Order::Job(job) => self.job(job, turn).await,
             Order::Send { .. } | Order::Project(_) | Order::Again => {}
         }
     }

@@ -3,7 +3,9 @@
 
 //! The Marketplace under a pointer and a keyboard.
 
-use argentum_view::settings::Place;
+use std::time::Duration;
+
+use argentum_view::{market::PROGRAMS, settings::Place};
 
 use super::Desk;
 
@@ -16,13 +18,35 @@ impl Desk {
         self.shell(|shell, _, cx| shell.shelf().read(cx).have(id).is_some())
     }
 
+    /// Lets what works on something come to its end.
     fn arrive(&mut self) {
-        self.shell(|shell, _, cx| {
-            shell
-                .market()
-                .clone()
-                .update(cx, |market, cx| market.finish_loading(cx));
-        });
+        for _ in 0..60 {
+            self.cx.advance_clock(Duration::from_millis(100));
+            self.cx.run_until_parked();
+        }
+        self.draw();
+    }
+
+    /// Waits until something is said.
+    fn comes(&mut self, name: &str) {
+        for _ in 0..80 {
+            if self.sees(name) {
+                return;
+            }
+            self.cx.advance_clock(Duration::from_millis(100));
+            self.draw();
+        }
+        panic!("{name} never came");
+    }
+
+    /// Whether the open question has a field of this name.
+    fn asks_for(&mut self, name: &'static str) -> bool {
+        self.shell(|shell, _, cx| shell.market().read(cx).asks_for(name, cx))
+    }
+
+    /// Whether an item is in the list, here or not.
+    fn lists(&mut self, id: &'static str) -> bool {
+        self.shell(|shell, _, cx| shell.shelf().read(cx).find(id).is_some())
     }
 
     /// The model the next message goes to.
@@ -132,6 +156,8 @@ fn a_key_is_needed_and_never_shown() {
     desk.types("ghp_secret");
     assert!(!desk.sees("Enter the GitHub token"));
     desk.keys("enter");
+    assert!(desk.sees("Starting GitHub") && !desk.on(id));
+    desk.comes("GitHub is on");
     assert!(desk.on(id));
 
     desk.click("GitHub");
@@ -146,6 +172,20 @@ fn a_key_is_needed_and_never_shown() {
     assert!(!desk.on(id), "it cannot run without it");
     desk.click("Turn GitHub on");
     assert!(desk.sees("Turn on GitHub?"), "and asks for it again");
+}
+
+#[test]
+fn a_tool_of_a_server_is_left_out_by_itself() {
+    let mut desk = Desk::new();
+    desk.click("Marketplace");
+    desk.click("Context7");
+    desk.click("Turn query-docs off");
+    assert!(desk.sees("Turn query-docs on") && desk.sees("Turn resolve-library-id off"));
+    // It stays out when the server is turned on again.
+    desk.click("Turn Context7 off");
+    desk.click("Turn Context7 on");
+    desk.arrive();
+    assert!(desk.on("server.context7") && desk.sees("Turn query-docs on"));
 }
 
 #[test]
@@ -175,7 +215,9 @@ fn a_search_server_is_the_one_in_the_settings() {
             settings.set_search_address(String::new(), cx)
         });
     });
-    assert!(!desk.on("module.web-search"), "it has nothing to ask");
+    desk.arrive();
+    assert!(desk.sees("The server address is missing"));
+    desk.click("Turn Web search off");
     desk.click("Turn on");
     for wrong in ["enter", "h t t p : / / a . b enter"] {
         desk.keys(wrong);
@@ -217,19 +259,23 @@ fn an_update_that_reaches_more_is_read_first() {
 }
 
 #[test]
-fn what_is_removed_from_it_comes_back() {
+fn what_is_removed_was_asked_about_first() {
     let mut desk = Desk::new();
     let id = "server.context7";
     desk.click("Marketplace");
     desk.click("Context7");
     desk.click("Remove Context7");
-    assert!(!desk.here(id));
-    desk.click("Undo");
-    assert!(desk.on(id));
+    assert!(desk.sees("Remove Context7?"));
+    desk.tap("enter");
+    assert!(desk.here(id), "Enter is on Cancel");
+    desk.click("Remove Context7");
+    desk.click("Remove");
+    assert!(!desk.here(id) && desk.lists(id));
+    assert!(desk.sees("Context7 removed"));
 }
 
 #[test]
-fn a_theme_is_used_taken_back_and_kept_when_it_is_removed() {
+fn a_theme_is_used_and_taken_back() {
     let mut desk = Desk::new();
     let first = desk.accent();
     desk.click("Marketplace");
@@ -243,16 +289,10 @@ fn a_theme_is_used_taken_back_and_kept_when_it_is_removed() {
     desk.click("Use Gruvbox");
     desk.page(Place::Appearance);
     assert!(desk.sees("Gruvbox") && !desk.sees("Yours"));
-    desk.click("More themes");
-    desk.click("Gruvbox");
-    desk.click("Remove Gruvbox");
-    assert_eq!(desk.accent(), worn, "nothing changes under the reader");
-    desk.page(Place::Appearance);
-    assert!(desk.sees("Yours") && !desk.sees("Gruvbox"));
 }
 
 #[test]
-fn a_model_comes_and_chats_and_no_other_takes_its_place() {
+fn a_model_comes_starts_and_chats() {
     let mut desk = Desk::new();
     let id = "model.qwen3.5-9b";
     desk.click("Marketplace");
@@ -261,25 +301,45 @@ fn a_model_comes_and_chats_and_no_other_takes_its_place() {
     assert!(desk.sees("Downloading Qwen3.5 9B") && !desk.here(id));
     desk.click("Cancel Qwen3.5 9B");
     assert!(desk.sees("Get Qwen3.5 9B"));
-    desk.click("Get Qwen3.5 9B");
     desk.arrive();
+    assert!(!desk.here(id), "what was stopped does not come");
+    desk.click("Get Qwen3.5 9B");
+    desk.comes("Qwen3.5 9B is ready");
     assert!(desk.here(id));
     desk.click("Qwen3.5 9B");
-    // Two buttons have this name: one in the sidebar and one here.
+    // It shows what would run, and waits for a yes.
+    desk.click("Start");
+    desk.arrive();
+    assert!(desk.sees("Start Qwen3.5-9B-Q4_K_M?"));
+    desk.click("Start");
+    desk.arrive();
+    assert!(desk.sees("Stop"));
     desk.shell(|shell, window, cx| {
-        shell
-            .market()
-            .clone()
-            .update(cx, |market, cx| market.chat_with(id, window, cx))
+        shell.leave_settings(window, cx);
+        shell.show_market(crate::market::At::Item(id.into()), window, cx);
     });
-    assert_eq!(desk.chosen(), "Qwen3.5 9B");
+    desk.click("Chat");
+    assert_eq!(desk.chosen(), "Qwen3.5-9B-Q4_K_M");
     assert!(!desk.shell(|shell, _, _| shell.is_in_market()));
+}
 
-    // Without what runs it, nothing is sent to someone else.
-    desk.click("Marketplace");
-    desk.click("Installed, 2 updates");
-    desk.click("Turn Local models off");
-    desk.keys("escape");
+#[test]
+fn without_what_runs_it_no_other_model_takes_its_place() {
+    let mut desk = Desk::new();
+    desk.shell(|shell, _, _| {
+        let local = shell.desk().providers().into_iter().find(|one| one.local);
+        let local = local.expect("the models of this computer");
+        let model = local.models[0].id.clone();
+        shell.desk().go_home();
+        shell.desk().choose_model(&local.id, &model);
+    });
+    desk.shell(|shell, window, cx| {
+        let at = crate::market::At::Item(argentum_view::market::ENGINE.into());
+        shell.show_market(at, window, cx);
+    });
+    desk.click("Remove Local models");
+    desk.click("Remove");
+    desk.keys("escape escape");
     desk.types("hello");
     desk.keys("enter");
     assert_eq!(desk.written(), "hello");
@@ -299,7 +359,7 @@ fn a_model_comes_and_chats_and_no_other_takes_its_place() {
 fn a_module_that_is_off_leaves_nothing_behind() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| shell.show_session(0, cx));
-    assert!(desk.sees("Speak") && desk.sees("Read aloud"));
+    assert!(desk.sees("Dictate") && desk.sees("Read aloud"));
     desk.click("Marketplace");
     desk.click("Installed, 2 updates");
     for name in ["Voice input", "Read aloud"] {
@@ -310,7 +370,7 @@ fn a_module_that_is_off_leaves_nothing_behind() {
     desk.click("Installed, 2 updates");
     assert!(!desk.sees("Voice input"));
     desk.shell(|shell, _, cx| shell.show_session(0, cx));
-    assert!(!desk.sees("Speak") && !desk.sees("Read aloud"));
+    assert!(!desk.sees("Dictate") && !desk.sees("Read aloud"));
     desk.page(Place::Agent);
     assert!(!desk.sees("Voice"));
 }
@@ -318,26 +378,29 @@ fn a_module_that_is_off_leaves_nothing_behind() {
 #[test]
 fn hugging_face_is_asked_only_by_its_button() {
     let mut desk = Desk::new();
+    let name = "Devstral-Small-2-24B-Instruct-2512";
     desk.click("Marketplace");
     desk.keys("ctrl-f");
     desk.types("devstral");
     assert!(desk.sees("Nothing found") && !desk.sees("Searching"));
     desk.click("Search Hugging Face");
-    desk.shell(|shell, _, cx| {
-        shell
-            .market()
-            .clone()
-            .update(cx, |market, cx| market.search_hub(cx));
-    });
-    assert!(desk.sees("Devstral Small 2 24B"));
-    desk.keys("ctrl-f");
+    assert!(desk.sees("Searching"));
+    desk.arrive();
+    assert!(desk.sees(name));
+    // Its sizes are read when it is opened.
+    desk.click(name);
+    assert!(desk.sees("Looking at its files"));
+    desk.arrive();
+    assert!(desk.sees("Q3_K_M") && desk.sees("Q4_K_M") && desk.sees("Get"));
+    desk.keys("escape ctrl-f");
     desk.types("x");
-    assert!(!desk.sees("Devstral Small 2 24B"));
+    assert!(!desk.sees(name));
 }
 
 #[test]
 fn an_own_server_arrives_off() {
     let mut desk = Desk::new();
+    let id = "own.server.notes";
     desk.click("Marketplace");
     desk.click("Add your own");
     desk.click("Add");
@@ -346,15 +409,47 @@ fn an_own_server_arrives_off() {
     desk.keys("tab");
     desk.types("http://notes.example.com");
     desk.keys("enter");
-    assert!(desk.sees("Enter an https address or a program"));
-    desk.keys("tab ctrl-a");
+    assert!(desk.sees(if PROGRAMS {
+        "Enter an https address or a program"
+    } else {
+        "Enter an https address"
+    }));
+    desk.keys("ctrl-a");
     desk.types("https://notes.example.com/mcp");
     desk.keys("enter");
-    assert!(desk.here("own.server.notes") && !desk.on("own.server.notes"));
+    desk.arrive();
+    assert!(desk.here(id) && !desk.on(id));
     desk.click("Turn Notes on");
     assert!(desk.sees("Turn on Notes?"));
     desk.click("Turn on");
-    assert!(desk.on("own.server.notes"));
+    desk.arrive();
+    assert!(desk.on(id));
+}
+
+#[test]
+fn an_own_program_is_told_its_key_by_name() {
+    if !PROGRAMS {
+        return;
+    }
+    let mut desk = Desk::new();
+    let variable = "Variable the program reads the key from";
+    desk.click("Marketplace");
+    desk.click("Add your own");
+    desk.types("Tickets");
+    desk.keys("tab");
+    desk.types("https://tickets.example.com");
+    desk.keys("tab");
+    desk.types("secret");
+    assert!(!desk.asks_for(variable), "an address needs no name for it");
+    desk.keys("shift-tab ctrl-a");
+    desk.types("C:/tools/tickets.exe");
+    assert!(desk.asks_for(variable));
+    desk.keys("enter");
+    assert!(desk.sees("Enter a name in capitals, such as API_KEY"));
+    desk.types("TICKETS_KEY");
+    desk.keys("enter");
+    desk.arrive();
+    assert!(desk.here("own.server.tickets"));
 }
 
 #[test]
@@ -370,10 +465,13 @@ fn settings_and_marketplace_lead_to_each_other() {
     assert!(desk.shell(|shell, _, _| shell.is_in_market()));
     assert!(desk.sees("Qwen3.5 9B"));
     desk.page(Place::LocalModels);
-    desk.click("Remove Gemma 4 12B");
-    assert!(!desk.here("model.gemma-4-12b"));
-    desk.click("Undo");
-    assert!(desk.here("model.gemma-4-12b"));
+    desk.click("Remove gemma-4-12b-it-Q4_K_M");
+    assert!(
+        desk.sees("Remove gemma-4-12b-it-Q4_K_M?"),
+        "getting it back is a download"
+    );
+    desk.click("Remove");
+    assert!(!desk.sees("Remove gemma-4-12b-it-Q4_K_M"));
 }
 
 #[test]
@@ -390,6 +488,7 @@ fn a_module_takes_what_needs_it_along_and_brings_it_back() {
     assert!(all.into_iter().all(|id| !desk.on(id)));
     assert!(desk.sees("MCP servers and skills turned off, with 3 others"));
     desk.click("Undo");
+    desk.arrive();
     assert!(all.into_iter().all(|id| desk.on(id)));
 }
 
@@ -402,6 +501,7 @@ fn undo_leaves_alone_what_went_off_later() {
     assert!(desk.on("module.web-fetch"));
     desk.click("Turn Web pages off");
     desk.click("Undo");
+    desk.arrive();
     assert!(desk.on("extension.external") && desk.on("server.context7"));
     assert!(!desk.on("module.web-fetch"));
     // Turned on again by hand, there is nothing left to undo.
