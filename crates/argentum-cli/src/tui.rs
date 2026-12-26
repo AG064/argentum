@@ -33,6 +33,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{CommandHost, HostError, InProcessClient, LocalCommandHandle};
 use argentum_runtime::{SubmissionTarget, TaskSubmission, TaskSubmissionResult};
+mod aside;
 mod attach;
 mod credential_input;
 pub use attach::{AttachMessage, AttachRequest};
@@ -129,6 +130,11 @@ pub enum TuiAction {
     },
     /// Saves the percentage of the window at which sessions are compacted.
     SetCompactPercent(u8),
+    /// Asks something that does not become a part of the session.
+    AskAside {
+        session: argentum_domain::SessionId,
+        question: String,
+    },
     Exit,
 }
 
@@ -217,6 +223,7 @@ struct TimelineEntry {
 enum CommandKind {
     Access,
     Compact,
+    Aside,
     SubmitTask,
     CancelRun,
     Session,
@@ -284,6 +291,7 @@ pub struct TuiState {
     active_run_id: Option<RunId>,
     manual_compaction: Option<RunId>,
     manual_cancellation: Option<tokio_util::sync::CancellationToken>,
+    asides: aside::Asides,
     pending_approval: Option<ApprovalRequest>,
     session_approvals: BTreeMap<argentum_domain::SessionId, ApprovalRequest>,
     followups: queue::FollowUps,
@@ -375,6 +383,7 @@ impl TuiState {
             active_run_id: None,
             manual_compaction: None,
             manual_cancellation: None,
+            asides: aside::Asides::default(),
             pending_approval: None,
             session_approvals: BTreeMap::new(),
             followups: queue::FollowUps::default(),
@@ -477,6 +486,7 @@ impl TuiState {
 
     fn begin_shutdown(&mut self) {
         self.overlay = None;
+        self.asides.stop();
         if let Some(cancellation) = &self.manual_cancellation {
             cancellation.cancel();
         }
@@ -1310,6 +1320,9 @@ impl TuiState {
             self.manual_compaction = None;
             self.manual_cancellation = None;
         }
+        if kind == CommandKind::Aside {
+            self.aside_ended();
+        }
         if kind == CommandKind::Session {
             self.session_transition = false;
         }
@@ -1945,7 +1958,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /back [N] /bring-back /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -2103,6 +2116,7 @@ impl TuiState {
                     }
                 }
             }
+            "/btw" => self.aside_command(prompt),
             "/compact" => {
                 let argument = parts.next();
                 if argument == Some("at") {
@@ -2179,6 +2193,10 @@ impl TuiState {
     fn handle_ctrl_c(&mut self) -> TuiAction {
         if self.active_run_id.is_none() && self.speaking.stop() {
             self.status = "Stopped reading".into();
+            return TuiAction::Redraw;
+        }
+        if self.active_run_id.is_none() && self.asides.stop() {
+            self.status = "Stopped the answer on the side".into();
             return TuiAction::Redraw;
         }
         if let Some(cancellation) = &self.manual_cancellation {
@@ -2926,6 +2944,15 @@ where
         TuiAction::SetCompactPercent(percent) => {
             append_compact_percent(state, percent, client.set_compact_percent(percent));
         }
+        TuiAction::AskAside { session, question } => {
+            let (earlier, stop) = state.asides.next(session, &question);
+            let answer = client.ask_aside(session, &earlier, &question, &stop, |_| ());
+            let (answer, result) = aside::heard(answer, &stop).await;
+            if let Some(answer) = answer {
+                state.aside_answered(&answer);
+            }
+            state.command_finished(CommandKind::Aside, &result);
+        }
         TuiAction::CompactContext {
             session,
             operation,
@@ -3280,7 +3307,10 @@ where
                         if let Some(result)=completion.settings {if let Some(next)=settings::finish(state,local,result).await{settings::dispatch(state,local,command_tasks,next);}dirty=true;continue;}
                         if let Some(review_result)=completion.review {review::finish(state,local,review_result);dirty=true;continue;}
                         let access_change=completion.kind==CommandKind::Access;
-                        if let Some(detail) = &completion.compaction_detail { state.append_system(detail); }
+                        if let Some(detail) = &completion.compaction_detail {
+                            if completion.kind == CommandKind::Aside { state.aside_answered(detail); }
+                            else { state.append_system(detail); }
+                        }
                         if let Some(submission) = completion.submission { state.submission_finished(submission); }
                         else { state.command_finished(completion.kind, &completion.result); }
                         if access_change && completion.result.is_ok(){let _=menu::open_view(state,local,menu::View::Status);}
@@ -3447,6 +3477,23 @@ fn dispatch_tui_action(
         }
         TuiAction::SetCompactPercent(percent) => {
             append_compact_percent(state, percent, local.set_compact_percent(percent));
+            false
+        }
+        TuiAction::AskAside { session, question } => {
+            let local = local.clone();
+            let (earlier, stop) = state.asides.next(session, &question);
+            command_tasks.spawn(async move {
+                let answer = local.ask_aside(session, &earlier, &question, &stop, |_| ());
+                let (answer, result) = aside::heard(answer, &stop).await;
+                CommandCompletion {
+                    settings: None,
+                    kind: CommandKind::Aside,
+                    review: None,
+                    result,
+                    submission: None,
+                    compaction_detail: answer,
+                }
+            });
             false
         }
         TuiAction::CompactContext {
@@ -4551,6 +4598,51 @@ mod tests {
                 TuiAction::Redraw
             ));
         }
+    }
+
+    #[test]
+    fn a_question_on_the_side_keeps_its_own_talk_and_can_be_stopped() {
+        let mut state = TuiState::new(PathBuf::from("fixture"), true);
+        for text in ["/btw Why?", "/btw", "/btw stop"] {
+            assert!(
+                matches!(state.handle_slash_command(text), TuiAction::Redraw),
+                "{text}"
+            );
+        }
+        let session = argentum_domain::SessionId::new_v4();
+        state.active_session_id = Some(session);
+        // It can be asked while a run works.
+        state.active_run_id = Some(RunId::new_v4());
+        let ask = |state: &mut TuiState, text: &str| match state.handle_slash_command(text) {
+            TuiAction::AskAside {
+                session: asked,
+                question,
+            } => {
+                assert_eq!(asked, session);
+                state.asides.next(asked, &question)
+            }
+            _ => panic!("{text} asks nothing"),
+        };
+        let (earlier, _) = ask(&mut state, "/btw Why that file?");
+        assert!(earlier.is_empty());
+        assert!(matches!(
+            state.handle_slash_command("/btw And now?"),
+            TuiAction::Redraw
+        ));
+        state.aside_answered("It holds the loop.");
+        state.command_finished(CommandKind::Aside, &Ok(()));
+        let (earlier, stop) = ask(&mut state, "/btw Which loop?");
+        assert!(earlier.len() == 1 && earlier[0].question == "Why that file?");
+        assert!(matches!(
+            state.handle_slash_command("/btw stop"),
+            TuiAction::Redraw
+        ));
+        assert!(stop.is_cancelled());
+        state.command_finished(CommandKind::Aside, &Ok(()));
+        assert!(state.history.is_empty() && state.composer.is_empty());
+        // Another session has its own talk.
+        let other = argentum_domain::SessionId::new_v4();
+        assert!(state.asides.next(other, "Why?").0.is_empty());
     }
 
     #[test]

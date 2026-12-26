@@ -2899,6 +2899,21 @@ impl LocalCommandHandle {
             .compact_context(session, operation, deactivate)
             .await?)
     }
+    /// Asks the model of a session something about it. Neither the question nor the
+    /// answer becomes a part of the session, and nothing is done.
+    pub async fn ask_aside(
+        &self,
+        session: argentum_domain::SessionId,
+        earlier: &[argentum_runtime::AsideTurn],
+        question: &str,
+        cancellation: &tokio_util::sync::CancellationToken,
+        tell: impl FnMut(argentum_runtime::AsideNews<'_>) + Send,
+    ) -> Result<argentum_runtime::AsideAnswer, HostError> {
+        Ok(self
+            .runtime
+            .ask_aside(session, earlier, question, cancellation, tell)
+            .await?)
+    }
     /// What a session did and when, from what was recorded.
     pub fn session_work(
         &self,
@@ -3183,6 +3198,20 @@ impl LocalCommandHandle {
 }
 
 impl InProcessClient {
+    pub(crate) async fn ask_aside(
+        &self,
+        session: argentum_domain::SessionId,
+        earlier: &[argentum_runtime::AsideTurn],
+        question: &str,
+        cancellation: &tokio_util::sync::CancellationToken,
+        tell: impl FnMut(argentum_runtime::AsideNews<'_>) + Send,
+    ) -> Result<argentum_runtime::AsideAnswer, HostError> {
+        Ok(self
+            .runtime
+            .ask_aside(session, earlier, question, cancellation, tell)
+            .await?)
+    }
+
     pub fn steer_active_run(
         &self,
         submission: argentum_runtime::SteeringSubmission,

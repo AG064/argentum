@@ -88,22 +88,8 @@ fn safe_platform_startup_error(error: &PlatformError) -> String {
 }
 
 /// The page for a new GitHub issue, with the version and platform filled in.
-/// Only those two facts go in; nothing from sessions or settings is added.
 pub fn issue_report_url(platform: &str) -> String {
-    let body = format!(
-        "Version: {}\nPlatform: {platform}\n\nWhat happened:\n\nWhat you expected:\n",
-        env!("CARGO_PKG_VERSION")
-    );
-    let encoded: String = body
-        .bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                char::from(byte).to_string()
-            }
-            other => format!("%{other:02X}"),
-        })
-        .collect();
-    format!("https://github.com/AG064/argentum/issues/new?body={encoded}")
+    argentum_platform::issue_report_url(env!("CARGO_PKG_VERSION"), platform)
 }
 
 #[cfg(test)]
@@ -115,13 +101,5 @@ mod tests {
         let message = startup_error_message(&NativeHostError::SavedData);
         assert!(message.contains("could not read its saved data"));
         assert!(message.contains("without changing anything"));
-    }
-
-    #[test]
-    fn the_issue_page_carries_only_version_and_platform() {
-        let url = issue_report_url("windows");
-        assert!(url.starts_with("https://github.com/AG064/argentum/issues/new?body="));
-        assert!(url.contains("Platform%3A%20windows"));
-        assert!(!url.contains(' ') && !url.contains('\n'));
     }
 }

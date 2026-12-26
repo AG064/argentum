@@ -667,6 +667,9 @@ pub fn format_text(report: &DoctorReport) -> String {
     if let Some(next) = next_step(report) {
         output.push_str(&format!("Next: {next}\n"));
     }
+    let report =
+        argentum_platform::issue_report_url(env!("CARGO_PKG_VERSION"), std::env::consts::OS);
+    output.push_str(&format!("Report a problem: {report}\n"));
     output
 }
 

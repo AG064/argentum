@@ -107,6 +107,13 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/btw",
+        "Ask something about this conversation without adding to it: /btw QUESTION",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/bring-back",
         "Undo the last /back",
         "conversation",

@@ -471,6 +471,7 @@ fn browser(ui: &UiHandle) {
     ui.apply_event(&argentum_domain::AppEvent::BrowserPageLoaded(BrowserPage {
         state: BrowserPageState::Ready,
         message: String::new(),
+        asked: "https://sqlite.org/lang_transaction.html".into(),
         url: "https://sqlite.org/lang_transaction.html".into(),
         title: "Transaction".into(),
         blocks: vec![
