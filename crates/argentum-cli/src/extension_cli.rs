@@ -2,12 +2,14 @@
 // Copyright (C) 2026 AG064
 
 //! Optional local CLI commands. No install/configuration starts an extension.
-use argentum_cli::{CommandHost, HostConfig};
+use argentum_cli::{
+    extension_folder::{private_directory, project_folder},
+    CommandHost, HostConfig,
+};
 use argentum_domain::extensions::{ExtensionDefinition, ExtensionRecord};
 use argentum_extensions::package;
 use argentum_platform::AppPaths;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     io::{self, IsTerminal, Read, Write},
@@ -313,8 +315,7 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
                 let source_id = flags.get("--source-id").ok_or("install requires --source-id")?;
                 let revision = flags.get("--revision").ok_or("install requires --revision")?;
                 if source_id.len() > 2048 || revision.len() > 256 || source_id.is_empty() || revision.is_empty() { return Err("invalid immutable source/revision declaration".into()); }
-                let identity = hex::encode(Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
-                let cache = paths.data_dir.join("extensions").join(identity);
+                let cache = project_folder(&paths.data_dir, &workspace, &database)?;
                 std::fs::create_dir_all(&cache)?;
                 private_directory(&cache)?;
                 let inspected = package::install(&source, &cache, digest)?;
@@ -339,8 +340,7 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
                     argentum_domain::imports::ImportedMcpTransport::Http { url } => resolve_https_addresses(url),
                     argentum_domain::imports::ImportedMcpTransport::Stdio { .. } => Vec::new(),
                 };
-                let identity = hex::encode(Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
-                let cache = paths.data_dir.join("extensions").join(identity);
+                let cache = project_folder(&paths.data_dir, &workspace, &database)?;
                 let drafts = cache.join("drafts");
                 std::fs::create_dir_all(&drafts)?;
                 private_directory(&cache)?;
@@ -401,8 +401,8 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
             "prepare-media" => {
                 let namespace = subject.as_deref().ok_or("prepare-media requires a namespace")?;
                 if namespace.len()>129 || namespace.split('.').count()!=2 || namespace.split('.').any(|part| !package::valid_id(part)) { return Err("invalid namespace".into()); }
-                let identity = hex::encode(Sha256::digest(serde_json::to_vec(&(&workspace, database.canonicalize()?))?));
-                let media = paths.data_dir.join("extensions").join(identity).join("media").join(namespace);
+                let folder = project_folder(&paths.data_dir, &workspace, &database)?;
+                let media = folder.join("media").join(namespace);
                 std::fs::create_dir_all(&media)?;
                 argentum_execution::ensure_owner_only_directory(&media)?;
                 println!("{}", serde_json::to_string_pretty(&serde_json::json!({"directory":media,"owner_only":true,"execution_authorized":false,"profile_state_exported":false}))?);
@@ -473,30 +473,6 @@ pub async fn run(values: Vec<String>) -> Result<(), Error> {
         buffered_json.as_deref(),
         &mut io::stdout().lock(),
     )
-}
-
-/// Make a folder only its owner can use. Windows checks the access list; on
-/// Unix the folder is set to mode 0700, which only its owner can do.
-fn private_directory(path: &std::path::Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        argentum_execution::ensure_owner_only_directory(path)
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::symlink_metadata(path)?;
-        if !metadata.is_dir() {
-            return Err(io::Error::other(
-                "the extension folder is not a plain folder",
-            ));
-        }
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-        if std::fs::symlink_metadata(path)?.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::other("the extension folder is not private"));
-        }
-        Ok(())
-    }
 }
 
 /// The addresses an https MCP server resolves to now, pinned at activation.

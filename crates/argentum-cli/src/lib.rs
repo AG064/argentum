@@ -5,15 +5,21 @@ pub mod attach_input;
 pub mod clipboard;
 #[cfg(all(windows, feature = "desktop-control"))]
 mod desktop_question;
+#[cfg(feature = "extensions")]
+pub mod extension_folder;
 pub mod local_hub;
 pub mod local_setup;
 pub mod local_use;
+#[cfg(feature = "extensions")]
+pub mod market;
 pub mod onboarding;
+pub mod pairing;
 pub mod pdf_attach;
 pub use pdf_attach::read_pdf_text;
 pub mod protocol;
 pub mod remote;
 pub mod remote_app;
+pub mod remote_server;
 pub mod server;
 pub mod tui;
 pub mod voice_setup;
@@ -1312,6 +1318,7 @@ impl CommandHost {
             .transpose()?;
         #[cfg(feature = "extensions")]
         runtime.attach_extension_secret_store(Arc::clone(&secret_store))?;
+        runtime.attach_credential_store(Arc::clone(&secret_store))?;
         Ok(Self {
             runtime,
             store_owner,
@@ -2184,6 +2191,81 @@ impl LocalCommandHandle {
     pub async fn disable_extension(&self, namespace: &str, remove: bool) -> Result<(), HostError> {
         Ok(self.runtime.disable_extension(namespace, remove).await?)
     }
+    /// The servers and skills the owner added to this project.
+    #[cfg(feature = "extensions")]
+    pub fn added(&self) -> Result<Vec<argentum_domain::added::AddedState>, HostError> {
+        Ok(self.runtime.added()?)
+    }
+    #[cfg(feature = "extensions")]
+    pub(crate) fn save_added_item(
+        &self,
+        item: &argentum_domain::added::AddedItem,
+    ) -> Result<(), HostError> {
+        Ok(self.runtime.save_added_item(item)?)
+    }
+    #[cfg(feature = "extensions")]
+    pub(crate) async fn offered_tools(
+        &self,
+        namespace: &str,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> Result<Vec<argentum_extensions::connection::OfferedTool>, HostError> {
+        Ok(self.runtime.offered_tools(namespace, stop).await?)
+    }
+    #[cfg(feature = "extensions")]
+    pub(crate) fn add_skill(
+        &self,
+        item: &argentum_domain::added::AddedItem,
+        files: &[argentum_workspaces::SkillFile],
+    ) -> Result<argentum_domain::added::AddedState, HostError> {
+        Ok(self.runtime.add_skill(item, files)?)
+    }
+    #[cfg(feature = "extensions")]
+    pub(crate) fn set_skill_on(
+        &self,
+        id: &str,
+        agreed: Option<&argentum_domain::Sha256Digest>,
+    ) -> Result<argentum_domain::added::AddedState, HostError> {
+        Ok(self.runtime.set_skill_on(id, agreed)?)
+    }
+    #[cfg(feature = "extensions")]
+    pub(crate) async fn remove_added_item(&self, id: &str) -> Result<bool, HostError> {
+        Ok(self.runtime.remove_added_item(id).await?)
+    }
+    #[cfg(feature = "extensions")]
+    pub(crate) fn carry_extension_secret(
+        &self,
+        from: &argentum_domain::extensions::ExtensionDefinition,
+        to: &argentum_domain::extensions::ExtensionDefinition,
+    ) -> Result<(), HostError> {
+        Ok(self.runtime.carry_extension_secret(from, to)?)
+    }
+    #[cfg(feature = "extensions")]
+    pub(crate) async fn remove_extension_secret(&self, namespace: &str) -> Result<(), HostError> {
+        Ok(self.runtime.remove_extension_secret(namespace).await?)
+    }
+    pub(crate) fn inspect_skill(
+        &self,
+        name: &str,
+    ) -> Result<argentum_workspaces::SkillInspection, HostError> {
+        Ok(self.runtime.inspect_skill(name)?)
+    }
+    pub fn has_search_key(&self, service: argentum_domain::modules::SearchService) -> bool {
+        self.runtime.has_search_key(service)
+    }
+    pub fn set_search_key(
+        &self,
+        service: argentum_domain::modules::SearchService,
+        key: SecretValue,
+    ) -> Result<(), HostError> {
+        Ok(self.runtime.set_search_key(service, key)?)
+    }
+    /// Says whether there was one.
+    pub fn remove_search_key(
+        &self,
+        service: argentum_domain::modules::SearchService,
+    ) -> Result<bool, HostError> {
+        Ok(self.runtime.remove_search_key(service)?)
+    }
     pub fn chatgpt_auth(
         &self,
     ) -> Result<
@@ -2813,6 +2895,45 @@ impl LocalCommandHandle {
         )
     }
 
+    pub fn paired_devices(&self) -> Result<Vec<argentum_store::PairedDeviceRecord>, HostError> {
+        Ok(self.runtime.paired_devices()?)
+    }
+
+    pub fn save_paired_device(
+        &self,
+        device: &argentum_store::PairedDeviceRecord,
+    ) -> Result<(), HostError> {
+        Ok(self.runtime.save_paired_device(device)?)
+    }
+
+    pub fn forget_paired_device(&self, fingerprint: &str) -> Result<bool, HostError> {
+        Ok(self.runtime.forget_paired_device(fingerprint)?)
+    }
+
+    /// Removes a stored key. Says whether there was one.
+    pub fn remove_provider_credential(&self, profile_id: &str) -> Result<bool, HostError> {
+        remove_hosted_provider_credential(
+            &self.runtime,
+            self.secret_store.as_ref(),
+            &self.credential_transaction,
+            profile_id,
+        )
+    }
+
+    pub fn configured_local_model_settings(
+        &self,
+    ) -> Result<argentum_providers::LocalModelSettings, HostError> {
+        Ok(self.runtime.configured_local_model_settings()?)
+    }
+
+    pub fn set_local_model_setting(
+        &self,
+        key: &str,
+        value: &str,
+    ) -> Result<argentum_providers::LocalModelSettings, HostError> {
+        Ok(self.runtime.set_local_model_setting(key, value)?)
+    }
+
     pub fn clear_provider_credential(&self, profile_id: &str) -> Result<(), HostError> {
         clear_hosted_provider_credential(
             &self.runtime,
@@ -2837,6 +2958,21 @@ impl LocalCommandHandle {
             url,
             key,
         )
+    }
+
+    /// Removes a provider from this project, and its saved key when no other project has
+    /// that provider.
+    pub async fn remove_provider(&self, provider_id: &str) -> Result<(), HostError> {
+        self.dispatch(AppCommand::RemoveProviderProfile {
+            provider_id: provider_id.to_owned(),
+        })
+        .await?;
+        if argentum_domain::is_supported_hosted_credential_provider_id(provider_id)
+            && !self.runtime.provider_is_used(provider_id)?
+        {
+            self.clear_provider_credential(provider_id)?;
+        }
+        Ok(())
     }
 
     /// Removes a custom usage source and its saved key.

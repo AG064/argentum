@@ -84,7 +84,8 @@ Conversation is optional: existing projects keep their saved choice. It does
 not change providers, clear messages, or guarantee an offline conversation.
 Switching to a broader preset uses the existing local authorization flow.
 Turning a tool on yourself makes a Custom set, which runs what is on without asking.
-Turning one off never takes a question away. Full Access and Developer keep their name
+Turning one off never takes a question away. Turning a module on keeps the mode and its
+questions. Full Access and Developer keep their name
 when you change a tool. They have every tool of Argentum and of the modules that are on.
 Choosing Guided, Supervised, Automatic, Developer or Full Access leaves the modules as
 they are. The tool list in Settings > Permissions shows a module only while it is on.

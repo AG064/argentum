@@ -417,6 +417,7 @@ dependencies = [
  "argentum-store",
  "argentum-tools",
  "argentum-update",
+ "argentum-view",
  "argentum-workspaces",
  "async-trait",
  "base64 0.23.1",
@@ -798,6 +799,7 @@ dependencies = [
  "argentum-harness",
  "argentum-security",
  "pulldown-cmark",
+ "serde_json",
  "time",
  "uuid",
 ]

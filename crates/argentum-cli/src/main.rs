@@ -22,6 +22,8 @@ mod extension_draft;
 mod import_cli;
 mod json_contract;
 mod local_readiness;
+#[cfg(feature = "extensions")]
+mod market_cli;
 mod model_picker;
 mod run_follow;
 
@@ -176,9 +178,11 @@ async fn run_main() -> ExitCode {
             );
         }
     }
-    if raw_args.first().map(String::as_str) == Some("extensions") {
+    let family = raw_args.first().map(String::as_str);
+    if matches!(family, Some("extensions" | "market")) {
         #[cfg(feature = "extensions")]
         {
+            let is_market = family == Some("market");
             let values = raw_os_args
                 .iter()
                 .skip(1)
@@ -190,10 +194,17 @@ async fn run_main() -> ExitCode {
                 })
                 .collect::<Result<Vec<_>, _>>();
             return match values {
-                Ok(values) => match extension_cli::run(values).await {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => finish_command_error(error, &command_path, json_requested),
-                },
+                Ok(values) => {
+                    let done = if is_market {
+                        market_cli::run(values).await
+                    } else {
+                        extension_cli::run(values).await
+                    };
+                    match done {
+                        Ok(()) => ExitCode::SUCCESS,
+                        Err(error) => finish_command_error(error, &command_path, json_requested),
+                    }
+                }
                 Err(message) => finish_message_error(&message, &command_path, json_requested),
             };
         }
@@ -1416,6 +1427,13 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                 json,
             )
             .await?;
+        }
+        Arguments::ProviderRemove {
+            options,
+            provider_id,
+            json,
+        } => {
+            run_provider_remove_command(options, provider_id, json).await?;
         }
         Arguments::ProviderSelect {
             options,
@@ -5136,7 +5154,13 @@ async fn run_permissions_command(
                     print_permissions(host, json)
                 }
                 PermissionAction::Grants => print_grants(host, None, json).await,
+                PermissionAction::Allowed => print_allowed(host, json).await,
                 PermissionAction::Revoke { grant_id } => {
+                    // An entry of the allowed list is named by its approval, a grant by
+                    // itself. Only one of the two can know the ID.
+                    host.client()
+                        .dispatch(AppCommand::RevokeStandingApproval { audit_id: grant_id })
+                        .await?;
                     host.client()
                         .dispatch(AppCommand::RevokeApprovalGrant { grant_id })
                         .await?;
@@ -5237,6 +5261,45 @@ async fn print_hooks(host: &CommandHost, json: bool) -> Result<(), Box<dyn std::
                 hook.args.join(" ")
             );
         }
+    }
+    Ok(())
+}
+
+async fn print_allowed(host: &CommandHost, json: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let client = host.client();
+    let mut events = client.subscribe();
+    client.dispatch(AppCommand::ListStandingApprovals).await?;
+    let approvals = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            argentum_domain::AppEvent::StandingApprovalsLoaded { approvals } => Some(approvals),
+            _ => None,
+        })
+        .ok_or("the list of approvals did not arrive")?;
+    if json {
+        println!("{}", serde_json::json!({ "allowed": approvals }));
+        return Ok(());
+    }
+    if approvals.is_empty() {
+        println!("Nothing is allowed for good. Everything asks as the mode says.");
+    }
+    for approval in &approvals {
+        let place = match &approval.session_title {
+            Some(title) => format!("in the chat \"{title}\""),
+            None => "in this project".to_owned(),
+        };
+        let used = match approval.uses {
+            0 => "not used yet".to_owned(),
+            1 => "used once".to_owned(),
+            many => format!("used {many} times"),
+        };
+        println!(
+            "{}  {}  ({place}, {used})",
+            approval.audit_id,
+            approval.what()
+        );
+    }
+    if !approvals.is_empty() {
+        println!("Take one back with 'argentum permissions revoke ID'.");
     }
     Ok(())
 }
@@ -6180,6 +6243,56 @@ async fn run_workspace_command(
                 println!("Workspace: not configured");
             }
         }
+        WorkspaceAction::List => {
+            let store = argentum_store::Store::open(
+                database.map_or(paths.database.as_path(), |path| path),
+            )?;
+            // Nothing is open here, so no project is the current one.
+            let projects = store.projects_overview(argentum_domain::ProjectId::nil())?;
+            if json {
+                println!("{}", serde_json::json!({ "projects": projects }));
+            } else if projects.is_empty() {
+                println!("No projects yet.");
+            } else {
+                for project in &projects {
+                    println!(
+                        "{}  {}  ({} chats, {} tokens)",
+                        project.name,
+                        project.workspace_root,
+                        project.sessions,
+                        project.input_tokens.saturating_add(project.output_tokens)
+                    );
+                }
+            }
+        }
+        WorkspaceAction::Listed { path, listed } => {
+            let store = argentum_store::Store::open(
+                database.map_or(paths.database.as_path(), |path| path),
+            )?;
+            // A folder that is gone can still be on the list, under the name it had.
+            let given = path.display().to_string();
+            let known = std::fs::canonicalize(&path)
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| given.clone());
+            let now = argentum_domain::now();
+            let found = store.set_project_listed(&known, listed, now)?
+                || store.set_project_listed(&given, listed, now)?;
+            if !found {
+                return Err(format!("there is no project in {given}").into());
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "project": given, "listed": listed })
+                );
+            } else if listed {
+                println!("On the list again: {given}");
+            } else {
+                println!(
+                    "Off the list: {given}. Its chats stay, and opening the folder brings it back."
+                );
+            }
+        }
         WorkspaceAction::Set { path } => {
             let workspace = paths.save_workspace(path)?;
             if json {
@@ -6594,6 +6707,35 @@ async fn run_provider_profile_command(
     .await
 }
 
+/// Removes a provider from this project. Its saved key is its own thing to remove, and
+/// the owner is told when it is still there.
+async fn run_provider_remove_command(
+    options: CommonOptions,
+    provider_id: String,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let config = options.host_config()?;
+    with_one_shot_host(config, move |host| {
+        Box::pin(async move {
+            host.client()
+                .dispatch(AppCommand::RemoveProviderProfile {
+                    provider_id: provider_id.clone(),
+                })
+                .await
+                .map_err(|error| missing_record("provider profile", &provider_id, error))?;
+            let profiles = host.provider_profiles()?;
+            print_provider_profiles(&profiles, json).await?;
+            if !json && host.provider_credential_configured(&provider_id) {
+                println!(
+                    "Its API key is still saved. Remove it with 'argentum provider credential clear {provider_id}'."
+                );
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// True when the profile runs on this machine: a local runtime kind or a
 /// loopback endpoint.
 fn provider_profile_is_local(profile: &argentum_domain::ProviderProfile) -> bool {
@@ -6824,7 +6966,7 @@ fn parse_pair_options(options: &[&str]) -> Result<DeviceAction, String> {
                             .parse()
                             .map_err(|_| "--listen takes a port number".to_owned())?
                     }
-                    _ => PAIRING_PORT,
+                    _ => argentum_cli::pairing::PAIRING_PORT,
                 };
                 peer = Some(PairPeer::Listen(port));
             }
@@ -6855,49 +6997,19 @@ fn parse_pair_options(options: &[&str]) -> Result<DeviceAction, String> {
 /// Pairing is an owner action at a console: both devices show a code and the
 /// owner confirms it matches. Nothing is saved without that confirmation.
 fn run_device_pairing(peer: PairPeer, name: String) -> Result<(), Box<dyn std::error::Error>> {
+    use argentum_cli::pairing::{save, Attempt};
     use std::io::{BufRead, Write};
-    use std::time::Duration;
 
-    const PAIRING_WAIT: Duration = Duration::from_secs(120);
     let secrets = argentum_platform::default_secret_store(argentum_platform::SECRET_SERVICE);
     let identity = argentum_devices::DeviceIdentity::load_or_create(secrets.as_ref())?;
     println!("This device: {}", identity.fingerprint());
-    let (stream, initiator) = match peer {
+    let outcome = match peer {
         PairPeer::Listen(port) => {
-            let listener = std::net::TcpListener::bind(("0.0.0.0", port))?;
-            listener.set_nonblocking(true)?;
             println!("Waiting up to two minutes for the other device to connect on port {port}...");
-            let deadline = std::time::Instant::now() + PAIRING_WAIT;
-            loop {
-                match listener.accept() {
-                    Ok((stream, address)) => {
-                        println!("Connected from {address}.");
-                        stream.set_nonblocking(false)?;
-                        break (stream, false);
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        if std::time::Instant::now() >= deadline {
-                            return Err("No device connected within two minutes.".into());
-                        }
-                        std::thread::sleep(Duration::from_millis(200));
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            }
+            Attempt::default().wait(port, &identity)?
         }
-        PairPeer::Connect(address) => {
-            let address = std::net::ToSocketAddrs::to_socket_addrs(&address.as_str())?
-                .next()
-                .ok_or("That address could not be resolved.")?;
-            (
-                std::net::TcpStream::connect_timeout(&address, Duration::from_secs(15))?,
-                true,
-            )
-        }
+        PairPeer::Connect(address) => Attempt::default().find(&address, &identity)?,
     };
-    stream.set_read_timeout(Some(PAIRING_WAIT))?;
-    stream.set_write_timeout(Some(Duration::from_secs(15)))?;
-    let outcome = argentum_devices::exchange::exchange(&stream, &identity, initiator)?;
     println!("Other device: {}", outcome.peer.fingerprint);
     println!();
     println!("    {}", outcome.comparison_code);
@@ -6911,17 +7023,7 @@ fn run_device_pairing(peer: PairPeer, name: String) -> Result<(), Box<dyn std::e
         return Ok(());
     }
     let store = Store::open(AppPaths::discover()?.database)?;
-    store.save_paired_device(&argentum_store::PairedDeviceRecord {
-        public_key: outcome
-            .peer
-            .public_key
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-        fingerprint: outcome.peer.fingerprint.clone(),
-        name,
-        paired_at: argentum_domain::now().unix_timestamp(),
-    })?;
+    save(&store, &outcome, &name)?;
     println!("Paired with {}.", outcome.peer.fingerprint);
     Ok(())
 }
@@ -6929,27 +7031,11 @@ fn run_device_pairing(peer: PairPeer, name: String) -> Result<(), Box<dyn std::e
 /// The paired devices' identity keys, read from this device's store.
 fn paired_device_keys() -> Result<Vec<[u8; 32]>, Box<dyn std::error::Error + Send + Sync>> {
     let store = Store::open(AppPaths::discover()?.database)?;
-    let keys = store
-        .paired_devices()?
-        .iter()
-        .filter_map(|device| decode_device_key(&device.public_key))
-        .collect::<Vec<_>>();
+    let keys = argentum_cli::pairing::paired_keys(&store)?;
     if keys.is_empty() {
         return Err("No devices are paired with this one. Run argentum device pair first.".into());
     }
     Ok(keys)
-}
-
-fn decode_device_key(hex: &str) -> Option<[u8; 32]> {
-    if hex.len() != 64 || !hex.is_ascii() {
-        return None;
-    }
-    (0..64)
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).ok())
-        .collect::<Option<Vec<u8>>>()?
-        .try_into()
-        .ok()
 }
 
 /// Waits for one paired device and serves it the command protocol. Commands
@@ -7475,6 +7561,11 @@ enum Arguments {
         preset_id: String,
         json: bool,
     },
+    ProviderRemove {
+        options: CommonOptions,
+        provider_id: String,
+        json: bool,
+    },
     ProviderSelect {
         options: CommonOptions,
         provider_id: String,
@@ -7687,11 +7778,6 @@ enum PairPeer {
     Connect(String),
 }
 
-/// The default port for pairing on the local network.
-const PAIRING_PORT: u16 = 47_910;
-/// The default port for remote sessions between paired devices.
-const SESSION_PORT: u16 = 47_911;
-
 #[derive(Debug, PartialEq, Eq)]
 enum RecoveryAction {
     Inspect,
@@ -7895,9 +7981,16 @@ enum HarnessAction {
 #[derive(Debug, PartialEq, Eq)]
 enum PermissionAction {
     List,
-    Select { profile_id: String },
+    Select {
+        profile_id: String,
+    },
     Grants,
-    Revoke { grant_id: argentum_domain::GrantId },
+    /// What was allowed for longer than one run and still counts.
+    Allowed,
+    /// One grant, or one entry of the allowed list with all it covers.
+    Revoke {
+        grant_id: argentum_domain::GrantId,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -8034,7 +8127,16 @@ enum ProviderCredentialAction {
 #[derive(Debug)]
 enum WorkspaceAction {
     Status,
-    Set { path: PathBuf },
+    Set {
+        path: PathBuf,
+    },
+    /// The projects of the owner's list.
+    List,
+    /// Puts a project on the list or takes it off. Its chats stay.
+    Listed {
+        path: PathBuf,
+        listed: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -8241,7 +8343,7 @@ where
             ["list"] => DeviceAction::List,
             ["forget", fingerprint] => DeviceAction::Forget((*fingerprint).to_owned()),
             ["pair", options @ ..] if !json => parse_pair_options(options)?,
-            ["serve"] if !json => DeviceAction::Serve(SESSION_PORT),
+            ["serve"] if !json => DeviceAction::Serve(argentum_cli::remote_server::SESSION_PORT),
             ["serve", "--port", port] if !json => DeviceAction::Serve(
                 port.parse()
                     .map_err(|_| "--port takes a port number".to_owned())?,
@@ -8249,7 +8351,7 @@ where
             ["connect", address] if !json => DeviceAction::Connect(if address.contains(':') {
                 (*address).to_owned()
             } else {
-                format!("{address}:{SESSION_PORT}")
+                format!("{address}:{}", argentum_cli::remote_server::SESSION_PORT)
             }),
             _ => return Err(
                 "Usage: argentum device show|list [--json], argentum device forget FINGERPRINT, argentum device pair --listen [PORT]|--connect HOST:PORT [--name NAME], argentum device serve [--port PORT], or argentum device connect HOST[:PORT]"
@@ -8991,7 +9093,7 @@ where
             }
             value
                 if command == "workspace"
-                    && workspace_action.as_deref() == Some("set")
+                    && matches!(workspace_action.as_deref(), Some("set" | "hide" | "show"))
                     && workspace_path.is_none() =>
             {
                 workspace_path = Some(PathBuf::from(value))
@@ -9042,6 +9144,7 @@ where
                             "probe"
                                 | "add"
                                 | "save"
+                                | "remove"
                                 | "select"
                                 | "models"
                                 | "usage"
@@ -9452,6 +9555,7 @@ where
                         .ok_or_else(|| "permissions select requires PROFILE_ID".to_owned())?,
                 },
                 Some("grants") if permission_target.is_none() => PermissionAction::Grants,
+                Some("allowed") if permission_target.is_none() => PermissionAction::Allowed,
                 Some("revoke") => PermissionAction::Revoke {
                     grant_id: permission_target
                         .ok_or_else(|| "permissions revoke requires GRANT_ID".to_owned())?
@@ -9460,7 +9564,7 @@ where
                 },
                 _ => {
                     return Err(
-                        "permissions requires 'list', 'select PROFILE_ID', 'grants', or 'revoke GRANT_ID'"
+                        "permissions requires 'list', 'select PROFILE_ID', 'allowed', 'grants', or 'revoke ID'"
                             .into(),
                     )
                 }
@@ -9633,6 +9737,12 @@ where
                         .ok_or_else(|| "provider save requires --model".to_owned())?,
                     selected: select_saved_provider,
                 },
+                json,
+            }),
+            Some("remove") => Ok(Arguments::ProviderRemove {
+                options,
+                provider_id: provider_id
+                    .ok_or_else(|| "provider remove requires PROFILE_ID".to_owned())?,
                 json,
             }),
             Some("select") => Ok(Arguments::ProviderSelect {
@@ -9901,7 +10011,24 @@ where
                 database: options.database,
                 json,
             }),
-            _ => Err("workspace requires 'status' or 'set PATH'".into()),
+            Some("list") if workspace_path.is_none() => Ok(Arguments::Workspace {
+                action: WorkspaceAction::List,
+                database: options.database,
+                json,
+            }),
+            Some(action @ ("hide" | "show")) => Ok(Arguments::Workspace {
+                action: WorkspaceAction::Listed {
+                    path: workspace_path
+                        .ok_or_else(|| format!("workspace {action} requires PATH"))?,
+                    listed: action == "show",
+                },
+                database: options.database,
+                json,
+            }),
+            _ => Err(
+                "workspace requires 'status', 'set PATH', 'list', 'hide PATH' or 'show PATH'"
+                    .into(),
+            ),
         },
         "harness" if prompt.is_some() => Err("harness does not accept a prompt".into()),
         "harness" => match harness_action.as_deref() {
@@ -10998,6 +11125,7 @@ argentum provider login-new chatgpt [OPTIONS]\n  \
 argentum provider accounts chatgpt [OPTIONS]\n  \
 argentum provider account chatgpt ACCOUNT_ID [OPTIONS]\n  \
 argentum provider logout chatgpt [OPTIONS]\n  \
+argentum provider remove PROFILE_ID [OPTIONS]  (the last one stays; a saved key is kept)\n  \
 argentum provider select PROFILE_ID [OPTIONS]\n  \
 argentum provider models PROFILE_ID [OPTIONS]\n  \
 argentum provider refresh PROFILE_ID [OPTIONS]\n  \
@@ -11015,6 +11143,9 @@ argentum provider credential set PROFILE_ID < credential.txt\n  \
 argentum provider credential clear PROFILE_ID [--yes] [OPTIONS]\n  \
 argentum workspace status [OPTIONS]\n  \
 argentum workspace set PATH [OPTIONS]\n  \
+argentum workspace list [OPTIONS]  (your projects, the last used first)\n  \
+argentum workspace hide PATH [OPTIONS]  (takes a project off the list; its chats stay)\n  \
+argentum workspace show PATH [OPTIONS]\n  \
 argentum sessions [OPTIONS]\n  \
 argentum session select SESSION_ID [OPTIONS]\n  \
 argentum session inspect|pin|unpin|archive|unarchive SESSION_ID [OPTIONS]\n  \
@@ -11059,8 +11190,9 @@ argentum desktop keys --hwnd <0x...> --element <json-or-selector> --chord CHORD 
   desktop invoke|type|keys --dry-run resolves and revalidates without UIA/SendInput; --confirm HWND remains required. See docs/WINDOWS_APPLICATION_CONTROL.md for the threat model.\n  \
 argentum permissions list [OPTIONS]\n  \
 argentum permissions select PROFILE_ID [OPTIONS]\n  \
-argentum permissions grants [OPTIONS]\n  \
-argentum permissions revoke GRANT_ID [OPTIONS]\n  \
+argentum permissions allowed [OPTIONS]  (what you allowed for good, and how often it was used)\n  \
+argentum permissions grants [OPTIONS]  (every recorded grant)\n  \
+argentum permissions revoke ID [OPTIONS]\n  \
 argentum verification list [OPTIONS]\n  \
 argentum verification inspect [OPTIONS]\n  \
 argentum verification approve RUNNER [OPTIONS]\n  \
@@ -11078,6 +11210,7 @@ argentum device forget FINGERPRINT\n  \
 argentum device pair --listen [PORT]|--connect HOST:PORT [--name NAME]\n  \
 argentum device serve [--port PORT]\n  \
 argentum device connect HOST[:PORT]\n\n\
+argentum market list|search|show|add|on|off|remove|key|tools ...  (modules, MCP servers, skills and models; see argentum market help)\n  \
 argentum local status [--json]\n  \
 argentum local install-runtime [--yes]\n  \
 argentum local models [--json]\n  \
@@ -11103,6 +11236,7 @@ sessions    List durable sessions for the current workspace\n  \
 session     Select the active session for the current workspace\n  \
 goal        Manage the active session goal contract\n  \
 harness     Inspect composition, presentation, execution policy, and surfaces\n  \
+market      Find, add and remove modules, MCP servers, skills and models\n  \
 tool        List registered developer tools and current availability\n  \
 desktop     Governed Windows desktop windows: list, inspect, screenshot, invoke, type, keys\n  \
 instructions Preview selected project instruction metadata (--directory RELATIVE_DIRECTORY)\n  \
@@ -12353,7 +12487,7 @@ mod tests {
             parse_args(["device", "pair", "--listen"]),
             Ok(Arguments::Device {
                 action: DeviceAction::Pair {
-                    peer: PairPeer::Listen(PAIRING_PORT),
+                    peer: PairPeer::Listen(argentum_cli::pairing::PAIRING_PORT),
                     ..
                 },
                 ..
@@ -12372,7 +12506,7 @@ mod tests {
         assert!(matches!(
             parse_args(["device", "serve"]),
             Ok(Arguments::Device {
-                action: DeviceAction::Serve(SESSION_PORT),
+                action: DeviceAction::Serve(argentum_cli::remote_server::SESSION_PORT),
                 json: false,
             })
         ));
@@ -12384,8 +12518,6 @@ mod tests {
             }) if address == "192.168.1.20:47911"
         ));
         assert!(parse_args(["device", "serve", "--json"]).is_err());
-        assert_eq!(decode_device_key(&"ab".repeat(32)), Some([0xab; 32]));
-        assert_eq!(decode_device_key("ab"), None);
         assert!(parse_args(["device", "pair"]).is_err());
         assert!(parse_args(["device", "pair", "--listen", "--json"]).is_err());
         assert!(parse_args(["device"]).is_err());
@@ -12599,6 +12731,15 @@ mod tests {
             parse_args(["tool", "list", "--json"]).expect("tool list"),
             Arguments::Tools { json: true, .. }
         ));
+        assert!(matches!(
+            parse_args(["permissions", "allowed", "--json"]).expect("standing approvals"),
+            Arguments::Permissions {
+                action: PermissionAction::Allowed,
+                json: true,
+                ..
+            }
+        ));
+        assert!(parse_args(["permissions", "allowed", "extra"]).is_err());
         assert!(matches!(
             parse_args(["permissions", "list"]).expect("permission list"),
             Arguments::Permissions {
@@ -13361,6 +13502,11 @@ mod tests {
                     && profile.selected
         ));
         assert!(matches!(
+            parse_args(["provider", "remove", "deepseek"]).expect("provider remove"),
+            Arguments::ProviderRemove { provider_id, json: false, .. } if provider_id == "deepseek"
+        ));
+        assert!(parse_args(["provider", "remove"]).is_err());
+        assert!(matches!(
             parse_args(["provider", "select", "local-secondary"])
                 .expect("provider select"),
             Arguments::ProviderSelect { provider_id, .. }
@@ -13567,6 +13713,24 @@ mod tests {
                 json: true,
             }
         ));
+        assert!(matches!(
+            parse_args(["workspace", "list", "--json"]).expect("workspace list"),
+            Arguments::Workspace {
+                action: WorkspaceAction::List,
+                json: true,
+                ..
+            }
+        ));
+        for (word, on_the_list) in [("hide", false), ("show", true)] {
+            assert!(matches!(
+                parse_args(["workspace", word, r"A:\workspace"]).expect("workspace list change"),
+                Arguments::Workspace {
+                    action: WorkspaceAction::Listed { path, listed },
+                    ..
+                } if path == Path::new(r"A:\workspace") && listed == on_the_list
+            ));
+            assert!(parse_args(["workspace", word]).is_err());
+        }
         assert!(matches!(
             parse_args(["workspace", "set", r"A:\workspace"]).expect("workspace set"),
             Arguments::Workspace {

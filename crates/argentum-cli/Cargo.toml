@@ -45,6 +45,7 @@ argentum-speech.workspace = true
 argentum-store.workspace = true
 argentum-tools.workspace = true
 argentum-update.workspace = true
+argentum-view.workspace = true
 argentum-workspaces.workspace = true
 crossterm.workspace = true
 # Pasted and attached pictures are checked, turned upright, shrunk to at most 2000 px

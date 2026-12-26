@@ -159,6 +159,7 @@ pub fn definition(
                     cwd: workspace.to_string_lossy().into_owned(),
                     environment: Default::default(),
                     inputs: Default::default(),
+                    credential_name: None,
                 },
                 ExtensionTrust::ReviewedCurrentUserCode,
             )

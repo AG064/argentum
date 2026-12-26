@@ -346,6 +346,37 @@ The exit code is `0` only when all required checks pass. The full report is prin
 including with `--json`. A failed advisory check leaves the exit code at `0` and sets
 `ready` to false.
 
+## Marketplace
+
+`argentum market` lists, adds and removes the same modules, MCP servers, skills and models
+as the Marketplace of the app. Servers and skills belong to one project, so run it in the
+project folder or pass `--workspace`.
+
+```powershell
+& $exe market search documentation
+& $exe market show context7
+& $exe market add context7
+& $exe market list
+```
+
+- `market search` reads the built-in list and contacts nobody. With `--huggingface` it looks
+  for GGUF models on Hugging Face.
+- `market add` shows where an item comes from and what it can reach, asks for a yes, and
+  turns it on. A server is contacted once to read its tools. A model is downloaded and
+  compared with its published checksum.
+- `market add-server NAME ADDRESS` adds your own MCP server. For a program put it after
+  `--`: `argentum market add-server Files -- npx -y @scope/server C:\data`. A program gets
+  its key in a variable that you name: `--key API_KEY`.
+- `market add-skill FOLDER` copies a folder with a `SKILL.md` into the project.
+- `market tools ID --without write,delete` hides tools of a server from the agent. Each use
+  of the others still follows the access mode of the project.
+- `market key ID` saves another key, and `--remove` deletes it. Keys are typed at a masked
+  prompt and kept in the credential store of the system.
+
+Adding, turning on and entering keys need a person at a terminal. A script or an agent that
+runs these commands gets an error, and nothing changes. `list`, `search`, `show` and `tools`
+take `--json`.
+
 ## Local models
 
 The llama.cpp runtime and each model quantization are separate, optional downloads. Nothing
@@ -570,6 +601,9 @@ few suggest. Shell completion is not included.
 | `compact` | core | Compact or deactivate the active session context |  |
 | `workspace status` | core | Show the persisted workspace selection |  |
 | `workspace set` | core | Set the persisted workspace selection, or the one kept beside a --database |  |
+| `workspace list` | core | List your projects |  |
+| `workspace hide` | core | Take a project off the list and keep its chats |  |
+| `workspace show` | core | Put a project back on the list |  |
 | `sessions` | core | List durable sessions for the current workspace. Read-only while another host owns the database |  |
 | `tool list` | core | List registered developer tools and availability |  |
 | `provider probe` | provider | Probe one configured provider |  |
@@ -582,6 +616,7 @@ few suggest. Shell completion is not included.
 | `provider accounts` | provider | List ChatGPT accounts |  |
 | `provider account` | provider | Select a ChatGPT account |  |
 | `provider logout` | provider | Sign out of a ChatGPT account |  |
+| `provider remove` | provider | Remove a provider from this project |  |
 | `provider select` | provider | Select a provider profile |  |
 | `provider models` | provider | List models for a provider profile, with build identity. Read-only while another host owns the database |  |
 | `provider refresh` | provider | Same as provider models: ask the provider for its current model list |  |
@@ -647,6 +682,7 @@ few suggest. Shell completion is not included.
 | `desktop look` | desktop | List usable windows, or read one window quickly | `desktop-control` build |
 | `desktop run` | desktop | Carry out several steps in one application | `desktop-control` build |
 | `permissions list` | permissions | Inspect permission profiles |  |
+| `permissions allowed` | permissions | List what you allowed for good |  |
 | `permissions select` | permissions | Select a permission profile |  |
 | `permissions grants` | permissions | List approval grants |  |
 | `permissions revoke` | permissions | Revoke an approval grant |  |
@@ -690,6 +726,17 @@ few suggest. Shell completion is not included.
 | `extensions import-draft` | extensions | Save an imported MCP server as an inactive definition | `extensions` build |
 | `extensions key` | extensions | Save a secure extension service key | `extensions` build |
 | `extensions prepare-media` | extensions | Prepare a private extension image directory | `extensions` build |
+| `market list` | market | List what is in this project and on this computer | `extensions` build |
+| `market search` | market | Find modules, servers, skills and models | `extensions` build |
+| `market show` | market | Show what an item is and can reach | `extensions` build |
+| `market add` | market | Add an item and turn it on after a yes | `extensions` build |
+| `market add-server` | market | Add your own MCP server | `extensions` build |
+| `market add-skill` | market | Add a skill from a folder | `extensions` build |
+| `market on` | market | Turn an item on after a yes | `extensions` build |
+| `market off` | market | Turn an item off | `extensions` build |
+| `market remove` | market | Remove an item with its key or files | `extensions` build |
+| `market key` | market | Save or remove the key of an item | `extensions` build |
+| `market tools` | market | Show or choose the tools of a server | `extensions` build |
 | `artifacts tools` | artifacts | List local artifact tools | `artifacts` build |
 | `artifacts inspect` | artifacts | Inspect a local artifact configuration | `artifacts` build |
 | `artifacts serve` | artifacts | Serve a local artifact configuration | `artifacts` build |
@@ -697,8 +744,8 @@ few suggest. Shell completion is not included.
 | `model` | reserved | Reserved model-management alias; use provider models or provider model | Reserved |
 | `profile` | reserved | Reserved profile-management alias; use provider save and provider select | Reserved |
 | `module` | reserved | Reserved module-management alias; use harness module | Reserved |
-| `plugin` | reserved | Reserved plugin-management alias; use extensions install and configure | Reserved |
-| `mcp` | reserved | Reserved MCP server-management alias; use the extensions family | Reserved |
+| `plugin` | reserved | Reserved plugin-management alias; use market | Reserved |
+| `mcp` | reserved | Reserved MCP server-management alias; use the market family | Reserved |
 | `migrate` | reserved | Reserved explicit store-migration command; schema migration runs on open | Reserved |
 | `prompt` | reserved | Reserved prompt-template management | Reserved |
 | `self` | reserved | Reserved self-management command | Reserved |
