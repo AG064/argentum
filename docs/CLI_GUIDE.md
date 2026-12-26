@@ -162,12 +162,16 @@ approval or widen the policy.
 
 In chat:
 
-- `/help` lists the session commands: `/new`, `/fork`, `/back [N]`, `/bring-back`, `/sessions`,
-  `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
+- `/help` lists the session commands: `/new`, `/fork`, `/back [N]`, `/bring-back`,
+  `/btw QUESTION`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
 - `/back` takes your last message and everything after it back and puts its text in the
   composer, so you can change it and send it again. `/back 3` does the same with the third
   last message. Files stay as they are. `/bring-back` undoes it, also after you sent something
   else, and doing it again returns to the newer messages. Nothing is deleted.
+- `/btw QUESTION` asks on the side. The model answers from the session, also while a run
+  works, but it uses no tools, and neither the question nor the answer becomes part of the
+  session. The next `/btw` knows the ones before it. `/btw stop` ends an answer. The tokens
+  count like any other request.
 - `/providers`, `/models`, `/setup`, `/context`, `/tools`, `/verification` and `/sessions`
   open selectable panels. `/changes` reviews recorded changes and verification.
 - `/thinking off`, `/thinking low`, `/thinking high` and `/thinking max` set how much the
@@ -587,6 +591,7 @@ few suggest. Shell completion is not included.
 | `chat` | core | Open the interactive terminal shell |  |
 | `setup` | core | Run deterministic first-run onboarding |  |
 | `doctor` | core | Read-only workspace, database, provider, harness and recovery diagnostics |  |
+| `page` | core | Read a web page as text |  |
 | `serve` | core | Keep one runtime alive and exchange protocol v1 JSONL on stdin/stdout |  |
 | `run` | core | Submit one task and stream its output |  |
 | `result` | core | Read one settled run result without launching work |  |
@@ -641,6 +646,7 @@ few suggest. Shell completion is not included.
 | `session unarchive` | session | Unarchive a session |  |
 | `session title` | session | Set a session title |  |
 | `session fork` | session | Fork a session, or only its messages up to one run with `--through RUN_ID`. It asks to confirm in a terminal; without one, add `--json` |  |
+| `session ask` | session | Ask about a session without changing it |  |
 | `session back` | session | Take a message and everything after it back, named by its run |  |
 | `session bring-back` | session | Undo the last `session back` |  |
 | `session leave-out` | session | Keep a message, and all that was done for it, from the model |  |

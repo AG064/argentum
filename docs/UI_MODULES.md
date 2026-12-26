@@ -54,10 +54,8 @@ opened. Every part can be switched off by itself. Modules are harness surfaces
 | `trajectory` | Side panel | The saved record of one session |
 | `requests` | Side panel | Every model request in this session: when, how long, which endpoint, and what filled its context. Kept for this session only |
 
-`files`, `terminal`, and `preview` are listed in Settings as coming soon. `browser`
-works in development builds and is listed as coming soon in release
-builds, as is the `browser.reader` permission. In a release build a link in chat
-shows a notice instead of opening.
+`terminal` and `preview` are listed in Settings as coming soon. `browser` shows
+pages only while the Page reader module is on.
 
 Module sets (`module_profile`) switch several at once: `focused` (shown as
 Minimal), `standard`, `review`, `trace`, and `full` (shown as Everything). The
@@ -102,14 +100,15 @@ separately, by the persisted project policy.
 - The `browser` module fetches only after a user action, and only when
   the `browser.reader` capability allows it. It is off by default.
 
-### What the Browser module is
+### What the Page reader is
 
-The Browser is a reader, not a web engine. It fetches a page once over http or
+It is a reader, not a web engine. It fetches a page once over http or
 https, keeps no cookies, runs no script, and reduces the page to text blocks.
 Argentum has no JavaScript runtime and no path that runs web content
-(see `SECURITY.md`). Sites that need JavaScript will not work in it. Page content stays in a transient event, is never
-stored, and never reaches a model. Links in chat open here only on a direct click
-and never hand off to another program.
+(see `SECURITY.md`). Sites that need JavaScript will not work in it. Page content
+is never stored, and no part of it reaches a model unless the owner selects it
+and puts it into a message. Links in chat open here on a direct click while the
+module is on. `argentum page ADDRESS` prints the same text in a terminal.
 
 ### What Git cannot fully prevent
 
