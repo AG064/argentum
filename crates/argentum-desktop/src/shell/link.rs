@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use argentum_view::{
     desk::{News, Order, problem},
     domain::{AppEvent, RunId},
+    first::Folder,
     jobs::{Report, Update},
 };
 use gpui::{Context, SharedString};
@@ -142,8 +143,28 @@ impl Shell {
             }
         }
         let chat = self.desk.open();
-        self.settings
-            .update(cx, |settings, _| settings.set_chat(chat));
+        let folder = self.folder();
+        self.settings.update(cx, |settings, cx| {
+            settings.set_chat(chat);
+            settings.first_folder(folder, cx);
+        });
+    }
+
+    /// How the choice of the folder stands.
+    fn folder(&self) -> Folder {
+        if let Some(project) = self.desk.project() {
+            let path = project.workspace_root.display().to_string();
+            Folder::Here {
+                name: project.name.clone(),
+                path: path.trim_start_matches(r"\\?\").to_owned(),
+            }
+        } else if let Some(why) = self.desk.not_started() {
+            Folder::Not(why.to_owned())
+        } else if self.desk.needs_project() {
+            Folder::Wanted
+        } else {
+            Folder::Opening
+        }
     }
 
     pub(super) fn pass(&mut self, order: Order, cx: &mut Context<Self>) {

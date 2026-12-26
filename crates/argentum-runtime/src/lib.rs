@@ -103,6 +103,7 @@ mod diagnostics;
 mod extensions;
 mod hooks;
 mod imports;
+pub use imports::import_home;
 pub mod learning;
 mod limits_settings;
 mod memory;
@@ -613,6 +614,8 @@ pub struct RuntimeService {
     long_output: Arc<argentum_tools::long_output::LongOutputStore>,
     /// The credential store of this computer, for the keys of web search services.
     credentials: search_keys::Credentials,
+    /// Where the account settings of other agents are.
+    import_home: Arc<Mutex<Option<PathBuf>>>,
     provider_model_catalogs: Arc<Mutex<BTreeMap<String, Vec<DomainProviderModel>>>>,
     /// The model a session uses instead of the selected one, as
     /// `(profile id, model)`. In memory only; see `session_model`.
@@ -1113,6 +1116,7 @@ impl RuntimeService {
                 long_output_root,
             )),
             credentials: Default::default(),
+            import_home: Default::default(),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_files: Arc::new(Mutex::new(BTreeMap::new())),
@@ -1188,6 +1192,7 @@ impl RuntimeService {
                 long_output_root,
             )),
             credentials: Default::default(),
+            import_home: Default::default(),
             provider_model_catalogs: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_images: Arc::new(Mutex::new(BTreeMap::new())),
             prompt_files: Arc::new(Mutex::new(BTreeMap::new())),

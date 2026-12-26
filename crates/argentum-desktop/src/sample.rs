@@ -250,17 +250,31 @@ impl Stage {
         stage
     }
 
+    /// A window that was never used, before and after its first folder is chosen.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn never_used(look: UiPreferences) -> Self {
+        let mut stage = Self::new(look);
+        stage.chats.clear();
+        stage.profiles = vec![profile(HERE, "This computer", "", true)];
+        stage.kept.never_used();
+        stage
+    }
+
     /// Everything the runtime reports when a project opens.
     pub fn start(&self) -> Script {
         let mut script = vec![
-            at_once(self.workspace(self.chats[1].id)),
-            at_once(self.conversation(1)),
             at_once(AppEvent::ProviderProfilesSnapshot {
                 profiles: self.profiles.clone(),
             }),
             at_once(self.harness()),
             at_once(self.models("deepseek".into())),
         ];
+        if let Some(chat) = self.chats.get(1) {
+            script.insert(0, at_once(self.workspace(Some(chat.id))));
+            script.insert(1, at_once(self.conversation(1)));
+        } else {
+            script.insert(0, at_once(self.workspace(None)));
+        }
         script.extend(self.kept.start().into_iter().map(at_once));
         script.push((0, News::Ready));
         script
@@ -281,7 +295,7 @@ impl Stage {
         chat.files.retain(|file| file.run_id == run);
     }
 
-    fn workspace(&self, active: SessionId) -> AppEvent {
+    fn workspace(&self, active: Option<SessionId>) -> AppEvent {
         AppEvent::WorkspaceStateLoaded(WorkspaceSnapshot {
             project: self.project.clone(),
             sessions: self
@@ -297,7 +311,7 @@ impl Stage {
                     files_changed: 0,
                 })
                 .collect(),
-            active_session_id: Some(active),
+            active_session_id: active,
         })
     }
 
@@ -564,7 +578,7 @@ impl Stage {
                     files: Vec::new(),
                 });
                 let chat = self.chats.len() - 1;
-                script.push(at_once(self.workspace(self.chats[chat].id)));
+                script.push(at_once(self.workspace(Some(self.chats[chat].id))));
                 script.push((
                     0,
                     News::Sending {
@@ -678,12 +692,19 @@ impl Stage {
             .iter()
             .find(|one| one.id == HERE && one.selected);
         let used = used.map(|one| one.model.clone());
+        // Until a provider is added there is only this one.
+        let only = used.is_some() && self.profiles.len() == 1;
         let used = used.filter(|used| here.iter().any(|(id, _)| id == used));
         self.profiles.retain(|profile| profile.id != HERE);
-        if let Some((first, _)) = here.first() {
-            let model = used.as_ref().unwrap_or(first);
-            self.profiles
-                .push(profile(HERE, "This computer", model, used.is_some()));
+        if only || !here.is_empty() {
+            let first = here.first().map_or("", |(id, _)| id.as_str());
+            let model = used.as_deref().unwrap_or(first);
+            self.profiles.push(profile(
+                HERE,
+                "This computer",
+                model,
+                only || used.is_some(),
+            ));
         }
         self.here = here;
         vec![
@@ -707,6 +728,17 @@ impl Stage {
                 return vec![(0, News::Output { call, text })];
             }
             Order::Job(job) => return self.job(job),
+            Order::Project(folder) => {
+                self.project.name = folder
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.project.workspace_root = folder;
+                let mut script = self.start();
+                // A folder takes a moment to open.
+                script[0].0 = 300;
+                return script;
+            }
             Order::App(command) => command,
             _ => return Script::new(),
         };

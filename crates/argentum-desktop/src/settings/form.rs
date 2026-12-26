@@ -222,7 +222,7 @@ impl Settings {
                 let size = needed(2, "How much can the model hold?")?;
                 let size = tokens(&size).ok_or((2, "From 1,024 to 100 million tokens"))?;
                 let taken = |id: &str| self.known.profile(id).is_some();
-                let profile = own_server(&address, &model, taken, !self.has_usable())
+                let profile = own_server(&address, &model, taken, !self.known.can_answer())
                     .ok_or((0, "Starts with http:// or https://"))?;
                 let profile_id = profile.id.clone();
                 vec![
@@ -251,19 +251,6 @@ impl Settings {
             Form::Pair => vec![Order::Job(Job::FindDevice {
                 address: needed(0, "Type an address first")?,
             })],
-        })
-    }
-
-    /// Whether a model can answer already, so that a new provider does not take over.
-    pub fn has_usable(&self) -> bool {
-        self.known.selected().is_some_and(|profile| {
-            if self.known.wants_key(&profile.id) {
-                self.known.has_key(&profile.id)
-            } else {
-                self.known.tested.get(&profile.id).is_none_or(|t| t.works)
-                    && (profile.id != argentum_view::domain::DEFAULT_PROVIDER_ID
-                        || self.known.engine.running.is_some())
-            }
         })
     }
 

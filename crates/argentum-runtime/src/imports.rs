@@ -9,6 +9,7 @@
 //! granted, approved or turned on.
 
 use std::path::PathBuf;
+use std::sync::PoisonError;
 
 use argentum_domain::imports::ImportResultView;
 use argentum_domain::AppEvent;
@@ -22,8 +23,22 @@ pub fn import_home() -> Option<PathBuf> {
 }
 
 impl RuntimeService {
+    /// Where the account settings of other agents are looked for. Without a folder
+    /// only the project is searched.
+    pub fn set_import_home(&self, home: Option<PathBuf>) {
+        *self
+            .import_home
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = home;
+    }
+
     fn scan_imports(&self) -> ImportScan {
-        argentum_import::scan(import_home().as_deref(), self.workspace.root())
+        let home = self
+            .import_home
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        argentum_import::scan(home.as_deref(), self.workspace.root())
     }
 
     pub(super) fn publish_import_scan(

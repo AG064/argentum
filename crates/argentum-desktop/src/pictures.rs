@@ -299,9 +299,83 @@ fn starts(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_start(cx);
 }
 
-fn no_project(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
-    shell.show_start(cx);
-    shell.hear_one(News::NoProject, cx);
+/// A window that was never used, after so many steps of the first start.
+fn first_start(shell: &mut Shell, steps: usize, window: &mut Window, cx: &mut Context<Shell>) {
+    let look = shell.settings().read(cx).book().look().clone();
+    shell.never_used(look, cx);
+    if steps == 0 {
+        return;
+    }
+    shell.show_project_for_picture("C:\\Users\\Sam\\projects\\garden", cx);
+    // What other apps have is known a moment later.
+    cx.defer_in(window, move |shell, window, cx| {
+        for _ in 1..steps {
+            let settings = shell.settings().clone();
+            settings.update(cx, |settings, cx| settings.first_on(window, cx));
+        }
+    });
+}
+
+macro_rules! first_start {
+    ($name:ident, $steps:expr) => {
+        fn $name(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+            first_start(shell, $steps, window, cx);
+        }
+    };
+}
+
+first_start!(no_project, 0);
+first_start!(first_model, 1);
+first_start!(first_freedom, 2);
+first_start!(first_bring, 3);
+first_start!(first_look, 4);
+
+fn first_order(shell: &mut Shell, job: argentum_view::jobs::Job, cx: &mut Context<Shell>) {
+    shell.pass_for_picture(argentum_view::desk::Order::Job(job), cx);
+}
+
+fn first_ready(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    first_start(shell, 1, window, cx);
+    let key = Some(argentum_view::jobs::Secret::new("sample"));
+    let preset = "deepseek".into();
+    first_order(
+        shell,
+        argentum_view::jobs::Job::AddProvider { preset, key },
+        cx,
+    );
+}
+
+/// The model of this computer is on its way.
+fn first_here(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    use argentum_view::{first::for_this_computer, jobs::Report, market::By};
+    first_start(shell, 1, window, cx);
+    let shelf = shell.shelf().clone();
+    let id = shelf.update(cx, |shelf, _| {
+        let (item, variant) = for_this_computer(shelf).expect("a model");
+        let (id, variant) = (item.id.clone(), variant.id.clone());
+        shelf.get(&id, &variant, By::Owner).expect("it can be had");
+        id
+    });
+    let total = shelf.read(cx).loading(&id).map_or(0, |one| one.total);
+    let news = News::Report(Report::Coming {
+        item: id.to_string(),
+        step: argentum_view::jobs::Step::Downloading,
+        done: total / 5 * 2,
+        total,
+    });
+    shell.hear_one(news, cx);
+}
+
+fn first_home(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    first_start(shell, 6, window, cx);
+}
+
+fn first_full(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    first_start(shell, 2, window, cx);
+    cx.defer_in(window, |shell, _, cx| {
+        let settings = shell.settings().clone();
+        settings.update(cx, |settings, cx| settings.ask_for_picture(cx));
+    });
 }
 
 fn not_started(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
@@ -706,6 +780,19 @@ const SCENES: &[Scene] = &[
     scene("notice-dark", "argentum", 1., WIDE, notice),
     scene("notice-light", "silver", 1., WIDE, notice),
     scene("start-dark", "argentum", 1., WIDE, starts),
+    scene("first-model", "argentum", 1., WIDE, first_model),
+    scene("first-model-light", "silver", 1., WIDE, first_model),
+    scene("first-ready", "argentum", 1., WIDE, first_ready),
+    scene("first-here", "argentum", 1., WIDE, first_here),
+    scene("first-freedom", "argentum", 1., WIDE, first_freedom),
+    scene("first-freedom-light", "silver", 1., WIDE, first_freedom),
+    scene("first-full", "argentum", 1., WIDE, first_full),
+    scene("first-bring", "argentum", 1., WIDE, first_bring),
+    scene("first-look", "argentum", 1., WIDE, first_look),
+    scene("first-look-light", "silver", 1., WIDE, first_look),
+    scene("first-home", "argentum", 1., WIDE, first_home),
+    scene("first-small", "argentum", 1.5, (560., 760.), first_freedom),
+    scene("start-none-large", "argentum", 2., WIDE, no_project),
     scene("start-none", "argentum", 1., WIDE, no_project),
     scene("start-none-light", "silver", 1., WIDE, no_project),
     scene("start-failed", "argentum", 1., WIDE, not_started),

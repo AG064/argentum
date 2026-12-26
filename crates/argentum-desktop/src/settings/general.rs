@@ -45,6 +45,9 @@ impl Settings {
                 vec![
                     self.go(None, "Projects", project, Place::Projects, cx),
                     self.go(None, "Bring in from another app", None, Place::BringIn, cx),
+                    self.opens(None, "Set up again".into(), None, cx, |this, _, cx| {
+                        this.set_up_again(cx)
+                    }),
                 ],
                 cx,
             ),

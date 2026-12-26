@@ -109,7 +109,7 @@ interface is in the catalog, with one role each.
 | Place | Content |
 | --- | --- |
 | Sidebar | Project, New chat, Search, Marketplace, sessions by day, Settings |
-| First start | One screen: project folder, model, and what can be brought in from another app |
+| First start | One question a page, with a picture of the window beside it that fills in |
 | Conversation | Messages, one folded line for finished work, changed files, a line where older messages were summarized |
 | Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent |
 | Message box | Add, model, thinking level, permission mode, context ring, talk, send or stop |
@@ -267,6 +267,33 @@ State: all of this exists in the new window. The items, sizes, checksums and pri
 are real and were checked on December 25, 2026. What is installed is sample data,
 and nothing is downloaded yet: the runtime is connected in a later change. Of the
 search services only SearXNG works in the runtime today.
+
+## First start
+
+It opens by itself where nothing was chosen yet, and never again after that. Settings >
+General > Set up again brings it back.
+
+| Page | What it asks |
+| --- | --- |
+| Folder | Open a project folder, or start in a new one under Documents |
+| Model | ChatGPT plan, a model on this computer, or a key for a provider |
+| Permissions | One of the four modes. Full access needs a second yes |
+| Other apps | Servers, skills and commands from Claude Code, Codex and OpenCode. Left out when there are none |
+| Look | Theme, text size, how much is shown |
+
+- Every page but the folder can be skipped. What was skipped is offered again where it
+  is needed: a row above the message box says that no model can answer and how to change
+  that.
+- The picture beside the questions is the window in small. What is not chosen yet is a
+  grey bar, and each answer takes its place. It shows what the chosen mode asks for.
+- A model that downloads does not hold anyone up. The row above the message box shows
+  how far it is and then offers to start it.
+- The model offered for this computer is the first tested one that fits its graphics
+  memory, or the smallest that runs at all.
+- Other apps' settings are only read, on this computer, and nothing of them is brought
+  in without the button. What is brought in is off.
+
+`argentum setup` asks the same in a terminal.
 
 ## Help site
 

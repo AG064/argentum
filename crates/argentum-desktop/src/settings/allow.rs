@@ -41,20 +41,7 @@ impl Settings {
                 .into_any_element(),
         ];
         if let Some(Asked::Mode(mode)) = self.asked {
-            sections.push(self.asks(
-                Question {
-                    title: match mode {
-                        Mode::Developer => "Turn on Developer?".into(),
-                        _ => "Turn on Full access?".into(),
-                    },
-                    command: None,
-                    facts: Vec::new(),
-                    text: mode_warning(mode).into(),
-                    yes: "Turn on",
-                },
-                cx,
-                move |this, cx| this.set_mode(mode, cx),
-            ));
+            sections.push(self.mode_question(mode, cx));
         }
         let now = self.known.mode();
         if now == Some(Mode::Custom) {
@@ -142,8 +129,25 @@ impl Settings {
         sections
     }
 
+    pub(super) fn mode_question(&self, mode: Mode, cx: &mut Context<Self>) -> AnyElement {
+        self.asks(
+            Question {
+                title: match mode {
+                    Mode::Developer => "Turn on Developer?".into(),
+                    _ => "Turn on Full access?".into(),
+                },
+                command: None,
+                facts: Vec::new(),
+                text: mode_warning(mode).into(),
+                yes: "Turn on",
+            },
+            cx,
+            move |this, cx| this.set_mode(mode, cx),
+        )
+    }
+
     /// The two modes that ask nothing need a clear yes.
-    fn choose(&mut self, mode: Mode, cx: &mut Context<Self>) {
+    pub(super) fn choose(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.known.mode() == Some(mode) {
             return;
         }

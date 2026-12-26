@@ -33,11 +33,21 @@ fn a_command_is_asked_for_and_runs_after_a_click() {
     let proof = root.path().join("project").join("proof.txt");
     let (host, news) = Host::start(source(&root));
     let mut desk = Desk::with(Source::Host(host.orders(), news));
-    until(&mut desk, "the start", |desk| desk.sees("Project project"));
+    // A folder that was never used starts with its model.
+    until(&mut desk, "the start", |desk| desk.sees("Connect a model"));
+    assert!(desk.sees("Skip"));
     connect(&host.orders(), &model);
     until(&mut desk, "the model", |desk| {
         desk.shell(|shell, _, _| shell.desk().model() == Some("stand-in"))
     });
+    until(&mut desk, "an answer to the step", |desk| {
+        desk.sees("Continue")
+    });
+    while !desk.sees("Start") {
+        desk.click("Continue");
+    }
+    desk.click("Start");
+    assert!(desk.sees("Project project"));
 
     desk.shell(|shell, window, cx| {
         let field = shell.field().clone();
@@ -57,5 +67,14 @@ fn a_command_is_asked_for_and_runs_after_a_click() {
     assert!(!desk.sees("Run this command?"));
     desk.click("More for Please run it");
     assert!(desk.sees("Rename"));
+    host.close();
+
+    // The first start does not come again.
+    let (host, news) = Host::start(source(&root));
+    let mut desk = Desk::with(Source::Host(host.orders(), news));
+    until(&mut desk, "the second start", |desk| {
+        desk.sees("Please run it")
+    });
+    assert!(!desk.sees("Continue") && !desk.sees("Skip"));
     host.close();
 }

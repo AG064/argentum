@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod chats;
+mod first;
 mod market;
 mod voice;
 mod whole;

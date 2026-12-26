@@ -16,7 +16,7 @@ use crate::{sample::Stage, shell::Open};
 
 impl Desk {
     /// What was handed over since the last look.
-    fn sent(&mut self) -> Vec<Order> {
+    pub(super) fn sent(&mut self) -> Vec<Order> {
         self.shell(|shell, _, _| std::mem::take(&mut shell.sent))
     }
 
@@ -37,7 +37,7 @@ impl Desk {
         self.shell(|shell, _, _| shell.desk().ask().is_some())
     }
 
-    fn write(&mut self, text: &str) {
+    pub(super) fn write(&mut self, text: &str) {
         self.shell(|shell, window, cx| {
             shell
                 .field()
@@ -343,13 +343,9 @@ fn older_messages_come_in_front_and_nothing_moves() {
 // With a runtime
 
 #[test]
-fn the_window_says_what_is_missing_before_there_is_a_project() {
+fn the_window_says_why_it_could_not_start() {
     let (mut desk, news, mut taken) = connected();
     assert!(desk.spot("Message").is_none(), "nothing to write to yet");
-    news.send(News::NoProject).unwrap();
-    desk.draw();
-    assert!(desk.spot("Choose a folder").is_some());
-
     news.send(News::NotStarted("Argentum is already open.".into()))
         .unwrap();
     desk.draw();

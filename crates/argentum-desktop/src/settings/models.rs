@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     icons::{icon, icon_at},
-    kit::{bar, icon_button, input, live_dot, name, row},
+    kit::{bar, button_for, icon_button, input, live_dot, name, row},
     market::At,
     theme::theme,
 };
@@ -155,7 +155,12 @@ impl Settings {
         )
     }
 
-    fn sign_in(&self, provider: &str, there: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn sign_in(
+        &self,
+        provider: &str,
+        there: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let look = theme(cx).clone();
         let provider = provider.to_owned();
         match &self.known.sign_in {
@@ -293,8 +298,8 @@ impl Settings {
                 .when(!testing, |state| {
                     state.child(self.press("test", "Test", cx, move |this, _, cx| {
                         this.testing = Some(id.clone());
-                        let provider_id = id.to_string();
-                        this.command(AppCommand::ProbeProvider { provider_id }, cx);
+                        let order = this.known.try_out(&id);
+                        this.order(order, cx);
                         cx.notify();
                     }))
                 }),
@@ -467,7 +472,7 @@ impl Settings {
         sections
     }
 
-    fn preset_row(
+    pub(super) fn preset_row(
         &self,
         preset: &ProviderPresetSummary,
         cx: &mut Context<Self>,
@@ -507,14 +512,17 @@ impl Settings {
             return rows;
         }
         let (local, preset_id) = (preset.local, preset.id.clone());
-        let add = self.press(format!("add {id}"), "Add", cx, move |this, window, cx| {
-            if local {
-                let preset = preset_id.clone();
-                this.job(Job::AddProvider { preset, key: None }, cx);
-            } else {
-                this.open_form(form.clone(), window, cx);
-            }
-        });
+        let named = format!("Add {}", preset.label);
+        let add = button_for(SharedString::from(format!("add {id}")), "Add", named, cx).on_click(
+            cx.listener(move |this, _, window, cx| {
+                if local {
+                    let preset = preset_id.clone();
+                    this.job(Job::AddProvider { preset, key: None }, cx);
+                } else {
+                    this.open_form(form.clone(), window, cx);
+                }
+            }),
+        );
         vec![row(label, add, cx).into_any_element()]
     }
 
@@ -566,23 +574,7 @@ impl Settings {
                 },
             ));
         }
-        if let Start::Asks { name, facts } = &self.known.start {
-            let facts = facts
-                .iter()
-                .map(|(what, value)| ((*what).into(), value.clone().into()))
-                .collect();
-            sections.push(self.asks(
-                Question {
-                    title: format!("Start {}?", file_name(name)).into(),
-                    command: None,
-                    facts,
-                    text: "Runs until you stop it or close Argentum.".into(),
-                    yes: "Start",
-                },
-                cx,
-                |this, cx| this.job(Job::StartModel, cx),
-            ));
-        }
+        sections.extend(self.start_asks(cx));
         let mut models: Vec<AnyElement> = self
             .known
             .engine
@@ -628,6 +620,28 @@ impl Settings {
             cx,
         ));
         sections
+    }
+
+    /// What would run, before it does.
+    pub(super) fn start_asks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Start::Asks { name, facts } = &self.known.start else {
+            return None;
+        };
+        let facts = facts
+            .iter()
+            .map(|(what, value)| ((*what).into(), value.clone().into()))
+            .collect();
+        Some(self.asks(
+            Question {
+                title: format!("Start {}?", file_name(name)).into(),
+                command: None,
+                facts,
+                text: "Runs until you stop it or close Argentum.".into(),
+                yes: "Start",
+            },
+            cx,
+            |this, cx| this.job(Job::StartModel, cx),
+        ))
     }
 
     fn local_model(&self, model: &LocalModel, cx: &mut Context<Self>) -> AnyElement {
