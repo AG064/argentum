@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::{
     access::Mode,
     follow::{record, Follow, Stored},
+    jobs::{Job, Report},
     turn::{Act, Change, Outcome, Phase, Problem, Turn},
 };
 
@@ -65,6 +66,7 @@ pub enum Order {
     },
     /// Works in another folder.
     Project(PathBuf),
+    Job(Job),
     /// Tries once more to open what could not be opened.
     Again,
 }
@@ -107,6 +109,8 @@ pub enum News {
         call: ToolCallId,
         text: String,
     },
+    /// What came of a job.
+    Report(Report),
     /// Another project could not be opened, so the one before it is open again.
     NotOpened(String),
     /// An order failed.
@@ -1005,6 +1009,8 @@ impl Desk {
                 self.notice = Some(problem(&error));
                 self.failed = Some(*order);
             }
+            // The pages that asked for it say so themselves.
+            News::Report(_) => {}
             News::NotOpened(why) => {
                 self.notice = Some(Problem {
                     text: why,

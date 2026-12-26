@@ -1,35 +1,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! What was always allowed, in an order people can read: where it counts, then the
+//! What was allowed for good, in an order people can read: where it counts, then the
 //! program. Not one long list.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Command,
-    Website,
-    Files,
-}
+use argentum_domain::AuditId;
+pub use argentum_domain::StandingKind as Kind;
 
 /// Where an approval counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Where {
+    /// The chat that is open.
     Chat,
-    Project(String),
-    Everywhere,
+    /// This project, in every chat.
+    Project,
+    OtherChat(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Allowed {
-    pub id: u64,
+    pub id: AuditId,
     pub place: Where,
     pub kind: Kind,
     /// The program of a command. Empty for others.
     pub program: String,
-    /// The command, the site or the folder, as it was approved.
+    /// The command, the address or the file, exactly as it was approved.
     pub what: String,
-    pub days_since_use: u32,
+    /// Days since it was used, or since it was approved when it never was.
+    pub days: u32,
     pub uses: u32,
+}
+
+/// The program a command starts, without its folder.
+pub fn program(command: &str) -> String {
+    let command = command.trim_start();
+    let first = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next(),
+        None => command.split_whitespace().next(),
+    };
+    let name = first.unwrap_or_default().rsplit(['/', '\\']).next();
+    let name = name.unwrap_or_default();
+    name.strip_suffix(".exe").unwrap_or(name).to_owned()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,7 +79,7 @@ impl Filter {
             Self::Commands => allowed.kind == Kind::Command,
             Self::Websites => allowed.kind == Kind::Website,
             Self::Files => allowed.kind == Kind::Files,
-            Self::Unused => allowed.days_since_use >= 30,
+            Self::Unused => allowed.days >= 30,
         }
     }
 }
@@ -81,7 +92,7 @@ pub enum Line {
 }
 
 impl Line {
-    pub fn ids(&self) -> Vec<u64> {
+    pub fn ids(&self) -> Vec<AuditId> {
         match self {
             Self::One(one) => vec![one.id],
             Self::Program { all, .. } => all.iter().map(|one| one.id).collect(),
@@ -93,27 +104,27 @@ impl Line {
 pub struct Group {
     pub place: Where,
     pub label: String,
-    /// Other projects start closed.
+    /// Other chats start closed.
     pub open: bool,
     pub lines: Vec<Line>,
 }
 
 impl Group {
-    pub fn ids(&self) -> Vec<u64> {
+    pub fn ids(&self) -> Vec<AuditId> {
         self.lines.iter().flat_map(Line::ids).collect()
     }
 }
 
-/// This chat, this project, every project, then other projects by name.
-pub fn groups(all: &[Allowed], project: &str, filter: Filter, search: &str) -> Vec<Group> {
+/// This chat, this project, then other chats by name.
+pub fn groups(all: &[Allowed], filter: Filter, search: &str) -> Vec<Group> {
     let search = search.trim().to_lowercase();
     let mut found: Vec<&Allowed> = all
         .iter()
         .filter(|one| filter.takes(one) && one.what.to_lowercase().contains(&search))
         .collect();
     found.sort_by(|a, b| {
-        a.days_since_use
-            .cmp(&b.days_since_use)
+        a.days
+            .cmp(&b.days)
             .then(b.uses.cmp(&a.uses))
             .then(a.what.cmp(&b.what))
     });
@@ -125,9 +136,8 @@ pub fn groups(all: &[Allowed], project: &str, filter: Filter, search: &str) -> V
     }
     places.sort_by_key(|place| match place {
         Where::Chat => (0, ""),
-        Where::Project(name) if name == project => (1, ""),
-        Where::Everywhere => (2, ""),
-        Where::Project(name) => (3, name.as_str()),
+        Where::Project => (1, ""),
+        Where::OtherChat(name) => (2, name.as_str()),
     });
     places
         .into_iter()
@@ -152,16 +162,14 @@ pub fn groups(all: &[Allowed], project: &str, filter: Filter, search: &str) -> V
                     None => lines.push(Line::One((*one).clone())),
                 }
             }
-            let own = *place == Where::Project(project.to_owned());
             Group {
                 label: match place {
                     Where::Chat => "This chat".to_owned(),
-                    Where::Everywhere => "Every project".to_owned(),
-                    Where::Project(name) => name.clone(),
+                    Where::Project => "This project".to_owned(),
+                    Where::OtherChat(name) => name.clone(),
                 },
                 // A search or a filter shows what it found.
-                open: own
-                    || !matches!(place, Where::Project(_))
+                open: !matches!(place, Where::OtherChat(_))
                     || filter != Filter::All
                     || !search.is_empty(),
                 place: place.clone(),
@@ -186,42 +194,37 @@ pub fn ago(days: u32) -> String {
 mod tests {
     use super::*;
 
+    fn id(number: u128) -> AuditId {
+        AuditId::from_u128(number)
+    }
+
     fn some() -> Vec<Allowed> {
-        let here = || Where::Project("argentum".into());
+        let here = Where::Project;
+        let other = Where::OtherChat("Fix the site".into());
         [
-            (here(), Kind::Command, "cargo", "cargo test", 0, 42),
-            (here(), Kind::Command, "cargo", "cargo clippy", 0, 17),
-            (here(), Kind::Command, "gh", "gh pr view", 4, 9),
-            (
-                here(),
-                Kind::Command,
-                "cargo",
-                "cargo build --release",
-                41,
-                3,
-            ),
-            (here(), Kind::Website, "", "docs.rs", 0, 28),
-            (here(), Kind::Website, "", "crates.io", 2, 28),
-            (Where::Everywhere, Kind::Command, "rg", "rg", 0, 210),
-            (
-                Where::Project("website".into()),
-                Kind::Command,
-                "npm",
-                "npm test",
-                53,
-                4,
-            ),
-            (Where::Chat, Kind::Files, "", "Delete in target", 0, 2),
+            (&here, Kind::Command, "cargo test", 0, 42),
+            (&here, Kind::Command, "cargo clippy", 0, 17),
+            (&here, Kind::Command, "gh pr view", 4, 9),
+            (&here, Kind::Command, "cargo build --release", 41, 3),
+            (&here, Kind::Website, "docs.rs", 0, 28),
+            (&here, Kind::Website, "crates.io", 2, 28),
+            (&here, Kind::Command, "rg", 0, 210),
+            (&other, Kind::Command, "npm test", 53, 4),
+            (&Where::Chat, Kind::Files, "Every change to files", 0, 2),
         ]
         .into_iter()
         .enumerate()
-        .map(|(ix, (place, kind, program, what, days, uses))| Allowed {
-            id: ix as u64,
-            place,
+        .map(|(ix, (place, kind, what, days, uses))| Allowed {
+            id: id(ix as u128),
+            place: place.clone(),
             kind,
-            program: program.into(),
+            program: if kind == Kind::Command {
+                program(what)
+            } else {
+                String::new()
+            },
             what: what.into(),
-            days_since_use: days,
+            days,
             uses,
         })
         .collect()
@@ -229,15 +232,14 @@ mod tests {
 
     #[test]
     fn places_come_in_order_and_programs_share_a_line() {
-        let groups = groups(&some(), "argentum", Filter::All, "");
+        let groups = groups(&some(), Filter::All, "");
         let labels: Vec<_> = groups.iter().map(|g| (g.label.as_str(), g.open)).collect();
         assert_eq!(
             labels,
             [
                 ("This chat", true),
-                ("argentum", true),
-                ("Every project", true),
-                ("website", false)
+                ("This project", true),
+                ("Fix the site", false)
             ]
         );
         let names: Vec<_> = groups[1]
@@ -249,25 +251,41 @@ mod tests {
             })
             .collect();
         // Two sites are two lines: only programs are put together.
-        assert_eq!(names, ["cargo 3", "docs.rs", "crates.io", "gh pr view"]);
+        assert_eq!(
+            names,
+            ["rg", "cargo 3", "docs.rs", "crates.io", "gh pr view"]
+        );
         let mut ids: Vec<_> = groups.iter().flat_map(Group::ids).collect();
         ids.sort_unstable();
-        assert_eq!(ids, (0..9).collect::<Vec<_>>());
+        assert_eq!(ids, (0..9).map(id).collect::<Vec<_>>());
     }
 
     #[test]
     fn a_filter_shows_only_what_it_names() {
-        let unused = groups(&some(), "argentum", Filter::Unused, "");
+        let unused = groups(&some(), Filter::Unused, "");
         let ids: Vec<_> = unused.iter().flat_map(Group::ids).collect();
-        assert_eq!(ids, [3, 7]);
+        assert_eq!(ids, [id(3), id(7)]);
         assert!(unused.iter().all(|group| group.open));
-        let found = groups(&some(), "argentum", Filter::All, "CARGO");
+        let found = groups(&some(), Filter::All, "CARGO");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].ids().len(), 3);
-        assert!(groups(&some(), "argentum", Filter::Websites, "cargo").is_empty());
+        assert!(groups(&some(), Filter::Websites, "cargo").is_empty());
         assert_eq!(
             (ago(0), ago(4), ago(41)),
             ("Today".into(), "4 days ago".into(), "1 month ago".into())
         );
+    }
+
+    #[test]
+    fn a_program_is_named_without_its_folder() {
+        for (command, name) in [
+            ("cargo test --workspace", "cargo"),
+            ("\"C:\\Program Files\\Git\\bin\\git.exe\" status", "git"),
+            ("/usr/bin/env python", "env"),
+            (".\\build.ps1 -Fast", "build.ps1"),
+            ("", ""),
+        ] {
+            assert_eq!(program(command), name, "{command}");
+        }
     }
 }

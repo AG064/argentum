@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+use argentum_domain::{
+    usage_settings::ModelPrice, AuditId, Capability, GrantScope, GrantSubject,
+    HarnessExecutionPolicy, LayoutProfile, ProjectId, ProviderKind, SessionId, StandingKind,
+};
+use argentum_harness::{HarnessFacts, HarnessRegistry};
+use time::{macros::date, OffsetDateTime};
+
+use super::*;
+use crate::{approvals::Where, desk::Choice};
+
+fn profile(id: &str, model: &str, selected: bool) -> ProviderProfile {
+    ProviderProfile {
+        id: id.into(),
+        label: id.to_uppercase(),
+        kind: ProviderKind::OpenAiCompatible,
+        endpoint: format!("https://{id}.example.test/v1/"),
+        model: model.into(),
+        selected,
+    }
+}
+
+/// Everything read once, as the runtime reports it at the start.
+fn known() -> (Known, Book) {
+    let mut known = Known::default();
+    let snapshot = HarnessRegistry::built_in().unwrap().snapshot(
+        &LayoutProfile::default(),
+        &HarnessExecutionPolicy::default(),
+        &HarnessFacts::default(),
+    );
+    let events = [
+        AppEvent::HarnessSnapshotLoaded(snapshot),
+        AppEvent::UiPreferencesLoaded {
+            preferences: Box::default(),
+            source: UiChangeSource::User,
+            summary: String::new(),
+            undo: None,
+        },
+        AppEvent::ModuleSettingsSnapshot {
+            settings: ModuleSettings::default(),
+        },
+        AppEvent::ModelTiersLoaded {
+            settings: ModelTierSettings::default(),
+            profiles: Vec::new(),
+            selected_profile_id: None,
+            notice: None,
+            refused: false,
+        },
+        AppEvent::LimitsLoaded {
+            tool_limits: ToolLimitOverrides::default(),
+            command_line: ToolLimitOverrides::default(),
+            run_budget: RunBudget::default(),
+            can_save_tool_limits: true,
+        },
+        AppEvent::UsageSettingsLoaded {
+            settings: UsageSettings::default(),
+        },
+        AppEvent::LocalPresetsLoaded {
+            presets: Vec::new(),
+            chosen: None,
+            suggested: "gpu-8gb".into(),
+        },
+        AppEvent::ProviderProfilesSnapshot {
+            profiles: vec![profile("one", "alpha", true), profile("two", "beta", false)],
+        },
+    ];
+    for event in &events {
+        assert!(known.take(event).shown, "{event:?}");
+        assert_eq!(known.take(event), NOTHING, "{event:?}");
+    }
+    known.report(&Report::Local(BTreeMap::new()));
+    known.report(&Report::Devices(Devices::default()));
+    let mut book = Book::default();
+    let (look, values) = (known.look().cloned(), known.read());
+    book.adopt(look.as_ref(), values, By::Elsewhere);
+    assert!(book.changes().is_empty());
+    assert_eq!(known.store(&book), [], "reading is no change");
+    (known, book)
+}
+
+fn app(order: &Order) -> &AppCommand {
+    match order {
+        Order::App(command) => command,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn every_setting_is_read_and_stored() {
+    let (mut known, mut book) = known();
+    let read: BTreeSet<_> = known.read().into_iter().map(|(id, _)| id).collect();
+    for setting in SETTINGS.iter().filter(|one| !one.id.starts_with("look.")) {
+        assert!(read.contains(setting.id), "{} is not read", setting.id);
+    }
+    for setting in SETTINGS {
+        let old = book.get(setting.id);
+        let new = match setting.kind {
+            crate::settings::Kind::Switch => Value::On(!old.on()),
+            crate::settings::Kind::Choice(choices) => choices
+                .iter()
+                .map(|(word, _)| Value::is(word))
+                .find(|value| *value != old)
+                .unwrap(),
+            crate::settings::Kind::Amount { min, max, .. } => {
+                Value::Amount(Some(if old.amount() == Some(max) { min } else { max }))
+            }
+            crate::settings::Kind::Pick { .. } if setting.id.starts_with("models.") => {
+                Value::is("two/vendor/gamma")
+            }
+            _ => Value::is("CHF"),
+        };
+        book.set(setting.id, new.clone(), By::Owner).unwrap();
+        let orders = known.store(&book);
+        assert!(!orders.is_empty(), "{} is stored nowhere", setting.id);
+        assert_eq!(known.store(&book), [], "{} is stored twice", setting.id);
+        if !setting.id.starts_with("look.") {
+            assert_eq!(known.value(setting.id), Some(new), "{}", setting.id);
+        }
+        // What cannot be stored is read again, so the page never shows a wish.
+        for order in &orders {
+            match order {
+                Order::App(command) => assert!(Known::read_again(command).is_some()),
+                Order::Job(job) => assert!(Known::look_again(job).is_some()),
+                order => panic!("{order:?}"),
+            }
+        }
+    }
+}
+
+/// Two changes follow each other faster than they are stored. The report about the
+/// first one must not take the second one back.
+#[test]
+fn a_late_report_does_not_undo_a_newer_change() {
+    let (mut known, mut book) = known();
+    let look = |percent| {
+        let preferences = UiPreferences {
+            font_percent: percent,
+            ..UiPreferences::default()
+        };
+        News::Event(Box::new(AppEvent::UiPreferencesLoaded {
+            preferences: Box::new(preferences),
+            source: UiChangeSource::User,
+            summary: String::new(),
+            undo: None,
+        }))
+    };
+    let usage = |currency: &str, refresh_minutes| {
+        News::Event(Box::new(AppEvent::UsageSettingsLoaded {
+            settings: UsageSettings {
+                currency: currency.into(),
+                refresh_minutes,
+                ..UsageSettings::default()
+            },
+        }))
+    };
+    let minutes = UsageSettings::default().refresh_minutes;
+    for (percent, currency) in [(110, "\u{20ac}"), (120, "\u{a3}")] {
+        let size = Value::Amount(Some(percent));
+        book.set("look.text-size", size, By::Owner).unwrap();
+        book.set("usage.currency", Value::is(currency), By::Owner)
+            .unwrap();
+        assert_eq!(known.store(&book).len(), 2);
+    }
+    let shown = |book: &Book| {
+        let size = book.get("look.text-size").amount();
+        (size, book.get("usage.currency").word().to_owned())
+    };
+    let newest = (Some(120), "\u{a3}".to_owned());
+    known.hear(&look(110), &mut book);
+    known.hear(&usage("\u{20ac}", minutes), &mut book);
+    assert_eq!(shown(&book), newest);
+    known.hear(&look(120), &mut book);
+    known.hear(&usage("\u{a3}", minutes), &mut book);
+    assert_eq!(shown(&book), newest);
+    assert!(known.store(&book).is_empty(), "all of it is stored");
+    // From now on a report counts again, whoever made the change.
+    known.hear(&look(90), &mut book);
+    known.hear(&usage("$", minutes), &mut book);
+    assert_eq!(shown(&book), (Some(90), "$".to_owned()));
+}
+
+#[test]
+fn a_refused_change_goes_back_to_what_is_stored() {
+    let (mut known, mut book) = known();
+    book.set(
+        "usage.run-tokens",
+        Value::Amount(Some(9_000_000)),
+        By::Owner,
+    )
+    .unwrap();
+    let orders = known.store(&book);
+    let again = Known::read_again(app(&orders[0])).unwrap();
+    known.forget(&again);
+    let took = known.take(&AppEvent::LimitsLoaded {
+        tool_limits: ToolLimitOverrides::default(),
+        command_line: ToolLimitOverrides::default(),
+        run_budget: RunBudget::default(),
+        can_save_tool_limits: true,
+    });
+    assert_eq!(took, VALUES);
+    book.adopt(None, known.read(), By::Elsewhere);
+    assert!(book.changes().is_empty());
+}
+
+#[test]
+fn a_model_for_a_task_leaves_the_others_alone() {
+    let (mut known, mut book) = known();
+    // One the owner named with the CLI.
+    let own = ModelTier {
+        name: "planning".into(),
+        profile_id: "one".into(),
+        model: "own".into(),
+    };
+    let tiers = |settings: &[Order]| match app(&settings[0]) {
+        AppCommand::SaveModelTiers { settings } => settings.clone(),
+        other => panic!("{other:?}"),
+    };
+    known.take(&AppEvent::ModelTiersLoaded {
+        settings: ModelTierSettings {
+            tiers: vec![own.clone()],
+            ..ModelTierSettings::default()
+        },
+        profiles: Vec::new(),
+        selected_profile_id: None,
+        notice: None,
+        refused: false,
+    });
+    let pick = |book: &mut Book, id: &str, model: &str| {
+        book.set(id, Value::is(model), By::Owner).unwrap();
+    };
+    pick(&mut book, "models.planning", "two/big");
+    let settings = tiers(&known.store(&book));
+    assert!(settings.tiers.contains(&own));
+    assert_eq!(settings.tier_for(ModelStep::Planning).unwrap().model, "big");
+    settings.validate().unwrap();
+
+    // The same model for another task needs no second entry.
+    pick(&mut book, "models.editing", "two/big");
+    let settings = tiers(&known.store(&book));
+    assert_eq!((settings.tiers.len(), settings.steps.len()), (2, 2));
+    // Another one for the first task leaves the second as it was.
+    pick(&mut book, "models.planning", "two/small");
+    let settings = tiers(&known.store(&book));
+    assert_eq!(settings.tier_for(ModelStep::Editing).unwrap().model, "big");
+    assert_eq!(
+        settings.tier_for(ModelStep::Planning).unwrap().model,
+        "small"
+    );
+    settings.validate().unwrap();
+    for id in ["models.planning", "models.editing"] {
+        pick(&mut book, id, "");
+    }
+    let settings = tiers(&known.store(&book));
+    assert_eq!((settings.tiers, settings.steps.len()), (vec![own], 0));
+}
+
+#[test]
+fn use_is_counted_by_day_and_priced_where_a_price_is_known() {
+    let (mut known, _) = known();
+    let row = |day: &str, model: &str, input: u64| UsageDayRow {
+        day: day.into(),
+        model: model.into(),
+        turns: 1,
+        input_tokens: input,
+        cached_input_tokens: 0,
+        output_tokens: 0,
+    };
+    known.take(&AppEvent::ProviderUsageLoaded {
+        rows: Vec::new(),
+        daily: vec![
+            row("2026-12-25", "alpha", 1_000_000),
+            row("2026-12-25", "beta", 3_000_000),
+            row("2026-12-23", "alpha", 2_000_000),
+            row("2026-12-01", "alpha", 7),
+        ],
+        projects: Vec::new(),
+    });
+    let spent = known.spent(7, date!(2026 - 12 - 25));
+    assert_eq!(
+        (spent.days.len(), spent.tokens, spent.cost),
+        (7, 6_000_000, None)
+    );
+    assert_eq!(spent.days[6].tokens, 4_000_000);
+    assert_eq!(spent.days[5].tokens, 0);
+
+    let order = known.change_usage(|settings| {
+        let price = ModelPrice {
+            model: "alpha".into(),
+            input: 2_000_000,
+            cached_input: None,
+            output: 4_000_000,
+        };
+        settings.set_price("alpha", Some(price));
+    });
+    assert!(order.is_some());
+    let spent = known.spent(7, date!(2026 - 12 - 25));
+    assert_eq!(spent.cost, Some(6_000_000));
+    let models: Vec<_> = spent
+        .models
+        .iter()
+        .map(|one| (one.model.as_str(), one.cost))
+        .collect();
+    assert_eq!(models, [("alpha", Some(6_000_000)), ("beta", None)]);
+    assert_eq!(known.priced_models(), ["alpha", "beta"]);
+}
+
+#[test]
+fn approvals_say_where_they_count_and_checks_are_their_own_list() {
+    let (mut known, _) = known();
+    let now = OffsetDateTime::UNIX_EPOCH + time::Duration::days(100);
+    let chat = SessionId::new_v4();
+    let approval = |scope, subject, title: Option<&str>| StandingApproval {
+        audit_id: AuditId::new_v4(),
+        grant_ids: Vec::new(),
+        capabilities: vec![Capability::ExecuteShell],
+        scope,
+        subject,
+        session_title: title.map(str::to_owned),
+        created_at: now - time::Duration::days(9),
+        uses: 0,
+        last_used_at: None,
+    };
+    let session = |session_id| GrantSubject::Session { session_id };
+    let all = vec![
+        approval(GrantScope::Session, session(chat), Some("Here")),
+        approval(
+            GrantScope::Session,
+            session(SessionId::new_v4()),
+            Some("There"),
+        ),
+        approval(
+            GrantScope::Workspace,
+            GrantSubject::Workspace {
+                project_id: ProjectId::new_v4(),
+            },
+            None,
+        ),
+    ];
+    known.take(&AppEvent::StandingApprovalsLoaded {
+        approvals: all.clone(),
+    });
+    let allowed = known.allowed(Some(chat), now);
+    let places: Vec<_> = allowed.iter().map(|one| one.place.clone()).collect();
+    assert_eq!(
+        places,
+        [
+            Where::Chat,
+            Where::OtherChat("There".into()),
+            Where::Project
+        ]
+    );
+    assert!(allowed.iter().all(|one| {
+        one.kind == StandingKind::Command && one.program.is_empty() && one.days == 9
+    }));
+    let orders = known.revoke(&[all[0].audit_id]);
+    assert!(matches!(
+        app(&orders[0]),
+        AppCommand::RevokeStandingApproval { audit_id } if *audit_id == all[0].audit_id
+    ));
+    assert_eq!(known.allowed(Some(chat), now).len(), 2);
+}
+
+#[test]
+fn models_are_offered_with_the_provider_they_belong_to() {
+    let (mut known, _) = known();
+    known.providers = vec![Provider {
+        id: "two".into(),
+        name: "Two".into(),
+        selected: false,
+        local: false,
+        trouble: None,
+        models: vec![Choice {
+            id: "vendor/gamma".into(),
+            name: "Gamma".into(),
+            picked: false,
+            free: false,
+            pictures: false,
+            window: None,
+        }],
+    }];
+    let all: Vec<_> = known.models().collect();
+    assert_eq!(all, [("two/vendor/gamma".to_owned(), "Gamma", "Two")]);
+    assert_eq!(chosen(&all[0].0), Some(("two", "vendor/gamma")));
+    assert_eq!(known.model_name("two", "vendor/gamma"), "Gamma");
+    assert_eq!(known.name_of("vendor/gamma"), "Gamma");
+    assert_eq!(known.model_name("one", "local.gguf"), "local");
+}

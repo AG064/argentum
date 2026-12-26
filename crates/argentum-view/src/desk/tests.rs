@@ -9,7 +9,12 @@ use argentum_domain::{
 use time::OffsetDateTime;
 
 use super::*;
-use crate::turn::{Act, Phase, Step};
+use crate::{
+    jobs::Job,
+    turn::{Act, Phase, Step},
+    voice::{Reading, Voice},
+};
+use argentum_domain::modules::VoiceChoice;
 
 const NOW: i64 = 1_798_200_000_000;
 
@@ -290,6 +295,56 @@ fn a_run_goes_on_while_another_chat_is_open() {
 }
 
 #[test]
+fn every_reply_is_read_when_it_is_whole_and_wanted() {
+    let mut stage = Stage::new();
+    let mut voice = Voice::default();
+    voice.allow(true, true);
+    let read = |voice: &mut Voice| {
+        let orders = std::mem::take(&mut voice.out).into_iter();
+        let texts = orders.filter_map(|order| match order {
+            Order::Job(Job::ReadAloud { text, .. }) => Some(text),
+            _ => None,
+        });
+        texts.collect::<Vec<_>>()
+    };
+    let run = |stage: &mut Stage, voice: &mut Voice, end| {
+        let run = stage.send("Work");
+        voice.watch(&stage.desk);
+        stage.event(say(run, "All tests pass."));
+        voice.watch(&stage.desk);
+        assert_eq!(voice.reading(), None, "it is not whole yet");
+        stage.state(run, end);
+        voice.watch(&stage.desk);
+        voice.watch(&stage.desk);
+        run
+    };
+    run(&mut stage, &mut voice, TaskLifecycle::Complete);
+    assert!(read(&mut voice).is_empty(), "nobody asked for that");
+
+    voice.choose(VoiceChoice {
+        every_reply: true,
+        ..VoiceChoice::default()
+    });
+    let done = run(&mut stage, &mut voice, TaskLifecycle::Complete);
+    assert_eq!(voice.reading(), Some(Reading::Reply(done)));
+    assert_eq!(read(&mut voice), ["All tests pass."]);
+    voice.stop_reading();
+    run(&mut stage, &mut voice, TaskLifecycle::Cancelled);
+    assert!(read(&mut voice).is_empty(), "a stopped run has no reply");
+
+    // Another chat is open when it ends.
+    let run = stage.send("Work");
+    voice.watch(&stage.desk);
+    stage.event(say(run, "Done."));
+    stage.desk.open_chat(stage.chats[1]);
+    stage.talk(1, Vec::new(), Vec::new());
+    voice.watch(&stage.desk);
+    stage.state(run, TaskLifecycle::Complete);
+    voice.watch(&stage.desk);
+    assert!(read(&mut voice).is_empty());
+}
+
+#[test]
 fn text_for_a_run_goes_in_or_waits_for_its_end() {
     let mut stage = Stage::new();
     let run = stage.send("Work");
@@ -421,6 +476,49 @@ fn an_answer_is_sent_once() {
     assert_eq!(stage.desk.ask(), None);
 }
 
+#[test]
+fn a_question_about_a_server_shows_what_the_tool_gets() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    let mut ask = |input: &str| {
+        let id = Uuid::new_v4();
+        let said = "Argentum requested permission to use a connected server.";
+        stage.event(AppEvent::ApprovalRequested(ApprovalRequest {
+            id,
+            run_id: run,
+            tool_id: "extension".into(),
+            action: "Use a connected server".into(),
+            target: "Tickets: close".into(),
+            binding: Sha256Digest("0".into()),
+            reason: format!(
+                "{said}\nInput: {input}\nA longer approval allows Tickets: close only, with any input."
+            ),
+            capabilities: vec![Capability::UseExtensions],
+            scope: ApprovalScope::Once,
+            expires_at: None,
+        }));
+        let ask = stage.desk.ask().unwrap().clone();
+        stage.event(AppEvent::ApprovalResolved {
+            approval_id: id,
+            approved: false,
+        });
+        ask
+    };
+    let one = ask(r#"{"number":7,"why":"Done, see: a.rs"}"#);
+    assert_eq!(one.title, "Use Tickets?");
+    assert_eq!(one.what, "close\nnumber: 7\nwhy: Done, see: a.rs");
+    assert!(one.notes.is_empty(), "{:?}", one.notes);
+    let always = one.always.unwrap();
+    assert_eq!(always.covers, "close in this project, with any input");
+    // A line break inside of a value cannot look like another value.
+    let two = ask(r#"{"why":"a\nnumber: 9"}"#);
+    assert_eq!(two.what, "close\nwhy: \"a\\nnumber: 9\"");
+    assert_eq!(ask("{}").what, "close");
+    // One that is cut is shown as it is.
+    let cut = ask(r#"{"why":"aaa [12 more bytes not shown]"#);
+    assert!(cut.what.ends_with("[12 more bytes not shown]"));
+}
+
 /// A longer answer must say everything it lets happen.
 #[test]
 fn wide_answers_are_labeled_as_wide() {
@@ -432,8 +530,9 @@ fn wide_answers_are_labeled_as_wide() {
         ("web_fetch", Capability::Network, true, 0),
         ("argentum_update", Capability::WriteFiles, false, 0),
         ("desktop_run", Capability::ControlDesktop, false, 2),
+        ("extension", Capability::UseExtensions, true, 2),
     ] {
-        let id = stage.approval(run, tool, "example.com", can);
+        let id = stage.approval(run, tool, "example.com: read", can);
         let ask = stage.desk.ask().unwrap().clone();
         assert_eq!(
             (ask.always.is_some(), ask.wider.len()),

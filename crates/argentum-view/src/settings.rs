@@ -7,7 +7,7 @@
 //! The list says who may change what. It grants nothing: the runtime checks each
 //! change again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     market::ENGINE,
@@ -22,6 +22,7 @@ use argentum_domain::{
         READ_LINES_MAX, READ_LINES_MIN, SEARCH_FILES_MAX, SEARCH_FILES_MIN, WRITE_BYTES_MAX,
         WRITE_BYTES_MIN,
     },
+    usage_settings::MAX_CURRENCY_CHARS,
     UiDensity, UiPanelSide, UiPatch, UiPreferences, UI_CHAT_WIDTH_RANGE, UI_FONT_PERCENT_RANGE,
     UI_RADIUS_PERCENT_RANGE,
 };
@@ -152,6 +153,7 @@ impl Place {
         match self {
             Self::Voice => Some("module.read-aloud"),
             Self::LocalModels => Some(ENGINE),
+            Self::Corrections => Some("module.learn-corrections"),
             _ => None,
         }
     }
@@ -878,7 +880,7 @@ pub const SETTINGS: &[Setting] = &[
         "Costs",
         "Currency",
         "dollar euro money",
-        Kind::Choice(&[("$", "Dollar"), ("\u{20ac}", "Euro"), ("\u{a3}", "Pound")]),
+        Kind::Text { example: "$" },
     ),
     setting(
         "usage.refresh",
@@ -982,6 +984,11 @@ impl Setting {
         matches!(self.id, "look.font" | "look.code-font")
     }
 
+    /// Whether its values are models, each written as "provider/model".
+    pub fn is_model(&self) -> bool {
+        self.id.starts_with("models.") && matches!(self.kind, Kind::Pick { .. })
+    }
+
     /// Whether a value fits this setting.
     pub fn takes(&self, value: &Value) -> Result<(), Refused> {
         match (self.kind, value) {
@@ -996,6 +1003,16 @@ impl Setting {
                 .contains(amount)
                 .then_some(())
                 .ok_or(Refused::OutOfRange { min, max }),
+            // It stands in front of every amount, so there is always one, and a short one.
+            (Kind::Text { .. }, Value::Is(text)) if self.id == "usage.currency" => {
+                let fits = (1..=MAX_CURRENCY_CHARS).contains(&text.chars().count());
+                (fits && !text.chars().any(char::is_control))
+                    .then_some(())
+                    .ok_or(Refused::Letters {
+                        min: 1,
+                        max: MAX_CURRENCY_CHARS,
+                    })
+            }
             (Kind::Pick { .. } | Kind::Text { .. }, Value::Is(text)) => {
                 (text.chars().count() <= 300 && !text.chars().any(char::is_control))
                     .then_some(())
@@ -1098,7 +1115,8 @@ impl Unit {
         }
     }
 
-    fn read(self, typed: &str) -> Option<i64> {
+    /// What was typed, for example "32k", "32,768" or "1 million".
+    pub fn read(self, typed: &str) -> Option<i64> {
         let negative = typed.starts_with(['-', '\u{2212}']);
         let typed = typed.trim_start_matches(['-', '\u{2212}', '+']);
         let digits: String = typed
@@ -1138,6 +1156,10 @@ pub enum Refused {
     OutOfRange {
         min: i64,
         max: i64,
+    },
+    Letters {
+        min: usize,
+        max: usize,
     },
     /// The text would be hard to read.
     Contrast,
@@ -1246,6 +1268,8 @@ pub fn look_change(from: &UiPreferences, to: &UiPreferences) -> Option<UiPatch> 
 pub enum By {
     Owner,
     Agent,
+    /// The CLI, a phone, or whatever else works with the same data.
+    Elsewhere,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1278,6 +1302,8 @@ pub struct Book {
     /// Themes that were added, with their colours.
     themes: Vec<(String, BTreeMap<String, String>)>,
     changes: Vec<Change>,
+    /// What was read. The first value of a setting is no change.
+    read: BTreeSet<&'static str>,
 }
 
 impl Book {
@@ -1340,6 +1366,76 @@ impl Book {
     /// The look as it is stored. Not a change.
     pub fn set_look(&mut self, look: UiPreferences) {
         self.look = look;
+    }
+
+    /// Takes over what is stored. What someone else changed is listed like a change
+    /// made here. One that was taken back is no change any more.
+    pub fn adopt(
+        &mut self,
+        look: Option<&UiPreferences>,
+        values: Vec<(&'static str, Value)>,
+        by: By,
+    ) {
+        if let Some(look) = look {
+            let name = self.theme_name();
+            let before = std::mem::replace(&mut self.look, look.clone());
+            if !self.read.insert("look") {
+                if before.preset != look.preset || before.colors != look.colors {
+                    let now = self.theme_name();
+                    let before = Before::Colors(before.preset.clone(), before.colors.clone());
+                    self.adopted("Theme", name, now, by, before);
+                }
+                let all = SETTINGS.iter().filter(|setting| {
+                    setting.id.starts_with("look.") && setting.id != "look.theme"
+                });
+                for setting in all {
+                    let old = read_look(&before, setting.id);
+                    let new = self.get(setting.id);
+                    if old != new {
+                        let (from, to) = (setting.show(&old), setting.show(&new));
+                        let before = Before::Value(setting.id, old);
+                        self.adopted(setting.label, from, to, by, before);
+                    }
+                }
+            }
+        }
+        for (id, value) in values {
+            let Some(setting) = find(id) else {
+                continue;
+            };
+            let old = self.get(id);
+            let first = self.read.insert(setting.id);
+            if old == value {
+                continue;
+            }
+            // Shown as it is stored, also when it could not be chosen here.
+            self.values.insert(setting.id, value.clone());
+            if !first {
+                let (from, to) = (setting.show(&old), setting.show(&value));
+                self.adopted(setting.label, from, to, by, Before::Value(setting.id, old));
+            }
+        }
+    }
+
+    fn adopted(&mut self, what: &str, from: String, to: String, by: By, before: Before) {
+        let taken_back = self
+            .changes
+            .iter()
+            .rposition(|change| match &change.before {
+                Before::Value(id, value) => {
+                    matches!(before, Before::Value(other, _) if other == *id)
+                        && self.get(id) == *value
+                }
+                Before::Colors(preset, colors) => {
+                    matches!(before, Before::Colors(..))
+                        && *preset == self.look.preset
+                        && *colors == self.look.colors
+                }
+            });
+        match taken_back {
+            Some(ix) => drop(self.changes.remove(ix)),
+            None => self.note(what.to_owned(), from, to, by, before),
+        }
     }
 
     /// Fills in a stored value. Not a change.
@@ -1717,6 +1813,15 @@ mod tests {
         assert_eq!(read("voice.speed", "-3"), Ok(Some(-3)));
         assert_eq!(read("usage.run-tokens", ""), Err(Refused::NotANumber));
         assert_eq!(read("usage.run-tokens", "many"), Err(Refused::NotANumber));
+        for (typed, fits) in [
+            ("CHF ", true),
+            ("\u{20ac}", true),
+            ("", false),
+            ("dollars", false),
+        ] {
+            let read = find("usage.currency").unwrap().read(typed);
+            assert_eq!(read.is_ok(), fits, "{typed}");
+        }
         assert_eq!(
             read("models.compact", "99%"),
             Err(Refused::OutOfRange { min: 20, max: 95 })
@@ -1738,6 +1843,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn what_others_change_is_listed_once_it_was_read() {
+        let mut book = Book::default();
+        let stored = |tokens: i64| vec![("usage.run-tokens", Value::Amount(Some(tokens)))];
+        let mut look = UiPreferences {
+            preset: "graphite".into(),
+            ..UiPreferences::default()
+        };
+        book.adopt(Some(&look), stored(2_000_000), By::Elsewhere);
+        assert_eq!(book.get("usage.run-tokens").amount(), Some(2_000_000));
+        assert_eq!(book.get("look.theme").word(), "graphite");
+        assert!(book.changes().is_empty());
+
+        look.font_percent = 115;
+        for (token, color) in [("accent", "#2F8F7B"), ("accent-text", "#000000")] {
+            look.colors.insert(token.into(), color.into());
+        }
+        book.adopt(Some(&look), stored(2_000_000), By::Agent);
+        let seen: Vec<_> = book
+            .changes()
+            .iter()
+            .map(|c| (c.what.as_str(), c.by))
+            .collect();
+        assert_eq!(seen, [("Theme", By::Agent), ("Text size", By::Agent)]);
+        book.undo(1).unwrap();
+        assert_eq!(book.look().font_percent, 100);
+
+        // Refused: what was stored comes back, and nothing changed.
+        book.set(
+            "usage.run-tokens",
+            Value::Amount(Some(5_000_000)),
+            By::Owner,
+        )
+        .unwrap();
+        book.set("models.compact", Value::Amount(Some(50)), By::Owner)
+            .unwrap();
+        assert_eq!(book.changes().len(), 3);
+        book.adopt(None, stored(2_000_000), By::Elsewhere);
+        assert_eq!(book.changes().len(), 2);
+        assert_eq!(book.changes()[1].what, "Summarize older messages at");
     }
 
     #[test]
