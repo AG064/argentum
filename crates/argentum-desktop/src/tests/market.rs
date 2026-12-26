@@ -19,7 +19,7 @@ impl Desk {
     }
 
     /// Lets what works on something come to its end.
-    fn arrive(&mut self) {
+    pub(super) fn arrive(&mut self) {
         for _ in 0..60 {
             self.cx.advance_clock(Duration::from_millis(100));
             self.cx.run_until_parked();
@@ -28,7 +28,7 @@ impl Desk {
     }
 
     /// Waits until something is said.
-    fn comes(&mut self, name: &str) {
+    pub(super) fn comes(&mut self, name: &str) {
         for _ in 0..80 {
             if self.sees(name) {
                 return;

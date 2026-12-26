@@ -185,6 +185,15 @@ impl Settings {
     }
 
     fn themes(&self, small: bool, cx: &mut Context<Self>) -> AnyElement {
+        let rows = vec![
+            self.tiles(if small { 3 } else { 6 }, 82., cx),
+            self.go(None, "Your theme", None, Place::YourTheme, cx),
+        ];
+        self.section("Theme", rows, cx)
+    }
+
+    /// Every theme as a small window.
+    pub(super) fn tiles(&self, most: u16, height: f32, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
         let colored = !self.book.look().colors.is_empty();
         let added = self.book.added_theme();
@@ -199,11 +208,18 @@ impl Settings {
                 ..self.book.look().clone()
             });
             tiles.push(
-                self.tile(id, preset.label, chosen.as_deref() == Some(id), &theirs, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set("look.theme", Value::is(id), cx);
-                    }))
-                    .into_any_element(),
+                self.tile(
+                    id,
+                    preset.label,
+                    chosen.as_deref() == Some(id),
+                    &theirs,
+                    height,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set("look.theme", Value::is(id), cx);
+                }))
+                .into_any_element(),
             );
         }
         for (name, colors) in self.book.themes() {
@@ -214,38 +230,40 @@ impl Settings {
             let label = SharedString::from(name.clone());
             let wanted = label.clone();
             tiles.push(
-                self.tile(label.clone(), label, added == Some(name), &theirs, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.wear(&wanted, cx);
-                    }))
-                    .into_any_element(),
+                self.tile(
+                    label.clone(),
+                    label,
+                    added == Some(name),
+                    &theirs,
+                    height,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.wear(&wanted, cx);
+                }))
+                .into_any_element(),
             );
         }
         if own {
             tiles.push(
-                self.tile("own", "Yours", true, &look, cx)
+                self.tile("own", "Yours", true, &look, height, cx)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show(Place::YourTheme, window, cx);
                     }))
                     .into_any_element(),
             );
         }
-        let columns = if small { 3 } else { tiles.len().min(6) as u16 };
-        let tiles = div()
+        let columns = tiles.len().min(usize::from(most)) as u16;
+        div()
             .id("themes")
             .role(Role::RadioGroup)
             .named("Theme")
             .p(px(12.))
             .grid()
             .grid_cols(columns)
-            .gap(px(if small { 10. } else { 8. }))
+            .gap(px(if most == 3 { 10. } else { 8. }))
             .children(tiles)
-            .into_any_element();
-        let rows = vec![
-            tiles,
-            self.go(None, "Your theme", None, Place::YourTheme, cx),
-        ];
-        self.section("Theme", rows, cx)
+            .into_any_element()
     }
 
     fn tile(
@@ -254,6 +272,7 @@ impl Settings {
         label: impl Into<SharedString>,
         chosen: bool,
         theirs: &Theme,
+        height: f32,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let look = theme(cx);
@@ -287,7 +306,7 @@ impl Settings {
                             .when(!chosen, |frame| {
                                 frame.hover(move |style| style.border_color(hover))
                             })
-                            .child(small_window(theirs, round, px(82.))),
+                            .child(small_window(theirs, round, px(height))),
                     ),
             )
             .focus_visible(move |style| style.rounded(round).bg(focus.opacity(0.25)))
@@ -734,34 +753,39 @@ impl Settings {
             .map(|(label, _)| *label)
     }
 
-    pub(super) fn shown(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let look = theme(cx).clone();
+    /// Three sets of what is shown.
+    pub(super) fn sets(&self, cx: &mut Context<Self>) -> gpui::Div {
         let chosen = self
             .set_shown()
             .and_then(|set| SETS.iter().position(|(label, _)| *label == set))
             .unwrap_or(usize::MAX);
         let labels = SETS.map(|(label, _)| label);
+        segments(
+            "set",
+            &labels,
+            chosen,
+            &Segments::of(theme(cx)),
+            cx.listener(|this, ix: &usize, _, cx| {
+                let set = SETS[*ix].1;
+                for setting in SETTINGS {
+                    if let Some(part) = setting.id.strip_prefix("shown.") {
+                        let on = set.contains(&part) || set == ["*"];
+                        this.set(setting.id, Value::On(on), cx);
+                    }
+                }
+                this.moved = None;
+            }),
+        )
+    }
+
+    pub(super) fn shown(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let look = theme(cx).clone();
         let top = div()
             .pt(look.space(18.))
             .flex()
             .flex_col()
             .gap(look.space(16.))
-            .child(div().flex().child(segments(
-                "set",
-                &labels,
-                chosen,
-                &Segments::of(&look),
-                cx.listener(|this, ix: &usize, _, cx| {
-                    let set = SETS[*ix].1;
-                    for setting in SETTINGS {
-                        if let Some(part) = setting.id.strip_prefix("shown.") {
-                            let on = set.contains(&part) || set == ["*"];
-                            this.set(setting.id, Value::On(on), cx);
-                        }
-                    }
-                    this.moved = None;
-                }),
-            )))
+            .child(div().flex().child(self.sets(cx)))
             .child(panel(vec![self.outline(cx).into_any_element()], cx))
             .into_any_element();
         let mut sections = vec![top];

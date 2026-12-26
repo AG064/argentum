@@ -4,16 +4,27 @@
 //! What stands above the message box while there is something: a problem, the plan,
 //! messages that wait, and questions.
 
-use argentum_view::desk::Note;
+use argentum_view::{
+    desk::Note, domain::DEFAULT_PROVIDER_ID, first::for_this_computer, jobs::Start, market::size,
+};
 
 use super::*;
 use crate::{kit::quiet, theme::Theme};
+
+/// What is missing before the chosen model can answer.
+enum Lack {
+    Model,
+    Key(SharedString),
+    /// The model is here, in this file, and does not run.
+    Start(String),
+}
 
 impl Shell {
     pub(super) fn above(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.extend(self.notice(&look, cx).map(IntoElement::into_any_element));
+        rows.extend(self.no_model(&look, cx).map(IntoElement::into_any_element));
         rows.extend(
             self.voice_trouble(&look, cx)
                 .map(IntoElement::into_any_element),
@@ -100,6 +111,86 @@ impl Shell {
                     )),
                 ),
         )
+    }
+
+    /// No answer can come yet, and what to do about it.
+    fn no_model(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let known = self.settings.read(cx).known();
+        if !known.cannot_answer() {
+            return None;
+        }
+        let profile = known.selected()?;
+        let starts = matches!(known.start, Start::Checking(_) | Start::Starting(_));
+        let shelf = self.shelf.read(cx);
+        let here = (profile.id == DEFAULT_PROVIDER_ID)
+            .then(|| for_this_computer(shelf))
+            .flatten();
+        let (mut text, mut act) = (String::new(), None);
+        if let Some((item, variant)) = here {
+            if let Some(loading) = shelf.loading(&item.id) {
+                text = match loading.part() {
+                    Some(_) => {
+                        let (done, total) = (size(loading.done), size(loading.total));
+                        format!("{} is on its way, {done} of {total}", item.name)
+                    }
+                    None => format!("{}: {}", item.name, loading.step.label()),
+                };
+            } else if starts {
+                text = format!("{} is starting", item.name);
+            } else if let Some(file) = variant.file().filter(|_| shelf.have(&item.id).is_some()) {
+                text = format!("{} is not running", item.name);
+                act = Some(("Start", Lack::Start(file.to_owned())));
+            }
+        }
+        if text.is_empty() {
+            let missing = profile.id != DEFAULT_PROVIDER_ID;
+            (text, act) = if missing {
+                let provider = profile.id.clone().into();
+                (
+                    format!("{} has no key", profile.label),
+                    Some(("Add the key", Lack::Key(provider))),
+                )
+            } else {
+                (
+                    "Connect a model to start".to_owned(),
+                    Some(("Connect", Lack::Model)),
+                )
+            };
+        }
+        Some(
+            self.bar(look)
+                .child(icon("server", look.text_3))
+                .child(
+                    div()
+                        .id("no-model")
+                        .role(Role::Status)
+                        .aria_value(text.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(text),
+                )
+                .children(act.map(|(label, lack)| {
+                    button("connect", label, cx).on_click(
+                        cx.listener(move |this, _, window, cx| this.connect(&lack, window, cx)),
+                    )
+                })),
+        )
+    }
+
+    fn connect(&mut self, lack: &Lack, window: &mut Window, cx: &mut Context<Self>) {
+        match lack {
+            Lack::Start(file) => {
+                self.market_says(&MarketEvent::Start(file.clone()), window, cx);
+            }
+            Lack::Key(provider) => {
+                self.show_settings(Some(Place::Models), window, cx);
+                self.settings.clone().update(cx, |settings, cx| {
+                    settings.show_provider(provider.clone(), window, cx);
+                });
+            }
+            Lack::Model => self.show_settings(Some(Place::Models), window, cx),
+        }
     }
 
     /// Another chat that needs an answer, when the list does not show it.

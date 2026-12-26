@@ -95,6 +95,8 @@ pub struct HostConfig {
     /// The workspace the owner is switching from. A folder opened for the
     /// first time takes its provider profiles and modules from there.
     setup_from: Option<PathBuf>,
+    /// The home folder, where other agents keep their account settings.
+    import_home: Option<PathBuf>,
 }
 
 impl HostConfig {
@@ -179,6 +181,7 @@ impl HostConfig {
             .first()
             .ok_or(ProviderError::LocalRuntimeBundleInvalid)?;
         let mut config = Self::in_memory(workspace);
+        config.import_home = argentum_runtime::import_home();
         config.database = Some(paths.database);
         config.local_runtime = Some(LocalRuntimeConfig::new(
             local_runtime_bundle_path(&paths.data_dir.join("runtimes"), offer)?,
@@ -210,6 +213,7 @@ impl HostConfig {
             provider_credentials,
             secret_store,
             setup_from: None,
+            import_home: argentum_runtime::import_home(),
         })
     }
 
@@ -243,6 +247,7 @@ impl HostConfig {
             provider_credentials,
             secret_store,
             setup_from: None,
+            import_home: argentum_runtime::import_home(),
         })
     }
 
@@ -303,6 +308,7 @@ impl HostConfig {
             provider_credentials,
             secret_store,
             setup_from: None,
+            import_home: argentum_runtime::import_home(),
         })
     }
 
@@ -317,6 +323,7 @@ impl HostConfig {
             provider_credentials: ProviderCredentials::default(),
             secret_store: Arc::new(UnavailableSecretStore),
             setup_from: None,
+            import_home: None,
         }
     }
 
@@ -1083,6 +1090,7 @@ impl CommandHost {
             runtime_authority,
         )?;
         runtime.set_tool_limit_sources(tool_limits.0, tool_limits.1)?;
+        runtime.set_import_home(config.import_home);
         Self::from_runtime_with_local_runtime_and_authority(
             runtime,
             secret_store,
@@ -1219,6 +1227,7 @@ impl CommandHost {
             )
             .await?;
         runtime.set_tool_limit_sources(tool_limits.0, tool_limits.1)?;
+        runtime.set_import_home(config.import_home);
         let provider_authority_mounted = if let Some(provider_registry) = provider_authority {
             if let Err(error) = local_authority
                 .platform_authority

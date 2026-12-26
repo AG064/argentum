@@ -113,6 +113,9 @@ pub struct Known {
     pub presets: Vec<ProviderPresetSummary>,
     pub keys: BTreeMap<String, bool>,
     pub tested: BTreeMap<String, Tested>,
+    /// The providers whose connection was tried. The others say that they are not
+    /// connected only because nobody asked.
+    tried: BTreeSet<String>,
     /// What a server of the owner can hold, by its profile.
     pub budgets: BTreeMap<String, ModelBudget>,
     pub rooms: BTreeMap<String, Room>,
@@ -132,6 +135,8 @@ pub struct Known {
     pub instructions_error: String,
     pub facts: Vec<(String, String)>,
     pub engine: Engine,
+    /// Whether it was read what of the engine is here.
+    pub(crate) engine_read: bool,
     pub start: Start,
     pub token: bool,
     pub voices: Vec<String>,
@@ -301,6 +306,28 @@ impl Known {
         })
     }
 
+    /// Tries the connection of a provider.
+    pub fn try_out(&mut self, provider: &str) -> Order {
+        self.tried.insert(provider.to_owned());
+        Order::App(AppCommand::ProbeProvider {
+            provider_id: provider.to_owned(),
+        })
+    }
+
+    /// Counts a change of the look as made. Says no where nothing would change.
+    pub(crate) fn wear(&mut self, patch: &UiPatch) -> bool {
+        let Some(stored) = &mut self.preferences else {
+            return false;
+        };
+        let changed = stored.with_patch(patch).ok();
+        let Some(changed) = changed.filter(|changed| changed != stored) else {
+            return false;
+        };
+        *stored = changed;
+        self.worn.push(patch.clone());
+        true
+    }
+
     /// Takes a report. Says what of it is new.
     pub fn take(&mut self, event: &AppEvent) -> Took {
         match event {
@@ -371,6 +398,9 @@ impl Known {
                 known.keys.insert(provider_id.clone(), *configured) != Some(*configured)
             }),
             AppEvent::ProviderStatus(status) => {
+                if !status.connected && !self.tried.contains(&status.profile_id) {
+                    return NOTHING;
+                }
                 let tested = Tested {
                     works: status.connected,
                     detail: status.detail.clone(),
@@ -484,7 +514,14 @@ impl Known {
                 self.values(|known| put(&mut known.devices, Some(devices.clone())))
             }
             Report::Facts(facts) => self.shown(|known| put(&mut known.facts, facts.clone())),
-            Report::Engine(engine) => self.shown(|known| put(&mut known.engine, engine.clone())),
+            Report::Engine(engine) => self.shown(|known| {
+                let first = put(&mut known.engine_read, true);
+                if known.engine.running != engine.running {
+                    // What was found out about the last model says nothing about this one.
+                    known.tested.remove(argentum_domain::DEFAULT_PROVIDER_ID);
+                }
+                put(&mut known.engine, engine.clone()) || first
+            }),
             Report::Start(start) => self.shown(|known| put(&mut known.start, start.clone())),
             Report::SignIn(now) => self.shown(|known| put(&mut known.sign_in, now.clone())),
             Report::Token(there) => self.shown(|known| put(&mut known.token, *there)),

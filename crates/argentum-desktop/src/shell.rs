@@ -222,6 +222,16 @@ impl Shell {
                         this.show_project(folder.clone(), cx);
                     }
                     SettingsEvent::Project(None) => this.choose_folder(cx),
+                    SettingsEvent::NewFolder => this.make_folder(cx),
+                    SettingsEvent::First => {
+                        this.leave_voice(cx);
+                        this.leave_place();
+                        this.in_settings = true;
+                        let handle = this.settings.focus_handle(cx);
+                        window.focus(&handle, cx);
+                        this.settle(cx);
+                        cx.notify();
+                    }
                     SettingsEvent::Market(at) => this.show_market(at.clone(), window, cx),
                     SettingsEvent::TryVoice => this.try_voice(cx),
                 },
@@ -526,6 +536,9 @@ impl Shell {
     }
 
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.read(cx).is_first() {
+            return;
+        }
         self.in_settings = false;
         self.show_home(cx);
         window.focus(&self.field.focus_handle(cx), cx);
@@ -548,6 +561,19 @@ impl Shell {
         self.sort_chats();
         self.settle(cx);
         cx.notify();
+    }
+
+    /// Works in a folder of its own among the documents.
+    fn make_folder(&mut self, cx: &mut Context<Self>) {
+        let made = match self.link {
+            Link::Host(_) => argentum_platform::default_project_folder(),
+            // A sample leaves the disk alone.
+            Link::Stage(_) => argentum_platform::default_project_folder_path(),
+        };
+        match made {
+            Some(folder) => self.show_project(folder, cx),
+            None => self.say("The folder could not be made".into(), None, cx),
+        }
     }
 
     /// Lets the person choose a folder with the system's own window.
@@ -697,6 +723,33 @@ impl Shell {
         self.link = Link::Host(tokio::sync::mpsc::unbounded_channel().0);
         self.desk = Desk::default();
         self.start_again(cx);
+    }
+
+    /// Shows a window that was never used, with samples behind it.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn never_used(&mut self, look: UiPreferences, cx: &mut Context<Self>) {
+        self.playing.clear();
+        self.link = Link::Stage(Box::new(Stage::never_used(look)));
+        self.desk = Desk::default();
+        self.settings
+            .update(cx, |settings, _| settings.never_used());
+        self.shelf
+            .update(cx, |shelf, _| *shelf = Shelf::new(catalog()));
+        self.start_again(cx);
+        self.hear(vec![argentum_view::desk::News::NoProject], cx);
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn show_project_for_picture(&mut self, folder: &str, cx: &mut Context<Self>) {
+        self.rush = true;
+        self.show_project(folder.into(), cx);
+        self.rush = false;
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn pass_for_picture(&mut self, order: Order, cx: &mut Context<Self>) {
+        self.pass(order, cx);
+        self.settle(cx);
     }
 
     #[cfg(feature = "pictures")]
@@ -904,11 +957,7 @@ impl Shell {
     /// While there is no project to work in: why, and what helps.
     fn closed_project(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
-        let missing = self.desk.needs_project();
         let why = self.desk.not_started().map(|why| why.to_owned());
-        let words = why
-            .clone()
-            .or_else(|| missing.then(|| "Choose a folder to work in".to_owned()));
         div()
             .flex_1()
             .min_h_0()
@@ -919,52 +968,46 @@ impl Shell {
             .px(px(24.))
             .pb(px(56.))
             .child(logo(px(92.)))
-            .children(words.map(|words| {
-                div()
-                    .id("state")
-                    .role(Role::Status)
-                    .aria_value(words.clone())
-                    .max_w(px(460.))
-                    .pt(look.space(22.))
-                    .text_center()
-                    .text_size(look.size(if missing { 20. } else { 15. }))
-                    .line_height(relative(1.45))
-                    .child(words)
-            }))
-            .when(missing || why.is_some(), |column| {
-                column.child(
+            .map(|column| match why {
+                None => column.child(
                     div()
-                        .pt(look.space(20.))
-                        .flex()
-                        .gap(px(8.))
-                        .when(why.is_some(), |row| {
-                            row.child(main_button("again", "Try again", cx).on_click(cx.listener(
+                        .pt(look.space(24.))
+                        .h(look.space(40.))
+                        .child(live_dot("starting", cx)),
+                ),
+                Some(why) => column
+                    .child(
+                        div()
+                            .id("state")
+                            .role(Role::Status)
+                            .aria_value(why.clone())
+                            .max_w(px(460.))
+                            .pt(look.space(22.))
+                            .text_center()
+                            .text_size(look.size(15.))
+                            .line_height(relative(1.45))
+                            .child(why),
+                    )
+                    .child(
+                        div()
+                            .pt(look.space(20.))
+                            .flex()
+                            .gap(px(8.))
+                            .child(main_button("again", "Try again", cx).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.desk = Desk::default();
                                     this.desk.out.push(Order::Again);
                                     this.start_again(cx);
                                 },
                             )))
-                        })
-                        .child(if missing {
-                            main_button("choose", "Choose a folder", cx)
-                                .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
-                        } else {
-                            button("choose", "Choose another folder", cx)
-                                .h(look.space(34.))
-                                .px(px(16.))
-                                .text_size(look.size(13.5))
-                                .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
-                        }),
-                )
-            })
-            .when(!missing && why.is_none(), |column| {
-                column.child(
-                    div()
-                        .pt(look.space(24.))
-                        .h(look.space(40.))
-                        .child(live_dot("starting", cx)),
-                )
+                            .child(
+                                button("choose", "Choose another folder", cx)
+                                    .h(look.space(34.))
+                                    .px(px(16.))
+                                    .text_size(look.size(13.5))
+                                    .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
+                            ),
+                    ),
             })
     }
 
@@ -1093,7 +1136,12 @@ impl Shell {
 
     fn toast(&self, small: bool, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let look = theme(cx).clone();
-        let toast = self.toast.as_ref()?;
+        // The first start shows each answer where it was given.
+        let first = self.settings.read(cx).is_first();
+        let toast = self
+            .toast
+            .as_ref()
+            .filter(|toast| !first || toast.undo == Some(Undo::Close))?;
         // Nothing to undo once the owner changed the same thing again.
         let undo = toast.undo.filter(|undo| match undo {
             Undo::Settings => self.settings.read(cx).can_take_back(),

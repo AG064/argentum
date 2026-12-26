@@ -8,8 +8,10 @@
 
 mod agent;
 mod allow;
+mod first;
 mod form;
 mod general;
+mod glimpse;
 mod look;
 mod models;
 mod rows;
@@ -27,7 +29,8 @@ use argentum_view::{
     approvals::Filter,
     desk::{News, Order, Provider, problem},
     domain::{AppCommand, AppEvent, SessionId, UiPreferences},
-    jobs::{Job, Report, Start},
+    first::First,
+    jobs::{Job, Report, SignIn, Start},
     known::Known,
     market::{ENGINE, Shelf},
     palette,
@@ -87,6 +90,10 @@ pub enum SettingsEvent {
     TryVoice,
     /// A project to open. Without one, the owner is asked for a folder.
     Project(Option<PathBuf>),
+    /// A folder of its own for somebody who has no project yet.
+    NewFolder,
+    /// The first start is to be shown in place of everything else.
+    First,
 }
 
 #[cfg(test)]
@@ -201,6 +208,11 @@ pub struct Settings {
     fonts: Vec<SharedString>,
     /// What is not to be brought in from another app.
     left_out: BTreeSet<String>,
+    /// The first start, while it is shown, and whether it is known if it is needed.
+    first: Option<First>,
+    first_known: bool,
+    /// Where a new folder would be.
+    new_folder: Option<SharedString>,
     week: bool,
     /// The day under the pointer.
     day: Option<usize>,
@@ -282,6 +294,10 @@ impl Settings {
             from: None,
             fonts: Vec::new(),
             left_out: BTreeSet::new(),
+            first: None,
+            first_known: false,
+            new_folder: argentum_platform::default_project_folder_path()
+                .map(|path| path.display().to_string().into()),
             week: false,
             day: None,
             _watch: watch,
@@ -354,6 +370,12 @@ impl Settings {
                     self.order(order, cx);
                 }
             }
+            News::Report(
+                Report::Start(Start::Failed(why)) | Report::SignIn(SignIn::Failed(why)),
+            ) => {
+                self.failed = Some(problem(why).text.into());
+                cx.notify();
+            }
             News::Report(Report::Failed { job, .. }) if job.of_item() => {}
             News::Report(Report::Failed { job, why }) => {
                 let why = SharedString::from(problem(why).text);
@@ -383,6 +405,7 @@ impl Settings {
             },
             _ => {}
         }
+        self.look_at_first(news, cx);
         if took.shown || took.values.is_some() {
             self.read_modules();
             if self.book.look() != &look {
@@ -426,6 +449,14 @@ impl Settings {
 
     pub fn known(&self) -> &Known {
         &self.known
+    }
+
+    /// Everything is as it is before the window was ever used.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn never_used(&mut self) {
+        self.first = None;
+        self.first_known = false;
+        self.new_folder = Some("C:\\Users\\Sam\\Documents\\Argentum".into());
     }
 
     pub fn set_chat(&mut self, chat: Option<SessionId>) {
@@ -630,6 +661,8 @@ impl Settings {
             window.focus(&self.focus, cx);
         } else if self.open.is_some() {
             self.close_open(window, cx);
+        } else if self.first.is_some() {
+            self.first_back(window, cx);
         } else if !self.find.read(cx).text().is_empty() {
             self.find.update(cx, |field, cx| {
                 field.take(window, cx);
@@ -1256,7 +1289,11 @@ impl Render for Settings {
         let full = small && self.list && !finding;
         div()
             .id("settings")
-            .key_context("Settings")
+            .key_context(if self.first.is_some() {
+                "First"
+            } else {
+                "Settings"
+            })
             .track_focus(&self.focus)
             .size_full()
             .flex()
@@ -1271,7 +1308,9 @@ impl Render for Settings {
                 cx.listener(|this, _, _, _| this.drag = None),
             )
             .map(|row| {
-                if full {
+                if let Some(first) = &self.first {
+                    row.child(self.first_start(first, window, cx))
+                } else if full {
                     row.child(self.sidebar(true, window, cx))
                 } else if small && finding {
                     // The search stays above what it finds.

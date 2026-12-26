@@ -281,6 +281,33 @@ impl Kept {
         }
     }
 
+    /// Nothing was added, saved or written yet.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn never_used(&mut self) {
+        self.keys = BTreeMap::from([(super::HERE.into(), false)]);
+        self.engine.version = None;
+        self.engine.models.clear();
+        self.engine.running = None;
+        self.memory.clear();
+        self.learning = LearningState::default();
+        self.allowed.clear();
+        self.projects = vec![("argentum", "A:\\projects\\argentum", true)];
+        self.voice = Stage::Absent;
+        self.devices.paired.clear();
+    }
+
+    /// Adds a provider. It is used at once where nothing else can answer.
+    fn put(&self, mut added: ProviderProfile, profiles: &mut Vec<ProviderProfile>) {
+        let idle = self.engine.running.is_none();
+        for one in profiles.iter_mut().filter(|one| one.selected) {
+            if one.id == super::HERE && idle {
+                one.selected = false;
+                added.selected = true;
+            }
+        }
+        profiles.push(added);
+    }
+
     /// The model files of this computer and their names.
     pub fn here(&self) -> Vec<(String, String)> {
         let models = self.engine.models.iter();
@@ -561,13 +588,16 @@ impl Kept {
                 };
                 let mut added = profile(info.id, info.label, info.default_model, false);
                 added.endpoint = info.default_endpoint.unwrap_or_default().into();
-                profiles.push(added);
+                self.put(added, profiles);
                 self.keys.insert(preset.clone(), true);
                 vec![at_once(listed(profiles)), key(preset, true), done(&job)]
             }
             Job::SignIn { provider } => {
                 self.keys.insert(provider.clone(), true);
-                profiles.push(profile("chatgpt", "ChatGPT plan", "gpt-5.6", false));
+                self.put(
+                    profile("chatgpt", "ChatGPT plan", "gpt-5.6", false),
+                    profiles,
+                );
                 vec![
                     say(Report::SignIn(SignIn::Waiting)),
                     (1_600, News::Report(Report::SignIn(SignIn::Idle))),

@@ -285,7 +285,8 @@ impl Shop {
 
     /// The reports of something that takes a while: its parts, then its end.
     fn comes(job: &Job, bytes: u64, end: Vec<(u64, News)>) -> Script {
-        const PARTS: u64 = 24;
+        // What is small is here sooner, so an engine is ready before its model.
+        let count = if bytes < 1 << 30 { 12 } else { 24 };
         let item = item_of(job).unwrap_or_default();
         let coming = |step, done| {
             News::Report(Report::Coming {
@@ -298,7 +299,7 @@ impl Shop {
         let mut script = Script::new();
         if bytes > 0 {
             let parts =
-                (1..=PARTS).map(|part| (90, coming(Step::Downloading, bytes / PARTS * part)));
+                (1..=count).map(|part| (90, coming(Step::Downloading, bytes / count * part)));
             script.extend(parts);
             script.push((60, coming(Step::Checking, 0)));
         } else {
