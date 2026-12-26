@@ -18,6 +18,8 @@ use std::time::Duration;
 
 use url::Url;
 
+use argentum_domain::modules::SearchService;
+
 use crate::parse_html;
 
 const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
@@ -417,19 +419,152 @@ pub async fn search_for_agent(
     parse_search_answer(&body)
 }
 
+/// Search with a service that needs the owner's key. The key goes to that service's
+/// own host over an encrypted connection and nowhere else: redirects are not followed.
+pub async fn search_with_key(
+    service: SearchService,
+    key: &str,
+    query: &str,
+) -> Result<Vec<SearchResult>, AgentFetchError> {
+    let host = service
+        .host()
+        .ok_or_else(|| error("this search service has no address of its own"))?;
+    let base = format!("https://{host}/");
+    search_at(service, &base, key, query, AgentFetchOptions::default()).await
+}
+
+async fn search_at(
+    service: SearchService,
+    base: &str,
+    key: &str,
+    query: &str,
+    options: AgentFetchOptions,
+) -> Result<Vec<SearchResult>, AgentFetchError> {
+    let secret = |value: String| {
+        let mut value = reqwest::header::HeaderValue::from_str(&value)
+            .map_err(|_| error("the saved key has characters no key has"))?;
+        value.set_sensitive(true);
+        Ok::<_, AgentFetchError>(value)
+    };
+    let (mut url, _) = agent_address(base)?;
+    let response = match service {
+        SearchService::Tavily => {
+            url.set_path("search");
+            let key = secret(format!("Bearer {key}"))?;
+            let body = serde_json::json!({"query": query, "max_results": MAX_SEARCH_RESULTS});
+            send(
+                &url,
+                options,
+                reqwest::Method::POST,
+                REQUEST_TIMEOUT,
+                |request| {
+                    request
+                        .header(reqwest::header::ACCEPT, "application/json")
+                        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+                        .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .header(reqwest::header::AUTHORIZATION, key)
+                        .body(body.to_string())
+                },
+            )
+            .await?
+        }
+        SearchService::Brave => {
+            url.set_path("res/v1/web/search");
+            url.query_pairs_mut()
+                .append_pair("q", query)
+                .append_pair("count", &MAX_SEARCH_RESULTS.to_string())
+                .append_pair("text_decorations", "false");
+            let key = secret(key.to_owned())?;
+            send(
+                &url,
+                options,
+                reqwest::Method::GET,
+                REQUEST_TIMEOUT,
+                |request| {
+                    request
+                        .header(reqwest::header::ACCEPT, "application/json")
+                        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+                        .header("X-Subscription-Token", key)
+                },
+            )
+            .await?
+        }
+        SearchService::Searxng => return Err(error("this search service takes no key")),
+    };
+    let label = service.label();
+    match response.status().as_u16() {
+        200..=299 => {}
+        401 | 403 => return Err(error(format!("{label} did not accept the key"))),
+        402 | 429 | 432 | 433 => {
+            return Err(error(format!(
+                "the searches of this {label} key are used up"
+            )))
+        }
+        status => return Err(error(format!("{label} answered with status {status}"))),
+    }
+    let (body, cut) = read_body(response, MAX_SEARCH_BYTES).await?;
+    if cut {
+        return Err(error("the search answer was too large"));
+    }
+    match service {
+        SearchService::Brave => read_results(&body, Some("web"), "description"),
+        _ => read_results(&body, None, "content"),
+    }
+}
+
 /// Read a SearXNG JSON answer. Items with a non-web address are dropped, and
 /// text is cut to a fixed length. The results are untrusted data.
 pub fn parse_search_answer(body: &[u8]) -> Result<Vec<SearchResult>, AgentFetchError> {
+    read_results(body, None, "content")
+}
+
+/// Without the marks some services put around the words that were searched for.
+fn unmarked(text: &str) -> String {
+    let mut text = text.to_owned();
+    for (mark, plain) in [
+        ("<strong>", ""),
+        ("</strong>", ""),
+        ("&quot;", "\""),
+        ("&#x27;", "'"),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&amp;", "&"),
+    ] {
+        if text.contains(mark) {
+            text = text.replace(mark, plain);
+        }
+    }
+    text
+}
+
+fn read_results(
+    body: &[u8],
+    group: Option<&str>,
+    snippet: &str,
+) -> Result<Vec<SearchResult>, AgentFetchError> {
     let value: serde_json::Value = serde_json::from_slice(body)
         .map_err(|_| error("the search server did not answer with JSON"))?;
-    let results = value
-        .get("results")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| error("the search answer has no results list"))?;
+    // A service leaves the group out when it found nothing.
+    let none = Vec::new();
+    let results = match group {
+        Some(group) if value.is_object() && value.get(group).is_none() => &none,
+        Some(group) => value[group]["results"]
+            .as_array()
+            .ok_or_else(|| error("the search answer has no results list"))?,
+        None => value
+            .get("results")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| error("the search answer has no results list"))?,
+    };
     let text = |item: &serde_json::Value, key: &str, limit: usize| {
         item.get(key)
             .and_then(serde_json::Value::as_str)
             .map(|text| {
+                let text = if group.is_some() && key != "url" {
+                    unmarked(text)
+                } else {
+                    text.to_owned()
+                };
                 text.chars()
                     .filter(|character| !character.is_control() || *character == ' ')
                     .take(limit)
@@ -447,7 +582,7 @@ pub fn parse_search_answer(body: &[u8]) -> Result<Vec<SearchResult>, AgentFetchE
             Some(SearchResult {
                 title: text(item, "title", 200),
                 url: url.to_string(),
-                snippet: text(item, "content", MAX_SNIPPET_CHARS),
+                snippet: text(item, snippet, MAX_SNIPPET_CHARS),
             })
         })
         .take(MAX_SEARCH_RESULTS)
@@ -820,8 +955,7 @@ mod tests {
                     let mut buffer = vec![0_u8; 8192];
                     let read = stream.read(&mut buffer).await.unwrap_or(0);
                     let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-                    let line = request.lines().next().unwrap_or_default().to_owned();
-                    let response = answer(&line, port);
+                    let response = answer(&request, port);
                     let _ = stream.write_all(response.as_bytes()).await;
                     let _ = stream.shutdown().await;
                 });
@@ -1093,6 +1227,62 @@ mod tests {
         };
         assert_eq!(page.text.len(), MAX_AGENT_TEXT_BYTES);
         assert!(page.truncated);
+    }
+
+    #[tokio::test]
+    async fn a_search_service_gets_the_key_in_its_own_way_and_says_what_is_wrong() {
+        let port = serve(|request, _| {
+            let lower = request.to_lowercase();
+            if lower.contains("wrong-key") {
+                return http("401 Unauthorized", "", "{}");
+            }
+            if lower.contains("spent-key") {
+                return http("429 Too Many Requests", "", "{}");
+            }
+            if lower.contains("moved-key") {
+                return http("302 Found", "Location: https://evil.example/\r\n", "");
+            }
+            let body = if request.starts_with("POST /search ") {
+                assert!(lower.contains("authorization: bearer good-key"), "{request}");
+                r#"{"results":[{"title":"A &amp; B","url":"https://a.example/","content":"first"}]}"#
+            } else {
+                assert!(request.starts_with("GET /res/v1/web/search?q=rust+book&count=10"));
+                assert!(lower.contains("x-subscription-token: good-key"), "{request}");
+                assert!(!lower.contains("authorization"), "{request}");
+                r#"{"web":{"results":[{"title":"A &amp; B","url":"https://a.example/","description":"<strong>first</strong>"},{"title":"x","url":"file:///c","description":"x"}]}}"#
+            };
+            http("200 OK", "Content-Type: application/json\r\n", body)
+        })
+        .await;
+        let base = format!("http://127.0.0.1:{port}/");
+        let search = |service, key: &'static str| {
+            let base = base.clone();
+            async move { search_at(service, &base, key, "rust book", LOCAL).await }
+        };
+        for (service, title) in [
+            (SearchService::Tavily, "A &amp; B"),
+            (SearchService::Brave, "A & B"),
+        ] {
+            let found = search(service, "good-key").await.expect("results");
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].title, title);
+            assert_eq!(found[0].snippet, "first");
+            for (key, said) in [
+                ("wrong-key", "did not accept the key"),
+                ("spent-key", "used up"),
+                ("moved-key", "status 302"),
+                ("bad\nkey", "characters no key has"),
+            ] {
+                let error = search(service, key).await.expect_err(key).to_string();
+                assert!(error.contains(said), "{error}");
+                assert!(!error.contains(key));
+            }
+        }
+        assert!(search(SearchService::Searxng, "good-key").await.is_err());
+        // Nothing found is not a mistake.
+        let none = read_results(b"{\"type\":\"search\"}", Some("web"), "description");
+        assert_eq!(none, Ok(Vec::new()));
+        assert!(read_results(b"[]", Some("web"), "description").is_err());
     }
 
     #[tokio::test]

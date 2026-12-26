@@ -24,8 +24,9 @@ pub use verification_inputs::{
 };
 
 pub use skills::{
-    check_skill_document, discover_skills, inspect_skill, select_skill, SelectedSkill,
-    SkillCatalog, SkillError, SkillInspection, SkillSummary, SKILL_ROOT_RELATIVE_PATH,
+    add_skill, check_skill_document, discover_skills, inspect_skill, remove_skill, select_skill,
+    SelectedSkill, SkillCatalog, SkillError, SkillFile, SkillInspection, SkillSummary,
+    MAX_ADDED_SKILL_BYTES, MAX_ADDED_SKILL_FILES, SKILL_ROOT_RELATIVE_PATH,
 };
 
 pub use search::{

@@ -80,7 +80,8 @@ async fn real_modern_and_legacy_stdio_invocation_and_revocation() {
 async fn malformed_schema_and_oversize_results_fail_truthfully() {
     let dir = tempfile::tempdir().unwrap();
     let mut bad = connect(dir.path(), "bad-schema").await;
-    assert!(bad.discover().await.is_err());
+    // The one tool it has cannot be used, so there is none.
+    assert!(bad.discover().await.unwrap().is_empty());
     bad.retire().await.unwrap();
     let mut large = connect(dir.path(), "oversize").await;
     let handle = large.discover().await.unwrap()[0].handle.clone();
@@ -92,6 +93,65 @@ async fn malformed_schema_and_oversize_results_fail_truthfully() {
     ));
     assert!(large.discover().await.is_err());
     large.retire().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_owner_sees_every_usable_tool_and_a_model_only_the_allowed_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = connect(dir.path(), "several").await;
+    let offered: Vec<(String, String)> = session
+        .offered()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|tool| (tool.name, tool.description))
+        .collect();
+    // Two of the four are left out: one is too large, the other is not an object.
+    assert_eq!(
+        offered,
+        [
+            ("echo".to_owned(), "Synthetic scoped echo".to_owned()),
+            ("write".to_owned(), "Writes".to_owned()),
+        ]
+    );
+    let found = session.discover().await.unwrap();
+    assert_eq!(found.len(), 1);
+    // Knowing the name of one that was not allowed does not help.
+    let mut other = found[0].handle.clone();
+    other.name = "write".into();
+    assert!(session.invoke(&other, serde_json::json!({})).await.is_err());
+    session.retire().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_program_gets_its_own_key_and_never_repeats_it() {
+    let dir = tempfile::tempdir().unwrap();
+    // Not one this program was given.
+    std::env::set_var("CONTROL_AMBIENT_KEY", "synthetic-ambient-value");
+    let key = argentum_security::SecretValue::new("synthetic-service-key");
+    let spec = plan(dir.path(), "key")
+        .with_secret("CONTROL_SERVICE_KEY", std::sync::Arc::new(key))
+        .unwrap();
+    let mut session = McpSession::connect_stdio(
+        spec,
+        limits(),
+        BTreeSet::from(["echo".to_owned()]),
+        CancellationToken::new(),
+        || true,
+    )
+    .await
+    .unwrap();
+    let handle = session.discover().await.unwrap()[0].handle.clone();
+    let result = session
+        .invoke(&handle, serde_json::json!({"message":"control"}))
+        .await
+        .unwrap()
+        .to_string();
+    assert!(!result.contains("synthetic-service-key"), "{result}");
+    assert!(!result.contains("synthetic-ambient-value"), "{result}");
+    // It did arrive: something stands where it was.
+    assert!(!result.contains("key  other"), "{result}");
+    session.retire().await.unwrap();
 }
 
 #[tokio::test]

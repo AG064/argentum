@@ -87,6 +87,58 @@ fn public_address(address: IpAddr) -> bool {
     }
 }
 
+/// Whether a host may be looked up at each connection: https, a name and not an
+/// address, and nothing in the address that could carry a key.
+pub fn may_look_up(endpoint: &str) -> bool {
+    Url::parse(endpoint).is_ok_and(|url| {
+        url.scheme() == "https"
+            && matches!(url.host(), Some(url::Host::Domain(host)) if host.contains('.'))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+/// Look up a reviewed host for one connection. Only public addresses are kept, and
+/// the connection is then pinned to them, so an answer that changes in between
+/// cannot lead into a private network.
+pub async fn look_up(endpoint: &str) -> Result<Vec<SocketAddr>, HttpError> {
+    if !may_look_up(endpoint) {
+        return Err(rejected("invalid_endpoint_binding"));
+    }
+    let url = Url::parse(endpoint).map_err(|_| rejected("invalid_endpoint"))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| rejected("endpoint_host_missing"))?;
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| rejected("invalid_endpoint_port"))?;
+    let found = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| rejected("endpoint_host_lookup_failed"))?
+    .map_err(|_| rejected("endpoint_host_lookup_failed"))?;
+    let addresses = usable(found);
+    if addresses.is_empty() {
+        return Err(rejected("endpoint_host_has_no_public_address"));
+    }
+    Ok(addresses)
+}
+
+/// The public addresses, without repeats, as many as one connection may be pinned to.
+fn usable(found: impl Iterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut addresses = Vec::new();
+    for address in found {
+        if public_address(address.ip()) && !addresses.contains(&address) && addresses.len() < 8 {
+            addresses.push(address);
+        }
+    }
+    addresses
+}
+
 impl ReviewedHttp {
     pub(crate) fn scoped_secret(&self) -> Option<Arc<SecretValue>> {
         self.credential
@@ -276,9 +328,10 @@ impl StreamableHttpClient for ReviewedHttp {
             202 | 204 => return Ok(StreamableHttpPostResponse::Accepted),
             200 => {}
             401 | 403 => {
+                self.accounting.refused.store(1, Ordering::Relaxed);
                 return Err(rejected(
                     "http_authentication_or_scope_required_use_secure_connection_configuration",
-                ))
+                ));
             }
             404 => return Err(StreamableHttpError::SessionExpired),
             300..=399 => return Err(rejected("http_redirect_denied")),
@@ -450,6 +503,38 @@ mod tests {
         ] {
             assert!(!public_address(value.parse().unwrap()), "{value}");
         }
+    }
+    #[tokio::test]
+    async fn a_looked_up_host_must_be_public_and_named() {
+        for endpoint in [
+            "http://example.com/mcp",
+            "https://127.0.0.1/mcp",
+            "https://[::1]/mcp",
+            "https://localhost/mcp",
+            "https://user:pass@example.com/mcp",
+            "https://example.com/mcp?key=1",
+            "https://example.com/mcp#part",
+        ] {
+            assert!(!may_look_up(endpoint), "{endpoint}");
+            assert!(look_up(endpoint).await.is_err(), "{endpoint}");
+        }
+        assert!(may_look_up("https://mcp.example.com/mcp"));
+        // An answer that mixes public and private addresses keeps only the public ones.
+        let found = usable(
+            [
+                "10.0.0.1:443",
+                "8.8.8.8:443",
+                "8.8.8.8:443",
+                "127.0.0.1:443",
+                "[fd00::1]:443",
+                "169.254.169.254:443",
+            ]
+            .iter()
+            .map(|address| address.parse().unwrap()),
+        );
+        assert_eq!(found, vec!["8.8.8.8:443".parse().unwrap()]);
+        // Pinning still needs addresses, so nothing connects without the lookup.
+        assert!(ReviewedHttp::new("https://mcp.example.com/mcp", &[], false, None).is_err());
     }
     #[test]
     fn literal_ipv6_endpoint_cannot_ignore_reviewed_public_address_binding() {

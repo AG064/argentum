@@ -430,7 +430,7 @@ pub trait Source {
         &self,
         artifact: &Artifact,
         destination: &Path,
-        progress: &mut dyn FnMut(u64, Option<u64>),
+        progress: &mut impl FnMut(u64, Option<u64>),
     ) -> Result<(), UpdateError>;
 }
 
@@ -452,7 +452,7 @@ impl Source for Network {
         &self,
         artifact: &Artifact,
         destination: &Path,
-        progress: &mut dyn FnMut(u64, Option<u64>),
+        progress: &mut impl FnMut(u64, Option<u64>),
     ) -> Result<(), UpdateError> {
         download_artifact(&self.client, artifact.url, artifact, destination, progress).await
     }
@@ -465,7 +465,7 @@ pub(crate) async fn download_artifact(
     url: &str,
     artifact: &Artifact,
     destination: &Path,
-    progress: &mut dyn FnMut(u64, Option<u64>),
+    progress: &mut impl FnMut(u64, Option<u64>),
 ) -> Result<(), UpdateError> {
     let partial = destination.with_extension("partial");
     let guard = PartialFile::create(&partial)
@@ -675,6 +675,20 @@ async fn install_parts(
 /// Remove the runtime and every model from [`MODELS`]. Other model files in the
 /// folder are the owner's and stay. The caller stops the runtime first.
 pub fn remove(layout: &Layout) -> Result<(), UpdateError> {
+    remove_runtime(layout)?;
+    for model in &MODELS {
+        for artifact in model.artifacts() {
+            remove_file_if_present(&layout.artifact_path(artifact))?;
+        }
+        if model.adapter_list.is_some() {
+            remove_file_if_present(&layout.adapter_list_path(model))?;
+        }
+    }
+    Ok(())
+}
+
+/// Remove the runtime alone. Every model file stays. The caller stops the runtime first.
+pub fn remove_runtime(layout: &Layout) -> Result<(), UpdateError> {
     recover(layout)?;
     // The archive goes first: without it the runtime cannot launch, so a later
     // failure still leaves the add-on reported, and treated, as not installed.
@@ -686,14 +700,6 @@ pub fn remove(layout: &Layout) -> Result<(), UpdateError> {
             "The runtime folder could not be fully removed. Stop the local model and try again."
                 .into(),
         )),
-    }
-    for model in &MODELS {
-        for artifact in model.artifacts() {
-            remove_file_if_present(&layout.artifact_path(artifact))?;
-        }
-        if model.adapter_list.is_some() {
-            remove_file_if_present(&layout.adapter_list_path(model))?;
-        }
     }
     Ok(())
 }
@@ -778,7 +784,7 @@ Connection: close
             &self,
             artifact: &Artifact,
             destination: &Path,
-            progress: &mut dyn FnMut(u64, Option<u64>),
+            progress: &mut impl FnMut(u64, Option<u64>),
         ) -> Result<(), UpdateError> {
             self.fetched.borrow_mut().push(artifact.file_name);
             let pin = self

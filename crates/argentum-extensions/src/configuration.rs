@@ -187,7 +187,14 @@ pub fn admit(
             cwd,
             environment,
             inputs,
+            credential_name,
         } => {
+            if credential_name
+                .as_deref()
+                .is_some_and(|name| !argentum_execution::secret_variable(name))
+            {
+                return Err(rejected("invalid_secure_account_binding"));
+            }
             if !matches!(
                 definition.trust,
                 ExtensionTrust::ReviewedCurrentUserCode
@@ -301,8 +308,15 @@ pub fn admit(
             }) {
                 return Err(rejected("invalid_secure_account_binding"));
             }
-            crate::http::ReviewedHttp::new(endpoint, &addresses, *local_demo, None)
-                .map_err(|_| rejected("HTTP_destination_review_failed"))?;
+            if addresses.is_empty() {
+                // The host is looked up for each connection instead.
+                if *local_demo || !crate::http::may_look_up(endpoint) {
+                    return Err(rejected("HTTP_destination_review_failed"));
+                }
+            } else {
+                crate::http::ReviewedHttp::new(endpoint, &addresses, *local_demo, None)
+                    .map_err(|_| rejected("HTTP_destination_review_failed"))?;
+            }
             None
         }
     };
@@ -383,6 +397,7 @@ mod tests {
                 cwd: workspace.to_string_lossy().into_owned(),
                 environment: BTreeMap::new(),
                 inputs: BTreeMap::new(),
+                credential_name: None,
             },
             allowed_tools: vec!["read".into()],
             resource_prefixes: vec![],
@@ -703,6 +718,71 @@ mod tests {
             reason(admit(&stdio_server, &workspace)),
             "endpoint_does_not_match_portable_declaration"
         );
+        // Without addresses the host is looked up later, which plain http and an
+        // address on this computer never may.
+        let mut unpinned = definition.clone();
+        unpinned.transport = ExtensionTransport::StreamableHttp {
+            endpoint: "http://127.0.0.1:18081/mcp".into(),
+            addresses: vec![],
+            local_demo: false,
+            credential_account: None,
+        };
+        assert_eq!(
+            reason(admit(&unpinned, &workspace)),
+            "HTTP_destination_review_failed"
+        );
+        // Its files are held as long as it is admitted.
+        drop(admitted);
+        std::fs::write(
+            package.join("mcp.json"),
+            serde_json::to_vec(&json!({"$schema": package::MCP_SCHEMA, "mcpServers": {
+                "web": {"type": "streamable-http", "url": "https://mcp.example.com/mcp"}}}))
+            .unwrap(),
+        )
+        .unwrap();
+        unpinned.package_sha256 = Sha256Digest(package::inspect(&package).unwrap().digest);
+        unpinned.transport = ExtensionTransport::StreamableHttp {
+            endpoint: "https://mcp.example.com/mcp".into(),
+            addresses: vec![],
+            local_demo: false,
+            credential_account: Some("default".into()),
+        };
+        assert!(admit(&unpinned, &workspace).is_ok());
+    }
+
+    #[test]
+    fn a_program_gets_its_key_only_under_an_ordinary_name() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let (package, digest) = package(root.path(), "sample", false);
+        let base = stdio_definition(&package, &digest, &workspace);
+        let named = |name: &str| {
+            let mut definition = base.clone();
+            let ExtensionTransport::Stdio {
+                credential_name, ..
+            } = &mut definition.transport
+            else {
+                unreachable!()
+            };
+            *credential_name = Some(name.into());
+            definition
+        };
+        for name in ["PATH", "NODE_OPTIONS", "lower case", ""] {
+            assert_eq!(
+                reason(admit(&named(name), &workspace)),
+                "invalid_secure_account_binding",
+                "{name}"
+            );
+        }
+        let good = named("SERVICE_API_KEY");
+        assert_eq!(admit(&good, &workspace).is_ok(), cfg!(windows));
+        // Another name is another agreement, and a definition without one reads as
+        // it did before.
+        let binding = |definition| approval_binding(definition, &workspace).unwrap();
+        assert_ne!(binding(&good), binding(&base));
+        let text = serde_json::to_string(&base).unwrap();
+        assert!(!text.contains("credential_name"));
     }
 
     #[test]

@@ -20,6 +20,7 @@ fn desktop_authority_is_never_inferred_from_the_existing_browser_trust() {
             cwd: "invalid".into(),
             environment: BTreeMap::new(),
             inputs: BTreeMap::new(),
+            credential_name: None,
         },
         allowed_tools: vec![],
         resource_prefixes: vec![],

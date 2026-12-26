@@ -32,6 +32,8 @@ pub struct WireAccounting {
     pub repeated_ids: AtomicU64,
     pub ids: std::sync::Mutex<std::collections::BTreeSet<[u8; 32]>>,
     pub incomplete: AtomicU8,
+    /// Set once the server asked for a key or did not take the one it got.
+    pub refused: AtomicU8,
 }
 
 impl WireAccounting {
@@ -93,6 +95,9 @@ impl WireAccounting {
 
 pub struct BoundedStdio<Role: ServiceRole = RoleClient> {
     reader: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
+    /// The part of a message that has arrived. It is kept here because the service
+    /// drops a waiting read whenever something else happens first.
+    partial: Vec<u8>,
     writer: Arc<Mutex<Option<Box<dyn AsyncWrite + Send + Unpin>>>>,
     pub accounting: Arc<WireAccounting>,
     role: std::marker::PhantomData<fn() -> Role>,
@@ -106,6 +111,7 @@ impl<Role: ServiceRole> BoundedStdio<Role> {
     {
         Self {
             reader: BufReader::new(Box::new(read)),
+            partial: Vec::new(),
             writer: Arc::new(Mutex::new(Some(Box::new(write)))),
             accounting: Arc::default(),
             role: std::marker::PhantomData,
@@ -113,28 +119,27 @@ impl<Role: ServiceRole> BoundedStdio<Role> {
     }
 
     async fn frame(&mut self) -> Option<Vec<u8>> {
-        let mut frame = Vec::new();
         loop {
             let chunk = self.reader.fill_buf().await.ok()?;
             if chunk.is_empty() {
-                if !frame.is_empty() {
+                if !self.partial.is_empty() {
                     self.accounting.fault.store(3, Ordering::Relaxed);
                 }
                 return None;
             }
             let end = chunk.iter().position(|b| *b == b'\n').map(|p| p + 1);
             let count = end.unwrap_or(chunk.len());
-            if count > MAX_MESSAGE_BYTES.saturating_sub(frame.len()) {
+            if count > MAX_MESSAGE_BYTES.saturating_sub(self.partial.len()) {
                 self.accounting.fault.store(1, Ordering::Relaxed);
                 return None;
             }
-            frame.extend_from_slice(&chunk[..count]);
+            self.partial.extend_from_slice(&chunk[..count]);
             self.reader.consume(count);
             self.accounting
                 .received_bytes
                 .fetch_add(count as u64, Ordering::Relaxed);
             if end.is_some() {
-                return Some(frame);
+                return Some(std::mem::take(&mut self.partial));
             }
         }
     }
@@ -311,6 +316,21 @@ mod tests {
             assert!(wire.receive().await.is_none());
             assert_eq!(wire.accounting.fault.load(Ordering::Relaxed), fault);
         }
+    }
+    /// The service stops waiting for a message whenever it has one to send. What had
+    /// arrived by then must still be there when it waits again.
+    #[tokio::test]
+    async fn a_read_that_was_left_halfway_goes_on_where_it_was() {
+        let (mut source, read) = tokio::io::duplex(MAX_MESSAGE_BYTES);
+        let mut wire = BoundedStdio::new(read, tokio::io::sink());
+        let message = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n";
+        let (first, rest) = message.split_at(20);
+        source.write_all(first).await.unwrap();
+        let left = tokio::time::timeout(Duration::from_millis(20), wire.receive()).await;
+        assert!(left.is_err(), "the message is not complete yet");
+        source.write_all(rest).await.unwrap();
+        assert!(wire.receive().await.is_some());
+        assert_eq!(wire.accounting.fault.load(Ordering::Relaxed), 0);
     }
     #[tokio::test]
     async fn current_jsonrpc_response_round_trips() {

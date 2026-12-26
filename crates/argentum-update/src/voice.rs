@@ -181,7 +181,7 @@ mod tests {
             &self,
             artifact: &Artifact,
             destination: &Path,
-            progress: &mut dyn FnMut(u64, Option<u64>),
+            progress: &mut impl FnMut(u64, Option<u64>),
         ) -> Result<(), UpdateError> {
             progress(artifact.size_bytes, Some(artifact.size_bytes));
             if self.fails == Some(artifact.file_name) {

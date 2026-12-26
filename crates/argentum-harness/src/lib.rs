@@ -33,7 +33,7 @@ pub use lifecycle::{
     ComposableHarness, ComposableHarnessError, HarnessModuleHandle, HarnessModuleRegistration,
 };
 
-pub const DEFAULT_PROFILE_ID: &str = "focused";
+pub const DEFAULT_PROFILE_ID: &str = "standard";
 pub const CUSTOM_PROFILE_ID: &str = "custom";
 const DEVELOPER_PROFILE_ID: &str = argentum_domain::DEVELOPER_EXECUTION_PROFILE_ID;
 /// These have every tool of Argentum and of the modules that are on. Changing
@@ -631,7 +631,7 @@ impl HarnessRegistry {
 
     /// The owner's own switch. Turning a tool on makes a Custom set that runs
     /// what is on without asking, inside the workspace. Turning one off never
-    /// takes a question away. A request of the agent goes through
+    /// takes a question away, and neither does turning a module on. A request of the agent goes through
     /// `set_capability_enabled`, so approving one tool cannot end the questions
     /// for all others.
     pub fn owner_set_capability_enabled(
@@ -647,6 +647,7 @@ impl HarnessRegistry {
             && STAYS_VERIFICATION.contains(&id);
         if turned_on
             && !narrow
+            && !is_module(id)
             && resolved.profile_id == CUSTOM_EXECUTION_PROFILE_ID
             && !NOT_A_TOOL.contains(&id)
         {
@@ -687,7 +688,11 @@ impl HarnessRegistry {
         }
         // Full Access and Developer are about approvals and reach. Which
         // capabilities are on is a separate choice, so changing one does not end them.
-        if !FULL_SETS.contains(&resolved.profile_id.as_str()) {
+        // For the profiles an agent works under, the same holds for modules.
+        let profile = resolved.profile_id.as_str();
+        let stays = FULL_SETS.contains(&profile)
+            || (is_module(capability_id) && KEEPS_MODULES.contains(&profile));
+        if !stays {
             resolved.profile_id = CUSTOM_EXECUTION_PROFILE_ID.to_owned();
         }
         resolved
@@ -2196,7 +2201,7 @@ mod tests {
     }
 
     #[test]
-    fn core_surfaces_cannot_be_turned_off_and_new_projects_start_minimal() {
+    fn core_surfaces_cannot_be_turned_off_and_new_projects_start_with_the_everyday_parts() {
         let registry = HarnessRegistry::built_in().expect("registry");
         let layout = LayoutProfile::default();
         for surface in [SurfaceId::Conversation, SurfaceId::Approvals] {
@@ -2214,8 +2219,9 @@ mod tests {
             .surfaces
             .iter()
             .filter(|surface| surface.visible && surface.configurable)
-            .count();
-        assert_eq!(on, 1, "a new project has only collapsed reasoning on");
+            .map(|surface| surface.id)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(on, BTreeSet::from(argentum_domain::EVERYDAY_SURFACES));
     }
 
     #[test]
@@ -2392,7 +2398,7 @@ mod tests {
         let on = registry
             .set_capability_enabled(&HarnessExecutionPolicy::default(), module, true)
             .expect("turn on");
-        assert_eq!(on.profile_id, CUSTOM_EXECUTION_PROFILE_ID);
+        assert_eq!(on.profile_id, "guided");
         let full = registry
             .apply_execution_profile(&on, FULL_ACCESS_PROFILE_ID)
             .expect("full access");
@@ -2454,9 +2460,12 @@ mod tests {
     fn turning_a_tool_on_is_a_choice_of_the_owner_not_to_be_asked() {
         let registry = HarnessRegistry::built_in().expect("registry");
         let guided = HarnessExecutionPolicy::default();
-        let module = "module.web-fetch";
+        let tool = "execution.shell";
+        let without = registry
+            .owner_set_capability_enabled(&guided, tool, false)
+            .expect("off");
         let custom = registry
-            .owner_set_capability_enabled(&guided, module, true)
+            .owner_set_capability_enabled(&without, tool, true)
             .expect("on");
         assert_eq!(custom.profile_id, CUSTOM_EXECUTION_PROFILE_ID);
         assert!(custom.runs_without_asking());
@@ -2464,7 +2473,7 @@ mod tests {
         assert_eq!(registry.reconcile_execution_policy(&custom), custom);
         // Turning something off keeps that, and never starts it.
         let less = registry
-            .owner_set_capability_enabled(&custom, module, false)
+            .owner_set_capability_enabled(&custom, tool, false)
             .expect("off");
         assert!(less.runs_without_asking());
         let less = registry
@@ -2473,7 +2482,7 @@ mod tests {
         assert!(!less.runs_without_asking());
         // Neither does a request of the agent, or a switch for something else.
         let asked = registry
-            .set_capability_enabled(&guided, module, true)
+            .set_capability_enabled(&without, tool, true)
             .expect("agent");
         assert!(!asked.runs_without_asking());
         assert_eq!(asked.approval_mode, guided.approval_mode);
@@ -2504,6 +2513,40 @@ mod tests {
                     .owner_set_capability_enabled(&guided, other, true)
                     .expect(other);
                 assert!(!policy.runs_without_asking(), "{other}");
+            }
+        }
+    }
+
+    #[test]
+    fn turning_a_module_on_keeps_the_mode_and_its_questions() {
+        let registry = HarnessRegistry::built_in().expect("registry");
+        let modules: Vec<&str> = registry
+            .capabilities
+            .values()
+            .filter(|c| is_module(&c.id) && c.configurable && c.available)
+            .map(|c| c.id.as_str())
+            .collect();
+        assert!(modules.contains(&"module.web-fetch"));
+        for profile in registry.execution_profiles.keys() {
+            let before = registry
+                .apply_execution_profile(&HarnessExecutionPolicy::default(), profile)
+                .expect(profile);
+            for module in &modules {
+                let after = registry
+                    .owner_set_capability_enabled(&before, module, true)
+                    .expect(module);
+                assert!(registry.capability_is_enabled(&after, module));
+                assert_eq!(after.approval_mode, before.approval_mode, "{profile}");
+                assert_eq!(after.sandbox_scope, before.sandbox_scope, "{profile}");
+                assert_eq!(
+                    after.runs_without_asking(),
+                    before.runs_without_asking(),
+                    "{profile} {module}"
+                );
+                if KEEPS_MODULES.contains(&profile.as_str()) {
+                    assert_eq!(after.profile_id, before.profile_id);
+                    assert_eq!(registry.reconcile_execution_policy(&after), after);
+                }
             }
         }
     }

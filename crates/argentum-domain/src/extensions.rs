@@ -58,9 +58,15 @@ pub enum ExtensionTransport {
         environment: BTreeMap<String, String>,
         #[serde(default)]
         inputs: BTreeMap<String, Sha256Digest>,
+        /// The environment variable that receives the one key kept in the credential
+        /// store for this program. The key itself is never part of a definition.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential_name: Option<String>,
     },
     StreamableHttp {
         endpoint: String,
+        /// Reviewed addresses the host is pinned to. Empty means that the host is
+        /// looked up for each connection, over https and to public addresses only.
         addresses: Vec<String>,
         #[serde(default)]
         local_demo: bool,
@@ -90,6 +96,9 @@ pub enum ExtensionOperation {
         namespace: String,
         #[serde(default)]
         cursor: Option<String>,
+        /// Only this tool, by its exact name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
     },
     Invoke {
         namespace: String,

@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 
 use argentum_browser::agent::{
     agent_address, fetch_for_agent, prepare_request, request_for_agent, search_for_agent,
-    AgentFetchOptions, AgentFetchOutcome, AgentRequest, AgentRequestOutcome, AgentResponse,
-    MAX_REQUEST_HEADERS, MAX_REQUEST_TIMEOUT_SECONDS,
+    search_with_key, AgentFetchOptions, AgentFetchOutcome, AgentRequest, AgentRequestOutcome,
+    AgentResponse, MAX_REQUEST_HEADERS, MAX_REQUEST_TIMEOUT_SECONDS,
 };
 use argentum_domain::modules::{
-    ModuleManifest, ModuleToolSpec, SETTING_ALLOW_LOCAL_ADDRESSES, SETTING_SEARCH_ADDRESS,
-    WEB_FETCH, WEB_REQUEST, WEB_SEARCH,
+    ModuleManifest, ModuleToolSpec, SearchService, SETTING_ALLOW_LOCAL_ADDRESSES,
+    SETTING_SEARCH_ADDRESS, WEB_FETCH, WEB_REQUEST, WEB_SEARCH,
 };
 use argentum_tools::{ToolContext, ToolError, ToolExecutionEvidence, ToolResult};
 use async_trait::async_trait;
@@ -408,14 +408,17 @@ impl ModuleTool for WebSearch {
         Ok(json!({ "query": query }))
     }
 
-    /// The search host comes from the owner's setting, not the arguments, so
-    /// one approval covers every query to that host, and a changed search
-    /// address asks again.
+    /// The search host comes from the owner's settings, not the arguments, so
+    /// one approval covers every query to that host, and another search
+    /// service or address asks again.
     fn approval_target(&self, _arguments: &Value, settings: &BTreeMap<String, String>) -> String {
-        let host = settings
-            .get(SETTING_SEARCH_ADDRESS)
-            .and_then(|address| agent_address(address).ok())
-            .map(|(_, host)| host)
+        let host = SearchService::chosen(settings)
+            .host()
+            .map(str::to_owned)
+            .or_else(|| {
+                let address = settings.get(SETTING_SEARCH_ADDRESS)?;
+                Some(agent_address(address).ok()?.1)
+            })
             .unwrap_or_else(|| "not set".into());
         format!("web search host {host}")
     }
@@ -434,23 +437,34 @@ impl ModuleTool for WebSearch {
         &self,
         arguments: &Value,
         settings: &BTreeMap<String, String>,
-        _context: &ToolContext,
+        context: &ToolContext,
     ) -> Result<ToolResult, ToolError> {
-        let address = settings
-            .get(SETTING_SEARCH_ADDRESS)
-            .filter(|address| !address.is_empty())
-            .ok_or_else(|| {
-                ToolError::Execution(
-                    "no search address is set; the owner sets one in the web-search module settings".into(),
-                )
-            })?;
         let query = arguments
             .get("query")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let results = search_for_agent(address, query, options(settings))
-            .await
-            .map_err(|error| ToolError::Execution(format!("the search failed: {error}")))?;
+        let service = SearchService::chosen(settings);
+        let found = if service.host().is_some() {
+            let key = context.search_key.as_ref().ok_or_else(|| {
+                ToolError::Execution(format!(
+                    "there is no key for {}; the owner enters one for the web-search module",
+                    service.label()
+                ))
+            })?;
+            search_with_key(service, key.expose(), query).await
+        } else {
+            let address = settings
+                .get(SETTING_SEARCH_ADDRESS)
+                .filter(|address| !address.is_empty())
+                .ok_or_else(|| {
+                    ToolError::Execution(
+                        "no search address is set; the owner sets one in the web-search module settings".into(),
+                    )
+                })?;
+            search_for_agent(address, query, options(settings)).await
+        };
+        let results =
+            found.map_err(|error| ToolError::Execution(format!("the search failed: {error}")))?;
         let mut output = untrusted_header("a web search");
         if results.is_empty() {
             output.push_str("\n\nNo results.");
@@ -477,6 +491,7 @@ mod tests {
 
     use super::*;
     use crate::{module_tool, parse_model_call, register_module_tools};
+    use argentum_domain::modules::SETTING_SEARCH_SERVICE;
     use argentum_domain::{
         Capability, HarnessExecutionPolicy, RunId, ToolCallId, ToolInput, ToolRequest,
     };
@@ -569,6 +584,18 @@ mod tests {
             search.approval_target(&json!({"query":"x"}), &settings),
             "web search host search.example"
         );
+        // The service is what the owner chose, and an address left from before is not asked.
+        for (id, host) in [
+            ("tavily", "api.tavily.com"),
+            ("brave", "api.search.brave.com"),
+        ] {
+            let mut settings = settings.clone();
+            settings.insert(SETTING_SEARCH_SERVICE.to_owned(), id.to_owned());
+            assert_eq!(
+                search.approval_target(&json!({"query":"x"}), &settings),
+                format!("web search host {host}")
+            );
+        }
         assert!(fetch.describe(arguments).contains("/a?b=1"));
         for refused in [
             r#"{"url":"file:///c:/x"}"#,
@@ -686,6 +713,17 @@ mod tests {
             .await
             .expect_err("no address");
         assert!(missing.to_string().contains("no search address"));
+        // A service that needs a key says so instead of asking the address.
+        let service = |name: &str| ("web-search", SETTING_SEARCH_SERVICE, name.to_owned());
+        let refused = registry
+            .execute(
+                request(input.clone()),
+                context(dir.path(), approval())
+                    .with_module_settings(local_settings(&[service("tavily")])),
+            )
+            .await
+            .expect_err("no key");
+        assert!(refused.to_string().contains("no key for Tavily"));
         let result = registry
             .execute(
                 request(input),

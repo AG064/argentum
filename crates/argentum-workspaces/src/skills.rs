@@ -25,6 +25,7 @@ const MAX_METADATA_KEY_CHARS: usize = 64;
 const MAX_METADATA_VALUE_CHARS: usize = 512;
 const MAX_COMPATIBILITY_CHARS: usize = 500;
 const MAX_LICENSE_CHARS: usize = 256;
+const STAGING_PREFIX: &str = ".adding-";
 
 #[derive(Debug, Error)]
 pub enum SkillError {
@@ -162,6 +163,9 @@ pub fn discover_skills(workspace: &WorkspaceManager) -> Result<SkillCatalog, Ski
             });
             continue;
         };
+        if directory_name.starts_with(STAGING_PREFIX) {
+            continue;
+        }
         candidates.push(SkillCandidate {
             relative_path: format!("{SKILL_ROOT_RELATIVE_PATH}/{directory_name}/SKILL.md"),
             directory_name: Some(directory_name),
@@ -447,6 +451,178 @@ fn validate_skill_name(name: &str) -> Result<(), SkillError> {
     }
 }
 
+/// The most files one added skill may have, and their size together.
+pub const MAX_ADDED_SKILL_FILES: usize = 64;
+pub const MAX_ADDED_SKILL_BYTES: usize = 4 * 1024 * 1024;
+
+/// A file of a skill that is being added, by its path inside the skill's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillFile {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Puts a skill the owner chose into the project, whole or not at all. A skill of the
+/// same name that is there already is never written over.
+pub fn add_skill(
+    workspace: &WorkspaceManager,
+    name: &str,
+    files: &[SkillFile],
+) -> Result<SkillSummary, SkillError> {
+    validate_skill_name(name)?;
+    let total: usize = files.iter().map(|file| file.bytes.len()).sum();
+    if files.len() > MAX_ADDED_SKILL_FILES || total > MAX_ADDED_SKILL_BYTES {
+        return Err(SkillError::FileTooLarge {
+            limit_bytes: MAX_ADDED_SKILL_BYTES,
+        });
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for file in files {
+        if !plain_inner_path(&file.path) || !seen.insert(file.path.to_ascii_lowercase()) {
+            return Err(SkillError::InvalidDocument(
+                "a file of the skill has no usable name".into(),
+            ));
+        }
+    }
+    let document = files
+        .iter()
+        .find(|file| file.path == "SKILL.md")
+        .and_then(|file| std::str::from_utf8(&file.bytes).ok())
+        .ok_or_else(|| SkillError::InvalidDocument("there is no readable SKILL.md".into()))?;
+    if check_skill_document(document)? != name {
+        return Err(SkillError::InvalidDocument(
+            "frontmatter name must match its parent directory".into(),
+        ));
+    }
+
+    let root = skill_root(workspace)?;
+    let target = root.join(name);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err(SkillError::NameCollision(name.to_owned()));
+    }
+    // The folder appears complete, by its new name.
+    let staging = Staging(root.join(format!("{STAGING_PREFIX}{name}")));
+    staging.clear();
+    fs::create_dir(&staging.0).map_err(|source| at(&staging.0, source))?;
+    for file in files {
+        let path = staging.0.join(&file.path);
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).map_err(|source| at(folder, source))?;
+        }
+        fs::write(&path, &file.bytes).map_err(|source| at(&path, source))?;
+    }
+    fs::rename(&staging.0, &target).map_err(|source| at(&target, source))?;
+    read_document(workspace, &skill_file_path(name), name).map(|found| found.summary)
+}
+
+/// Files of a skill that is not complete yet. What is left of them goes with this.
+struct Staging(PathBuf);
+
+impl Staging {
+    fn clear(&self) {
+        // Removing does not follow a link: it removes the link itself.
+        if fs::symlink_metadata(&self.0).is_ok_and(|found| !found.file_type().is_symlink()) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+/// Removes the files an added skill came with, and its folders once they are empty. A
+/// file that was changed since, or that someone else put there, stays. Says whether
+/// everything is gone.
+pub fn remove_skill(
+    workspace: &WorkspaceManager,
+    name: &str,
+    files: &[(String, String)],
+) -> Result<bool, SkillError> {
+    validate_skill_name(name)?;
+    let root = workspace.root().join(SKILL_ROOT_RELATIVE_PATH);
+    let folder = root.join(name);
+    for part in [workspace.root().join(".agents"), root, folder.clone()] {
+        match fs::symlink_metadata(&part) {
+            Ok(found) if found.is_dir() && !found.file_type().is_symlink() => {}
+            Ok(_) => return Err(not_a_folder(&part)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(source) => return Err(at(&part, source)),
+        }
+    }
+    let mut folders = std::collections::BTreeSet::new();
+    for (path, sha256) in files {
+        if !plain_inner_path(path) {
+            return Err(SkillError::InvalidDocument(
+                "a file of the skill has no usable name".into(),
+            ));
+        }
+        let relative = format!("{SKILL_ROOT_RELATIVE_PATH}/{name}/{path}");
+        // Resolved inside the workspace, so a link in between leads nowhere else.
+        let found = workspace.capture_file(&relative, MAX_ADDED_SKILL_BYTES)?;
+        if found.exists && found.sha256.as_deref() == Some(sha256) {
+            let file = folder.join(path);
+            fs::remove_file(&file).map_err(|source| at(&file, source))?;
+        }
+        let mut inner = std::path::Path::new(path).parent();
+        while let Some(parent) = inner.filter(|parent| !parent.as_os_str().is_empty()) {
+            folders.insert(parent.to_path_buf());
+            inner = parent.parent();
+        }
+    }
+    // The deepest first. A folder with something left in it stays.
+    for inner in folders.iter().rev() {
+        let _ = fs::remove_dir(folder.join(inner));
+    }
+    let _ = fs::remove_dir(&folder);
+    Ok(fs::symlink_metadata(&folder).is_err())
+}
+
+/// The folder for skills, made when it is missing, and never through a link.
+fn skill_root(workspace: &WorkspaceManager) -> Result<PathBuf, SkillError> {
+    let mut path = workspace.root().to_path_buf();
+    for part in SKILL_ROOT_RELATIVE_PATH.split('/') {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(found) if found.is_dir() && !found.file_type().is_symlink() => {}
+            Ok(_) => return Err(not_a_folder(&path)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&path).map_err(|source| at(&path, source))?;
+            }
+            Err(source) => return Err(at(&path, source)),
+        }
+    }
+    Ok(path)
+}
+
+fn at(path: &std::path::Path, source: std::io::Error) -> SkillError {
+    SkillError::DiscoveryIo {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+fn not_a_folder(path: &std::path::Path) -> SkillError {
+    SkillError::Unavailable(format!("{} is not an ordinary folder", path.display()))
+}
+
+/// A path that stays inside its folder on every system: letters, digits, dots, dashes
+/// and underscores, at most four parts deep.
+fn plain_inner_path(path: &str) -> bool {
+    path.len() <= 256
+        && path.split('/').count() <= 4
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !part.ends_with('.')
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+        })
+}
+
 fn skill_file_path(name: &str) -> String {
     format!("{SKILL_ROOT_RELATIVE_PATH}/{name}/SKILL.md")
 }
@@ -564,6 +740,87 @@ mod tests {
             selected.verify_current(&workspace),
             Err(SkillError::Stale(_))
         ));
+    }
+
+    fn file(path: &str, text: &str) -> SkillFile {
+        SkillFile {
+            path: path.into(),
+            bytes: text.as_bytes().to_vec(),
+        }
+    }
+
+    const NOTES: &str = "---\nname: notes\ndescription: Keeps notes.\n---\nBody\n";
+
+    #[test]
+    fn an_added_skill_is_found_and_only_its_own_files_go_again() {
+        let directory = tempfile::tempdir().expect("workspace");
+        let workspace = manager(directory.path());
+        let files = [
+            file("SKILL.md", NOTES),
+            file("scripts/run.py", "print()\n"),
+            file("scripts/more/deep.py", "pass\n"),
+        ];
+        let summary = add_skill(&workspace, "notes", &files).expect("added");
+        assert!(summary.valid);
+        let catalog = discover_skills(&workspace).expect("catalog");
+        assert_eq!(catalog.entries, [summary]);
+        // The one that is there is never written over.
+        assert!(matches!(
+            add_skill(&workspace, "notes", &files),
+            Err(SkillError::NameCollision(_))
+        ));
+
+        let folder = directory.path().join(".agents/skills/notes");
+        fs::write(folder.join("scripts/run.py"), "changed\n").expect("changed");
+        fs::write(folder.join("mine.txt"), "mine\n").expect("own file");
+        let kept: Vec<_> = files
+            .iter()
+            .map(|file| {
+                let digest = hex::encode(Sha256::digest(&file.bytes));
+                (file.path.clone(), digest)
+            })
+            .collect();
+        assert!(!remove_skill(&workspace, "notes", &kept).expect("removed"));
+        assert!(!folder.join("SKILL.md").exists());
+        assert!(!folder.join("scripts/more").exists());
+        assert!(folder.join("scripts/run.py").exists());
+        assert!(folder.join("mine.txt").exists());
+
+        fs::remove_file(folder.join("scripts/run.py")).expect("gone");
+        fs::remove_file(folder.join("mine.txt")).expect("gone");
+        assert!(remove_skill(&workspace, "notes", &kept).expect("removed"));
+        assert!(!folder.exists());
+        // Once gone, there is nothing left to do.
+        assert!(remove_skill(&workspace, "notes", &kept).expect("removed"));
+    }
+
+    #[test]
+    fn a_skill_that_does_not_load_or_leaves_its_folder_is_not_written() {
+        let directory = tempfile::tempdir().expect("workspace");
+        let workspace = manager(directory.path());
+        for path in [
+            "../out.txt",
+            "/out.txt",
+            "a/../../out.txt",
+            "C:out.txt",
+            "a\\out.txt",
+            ".hidden",
+            "a//b",
+            "a/b/c/d/e",
+            "trailing.",
+            "",
+        ] {
+            let files = [file("SKILL.md", NOTES), file(path, "x")];
+            assert!(add_skill(&workspace, "notes", &files).is_err(), "{path}");
+        }
+        let twice = [file("SKILL.md", NOTES), file("skill.md", "x")];
+        assert!(add_skill(&workspace, "notes", &twice).is_err());
+        assert!(add_skill(&workspace, "other", &[file("SKILL.md", NOTES)]).is_err());
+        assert!(add_skill(&workspace, "notes", &[file("README.md", NOTES)]).is_err());
+        assert!(add_skill(&workspace, "../notes", &[file("SKILL.md", NOTES)]).is_err());
+        let left = fs::read_dir(directory.path()).expect("workspace").count();
+        assert_eq!(left, 0, "nothing is written before everything was checked");
+        assert!(remove_skill(&workspace, "notes", &[("../x".into(), String::new())]).is_ok());
     }
 
     #[test]
