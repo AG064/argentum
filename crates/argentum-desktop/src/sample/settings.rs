@@ -12,11 +12,12 @@ use argentum_view::{
     access::Mode,
     desk::News,
     domain::{
-        AppCommand, AppEvent, AuditId, Capability, GrantScope, GrantSubject,
+        AccountBalance, AppCommand, AppEvent, AuditId, Capability, GrantScope, GrantSubject,
         HarnessExecutionPolicy, HarnessSnapshot, LayoutProfile, ProjectId, ProjectOverview,
         ProviderPresetSummary, ProviderProfile, ProviderStatus, ProviderUsageRow, RecordLine,
-        SessionId, Sha256Digest, StandingApproval, UsageDayRow, VerificationRunnerId,
-        VerificationRunnerInspection, VerificationRunnerReview,
+        SessionId, Sha256Digest, StandingApproval, UsageDayRow, UsageReport, UsageWindow,
+        UsageWindowKind, VerificationRunnerId, VerificationRunnerInspection,
+        VerificationRunnerReview,
         goal_supervision::VerificationInputScope,
         imports::{ImportItemView, ImportOrigin, ImportResultView},
         learning::{LearningCase, LearningState},
@@ -105,6 +106,40 @@ fn case(id: i64, correction: &str, expected: &str) -> LearningCase {
         expected: vec![expected.into()],
         files: Vec::new(),
         created_at: 0,
+    }
+}
+
+/// What the services say is left.
+pub fn left(profile: &str) -> AppEvent {
+    let now = u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).unwrap_or_default();
+    let window = |kind, label: &str, tag: &str, percent, hours: u64| {
+        let mut window = UsageWindow::new(kind, percent).named(label, tag);
+        window.resets_at_unix_seconds = Some(now + hours * 3_600 + 1_200);
+        window
+    };
+    let report = match profile {
+        "deepseek" => UsageReport {
+            balance: Some(AccountBalance {
+                remaining: "18.40 USD".into(),
+                short: "$18.40".into(),
+                lines: vec!["Paid in: $16.00".into(), "Granted: $2.40".into()],
+                ..AccountBalance::default()
+            }),
+            ..UsageReport::default()
+        },
+        "opencode-go" => UsageReport {
+            windows: vec![
+                window(UsageWindowKind::Session, "5-hour", "5h", 42, 3),
+                window(UsageWindowKind::Weekly, "Weekly", "wk", 18, 52),
+            ],
+            ..UsageReport::default()
+        },
+        _ => UsageReport::default(),
+    };
+    AppEvent::UsageLoaded {
+        profile_id: profile.into(),
+        report: Some(report),
+        error: String::new(),
     }
 }
 
@@ -454,6 +489,7 @@ impl Kept {
                 one(self.used())
             }
             AppCommand::LoadProviderUsage => one(self.used()),
+            AppCommand::LoadUsage { profile_id } => one(left(profile_id)),
             AppCommand::SetProjectListed {
                 workspace_root,
                 listed,

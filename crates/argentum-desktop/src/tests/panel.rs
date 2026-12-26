@@ -15,7 +15,7 @@ use super::*;
 const IMPORT: &str = "crates/argentum-store/src/import.rs";
 
 impl Desk {
-    fn tab(&mut self) -> Option<Tab> {
+    pub(super) fn tab(&mut self) -> Option<Tab> {
         self.shell(|shell, _, _| shell.desk().side().tab())
     }
 

@@ -166,6 +166,9 @@ impl Shell {
             Deed::Panel(tab) => {
                 self.back_to_chat(window, cx);
                 self.show_panel(Some(tab), cx);
+                if tab == argentum_view::panel::Tab::Reader {
+                    self.wants_address(window, cx);
+                }
             }
             Deed::SumUp => {
                 self.back_to_chat(window, cx);
@@ -179,6 +182,20 @@ impl Shell {
                 }
                 self.settle(cx);
             }
+            Deed::Aside => {
+                self.back_to_chat(window, cx);
+                let part = self.chat.read(cx).selected_text();
+                self.open_aside(part.as_deref(), window, cx);
+            }
+            Deed::Export => {
+                if let Some(chat) = self.desk.open() {
+                    self.export(chat, cx);
+                }
+            }
+            Deed::Report => cx.open_url(&argentum_platform::issue_report_url(
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+            )),
             Deed::Folder => self.choose_folder(cx),
             Deed::Sidebar => self.turn_sidebar(window),
             Deed::Market => self.show_market(At::Home, window, cx),

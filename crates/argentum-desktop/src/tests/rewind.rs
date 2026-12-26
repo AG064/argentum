@@ -21,7 +21,7 @@ impl Desk {
         desk
     }
 
-    fn prompts(&mut self) -> Vec<String> {
+    pub(super) fn prompts(&mut self) -> Vec<String> {
         self.shell(|shell, _, cx| {
             let chat = shell.chat().read(cx);
             chat.turns()

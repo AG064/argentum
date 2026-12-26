@@ -8,6 +8,7 @@ use argentum_view::{
     access::Mode,
     desk::{News, Order},
     domain::{AppCommand, AppEvent, ApprovalScope, SessionId, UiPreferences},
+    jobs::Job,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -173,6 +174,35 @@ fn what_is_written_during_a_run_joins_it_or_waits() {
     desk.keys("ctrl-enter");
     desk.click("Remove");
     assert_eq!(waits(&mut desk), 1);
+}
+
+#[test]
+fn a_chat_is_exported_to_where_the_person_says() {
+    let mut desk = Desk::new();
+    desk.shell(|shell, _, cx| shell.show_session(1, cx));
+    let chat = desk.first_chat();
+    desk.sent();
+    desk.click("More");
+    assert!(desk.spot("Export").is_some());
+    desk.keys("escape");
+    // The system's own window gives the place.
+    let place = std::env::temp_dir().join("import");
+    desk.shell(|shell, _, cx| shell.export_to(chat, place, cx));
+    desk.draw();
+    let sent = desk.sent();
+    let [
+        Order::Job(Job::Export {
+            chat: written,
+            path,
+        }),
+    ] = &sent[..]
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(*written, chat);
+    assert!(path.ends_with("import.json"), "{path:?}");
+    assert!(desk.spot("Exported").is_some());
+    assert!(desk.spot("Show in folder").is_some());
 }
 
 #[test]

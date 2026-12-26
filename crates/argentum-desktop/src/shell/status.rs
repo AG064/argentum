@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+//! The status bar: a quiet line of numbers under the message box, for who wants them.
+//! Each number opens the place that tells more about it.
+
+use argentum_view::{
+    domain::usage_settings::cost_text,
+    panel::{Tab, short, total},
+};
+
+use gpui::Stateful;
+
+use super::*;
+use crate::kit::tip;
+
+const BAR: &str = "shown.status-bar";
+
+fn seconds() -> u64 {
+    u64::try_from(now_ms() / 1_000).unwrap_or(0)
+}
+
+impl Shell {
+    fn in_bar(&self, item: &str, cx: &App) -> bool {
+        self.is_shown(BAR, cx) && self.is_shown(item, cx)
+    }
+
+    /// Asks for what the bar and the sidebar show, where it is not at hand or old.
+    pub(super) fn follow_numbers(&mut self, cx: &mut Context<Self>) {
+        let costs = self.in_bar("bar.cost", cx) || self.in_bar("bar.cache_hits", cx);
+        self.desk.follow_use(costs);
+        let ended = self.desk.take_ended();
+        let reads = self
+            .settings
+            .update(cx, |settings, _| settings.read_left(ended, seconds()));
+        self.desk.out.extend(reads);
+    }
+
+    fn number(
+        &self,
+        id: &'static str,
+        words: String,
+        about: impl Into<SharedString>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let look = theme(cx);
+        let (hover, text, focus) = (look.hover, look.text_2, look.accent_ink);
+        let about = about.into();
+        div()
+            .id(id)
+            .role(Role::Button)
+            .named(words.clone())
+            .aria_description(about.clone())
+            .tab_index(0)
+            .h(look.space(24.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded(look.round(7.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover).text_color(text))
+            .focus_visible(move |style| style.border_1().border_color(focus))
+            .tooltip(tip(about))
+            .child(words)
+    }
+
+    /// Nothing while the bar is off. A new chat has no numbers of its own yet.
+    pub(super) fn status(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let look = theme(cx).clone();
+        let items = ["context_left", "cost", "limits", "cache_hits"];
+        let on = |item: &str| self.in_bar(&format!("bar.{item}"), cx);
+        let [context, cost, limits, cached] = items.map(on);
+        if !(context || cost || limits || cached) {
+            return None;
+        }
+        let known = self.settings.read(cx).known();
+        let prices = known.usage_settings();
+        let currency = prices.map_or("$", |prices| prices.currency.as_str());
+        let all = total(self.desk.side().used(), prices);
+        let left = self.desk.meter().filter(|_| context);
+        let left = left.and_then(|(used, window)| Some((window?.saturating_sub(used), window?)));
+        let left = left.map(|(left, window)| {
+            (
+                "bar context",
+                format!("{} left", short(left)),
+                format!("Of {} tokens the model can hold", short(window)),
+            )
+        });
+        let cost = all.cost.filter(|_| cost).map(|cost| {
+            let cost = cost_text(currency, cost);
+            let about = if all.partly {
+                "Cost of this chat. Some models have no price."
+            } else {
+                "Cost of this chat"
+            };
+            let words = if all.partly {
+                format!("{cost} or more")
+            } else {
+                cost
+            };
+            ("bar cost", words, about.to_owned())
+        });
+        let cached = (cached && all.tokens > 0).then(|| {
+            (
+                "bar cached",
+                format!("{}% from cache", all.cached),
+                "Of what this chat sent".to_owned(),
+            )
+        });
+        let tells = self.tabs(cx).contains(&Tab::Context);
+        let chat = [left, cost, cached].into_iter().flatten();
+        let mut row: Vec<AnyElement> = chat
+            .map(|(id, words, about)| {
+                self.number(id, words, about, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if tells {
+                            let on = this.tab(cx) == Some(Tab::Context);
+                            this.show_panel((!on).then_some(Tab::Context), cx);
+                        } else {
+                            this.show_settings(Some(Place::Usage), window, cx);
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let known = self.settings.read(cx).known();
+        if let Some(line) = known.limits_line(seconds()).filter(|_| limits) {
+            let provider = self.desk.profile().map(|profile| profile.label.clone());
+            let read = self
+                .desk
+                .profile()
+                .and_then(|profile| known.left(&profile.id, seconds()))
+                .map(|left| left.read);
+            let about = [provider, read.filter(|read| !read.is_empty())];
+            let about = about.into_iter().flatten().collect::<Vec<_>>().join(". ");
+            row.push(
+                self.number("bar limits", line, about, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_settings(Some(Place::Usage), window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .w_full()
+                .max_w(look.chat_width)
+                .pt(px(6.))
+                .px(px(9.))
+                .min_h(look.space(30.))
+                .flex()
+                .flex_wrap()
+                .gap_x(px(4.))
+                .text_size(look.size(12.))
+                .text_color(look.text_3)
+                .children(row),
+        )
+    }
+}

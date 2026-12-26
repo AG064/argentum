@@ -225,6 +225,62 @@ fn panel_file(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.look_for_picture("crates/argentum-store/src/import.rs", cx);
 }
 
+/// The bar under the message box with everything it can show.
+fn status(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    let settings = shell.settings().clone();
+    for item in [
+        "shown.status-bar",
+        "bar.cost",
+        "bar.limits",
+        "bar.cache_hits",
+    ] {
+        settings.update(cx, |settings, cx| settings.turn_on(item, cx));
+    }
+    shell.show_session(1, cx);
+}
+
+/// A plan with allowances: its limits are in the bar and in the sidebar.
+fn allowances(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    status(shell, window, cx);
+    let AppEvent::UsageLoaded { report, .. } = crate::sample::left("opencode-go") else {
+        return;
+    };
+    let event = AppEvent::UsageLoaded {
+        profile_id: "deepseek".into(),
+        report,
+        error: String::new(),
+    };
+    shell.hear(vec![News::Event(Box::new(event))], cx);
+}
+
+fn reads_page(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    let command = argentum_view::domain::AppCommand::SetHarnessCapabilityEnabled {
+        capability_id: argentum_view::desk::READER.into(),
+        enabled: true,
+    };
+    shell.show_session(1, cx);
+    shell.pass_for_picture(Order::App(command), cx);
+    beside(shell, Tab::Reader, cx);
+}
+
+fn page_there(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    reads_page(shell, window, cx);
+    shell.open_link("https://example.com/transactions", cx);
+}
+
+fn page_gone(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    page_there(shell, window, cx);
+    shell.open_link("https://nowhere.example/", cx);
+}
+
+fn provider_left(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_settings(Some(Place::Models), window, cx);
+    let settings = shell.settings().clone();
+    settings.update(cx, |settings, cx| {
+        settings.show_provider("deepseek", window, cx)
+    });
+}
+
 fn panel_context(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     beside(shell, Tab::Context, cx);
 }
@@ -270,6 +326,33 @@ fn left_out(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
 fn goes_on(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     let chat = shell.sample().make_later_chat(1);
     shell.show_chat(chat, cx);
+}
+
+/// A part of an answer is selected, and the bar for it is open.
+fn picks(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(0, cx);
+    shell.chat().update(cx, |chat, cx| {
+        chat.list().scroll_to(gpui::ListOffset::default());
+        chat.pick_for_picture(window, cx);
+    });
+}
+
+fn asks_aside(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    let part = "The insert loop is the only place that knows the count.";
+    shell.open_aside(Some(part), window, cx);
+}
+
+/// Two questions beside the chat, the first one about a part of it.
+fn answers_aside(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    asks_aside(shell, window, cx);
+    shell.aside_for_picture(&["", "Does it cost memory?"], cx);
+}
+
+fn quoted_text(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    let part = "> The insert loop is the only place that knows the count.\n\nThen show it there.";
+    shell.send_for_picture(part, cx);
 }
 
 /// Older messages were summed up in this chat.
@@ -1121,6 +1204,29 @@ const SCENES: &[Scene] = &[
     scene("left-out", "argentum", 1., WIDE, left_out),
     scene("left-out-light", "silver", 1., WIDE, left_out),
     scene("goes-on", "argentum", 1., WIDE, goes_on),
+    scene("status", "argentum", 1., WIDE, status),
+    scene("status-light", "silver", 1.5, (1100., 760.), status),
+    scene("status-small", "argentum", 1.5, (520., 760.), status),
+    scene("allowances", "argentum", 1., WIDE, allowances),
+    scene("provider-left", "argentum", 1., WIDE, provider_left),
+    scene("page-none", "argentum", 1., WIDE, reads_page),
+    scene("page", "argentum", 1., WIDE, page_there),
+    scene("page-light", "silver", 1.5, (1100., 760.), page_there),
+    scene("page-gone", "argentum", 1., WIDE, page_gone),
+    scene("page-small", "argentum", 1.5, (520., 760.), page_there),
+    scene("picks", "argentum", 1., WIDE, picks),
+    scene("picks-light", "silver", 1.5, (1100., 660.), picks),
+    scene("aside-asks", "argentum", 1., WIDE, asks_aside),
+    scene("aside-answers", "argentum", 1., WIDE, answers_aside),
+    scene(
+        "aside-answers-light",
+        "silver",
+        1.5,
+        (1100., 760.),
+        answers_aside,
+    ),
+    scene("aside-small", "argentum", 1.5, (520., 760.), answers_aside),
+    scene("quoted", "argentum", 1., WIDE, quoted_text),
     scene("panel-context-light", "silver", 1., WIDE, panel_context),
     scene("panel-small", "argentum", 1.5, (520., 760.), panel_context),
     scene("goal-works", "argentum", 1., WIDE, goal_works),

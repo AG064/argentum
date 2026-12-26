@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use argentum_view::{compose::Raw, goal::Own};
+use argentum_view::{compose::Raw, goal::Own, turn::Step};
 
 use super::*;
 use crate::host::{
@@ -155,6 +155,60 @@ fn a_file_and_a_skill_reach_the_model_and_unsent_text_is_kept() {
     until(&mut desk, "what it says", |desk| desk.sees("Copy text"));
     desk.click("Copy text");
     assert_eq!(desk.copied().as_deref(), Some("# The plan of record"));
+    host.close();
+}
+
+/// A question on the side is answered by the model while the chat stays as it is.
+#[test]
+fn a_question_on_the_side_is_answered_beside_the_chat() {
+    let model = Model::start();
+    let root = tempfile::tempdir().expect("a folder");
+    let (host, news) = Host::start(source(&root));
+    let mut desk = Desk::with(Source::Host(host.orders(), news));
+    begin(&mut desk, &host, &model);
+    desk.types("Remember the word lantern");
+    desk.click("Send");
+    let is_done = |desk: &mut Desk| {
+        desk.shell(|shell, _, _| !shell.live() && !shell.desk().entries().is_empty())
+    };
+    until(&mut desk, "the answer", |desk| {
+        is_done(desk) && desk.sees("Copy")
+    });
+    let prompts = desk.prompts();
+    let answers = |desk: &mut Desk| {
+        desk.shell(|shell, _, _| {
+            let talk = shell.desk().aside().expect("a talk");
+            let turns = talk.turns().iter();
+            let texts = turns.filter_map(|(turn, _)| match &turn.steps().get(turn.answer()?)?.1 {
+                Step::Said { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+            (talk.works(), texts.collect::<Vec<_>>())
+        })
+    };
+    desk.keys("ctrl-;");
+    for (ix, question) in ["Which word was it?", "And why?"].into_iter().enumerate() {
+        desk.types(question);
+        desk.keys("enter");
+        until(&mut desk, "the answer on the side", |desk| {
+            answers(desk) == (false, vec!["All good.".to_owned(); ix + 1])
+        });
+    }
+    let asked = model.asked();
+    let last = asked.last().expect("a request").to_string();
+    for part in ["lantern", "Which word was it?", "And why?"] {
+        assert!(last.contains(part), "{part}");
+    }
+    assert_eq!(desk.prompts(), prompts);
+    // The next message does not carry the talk along.
+    desk.keys("escape");
+    desk.types("Go on");
+    desk.click("Send");
+    until(&mut desk, "the next answer", |desk| {
+        is_done(desk) && desk.prompts().len() == 2
+    });
+    let next = model.asked().last().expect("a request").to_string();
+    assert!(next.contains("Go on") && !next.contains("Which word was it?"));
     host.close();
 }
 

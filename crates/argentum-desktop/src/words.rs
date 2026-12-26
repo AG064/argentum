@@ -64,10 +64,13 @@ impl Selection {
         self.shown.clear();
     }
 
+    /// Whether anything was selected. A click alone selects nothing.
     pub fn clear(&mut self) -> bool {
+        let selected = self.ends().is_some();
         self.dragging = false;
         self.head = None;
-        self.anchor.take().is_some()
+        self.anchor = None;
+        selected
     }
 
     /// From and to, in reading order.
@@ -87,7 +90,7 @@ impl Selection {
     }
 
     /// Where a letter stands on screen.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "pictures"))]
     pub fn place(&self, at: At, offset: usize) -> Point<Pixels> {
         let shown = self.shown.iter().find(|shown| shown.at == at);
         let layout = &shown.expect("on screen").layout;
@@ -146,6 +149,12 @@ impl Selection {
         self.head = unit;
         self.dragging = unit.is_some();
         self.moved = false;
+    }
+
+    /// Whether it was made from its start to its end.
+    pub fn goes_down(&self) -> bool {
+        let start = |end: Option<Range2>| end.map(|(from, _)| from);
+        start(self.anchor) <= start(self.head)
     }
 
     /// Whether the selection changed.

@@ -4,7 +4,10 @@
 //! Usage and limits: what was used, what it cost, and where a run stops.
 
 use argentum_view::{
-    domain::usage_settings::{ModelPrice, cost_text, price_text},
+    domain::{
+        UsageWindow,
+        usage_settings::{ModelPrice, cost_text, price_text},
+    },
     jobs::Job,
     known::Day,
     settings::Place,
@@ -51,7 +54,7 @@ fn date(day: Date) -> String {
     format!("{} {}", month(day.month()), day.day())
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).unwrap_or(0)
 }
 
@@ -264,11 +267,10 @@ impl Settings {
 
     /// What the plans and accounts still allow, as they say it.
     fn allowances(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let look = theme(cx).clone();
-        let now = now();
         let mut rows = Vec::new();
         for account in self.known.accounts() {
             if let Some(why) = account.trouble {
+                let why = argentum_view::desk::problem(&why).text;
                 rows.push(
                     row(name(account.name, Some(why.into()), cx), div(), cx).into_any_element(),
                 );
@@ -279,33 +281,48 @@ impl Settings {
             }
             for window in &account.windows {
                 let label = format!("{}, {}", account.name, window.name());
-                let part = f32::from(window.percent) / 100.;
-                let line = row(
-                    name(label, window.resets_in_text(now).map(Into::into), cx),
-                    div()
-                        .text_size(look.size(13.))
-                        .text_color(look.text_2)
-                        .child(format!("{}% used", window.percent)),
-                    cx,
-                );
-                let color = if window.limited || part >= 0.9 {
-                    look.danger
-                } else {
-                    look.silver
-                };
-                rows.push(
-                    div()
-                        .child(line)
-                        .child(div().px(px(16.)).pb(look.space(14.)).child(bar(
-                            part,
-                            color,
-                            look.line_strong,
-                        )))
-                        .into_any_element(),
-                );
+                rows.push(self.window_row(label, window, cx));
             }
         }
         (!rows.is_empty()).then(|| self.section("Limits", rows, cx))
+    }
+
+    /// How much of an allowance is used, and when it starts anew.
+    pub(super) fn window_row(
+        &self,
+        label: String,
+        window: &UsageWindow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = theme(cx).clone();
+        let part = f32::from(window.percent) / 100.;
+        let resets = window.resets_in_text(now());
+        let line = row(
+            name(
+                label,
+                resets.map(|time| format!("Resets in {time}").into()),
+                cx,
+            ),
+            div()
+                .text_size(look.size(13.))
+                .text_color(look.text_2)
+                .child(format!("{}% used", window.percent)),
+            cx,
+        );
+        let color = if window.limited || part >= 0.9 {
+            look.danger
+        } else {
+            look.silver
+        };
+        div()
+            .child(line)
+            .child(
+                div()
+                    .px(px(16.))
+                    .pb(look.space(14.))
+                    .child(bar(part, color, look.line_strong)),
+            )
+            .into_any_element()
     }
 
     fn by_project(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -384,6 +384,14 @@ impl Shell {
                     ))
                 })
                 .child(
+                    self.choice("export", "download", "Export", cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open = None;
+                            this.export(chat, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
                     self.choice(
                         "archive",
                         if archived { "undo" } else { "archive" },
@@ -664,56 +672,104 @@ impl Shell {
             }))
     }
 
-    /// What this month used with the provider in use, next to its limit.
+    /// What the provider in use still allows, and what this month used of it.
     fn budget(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let look = theme(cx).clone();
-        let hover = look.hover;
-        let (used, limit) = self.desk.month()?;
+        let (hover, focus) = (look.hover, look.accent_ink);
+        let profile = self.desk.profile()?;
+        let now = u64::try_from(now_ms() / 1_000).unwrap_or(0);
+        let left = self.settings.read(cx).known().left(&profile.id, now);
+        let left = left.unwrap_or_default();
         let short = |tokens: u64| {
             let shown = Unit::Tokens.show(i64::try_from(tokens).unwrap_or(i64::MAX));
             shown.replace(" million", "M")
         };
-        let of = limit.map(|limit| format!("of {}", short(limit)));
-        let month = time::OffsetDateTime::now_utc().month().to_string();
-        let provider = self.desk.profile().map_or("", |profile| &profile.label);
+        // What it is, how much, how much of what, how full, and more about it.
+        type Line = (String, String, String, Option<(f32, bool)>, String);
+        let mut lines: Vec<Line> = Vec::new();
+        for window in left.windows.iter().take(3) {
+            let resets = window.resets_in_text(now);
+            let resets = resets.map_or_else(String::new, |time| format!(", resets in {time}"));
+            lines.push((
+                window.name(),
+                format!("{}%", window.percent),
+                String::new(),
+                Some((f32::from(window.percent) / 100., window.limited)),
+                format!("{}: {}% used{resets}", window.name(), window.percent),
+            ));
+        }
+        if let Some((used, limit)) = self.desk.month()
+            && (lines.is_empty() || limit.is_some())
+        {
+            lines.push((
+                time::OffsetDateTime::now_utc().month().to_string(),
+                short(used),
+                limit.map_or_else(String::new, |limit| format!("of {}", short(limit))),
+                limit.map(|limit| (used as f32 / limit.max(1) as f32, used >= limit)),
+                format!("Tokens with {}", profile.label),
+            ));
+        }
+        if let Some(balance) = left.balance.filter(|one| !one.short.is_empty()) {
+            let more = match balance.lines.is_empty() {
+                true => balance.remaining,
+                false => balance.lines.join(", "),
+            };
+            lines.push((
+                "Balance".to_owned(),
+                balance.short,
+                String::new(),
+                None,
+                format!("{}: {more}", profile.label),
+            ));
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        let says = lines
+            .iter()
+            .map(|(what, much, of, ..)| format!("{what} {much} {of}").trim_end().to_owned());
+        let says = says.collect::<Vec<_>>().join(", ");
+        let about = lines.iter().map(|(.., about)| about.clone());
+        let mut about = about.collect::<Vec<_>>();
+        about.extend(Some(left.read).filter(|read| !read.is_empty()));
         Some(
             div()
                 .id("budget")
                 .role(Role::Button)
-                .named(format!(
-                    "{month}, {} tokens {}",
-                    short(used),
-                    of.clone().unwrap_or_default()
-                ))
+                .named(says)
                 .px(px(9.))
                 .py(look.space(8.))
+                .flex()
+                .flex_col()
+                .gap(look.space(8.))
                 .rounded(look.round(8.))
-                .tooltip(tip(format!("Tokens with {provider}")))
-                .child(
+                .tooltip(tip(about.join("\n")))
+                .children(lines.into_iter().map(|(what, much, of, full, _)| {
                     div()
-                        .flex()
-                        .justify_between()
-                        .text_size(look.size(12.))
-                        .text_color(look.text_3)
-                        .child(month)
                         .child(
                             div()
                                 .flex()
-                                .gap(px(4.))
-                                .child(div().text_color(look.text_2).child(short(used)))
-                                .children(of),
-                        ),
-                )
-                .children(limit.map(|limit| {
-                    div().pt(px(7.)).child(bar(
-                        used as f32 / limit.max(1) as f32,
-                        look.silver,
-                        look.line_strong,
-                    ))
+                                .gap(px(8.))
+                                .text_size(look.size(12.))
+                                .text_color(look.text_3)
+                                .child(div().flex_1().min_w_0().truncate().child(what))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(4.))
+                                        .child(div().text_color(look.text_2).child(much))
+                                        .when(!of.is_empty(), |row| row.child(of)),
+                                ),
+                        )
+                        .children(full.map(|(part, over)| {
+                            let color = if over { look.danger } else { look.silver };
+                            div().pt(px(6.)).child(bar(part, color, look.line_strong))
+                        }))
                 }))
                 .tab_index(0)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
+                .focus_visible(move |style| style.border_1().border_color(focus))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.show_settings(Some(Place::Usage), window, cx);
                 })),

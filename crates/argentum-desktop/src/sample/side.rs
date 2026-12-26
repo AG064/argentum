@@ -5,11 +5,12 @@
 //! and files that can be put back.
 
 use argentum_view::{
-    desk::{Earlier, Found, News, Returned},
+    desk::{Earlier, Found, Heard, News, Returned},
     domain::{
-        AppCommand, AppEvent, ChangeRecoverySnapshot, FileChangeId, FileChangeKind,
-        FileChangeOrigin, FileChangeRecord, FileSnapshotRef, GitDiffSnapshot, GitViewState, RunId,
-        SessionId, SessionModelUsage, Sha256Digest, ToolTrace, WorkspaceEntry,
+        AppCommand, AppEvent, BrowserBlock, BrowserBlockKind, BrowserPage, BrowserPageState,
+        ChangeRecoverySnapshot, FileChangeId, FileChangeKind, FileChangeOrigin, FileChangeRecord,
+        FileSnapshotRef, GitDiffSnapshot, GitViewState, RunId, SessionId, SessionModelUsage,
+        Sha256Digest, ToolTrace, WorkspaceEntry,
         session_work::{
             CompactionMark, PutBack, RequestWork, RunWork, SessionWork, SummaryText, WorkKind,
             WorkPiece,
@@ -23,9 +24,99 @@ use uuid::Uuid;
 
 use super::{Script, Stage, at_once};
 
+/// What the sample answers on the side, a few words at a time.
+const ON_THE_SIDE: &str = "It reads the whole file into memory first, so the time \
+grows with its size. `read_lines` hands over one line at a time instead:\n\n\
+- memory stays flat\n\
+- the first session shows at once\n\n\
+Nothing else in the project calls the old function.";
+
+fn answer_aside(chat: SessionId, id: u64, question: &str) -> Script {
+    let news = |pause, heard| (pause, News::Report(Report::Aside { chat, id, heard }));
+    let mut script = vec![news(200, Heard::Thinking)];
+    if question.contains("fail") {
+        let why = "the model did not answer in time".to_owned();
+        script.push(news(400, Heard::Failed(why)));
+        return script;
+    }
+    let words = ON_THE_SIDE.split_inclusive(' ').collect::<Vec<_>>();
+    let parts = words.chunks(4).enumerate();
+    script.extend(parts.map(|(ix, part)| {
+        let pause = if ix == 0 { 700 } else { 45 };
+        news(pause, Heard::Text(part.concat()))
+    }));
+    script.push(news(0, Heard::Done));
+    script
+}
+
 const IMPORT: &str = include_str!("import.rs.txt");
 
 /// Paths, and what is in the files that can be looked at.
+/// A web page. One "nowhere" is not found.
+fn page(url: &str) -> BrowserPage {
+    use BrowserBlockKind::{Code, Heading1, Heading2, ListItem, Paragraph, Quote};
+    let blocks: &[(BrowserBlockKind, &str)] = &[
+        (Heading1, "Transactions"),
+        (
+            Paragraph,
+            "Every write needs a transaction. Without one of your own, the database opens one for each statement and waits for the disk **every time**.",
+        ),
+        (Heading2, "Many rows at once"),
+        (
+            Paragraph,
+            "Begin once, write all rows, and commit once. A reader sees the old rows until the commit, and then all the new ones. See [how readers wait](https://example.com/waiting).",
+        ),
+        (
+            Code,
+            "BEGIN IMMEDIATE;\nINSERT INTO session VALUES (1, 'one');\nINSERT INTO session VALUES (2, 'two');\nCOMMIT;",
+        ),
+        (Heading2, "Kinds"),
+        (ListItem, "`DEFERRED` locks when it first writes"),
+        (
+            ListItem,
+            "`IMMEDIATE` locks at once, so a writer waits at the start",
+        ),
+        (ListItem, "`EXCLUSIVE` keeps readers out as well"),
+        (Quote, "Keep a transaction short. Others wait for its end."),
+        (Heading2, "When it fails"),
+        (
+            Paragraph,
+            "A failed statement does not end the transaction. Roll it back yourself, or the next one starts inside it.",
+        ),
+    ];
+    let there = !url.contains("nowhere");
+    let blocks = blocks
+        .iter()
+        .filter(|_| there)
+        .map(|(kind, text)| BrowserBlock {
+            kind: *kind,
+            markdown: (*text).to_owned(),
+            text: (*text).to_owned(),
+        });
+    BrowserPage {
+        state: if there {
+            BrowserPageState::Ready
+        } else {
+            BrowserPageState::Failed
+        },
+        message: if there {
+            ""
+        } else {
+            "The page could not be reached."
+        }
+        .to_owned(),
+        url: if url.contains("://") {
+            url.to_owned()
+        } else {
+            format!("https://{url}")
+        },
+        asked: url.to_owned(),
+        title: "Transactions".to_owned(),
+        blocks: blocks.collect(),
+        truncated: false,
+    }
+}
+
 const FILES: &[(&str, &str)] = &[
     (
         "Cargo.toml",
@@ -107,6 +198,7 @@ impl Stage {
                 },
                 truncated: false,
             },
+            AppCommand::BrowserNavigate { url } => AppEvent::BrowserPageLoaded(page(url)),
             AppCommand::PreviewWorkspaceFile { path } => {
                 let text = FILES.iter().find(|(known, _)| known == path);
                 AppEvent::WorkspaceFilePreviewLoaded {
@@ -159,6 +251,10 @@ impl Stage {
                 last: *last,
                 lines: self.lines(*first, *last),
             },
+            Job::Export { path, .. } => Report::Exported {
+                path: path.clone(),
+                trouble: None,
+            },
             Job::PutBack { files } => return Some(self.put_back(files)),
             Job::FindFiles { text } => {
                 let wanted = text.to_lowercase();
@@ -171,6 +267,9 @@ impl Stage {
                     more: false,
                 })
             }
+            Job::Ask {
+                chat, id, question, ..
+            } => return Some(answer_aside(*chat, *id, question)),
             Job::SumUp { chat } => {
                 let mark = self.mark(*chat);
                 if let Some(chat) = self.place(*chat) {
@@ -376,7 +475,7 @@ impl Stage {
                     took_ms: Some(thinks),
                     profile_id: "deepseek".into(),
                     model: "deepseek-flash".into(),
-                    summary: false,
+                    side: None,
                     input_tokens: sent + 1_900 + 600 * (ix as u64 % 4),
                     cached_input_tokens: sent,
                     output_tokens: 210 + 90 * (ix as u64 % 5),

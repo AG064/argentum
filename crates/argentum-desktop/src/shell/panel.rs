@@ -209,7 +209,10 @@ impl Shell {
         Tab::ALL
             .into_iter()
             .filter(|tab| !(home && of_chat(tab)))
-            .filter(|tab| tab.shown_by().iter().any(|part| self.is_shown(part, cx)))
+            .filter(|tab| match tab {
+                Tab::Reader => self.has_reader(cx),
+                _ => tab.shown_by().iter().any(|part| self.is_shown(part, cx)),
+            })
             .collect()
     }
 
@@ -320,7 +323,12 @@ impl Shell {
                         .text_color(look.text_3)
                         .child(count)
                 }))
-                .on_click(cx.listener(move |this, _, _, cx| this.show_panel(Some(one), cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_panel(Some(one), cx);
+                    if one == Tab::Reader {
+                        this.wants_address(window, cx);
+                    }
+                }))
         });
         let head = div()
             .flex_none()
@@ -356,9 +364,10 @@ impl Shell {
             Tab::Changes => self.changes_tab(&look, cx),
             Tab::Files => self.files_tab(&look, cx),
             Tab::Context => self.context_tab(&look, cx),
+            Tab::Reader => self.reader_tab(&look, cx),
         };
-        // The files bring a list of their own.
-        let body = if tab == Tab::Files {
+        // These bring a list of their own.
+        let body = if matches!(tab, Tab::Files | Tab::Reader) {
             div().flex_1().min_h_0().child(body)
         } else {
             div().flex_1().min_h_0().child(
@@ -913,8 +922,8 @@ impl Shell {
             short(one.new),
             short(one.cached)
         );
-        let who = if one.summary {
-            "Summary".to_owned()
+        let who = if let Some(purpose) = one.purpose() {
+            purpose.to_owned()
         } else {
             let profile = self.desk.profile().map(|profile| profile.id.clone());
             self.desk.name(&profile.unwrap_or_default(), &one.model)

@@ -14,23 +14,24 @@ use std::{
 use argentum_view::{
     code,
     compose::{Attached, Place},
+    desk::quotes,
     domain::{MessageId, attachments::AttachmentKind},
     markdown::{Align, Block, Rich, blocks},
     turn::{Act, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
 };
 use gpui::{
-    AnimationExt, AnyElement, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, Hsla, IntoElement, KeyBinding, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Role, SharedString,
-    Stateful, Task, Window, actions, div, linear_color_stop, linear_gradient, list, point,
-    prelude::*, px, relative,
+    Anchor, AnimationExt, AnyElement, ClipboardItem, Context, Div, EventEmitter, FocusHandle,
+    Focusable, FollowMode, FontWeight, Hsla, IntoElement, KeyBinding, ListAlignment, ListOffset,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    Role, ScrollHandle, SharedString, Stateful, Task, Window, actions, anchored, deferred, div,
+    linear_color_stop, linear_gradient, list, point, prelude::*, px, relative,
 };
 use uuid::Uuid;
 
 use crate::{
     files::{photo, tile},
     icons::{icon, icon_alone, icon_at},
-    kit::{Named, button, counts, dot, icon_button, live_dot, quiet},
+    kit::{Named, button, chip, counts, dot, floating, icon_button, live_dot, quiet},
     theme::{Theme, arrive, theme},
     words::{At, Look, Shared, Spot, Words, range_in},
 };
@@ -74,6 +75,21 @@ pub enum ChatEvent {
     GoOn(usize),
     /// The chat this one goes on from is to be seen.
     Source,
+    /// Something is to be done with the selected text.
+    Picked(Pick, String),
+    /// A web page is to be opened. Only http and https links get here.
+    Follow(SharedString),
+}
+
+/// What a selected part of the chat can start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// The next message quotes it.
+    Quote,
+    /// It is asked about on the side.
+    Aside,
+    /// A new chat starts with it.
+    New,
 }
 
 pub fn code_color(kind: code::Kind, look: &Theme) -> Hsla {
@@ -90,6 +106,9 @@ pub fn code_color(kind: code::Kind, look: &Theme) -> Hsla {
 
 /// Address of the prompt. Steps follow it.
 const PROMPT: u32 = 0;
+/// The height of a line, and the size of the text in a card.
+const LINE: f32 = 1.62;
+const CARD_TEXT: f32 = 13.5;
 /// Address of the first run of a chat. Older ones come before it, so an address stays
 /// the same when they arrive.
 pub const FIRST: u32 = 1 << 30;
@@ -173,6 +192,15 @@ pub struct Chat {
     pub shows_beside: bool,
     /// Other messages stand here than before, and they may not fill the window.
     fresh: bool,
+    /// The chat is a short one in a card. All of it is drawn, and it takes no more room
+    /// than it needs.
+    card: Option<ScrollHandle>,
+    /// It is no chat but a text to read, from its top.
+    page: bool,
+    /// Where the pointer ended a selection, and whether it moved down for it.
+    picks: Option<(Point<Pixels>, bool)>,
+    /// Questions on the side can be asked.
+    asks: bool,
 }
 
 impl EventEmitter<ChatEvent> for Chat {}
@@ -187,6 +215,10 @@ impl Chat {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
         list.set_follow_mode(FollowMode::Tail);
+        Self::with(list, cx)
+    }
+
+    fn with(list: ListState, cx: &mut Context<Self>) -> Self {
         // Text of another size takes other room.
         cx.observe_global::<Theme>(|this, cx| {
             this.list.remeasure();
@@ -196,10 +228,11 @@ impl Chat {
         let view = cx.weak_entity();
         list.set_scroll_handler(move |event, _, cx| {
             let top = event.visible_range.start < 4;
-            view.update(cx, |_, cx| {
+            view.update(cx, |this, cx| {
                 if top {
                     cx.emit(ChatEvent::Older);
                 }
+                this.picks = None;
                 cx.notify();
             })
             .ok();
@@ -230,6 +263,34 @@ impl Chat {
             #[cfg(feature = "pictures")]
             shows_beside: false,
             fresh: false,
+            card: None,
+            page: false,
+            picks: None,
+            asks: false,
+        }
+    }
+
+    /// A long text in the panel, such as a web page.
+    pub fn of_page(cx: &mut Context<Self>) -> Self {
+        Self {
+            page: true,
+            ..Self::with(ListState::new(0, ListAlignment::Top, px(600.)), cx)
+        }
+    }
+
+    /// The short talk of a card.
+    pub fn in_card(cx: &mut Context<Self>) -> Self {
+        Self {
+            card: Some(ScrollHandle::new()),
+            asks: true,
+            ..Self::new(cx)
+        }
+    }
+
+    pub fn set_asks(&mut self, asks: bool, cx: &mut Context<Self>) {
+        if self.asks != asks {
+            self.asks = asks;
+            cx.notify();
         }
     }
 
@@ -327,9 +388,15 @@ impl Chat {
         self.folded.clear();
         self.parsed.clear();
         self.selection.borrow_mut().clear();
+        self.picks = None;
         self.list.reset(self.turns.len());
-        self.go_to_end(cx);
-        self.fresh = true;
+        if self.page {
+            self.list.scroll_to(ListOffset::default());
+            cx.notify();
+        } else {
+            self.go_to_end(cx);
+            self.fresh = true;
+        }
     }
 
     /// Another chat has other pictures.
@@ -391,12 +458,20 @@ impl Chat {
             self.models.push(model);
             self.list.splice(ix..ix, 1);
         }
+        if let Some(card) = &self.card
+            && card.max_offset().y + card.offset().y < px(4.)
+        {
+            card.scroll_to_bottom();
+        }
         cx.notify();
     }
 
     pub fn go_to_end(&mut self, cx: &mut Context<Self>) {
         self.list.set_follow_mode(FollowMode::Tail);
         self.list.scroll_to_end();
+        if let Some(card) = &self.card {
+            card.scroll_to_bottom();
+        }
         cx.notify();
     }
 
@@ -462,7 +537,9 @@ impl Chat {
         for (row, turn) in self.turns.iter().enumerate() {
             let ix = self.first + row;
             if turn.is_asked() {
-                each([ix as u32, PROMPT, 0, 0], &turn.prompt, 1);
+                for (part, (_, text)) in quotes(&turn.prompt).iter().enumerate() {
+                    each([ix as u32, PROMPT, part as u32, 0], text, 1);
+                }
             }
             let answer = turn.answer();
             let open = self.work_open(ix);
@@ -605,6 +682,7 @@ impl Chat {
         self.selection
             .borrow_mut()
             .press(event.position, event.click_count, event.modifiers.shift);
+        self.picks = None;
         cx.notify();
     }
 
@@ -619,6 +697,9 @@ impl Chat {
         }
         if self.selection.borrow_mut().drag(event.position) {
             cx.notify();
+        }
+        if self.card.is_some() {
+            return;
         }
         let view = self.list.viewport_bounds();
         let past = (event.position.y - view.bottom()).max(px(0.))
@@ -648,10 +729,109 @@ impl Chat {
             return;
         }
         let link = self.selection.borrow_mut().release(event.position);
-        // Only http and https links reach this point.
         if let Some(link) = link {
-            cx.open_url(&link);
+            cx.emit(ChatEvent::Follow(link));
+        } else if self
+            .selected_text()
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            let down = self.selection.borrow().goes_down();
+            self.picks = Some((event.position, down));
+            cx.notify();
         }
+    }
+
+    /// Selects a part of the first answer once it is drawn.
+    #[cfg(feature = "pictures")]
+    pub fn pick_for_picture(&mut self, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let wait = Duration::from_millis(40);
+            cx.background_executor().timer(wait).await;
+            this.update_in(cx, |this, window, cx| {
+                let step = this.turns[0].answer().expect("an answer") as u32 + 1;
+                let at = [this.first as u32, step, 0, 0];
+                let place = |offset| this.selection.borrow().place(at, offset);
+                let (from, to) = (place(6), place(96));
+                this.selection.borrow_mut().press(from, 1, false);
+                this.selection.borrow_mut().drag(to);
+                let up = MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: to,
+                    ..MouseUpEvent::default()
+                };
+                this.release(&up, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text() {
+            cx.emit(ChatEvent::Picked(pick, text));
+        }
+        self.selection.borrow_mut().clear();
+        self.picks = None;
+        cx.notify();
+    }
+
+    /// What can be done with the selected text, where the pointer is. It stands on the
+    /// side the selection does not go to, so it covers none of it.
+    fn picks(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (at, down) = self.picks?;
+        let starts = |id: &'static str, name, label: &'static str, pick, cx: &mut Context<Self>| {
+            chip(id, Some(name), label, None, false, cx)
+                .flex_none()
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(pick, cx)))
+        };
+        let quote = starts("pick quote", "text-quote", "Quote", Pick::Quote, cx);
+        let aside = self.asks.then(|| {
+            let icon = "message-circle-question";
+            starts("pick aside", icon, "Ask on the side", Pick::Aside, cx)
+        });
+        let new = icon_button("pick new", "square-pen", "Quote in a new chat", cx)
+            .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::New, cx)));
+        let copy = icon_button("pick copy", "copy", "Copy selected text", cx).on_click(
+            cx.listener(|this, _, _, cx| {
+                if let Some(text) = this.selected_text() {
+                    this.copy("selection", text, cx);
+                }
+                this.picks = None;
+                cx.notify();
+            }),
+        );
+        let body = div()
+            .id("picks")
+            .role(Role::Toolbar)
+            .named("Selected text")
+            .p(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.picks = None;
+                cx.notify();
+            }))
+            .child(quote)
+            .children(aside)
+            .child(new)
+            .child(copy);
+        let (anchor, away) = if down {
+            (Anchor::TopCenter, 16.)
+        } else {
+            (Anchor::BottomCenter, -14.)
+        };
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .anchor(anchor)
+                    .offset(point(px(0.), px(away)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(floating("picks come", div().child(body), cx)),
+            )
+            .with_priority(3),
+        )
     }
 
     /// The top and height of the scrollbar's handle, when there is more than fits.
@@ -750,10 +930,15 @@ impl Chat {
     fn turn(&mut self, row: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let turn = self.turns[row].clone();
         let ix = self.first + row;
-        let space = theme(cx).space(26.);
+        if self.page {
+            return self.part_of_page(row, &turn, cx);
+        }
+        let in_card = self.card.is_some();
+        let (space, side) = if in_card { (14., 14.) } else { (26., 24.) };
+        let space = theme(cx).space(space);
         let width = theme(cx).chat_width;
         let answer = turn.answer();
-        let gap = theme(cx).space(14.);
+        let gap = theme(cx).space(if in_card { 9. } else { 14. });
         let left_out = self.stands.rows.get(row).filter(|stand| stand.left_out);
         let include = left_out.map(|stand| stand.include);
         let goes = self.stands.edited.is_some_and(|edited| row > edited);
@@ -806,9 +991,31 @@ impl Chat {
             .w_full()
             .flex()
             .justify_center()
-            .px(px(24.))
+            .px(px(side))
             .pb(space)
             .child(column)
+            .into_any_element()
+    }
+
+    fn part_of_page(&mut self, row: usize, turn: &Turn, cx: &mut Context<Self>) -> AnyElement {
+        let ix = self.first + row;
+        let text = turn
+            .steps()
+            .iter()
+            .enumerate()
+            .find_map(|(number, (_, step))| match step {
+                Step::Said { text, .. } => Some((number, turn.read(text))),
+                _ => None,
+            });
+        let last = row + 1 == self.turns.len();
+        let look = theme(cx);
+        let (gap, end) = (look.space(13.), look.space(if last { 28. } else { 0. }));
+        div()
+            .w_full()
+            .px(px(16.))
+            .pt(gap)
+            .pb(end)
+            .children(text.map(|(number, text)| self.prose(ix, number, text, cx)))
             .into_any_element()
     }
 
@@ -848,7 +1055,7 @@ impl Chat {
     /// except the one that returns to what stood there before.
     fn beside_own(&self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
         let row = ix - self.first;
-        if self.stands.edited == Some(row) || turn.own.is_some() {
+        if self.stands.edited == Some(row) || turn.own.is_some() || self.card.is_some() {
             return None;
         }
         let look = theme(cx).clone();
@@ -993,6 +1200,24 @@ impl Chat {
         let beside = self.beside_own(ix, turn, cx);
         let edited = self.stands.edited == Some(ix - self.first);
         let theme = theme(cx);
+        let parts = quotes(&turn.prompt).into_iter().enumerate();
+        let parts = parts.map(|(part, (quote, text))| {
+            let words = Words::new([ix as u32, PROMPT, part as u32, 0], text, &self.selection);
+            if !quote {
+                return div().child(words);
+            }
+            div()
+                .pl(px(12.))
+                .border_l_2()
+                .border_color(theme.line_strong)
+                .text_color(theme.text_2)
+                // The card has room for the start of a long one.
+                .when(self.card.is_some(), |quote| {
+                    let line = (theme.size(CARD_TEXT) * LINE).round();
+                    quote.max_h(line * 3.).overflow_hidden()
+                })
+                .child(words)
+        });
         let row = div().w_full().flex().justify_end().items_end().gap(px(6.));
         row.children(beside).child(
             div()
@@ -1003,7 +1228,9 @@ impl Chat {
                 .rounded(theme.round(16.))
                 .rounded_br(theme.round(5.))
                 .map(|bubble| {
-                    let bubble = if theme.bubbles {
+                    let bubble = if theme.bubbles && self.card.is_some() {
+                        bubble.bg(theme.pressed)
+                    } else if theme.bubbles {
                         bubble.bg(theme.metal(theme.raised)).shadow(theme.resting())
                     } else {
                         bubble
@@ -1014,11 +1241,10 @@ impl Chat {
                         (false, false) => bubble.border_1().border_color(theme.line_strong),
                     }
                 })
-                .child(Words::new(
-                    [ix as u32, PROMPT, 0, 0],
-                    turn.prompt.clone(),
-                    &self.selection,
-                )),
+                .flex()
+                .flex_col()
+                .gap(theme.space(7.))
+                .children(parts),
         )
     }
 
@@ -1963,6 +2189,7 @@ impl Chat {
                 .as_ref()
                 .is_none_or(|problem| problem.act != Some(Act::TryAgain));
         let (row_ix, ix) = (row, self.first + row);
+        let in_card = self.card.is_some();
         let goes_on = self.stands.rows.get(row).is_some_and(|stand| stand.goes_on);
         div()
             .flex()
@@ -1996,18 +2223,23 @@ impl Chat {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::GoOn(row)))),
                 )
             })
-            .when(text.is_some() && !self.models[row].is_empty(), |line| {
-                line.child(
-                    div()
-                        .pl(px(8.))
-                        .text_size(look.size(12.))
-                        .text_color(look.text_3)
-                        .child(match turn.seconds {
-                            0 => self.models[row].clone(),
-                            seconds => format!("{}, {}", self.models[row], took(seconds)).into(),
-                        }),
-                )
-            })
+            .when(
+                text.is_some() && !self.models[row].is_empty() && !in_card,
+                |line| {
+                    line.child(
+                        div()
+                            .pl(px(8.))
+                            .text_size(look.size(12.))
+                            .text_color(look.text_3)
+                            .child(match turn.seconds {
+                                0 => self.models[row].clone(),
+                                seconds => {
+                                    format!("{}, {}", self.models[row], took(seconds)).into()
+                                }
+                            }),
+                    )
+                },
+            )
     }
 }
 
@@ -2130,9 +2362,16 @@ pub fn file_name(path: &str, look: &Theme) -> Div {
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.selection.borrow_mut().start_frame();
+        let card = self.card.clone();
         let look = theme(cx);
-        let (text, size, color) = (look.ui.clone(), look.size(14.), look.text);
-        let (canvas, space) = (look.canvas, look.space(26.));
+        let small = card.is_some() || self.page;
+        let size = look.size(if small { CARD_TEXT } else { 14. });
+        let (text, color) = (look.ui.clone(), look.text);
+        let (canvas, space) = if self.page {
+            (look.sidebar, px(0.))
+        } else {
+            (look.canvas, look.space(26.))
+        };
         if std::mem::take(&mut self.fresh) {
             // Without anything to scroll there is no way to ask for what stood before.
             cx.defer_in(window, |this, _, cx| {
@@ -2141,26 +2380,35 @@ impl Render for Chat {
                 }
             });
         }
+        let name = match card {
+            Some(_) => "Answers on the side",
+            None if self.page => "Web page",
+            None => "Conversation",
+        };
+        let picks = self.picks(cx);
         div()
             .id("chat")
-            .role(Role::Log)
-            .named("Conversation")
+            .role(if self.page { Role::Document } else { Role::Log })
+            .named(name)
             .key_context("Chat")
             .track_focus(&self.focus)
-            .size_full()
             .font_family(text)
             .text_size(size)
-            .line_height(relative(1.62))
+            .line_height(relative(LINE))
             .text_color(color)
             .on_action(
                 cx.listener(|this, _: &CopySelected, _, cx| match this.selected_text() {
-                    Some(text) => this.copy("selection", text, cx),
+                    Some(text) => {
+                        this.picks = None;
+                        this.copy("selection", text, cx);
+                    }
                     None => cx.propagate(),
                 }),
             )
             .on_action(cx.listener(|this, _: &SelectEverything, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &ClearSelected, _, cx| {
                 if this.selection.borrow_mut().clear() {
+                    this.picks = None;
                     cx.notify();
                 } else {
                     cx.propagate();
@@ -2169,18 +2417,48 @@ impl Render for Chat {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_move(cx.listener(Self::drag))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::release))
-            .relative()
-            .child(
-                list(self.list.clone(), cx.processor(Self::turn))
-                    .size_full()
-                    // Not at the first run, which moves down when older ones arrive.
-                    .pt(space),
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    let drags = this.selection.borrow().dragging;
+                    if drags || this.grab.is_some() || this.pull.is_some() {
+                        this.release(event, window, cx);
+                    }
+                }),
             )
-            // Messages fade at the edges instead of being cut.
-            .child(fade(canvas, true))
-            .child(fade(canvas, false))
-            .children(self.scrollbar(cx))
-            .children(self.latest(cx))
+            .children(picks)
+            .map(|chat| match card {
+                Some(card) => {
+                    let rows = 0..self.turns.len();
+                    let turns: Vec<_> = rows.map(|row| self.turn(row, window, cx)).collect();
+                    chat.w_full()
+                        .min_h_0()
+                        .pt(px(12.))
+                        .overflow_y_scroll()
+                        .track_scroll(&card)
+                        .on_scroll(cx.listener(|this, _, _, cx| {
+                            if this.picks.take().is_some() {
+                                cx.notify();
+                            }
+                        }))
+                        .children(turns)
+                }
+                None => chat
+                    .size_full()
+                    .relative()
+                    .child(
+                        list(self.list.clone(), cx.processor(Self::turn))
+                            .size_full()
+                            // Not at the first run, which moves down when older ones
+                            // arrive.
+                            .pt(space),
+                    )
+                    // Messages fade at the edges instead of being cut.
+                    .child(fade(canvas, true))
+                    .child(fade(canvas, false))
+                    .children(self.scrollbar(cx))
+                    .children((!self.page).then(|| self.latest(cx)).flatten()),
+            })
     }
 }
 

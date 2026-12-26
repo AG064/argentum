@@ -19,7 +19,7 @@ use crate::{
     sample::{Script, Stage},
 };
 
-use super::Shell;
+use super::{Shell, Undo};
 
 pub enum Link {
     Host(UnboundedSender<Order>),
@@ -69,6 +69,13 @@ impl Shell {
                 | Report::TalkEnded { .. }
                 | Report::ReadOut { .. }),
             ) => self.hear_voice(report, cx),
+            News::Report(Report::Exported { path, trouble }) => match trouble {
+                Some(why) => self.say(why.clone().into(), None, cx),
+                None => {
+                    self.exported = Some(path.clone());
+                    self.say("Exported".into(), Some(Undo::Exported), cx);
+                }
+            },
             News::Report(Report::Update(Update::Installed)) => self.leave_for_newer(cx),
             News::Event(event) => {
                 self.renamed |= matches!(
@@ -145,6 +152,7 @@ impl Shell {
     pub(super) fn settle(&mut self, cx: &mut Context<Self>) {
         let goals = self.is_shown("shown.goal", cx);
         self.desk.count_goals(goals);
+        self.follow_numbers(cx);
         loop {
             self.follow_voice(cx);
             self.show_changes(cx);
@@ -264,6 +272,8 @@ impl Shell {
         });
         self.shown = self.desk.open();
         self.show_marks(cx);
+        self.show_aside(cx);
+        self.show_sheet(cx);
         if renamed {
             let providers = self.desk.providers();
             self.settings
@@ -304,10 +314,12 @@ impl Shell {
         let marks = marks.collect();
         let stands = self.stands();
         let (sums, restores) = (self.desk.is_summing(), self.desk.can_put_back());
+        let asks = self.desk.can_ask_aside();
         self.chat.update(cx, |chat, cx| {
             chat.set_marks(marks, sums, cx);
             chat.set_stands(stands, cx);
             chat.set_restores(restores, cx);
+            chat.set_asks(asks, cx);
         });
     }
 

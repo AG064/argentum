@@ -4,6 +4,7 @@
 //! The real runtime with a stand-in model on this computer. The project and its data
 //! are in a temporary folder.
 
+mod export;
 mod market;
 mod rewind;
 mod settings;

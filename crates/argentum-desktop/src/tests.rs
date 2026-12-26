@@ -29,13 +29,16 @@ use crate::{
 };
 
 mod adds;
+mod aside;
 mod chats;
 mod first;
 mod goal;
 mod market;
 mod panel;
+mod reader;
 mod rewind;
 mod search;
+mod status;
 mod voice;
 mod whole;
 

@@ -383,6 +383,15 @@ impl Shell {
                             cx.listener(|this, _, window, cx| this.write_goal(window, cx)),
                         ))
                     })
+                    .when(self.desk.can_ask_aside(), |menu| {
+                        let icon = "message-circle-question";
+                        menu.child(
+                            self.choice("add aside", icon, "Side question", cx)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_aside(None, window, cx);
+                                })),
+                        )
+                    })
                     .when(!self.desk.compose.earlier().is_empty(), |menu| {
                         menu.child(
                             more(self.choice("add earlier", "clock", "Earlier drafts", cx))

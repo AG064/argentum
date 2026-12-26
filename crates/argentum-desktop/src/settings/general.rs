@@ -75,7 +75,10 @@ impl Settings {
                     ),
                     self.link(
                         "Report a problem",
-                        concat!("https://github.com/AG064/argentum", "/issues/new/choose"),
+                        argentum_platform::issue_report_url(
+                            env!("CARGO_PKG_VERSION"),
+                            std::env::consts::OS,
+                        ),
                         cx,
                     ),
                     self.go(None, "About", None, Place::About, cx),

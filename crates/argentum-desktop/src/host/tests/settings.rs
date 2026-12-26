@@ -61,7 +61,7 @@ impl Room {
         }
     }
 
-    fn job(&mut self, job: Job) -> Vec<Report> {
+    pub(super) fn job(&mut self, job: Job) -> Vec<Report> {
         self.reports.clear();
         let same = |other: &Job| std::mem::discriminant(other) == std::mem::discriminant(&job);
         self.order(Order::Job(job.clone()));

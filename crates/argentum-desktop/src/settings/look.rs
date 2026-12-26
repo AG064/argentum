@@ -848,6 +848,26 @@ impl Settings {
                     .child(line(0.6, false))
                     .child(line(0.75, false))
             });
+        let bar = on("status-bar").then(|| {
+            div()
+                .h(px(5.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .children(
+                    ["context_left", "cost", "limits", "cache_hits"]
+                        .into_iter()
+                        .filter(|item| self.book.get(&format!("bar.{item}")).on())
+                        .map(|_| {
+                            div()
+                                .h(px(4.))
+                                .w(px(28.))
+                                .rounded(px(2.))
+                                .bg(look.line_strong)
+                        }),
+                )
+        });
         let chat = div()
             .flex_1()
             .h_full()
@@ -895,36 +915,8 @@ impl Settings {
                             .border_color(look.text_3)
                     }))
                     .child(div().size(px(13.)).rounded(look.round(4.)).bg(look.text_2)),
-            );
-        let bar = on("status-bar").then(|| {
-            div()
-                .h(px(14.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .border_t_1()
-                .border_color(look.line)
-                .children(
-                    [
-                        "model",
-                        "thinking",
-                        "context_left",
-                        "cost",
-                        "limits",
-                        "cache_hits",
-                    ]
-                    .into_iter()
-                    .filter(|item| self.book.get(&format!("bar.{item}")).on())
-                    .map(|_| {
-                        div()
-                            .h(px(4.))
-                            .w(px(28.))
-                            .rounded(px(2.))
-                            .bg(look.line_strong)
-                    }),
-                )
-        });
+            )
+            .children(bar);
         let frame = div()
             .h(px(190.))
             .w_full()
@@ -976,8 +968,7 @@ impl Settings {
                         (Some(side), false) => row.child(side).child(chat),
                         (None, _) => row.child(chat),
                     }),
-            )
-            .children(bar);
+            );
         div()
             .id("outline")
             .role(Role::Image)

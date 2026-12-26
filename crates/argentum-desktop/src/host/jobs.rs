@@ -38,7 +38,8 @@ use argentum_update::{Release, addon::Layout, hub::HubToken};
 use argentum_view::{
     desk::{News, problem},
     domain::{
-        AppCommand, AppEvent, ProviderKind, ProviderProfile, usage_settings::MAX_SOURCE_LABEL_CHARS,
+        AppCommand, AppEvent, ProviderKind, ProviderProfile, SessionId,
+        usage_settings::MAX_SOURCE_LABEL_CHARS,
     },
     jobs::{
         Device, Devices, Engine, Job, LocalModel, Pairing, Report, Secret, SignIn, Start, Update,
@@ -91,6 +92,8 @@ pub(super) struct State {
     /// The last job about each item of the Marketplace.
     pub(super) items: BTreeMap<String, Last>,
     pub(super) sounds: Sounds,
+    /// The question on the side of each chat that is being answered, by its number.
+    pub(super) asked: BTreeMap<SessionId, (u64, CancellationToken)>,
 }
 
 impl Tools {
@@ -362,8 +365,11 @@ impl Desk {
             | Job::LoadContext { .. }
             | Job::LoadChange { .. }
             | Job::PutBack { .. }
+            | Job::Export { .. }
             | Job::FindFiles { .. }
-            | Job::SumUp { .. }) => self.beside_chat(job).await,
+            | Job::SumUp { .. }
+            | Job::Ask { .. }
+            | Job::LeaveAsk { .. }) => self.beside_chat(job).await,
             Job::LoadVoices
             | Job::Dictate { .. }
             | Job::TalkLive { .. }
