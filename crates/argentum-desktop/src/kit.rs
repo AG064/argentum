@@ -228,13 +228,24 @@ pub fn step_inside(
 
 /// A button that is only a word.
 pub fn quiet(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let label = label.into();
+    quiet_for(id, label.clone(), label, cx)
+}
+
+/// One of several with the same label. The name says which it is.
+pub fn quiet_for(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    name: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = theme(cx);
     let label = label.into();
     let (hover, text, focus) = (theme.hover, theme.text, theme.accent_ink);
     div()
         .id(id)
         .role(Role::Button)
-        .named(label.clone())
+        .named(name)
         .tab_index(0)
         .flex_none()
         .h(theme.space(28.))

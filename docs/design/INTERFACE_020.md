@@ -140,6 +140,20 @@ beside the mark of its maker and "DeepSeek V4.1 Flash" where there is no mark, a
 terminal. A name that cannot be shortened safely stays whole, and so do two names that
 would become the same. The list and the tip show the full name.
 
+### What a run changed
+
+After the answer stands one card with everything that the run changed. The files come
+first, with Restore and Review for all of them. Then one row for each other action that
+can be taken back: a commit, a new branch or worktree, a switch to another branch, staging
+that is not committed yet, and a change to Argentum itself. Undo takes that one action
+back, and the row then says so. Staging is part of the commit that follows it and gets a
+row only when that commit was undone.
+
+Undo never loses what came later. When a commit was pushed, a branch has new commits, or a
+setting was changed again, everything stays and one sentence says why. Commands, web
+requests, notes and actions in other programs have no row, because Argentum cannot take
+them back.
+
 ### Widgets
 
 The agent describes a widget and Argentum draws it, so every widget has the look of the

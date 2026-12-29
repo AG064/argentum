@@ -384,6 +384,7 @@ dependencies = [
  "argentum-browser",
  "argentum-changes",
  "argentum-domain",
+ "argentum-execution",
  "argentum-extensions",
  "argentum-gitview",
  "argentum-harness",

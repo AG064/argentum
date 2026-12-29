@@ -7,6 +7,8 @@
 //! changed where it stands. New steps go to the end and nothing ever moves, so a
 //! step cannot show twice or jump when the next model request starts.
 
+use argentum_domain::undo::ActionUndo;
+
 use crate::{
     compose::Attached,
     goal::{self, Own},
@@ -149,6 +151,8 @@ pub struct Turn {
     /// The files as the run left them, once that was recorded. A file that was put back
     /// is not among them.
     pub left: Option<Vec<Changed>>,
+    /// What the run did beyond files, where that can be taken back.
+    pub undos: Vec<ActionUndo>,
     steps: Vec<(Key, Step)>,
 }
 

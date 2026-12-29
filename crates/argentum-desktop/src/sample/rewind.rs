@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::{Chat, Script, Stage, at_once};
 
-const RECAP: &str = "The slow import of old sessions is fixed: all rows go in with one commit, and 40,000 of them take about two seconds instead of a minute and a half. The import also shows its progress, with a test that the number never goes back. All tests pass, and nothing is committed to Git yet.";
+const RECAP: &str = "The slow import of old sessions is fixed: all rows go in with one commit, and 40,000 of them take about two seconds instead of a minute and a half. The import also shows its progress, with a test that the number never goes back. All tests pass, and the work is committed to Git.";
 
 /// What stood at the end of a chat before it went back.
 pub(super) struct Gone {
@@ -203,6 +203,19 @@ impl Stage {
                     session_id: *session_id,
                     recap: Some(recap),
                     problem: None,
+                }])
+            }
+            AppCommand::UndoAction {
+                session_id,
+                call_id,
+            } => {
+                let ix = self.place(*session_id)?;
+                let mut undos = self.chats[ix].undos.iter_mut();
+                let undo = undos.find(|undo| undo.call_id == *call_id)?;
+                undo.undone = true;
+                Some(vec![AppEvent::ActionUndoChanged {
+                    session_id: *session_id,
+                    undo: undo.clone(),
                 }])
             }
             AppCommand::CloseRecap { session_id } => {

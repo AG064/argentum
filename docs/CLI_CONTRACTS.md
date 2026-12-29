@@ -90,6 +90,14 @@ session's provider. It uses the model for summaries, or the session's own. The r
 until something new is said, and the model never reads it. With `--json` it gives `recap`,
 `after_run` and `model`.
 
+`session undo ID` lists what the agent did beyond files and can be taken back, the newest
+first. With `--json` each entry has `call_id`, `run_id`, `kind` (`staging`, `commit`,
+`branch`, `worktree`, `interface` or `argentum`), `what` and `undone`. Staging that a later
+commit took in is not listed until that commit is undone. `session undo ID CALL_ID` takes one
+back. It shows the action and asks, so it needs a terminal and is refused with `--json` or
+`--non-interactive`. It is also refused while work is open, and when things are no longer as
+the action left them.
+
 Provider budgets, usage and account quotas are three different numbers. A model without a
 budget cannot run. Usage that was never reported stays unknown. Argentum does not refund it
 or make up a number. Retries and summaries count against the allowance. Recovery after a

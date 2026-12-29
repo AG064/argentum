@@ -44,6 +44,7 @@ mod recap;
 mod rewind;
 mod side;
 mod trouble;
+mod undo;
 pub mod widgets;
 
 pub use aside::{quoted, quotes, Aside, Heard, Redraw, EXPLAIN};
@@ -336,6 +337,7 @@ pub struct Desk {
     rewinding: rewind::Rewinding,
     planning: planning::Planning,
     recaps: recap::Recaps,
+    undos: undo::Undos,
     goals: goal::Goals,
     profiles: Vec<ProviderProfile>,
     lists: HashMap<String, Vec<ProviderModel>>,
@@ -1317,7 +1319,10 @@ impl Desk {
                 self.dirty.head = true;
             }
             News::Failed { order, error } => {
-                if self.side_failed(&order, &error) || self.widget_failed(&order, &error) {
+                if self.side_failed(&order, &error)
+                    || self.widget_failed(&order, &error)
+                    || self.undo_failed(&order, &error)
+                {
                     return;
                 }
                 self.rewinding_failed(&order);
@@ -1702,6 +1707,7 @@ impl Desk {
             }
         }
         self.entries = entries;
+        self.undos_stored(&snapshot.undos);
         self.show_live(chat);
         for entry in lost {
             if self.entries.iter().all(|known| known.run != entry.run) {
@@ -1715,6 +1721,7 @@ impl Desk {
         self.rewound(snapshot);
         self.planned(snapshot.plan.as_ref());
         self.recapped(snapshot.recap.as_ref());
+        self.show_undos();
         // Nothing on screen moves when the last report only confirms what was seen.
         let same = loaded
             && self.entries.len() == known.len()
@@ -1749,6 +1756,7 @@ impl Desk {
             .map(|ix| ix + self.dirty.older)
             .collect();
         self.add_marks(&page.compactions);
+        self.show_undos();
     }
 
     /// A run another surface started shows here too.
@@ -1808,6 +1816,9 @@ impl Desk {
                 recap,
                 problem,
             } => self.recap_changed(*session_id, recap.as_ref(), problem.as_deref()),
+            AppEvent::ActionUndoChanged { session_id, undo } => {
+                self.undo_changed(*session_id, undo);
+            }
             AppEvent::SessionForked(fork) => self.went_on(fork),
             AppEvent::SessionMetadataChanged {
                 session_id,
