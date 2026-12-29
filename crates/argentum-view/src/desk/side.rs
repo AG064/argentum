@@ -311,7 +311,7 @@ impl Desk {
                     self.want_folder(path);
                 }
             }
-            Tab::Reader => {}
+            Tab::Reader | Tab::Widgets => {}
         }
     }
 

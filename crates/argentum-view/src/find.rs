@@ -4,7 +4,7 @@
 //! One search over the chats, what Argentum can do, the settings, the Marketplace and
 //! the projects.
 
-use argentum_domain::SessionId;
+use argentum_domain::{widgets::WidgetPlace, SessionId};
 
 use crate::{
     desk::{ago, Desk, READER},
@@ -40,7 +40,7 @@ pub enum Deed {
 }
 
 impl Deed {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::NewChat,
         Self::Attach,
         Self::Model,
@@ -52,6 +52,7 @@ impl Deed {
         Self::Panel(Tab::Files),
         Self::Panel(Tab::Context),
         Self::Panel(Tab::Reader),
+        Self::Panel(Tab::Widgets),
         Self::SumUp,
         Self::GoOn,
         Self::Aside,
@@ -108,6 +109,7 @@ impl Deed {
             Self::Panel(Tab::Files) => "side panel folder tree browse open",
             Self::Panel(Tab::Context) => "side panel tokens usage window requests",
             Self::Panel(Tab::Reader) => "side panel web page browser url address site open",
+            Self::Panel(Tab::Widgets) => "side panel dashboard",
             Self::SumUp => "compact context shorten tokens summary",
             Self::GoOn => "fork branch copy duplicate session",
             Self::Export => "save file json download backup session",
@@ -134,6 +136,7 @@ impl Deed {
             Self::Panel(Tab::Files) => "file",
             Self::Panel(Tab::Context) => "gauge",
             Self::Panel(Tab::Reader) => "globe",
+            Self::Panel(Tab::Widgets) => "layout-dashboard",
             Self::SumUp => "archive",
             Self::GoOn => "git-fork",
             Self::Aside => "message-circle-question",
@@ -214,6 +217,10 @@ impl Around<'_> {
                 self.book.get("shown.goal").on() && self.desk.ready() && !self.desk.is_busy()
             }
             Deed::Panel(Tab::Reader) => self.desk.ready() && self.book.has_module(READER),
+            Deed::Panel(Tab::Widgets) => {
+                let mut there = self.desk.widgets_at(WidgetPlace::SidePanel);
+                there.next().is_some()
+            }
             Deed::Panel(tab) => {
                 self.desk.ready() && tab.shown_by().iter().any(|id| self.book.get(id).on())
             }

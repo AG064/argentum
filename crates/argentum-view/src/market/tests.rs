@@ -43,8 +43,8 @@ impl Desk {
         desk
     }
 
-    /// Reports the state of the modules.
-    fn tell(&mut self) {
+    /// Reports the state of the modules, and gives what the shelf wants for it.
+    fn tell(&mut self) -> Vec<Order> {
         let snapshot = self.harness.snapshot(
             &LayoutProfile::default(),
             &self.policy,
@@ -54,7 +54,7 @@ impl Desk {
         self.known.take(&AppEvent::ModuleSettingsSnapshot {
             settings: self.settings.clone(),
         });
-        self.shelf.see(&self.known);
+        self.shelf.see(&self.known)
     }
 
     fn set(&mut self, id: &str, on: bool) {
@@ -547,6 +547,23 @@ fn a_server_brings_its_module_and_comes_back_with_it() {
     let gone = desk.shelf.remove(id, "remote", By::Owner).unwrap();
     desk.act(gone);
     assert!(desk.shelf.take_back().is_empty());
+}
+
+/// A list that was asked for before the click still says what was true then.
+#[test]
+fn servers_are_read_again_once_their_module_is_really_off() {
+    let mut desk = Desk::new();
+    let id = "server.context7";
+    desk.turn_on(id, "remote", None);
+    let before = Report::Added(desk.added.clone());
+    desk.shelf.turn_off(EXTENSIONS, By::Owner).unwrap();
+    assert!(desk.tell().is_empty() && !desk.shelf.is_on(id));
+    desk.shelf.hear(&before);
+    assert!(desk.shelf.is_on(id));
+    desk.set(EXTENSIONS, false);
+    let wants = desk.tell();
+    assert!(matches!(&wants[..], [Order::Job(Job::LoadAdded)]));
+    assert!(desk.tell().is_empty());
 }
 
 #[test]

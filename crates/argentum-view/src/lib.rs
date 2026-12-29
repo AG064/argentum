@@ -13,6 +13,7 @@ pub mod find;
 pub mod first;
 pub mod follow;
 pub mod goal;
+pub mod hooks;
 pub mod jobs;
 pub mod known;
 pub mod markdown;

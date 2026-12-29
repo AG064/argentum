@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use argentum_domain::{
     context_budget::ModelBudget,
+    hooks::AgentHook,
     imports::{ImportItemView, ImportResultView},
     is_supported_hosted_credential_provider_id,
     learning::LearningState,
@@ -27,6 +28,7 @@ use argentum_domain::{
     run_budget::RunBudget,
     tool_limits::ToolLimitOverrides,
     usage_settings::{StatusBarItem, UsageSettings, UsageSourceReading},
+    widgets::KeptWidget,
     AppCommand, AppEvent, HarnessAvailability, HarnessCapabilityState, HarnessSnapshot,
     ProjectOverview, ProviderPresetSummary, ProviderProfile, ProviderUsageRow, RecordLine, RunId,
     StandingApproval, SurfaceId, ThinkingMode, UiChangeSource, UiPatch, UiPreferences, UsageDayRow,
@@ -36,7 +38,7 @@ use argentum_domain::{
 use crate::{
     access::Mode,
     desk::{News, Order, Provider},
-    jobs::{Devices, Engine, Job, Pairing, Report, SignIn, Start, Update},
+    jobs::{Devices, Engine, Job, Pairing, Report, SignIn, Speed, Start, Update},
     settings::{look_change, Book, By, Place, Value, SETTINGS},
     voice::OwnVoice,
 };
@@ -129,6 +131,8 @@ pub struct Known {
     pub projects: Vec<ProjectOverview>,
     pub readings: Vec<UsageSourceReading>,
     pub memory: Vec<MemoryNote>,
+    pub widgets: Vec<KeptWidget>,
+    pub hooks: Vec<AgentHook>,
     pub learning: Option<Learning>,
     runners: Vec<VerificationRunnerInspection>,
     pub review: Option<VerificationRunnerReview>,
@@ -141,6 +145,7 @@ pub struct Known {
     /// Whether it was read what of the engine is here.
     pub(crate) engine_read: bool,
     pub start: Start,
+    pub speed: Speed,
     pub token: bool,
     pub voices: Vec<String>,
     /// Argentum's own voice, where this computer can speak with it.
@@ -470,6 +475,12 @@ impl Known {
             AppEvent::MemorySnapshot { notes, .. } => {
                 self.shown(|known| put(&mut known.memory, notes.clone()))
             }
+            AppEvent::AgentHooksSnapshot { hooks } => {
+                self.shown(|known| put(&mut known.hooks, hooks.clone()))
+            }
+            AppEvent::WidgetsLoaded { widgets, .. } => {
+                self.shown(|known| put(&mut known.widgets, widgets.clone()))
+            }
             AppEvent::LearningSnapshot {
                 state,
                 most_requests,
@@ -531,10 +542,12 @@ impl Known {
                 if known.engine.running != engine.running {
                     // What was found out about the last model says nothing about this one.
                     known.tested.remove(argentum_domain::DEFAULT_PROVIDER_ID);
+                    known.speed = Speed::Unknown;
                 }
                 put(&mut known.engine, engine.clone()) || first
             }),
             Report::Start(start) => self.shown(|known| put(&mut known.start, start.clone())),
+            Report::Speed(speed) => self.shown(|known| put(&mut known.speed, speed.clone())),
             Report::SignIn(now) => self.shown(|known| put(&mut known.sign_in, now.clone())),
             Report::Token(there) => self.shown(|known| put(&mut known.token, *there)),
             Report::Voices(voices) => self.shown(|known| put(&mut known.voices, voices.clone())),
@@ -630,6 +643,7 @@ impl Known {
             Place::Agent => vec![
                 AppCommand::ListMemory,
                 AppCommand::LoadLearning,
+                AppCommand::ListAgentHooks,
                 AppCommand::InspectVerificationRunners,
                 AppCommand::LoadInstructions {
                     directory: String::new(),
@@ -639,7 +653,9 @@ impl Known {
                 directory: String::new(),
             }],
             Place::Memory => vec![AppCommand::ListMemory],
+            Place::Appearance | Place::Widgets => vec![AppCommand::ListWidgets],
             Place::Corrections => vec![AppCommand::LoadLearning],
+            Place::Hooks => vec![AppCommand::ListAgentHooks],
             Place::Checks => vec![
                 AppCommand::InspectVerificationRunners,
                 AppCommand::ListStandingApprovals,
@@ -684,6 +700,13 @@ impl Known {
             AppCommand::AddMemoryNote { .. }
             | AppCommand::UpdateMemoryNote { .. }
             | AppCommand::DeleteMemoryNote { .. } => AppCommand::ListMemory,
+            AppCommand::SaveWidget { .. }
+            | AppCommand::MoveWidget { .. }
+            | AppCommand::ShowWidgetEverywhere { .. }
+            | AppCommand::RemoveWidget { .. } => AppCommand::ListWidgets,
+            AppCommand::AddAgentHook { .. } | AppCommand::RemoveAgentHook { .. } => {
+                AppCommand::ListAgentHooks
+            }
             AppCommand::AddCorrection { .. }
             | AppCommand::RemoveCorrection { .. }
             | AppCommand::DraftWorkflow { .. }

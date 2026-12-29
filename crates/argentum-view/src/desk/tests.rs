@@ -575,6 +575,23 @@ fn wide_answers_are_labeled_as_wide() {
             approved: false,
         });
     }
+    // A tool without a permission is asked for each time: a longer answer keeps nothing.
+    let mut request = ApprovalRequest {
+        id: Uuid::new_v4(),
+        run_id: run,
+        tool_id: "widgets".into(),
+        action: "Change the widgets".into(),
+        target: "Tests".into(),
+        binding: Sha256Digest("0".into()),
+        reason: String::new(),
+        capabilities: Vec::new(),
+        scope: ApprovalScope::Once,
+        expires_at: None,
+    };
+    let ask = Ask::new(&request, None);
+    assert!(ask.always.is_none() && ask.wider.is_empty(), "{ask:?}");
+    request.capabilities = vec![Capability::ReadFiles];
+    assert_eq!(Ask::new(&request, None).wider.len(), 2);
 }
 
 #[test]
