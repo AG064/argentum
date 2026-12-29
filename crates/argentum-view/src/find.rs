@@ -23,6 +23,7 @@ pub enum Deed {
     Permissions,
     Dictate,
     Goal,
+    Plan,
     /// A part of the panel beside the chat.
     Panel(Tab),
     SumUp,
@@ -40,13 +41,14 @@ pub enum Deed {
 }
 
 impl Deed {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::NewChat,
         Self::Attach,
         Self::Model,
         Self::Permissions,
         Self::Dictate,
         Self::Goal,
+        Self::Plan,
         Self::Panel(Tab::Work),
         Self::Panel(Tab::Changes),
         Self::Panel(Tab::Files),
@@ -82,6 +84,7 @@ impl Deed {
             Self::Permissions => "Change permissions",
             Self::Dictate => "Dictate",
             Self::Goal => "Goal",
+            Self::Plan => "Plan first",
             Self::Panel(tab) => tab.label(),
             Self::SumUp => "Summarize earlier messages",
             Self::GoOn => "Continue in a new chat",
@@ -104,6 +107,7 @@ impl Deed {
             Self::Permissions => "mode approvals access full ask",
             Self::Dictate => "voice speak microphone record",
             Self::Goal => "target objective until done autonomous limits checks",
+            Self::Plan => "planning mode read only before work architect",
             Self::Panel(Tab::Work) => "side panel plan steps activity timeline",
             Self::Panel(Tab::Changes) => "side panel diff git edited files review",
             Self::Panel(Tab::Files) => "side panel folder tree browse open",
@@ -131,6 +135,7 @@ impl Deed {
             Self::Permissions => "shield-check",
             Self::Dictate => "mic",
             Self::Goal => "target",
+            Self::Plan => "list-checks",
             Self::Panel(Tab::Work) => "workflow",
             Self::Panel(Tab::Changes) => "file-diff",
             Self::Panel(Tab::Files) => "file",
@@ -213,6 +218,7 @@ impl Around<'_> {
             Deed::Dictate => self.listens,
             Deed::Model => !self.desk.providers().is_empty(),
             Deed::Permissions => self.desk.mode().is_some(),
+            Deed::Plan => self.desk.ready(),
             Deed::Goal => {
                 self.book.get("shown.goal").on() && self.desk.ready() && !self.desk.is_busy()
             }

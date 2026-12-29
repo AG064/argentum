@@ -538,6 +538,8 @@ fn in_order(order: &Order) -> bool {
                     | AppCommand::SaveLimits { .. }
                     | AppCommand::SaveUsageSettings { .. }
                     | AppCommand::SaveModelTiers { .. }
+                    | AppCommand::SetPlanFirst { .. }
+                    | AppCommand::SetPlanModel { .. }
                     | AppCommand::SaveProviderProfile { .. }
                     | AppCommand::SaveProviderBudget { .. }
                     | AppCommand::ResetProviderBudget { .. }
@@ -613,7 +615,7 @@ impl Desk {
     }
 
     async fn in_order(self: &Arc<Self>, order: Order, runs: &mut JoinSet<()>) {
-        let (run, task, chat, prompt, files, skill, goal, back) = match order {
+        let (run, task, chat, prompt, files, skill, goal, plan, back) = match order {
             Order::Job(job) => return self.job(job, None).await,
             Order::Goal(order) => return self.goal(order, runs).await,
             Order::BringBack { chat, files } => return self.bring_back(chat, files).await,
@@ -625,8 +627,9 @@ impl Desk {
                 files,
                 skill,
                 goal,
+                plan,
                 back,
-            } => (run, task, chat, prompt, files, skill, goal, back),
+            } => (run, task, chat, prompt, files, skill, goal, plan, back),
             Order::App(command) => {
                 if let AppCommand::SetSessionArchived {
                     session_id,
@@ -673,6 +676,19 @@ impl Desk {
             }
             Err(error) => return self.say(refused(error)),
         };
+        if plan {
+            // Were this lost, the message would start the work instead.
+            let first = AppCommand::SetPlanFirst {
+                session_id: chat,
+                on: true,
+            };
+            if let Err(error) = self.local.dispatch(first).await {
+                if let Some(went) = went {
+                    self.go_forth(chat, went).await;
+                }
+                return self.say(refused(error.to_string()));
+            }
+        }
         let submit = || TaskSubmission {
             id: task,
             run_id: run,

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! The status bar: a quiet line of numbers under the message box, for who wants them.
-//! Each number opens the place that tells more about it.
+//! The quiet line under the message box: what is allowed at the left, and at the right how
+//! full the context is, after the numbers of the status bar for who wants them. Each number
+//! opens the place that tells more about it.
 
 use argentum_view::{
     domain::usage_settings::cost_text,
@@ -64,15 +65,54 @@ impl Shell {
             .child(words)
     }
 
+    /// What holds for the whole chat and not only for the next message.
+    pub(super) fn beneath(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let look = theme(cx).clone();
+        let (mode, plans) = (self.mode_chip(cx), self.plans_chip(cx));
+        let (numbers, meter) = (self.numbers(cx), self.meter(cx));
+        if mode.is_none() && plans.is_none() && numbers.is_empty() && meter.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .w_full()
+                .max_w(look.chat_width)
+                .pt(px(5.))
+                .pl(px(8.))
+                .pr(px(10.))
+                .flex()
+                .items_start()
+                .gap(px(2.))
+                .children(mode)
+                .children(plans)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h(look.space(30.))
+                        .pl(px(8.))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap_x(px(4.))
+                        .text_size(look.size(12.))
+                        .text_color(look.text_3)
+                        .children(numbers),
+                )
+                .children(meter),
+        )
+    }
+
     /// Nothing while the bar is off. A new chat has no numbers of its own yet.
-    pub(super) fn status(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn numbers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
         let items = ["context_left", "cost", "limits", "cache_hits"];
         let on = |item: &str| self.in_bar(&format!("bar.{item}"), cx);
         let [context, cost, limits, cached] = items.map(on);
         let widgets = self.widget_numbers(&look, cx);
-        if !(context || cost || limits || cached) && widgets.is_empty() {
-            return None;
+        if !(context || cost || limits || cached) {
+            return widgets;
         }
         let known = self.settings.read(cx).known();
         let prices = known.usage_settings();
@@ -143,19 +183,6 @@ impl Shell {
             );
         }
         row.extend(widgets);
-        Some(
-            div()
-                .w_full()
-                .max_w(look.chat_width)
-                .pt(px(6.))
-                .px(px(9.))
-                .min_h(look.space(30.))
-                .flex()
-                .flex_wrap()
-                .gap_x(px(4.))
-                .text_size(look.size(12.))
-                .text_color(look.text_3)
-                .children(row),
-        )
+        row
     }
 }

@@ -291,6 +291,7 @@ impl Settings {
             }
         };
         let note = (!setting.note.is_empty()).then(|| SharedString::from(setting.note));
+        let note = note.or_else(|| self.known.told(setting.id).map(SharedString::from));
         let label = name(setting.label, note, cx);
         self.with_refusal(&key, row(label, control, cx), cx)
     }
@@ -675,7 +676,7 @@ impl Settings {
                 .collect(),
             _ => self
                 .known
-                .models()
+                .models(setting.id)
                 .map(|(value, name, provider)| Choice {
                     value: value.into(),
                     label: name.to_owned().into(),

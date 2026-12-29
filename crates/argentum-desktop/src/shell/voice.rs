@@ -100,7 +100,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn talk(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn talk(&mut self, cx: &mut Context<Self>) {
         self.voice.talk();
         self.settle(cx);
         cx.notify();
@@ -174,24 +174,16 @@ impl Shell {
         true
     }
 
-    /// Buttons to speak, beside the one that sends.
-    pub(super) fn speak_buttons(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.voice.listens() || self.voice.ear() != Ear::Closed {
-            return None;
-        }
-        Some(
-            div()
-                .flex()
-                .gap(px(2.))
-                .child(
-                    icon_button("dictate", "mic", "Dictate", cx)
-                        .on_click(cx.listener(|this, _, _, cx| this.dictate(cx))),
-                )
-                .child(
-                    icon_button("talk", "audio-lines", "Talk", cx)
-                        .on_click(cx.listener(|this, _, _, cx| this.talk(cx))),
-                ),
-        )
+    /// Whether the microphone could be opened now.
+    pub(super) fn could_listen(&self) -> bool {
+        self.voice.listens() && self.voice.ear() == Ear::Closed
+    }
+
+    pub(super) fn dictate_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.could_listen().then(|| {
+            icon_button("dictate", "mic", "Dictate", cx)
+                .on_click(cx.listener(|this, _, _, cx| this.dictate(cx)))
+        })
     }
 
     /// Stands where the button that sends is, while a message is dictated.

@@ -10,7 +10,7 @@ use argentum_view::{
 
 use super::*;
 use crate::{
-    kit::{OnPane, quiet},
+    kit::{OnPane, main_button, quiet},
     theme::Theme,
 };
 
@@ -36,6 +36,10 @@ impl Shell {
         rows.extend(self.speaking(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.goal_row(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.plan(&look, cx).map(IntoElement::into_any_element));
+        rows.extend(
+            self.plan_ready(&look, cx)
+                .map(IntoElement::into_any_element),
+        );
         let notes = self.desk.notes();
         rows.extend(
             notes
@@ -228,6 +232,38 @@ impl Shell {
                 .child(
                     button("elsewhere", "Open", cx)
                         .on_click(cx.listener(move |this, _, _, cx| this.show_chat(chat, cx))),
+                ),
+        )
+    }
+
+    /// A plan that waits for the owner's word. Another message changes it.
+    fn plan_ready(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.desk.has_plan() {
+            return None;
+        }
+        Some(
+            self.bar(look)
+                .child(icon("list-checks", look.text_2))
+                .child(
+                    div()
+                        .id("plan ready")
+                        .role(Role::Status)
+                        .named("Plan ready")
+                        .flex_1()
+                        .min_w_0()
+                        .child("Plan ready"),
+                )
+                .child(
+                    main_button("start work", "Start work", cx)
+                        .h(look.space(28.))
+                        .px(px(13.))
+                        .text_size(look.size(13.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.desk.start_work(now_ms());
+                            this.settle(cx);
+                            window.focus(&this.field.focus_handle(cx), cx);
+                            cx.notify();
+                        })),
                 ),
         )
     }

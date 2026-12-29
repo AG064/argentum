@@ -387,6 +387,53 @@ fn left_out(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.chat().update(cx, |chat, cx| chat.go_to(0, cx));
 }
 
+/// A plan that waits for the word to start.
+fn planned(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    let chat = shell.sample().plan_a_chat();
+    shell.plan_with_for_picture(cx);
+    shell.show_chat(chat, cx);
+}
+
+/// The message box with nothing in it, with a message, and while the agent works.
+fn box_empty(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+}
+
+fn box_written(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    cx.defer_in(window, |shell, window, cx| {
+        let field = shell.field().clone();
+        field.update(cx, |field, cx| {
+            field.write("Show progress while the import runs", window, cx);
+        });
+    });
+}
+
+fn box_works(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    cx.defer_in(window, |shell, window, cx| {
+        let field = shell.field().clone();
+        field.update(cx, |field, cx| field.write("And add a test", window, cx));
+    });
+}
+
+/// The models, for the chat or for the plans.
+fn box_models(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_open(Open::Models, window, cx);
+}
+
+fn box_plan_models(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    planned(shell, window, cx);
+    shell.show_open(Open::Models, window, cx);
+}
+
+/// The permissions, with the switch for a plan first.
+fn plan_switch(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    planned(shell, window, cx);
+    shell.show_open(Open::Modes, window, cx);
+}
+
 /// A chat that goes on from another.
 fn goes_on(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     let chat = shell.sample().make_later_chat(1);
@@ -1350,6 +1397,32 @@ const SCENES: &[Scene] = &[
     scene("sent-anew", "argentum", 1., WIDE, sent_anew),
     scene("sent-anew-large", "silver", 2., WIDE, sent_anew),
     scene("taken-back", "argentum", 1., WIDE, taken_back),
+    scene("box-empty", "argentum", 1.5, (1100., 660.), box_empty),
+    scene("box-empty-light", "silver", 1.5, (1100., 660.), box_empty),
+    scene("box-glass", "liquid-glass", 1.5, (1100., 660.), box_empty),
+    scene("box-written", "argentum", 1.25, (1100., 660.), box_written),
+    scene("box-works", "argentum", 1.25, (1100., 660.), box_works),
+    scene("box-models", "argentum", 1.25, (1100., 660.), box_models),
+    scene(
+        "box-models-light",
+        "silver",
+        1.25,
+        (1100., 660.),
+        box_models,
+    ),
+    scene(
+        "box-plans",
+        "argentum",
+        1.25,
+        (1100., 660.),
+        box_plan_models,
+    ),
+    scene("box-large", "argentum", 2., (900., 500.), box_empty),
+    scene("box-small", "argentum", 1.5, (400., 700.), planned),
+    scene("planned-dark", "argentum", 1., WIDE, planned),
+    scene("planned-light", "silver", 1., WIDE, planned),
+    scene("planned-switch", "argentum", 1.5, WIDE, plan_switch),
+    scene("planned-small", "argentum", 1.5, (520., 760.), planned),
     scene("left-out", "argentum", 1., WIDE, left_out),
     scene("left-out-light", "silver", 1., WIDE, left_out),
     scene("goes-on", "argentum", 1., WIDE, goes_on),

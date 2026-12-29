@@ -679,11 +679,21 @@ pub const SETTINGS: &[Setting] = &[
         LEVELS,
     ),
     setting(
+        "models.plans",
+        Models,
+        "For each task",
+        "Plans",
+        "plan first planner",
+        SAME,
+    )
+    .owner()
+    .project(),
+    setting(
         "models.planning",
         Models,
         "For each task",
-        "Planning",
-        "tier first request",
+        "First request",
+        "tier planning",
         SAME,
     )
     .project(),
@@ -691,8 +701,8 @@ pub const SETTINGS: &[Setting] = &[
         "models.editing",
         Models,
         "For each task",
-        "Editing",
-        "tier work",
+        "Later requests",
+        "tier editing work",
         SAME,
     )
     .project(),
@@ -1901,7 +1911,8 @@ mod tests {
         let mut book = Book::default();
         for setting in SETTINGS {
             let owner = setting.who == Who::Owner;
-            let guarded = ["usage.run-", "tools.", "devices.", "web."]
+            // Another provider would read the chat with the last of them.
+            let guarded = ["usage.run-", "tools.", "devices.", "web.", "models.plans"]
                 .iter()
                 .any(|start| setting.id.starts_with(start));
             assert_eq!(owner, guarded, "{}", setting.id);
