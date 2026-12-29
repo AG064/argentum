@@ -31,7 +31,7 @@ use argentum_view::{
         attachments::MessageAttachment,
         drafts::ComposerDrafts,
         reply_steps::{step_start, thought_mark, tool_mark},
-        session_work::{CompactionMark, Continues},
+        session_work::{ChatPlan, CompactionMark, Continues},
     },
 };
 use time::{Duration, OffsetDateTime};
@@ -40,6 +40,8 @@ use uuid::Uuid;
 pub const FIRST: &str = "Every row was committed on its own. I put the inserts in one transaction and added a `busy_timeout`, so readers wait instead of failing.\n\n```rust\nlet tx = connection.transaction()?;\nfor row in rows {\n    insert_session(&tx, &row)?; // one commit for all rows\n}\ntx.commit()?;\n```\n\n| Step | Before | After |\n|---|---:|---:|\n| Import, 40,000 rows | 94 s | 2.1 s |\n| Lookup | 3 ms | 3 ms |\n\nThe existing tests pass. See the [SQLite docs](https://www.sqlite.org/lang_transaction.html) for why this matters.";
 
 const LAST: &str = "The import now shows a progress bar, and a new test proves that the number never goes back.\n\n- Progress comes from the insert loop, every 200 rows.\n- The bar holds its last value while the transaction commits.";
+
+const PLANNED: &str = "The import knows how far it is only inside its insert loop, so progress has to start there.\n\n1. **Report from the loop.** `import.rs` reports after every 200 rows and once more at the end. More often would slow the import down.\n2. **Never go backwards.** `Progress` keeps the highest number it was given, so a late report changes nothing.\n3. **Test it.** A new test imports rows in uneven batches and checks every number that was reported.\n4. **Check.** `cargo test -p argentum-store` passes, and importing 40,000 rows still takes about two seconds.\n\nThe bar holds its last value while the transaction commits. That takes a moment with a large file.";
 
 const ASKED_FIRST: &str =
     "Importing old sessions takes a minute and a half. Find out why and fix it.";
@@ -135,6 +137,19 @@ const SECOND_RUN: &[Beat] = &[
     Beat::Say(LAST),
 ];
 
+/// A run that only plans.
+const PLAN_RUN: &[Beat] = &[
+    Beat::Think(
+        "The insert loop is the only place that knows how many rows are done, so the numbers have to come from there.",
+        3_000,
+    ),
+    Beat::Read("crates/argentum-store/src/import.rs"),
+    Beat::Read("crates/argentum-store/src/progress.rs"),
+    Beat::Search("fn report"),
+    Beat::Next,
+    Beat::Say(PLANNED),
+];
+
 /// The start of a run up to its command, for a picture of work that goes on.
 const WORKING_RUN: &[Beat] = &[Beat::Run("cargo test -p argentum-store import", "", 21_000)];
 
@@ -154,6 +169,8 @@ struct Chat {
     with: Vec<(MessageId, u32, Arc<Loaded>)>,
     /// The runs that the model does not read.
     left_out: Vec<RunId>,
+    /// It plans before it works.
+    plan: Option<ChatPlan>,
     gone: Option<rewind::Gone>,
     /// The chat it goes on from.
     continues: Option<Continues>,
@@ -173,6 +190,7 @@ impl Chat {
             marks: Vec::new(),
             with: Vec::new(),
             left_out: Vec::new(),
+            plan: None,
             gone: None,
             continues: None,
         }
@@ -368,6 +386,7 @@ impl Stage {
         ConversationSnapshot {
             left_out: chat.left_out.clone(),
             taken_back: chat.gone.as_ref().map(rewind::Gone::told),
+            plan: chat.plan,
             continues: chat.continues.clone(),
             compactions: chat.marks.clone(),
             project_id: self.project.id,
@@ -721,6 +740,7 @@ impl Stage {
         chat: Option<SessionId>,
         prompt: &str,
         files: Vec<Attached>,
+        plan: bool,
     ) -> Script {
         let mut script = Script::new();
         let chat = match chat.and_then(|chat| self.place(chat)) {
@@ -761,8 +781,19 @@ impl Stage {
                 .zip(0..)
                 .filter_map(|(file, ordinal)| Some((message?, ordinal, file))),
         );
-        let (events, held) = self.play(chat, run, SECOND_RUN, true);
+        if plan {
+            self.chats[chat].plan = Some(ChatPlan::default());
+        }
+        let beats = if self.chats[chat].plan.is_some() {
+            PLAN_RUN
+        } else {
+            SECOND_RUN
+        };
+        let (events, held) = self.play(chat, run, beats, true);
         script.extend(later(events));
+        if let Some(plan) = &mut self.chats[chat].plan {
+            plan.ready = Some(run);
+        }
         if held.is_none() {
             self.end(chat, run, &mut script);
         }
@@ -890,13 +921,14 @@ impl Stage {
                 files,
                 skill: _,
                 goal: _,
+                plan,
                 back,
             } => {
                 let mut script = match (chat, back) {
                     (Some(chat), Some(back)) => self.go_back(chat, &back, run),
                     _ => Script::new(),
                 };
-                script.extend(self.send((run, task), chat, &prompt, files));
+                script.extend(self.send((run, task), chat, &prompt, files, plan));
                 return script;
             }
             Order::BringBack { chat, files } => return self.bring_back(chat, &files),

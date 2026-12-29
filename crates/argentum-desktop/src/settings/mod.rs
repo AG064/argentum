@@ -531,6 +531,13 @@ impl Settings {
         self.set(id, Value::On(true), cx);
     }
 
+    /// Another model makes the plans from the next message on, or the chat's own again.
+    pub fn plan_with(&mut self, model: Option<(&str, &str)>, cx: &mut Context<Self>) {
+        let model = model.map(|(provider, model)| argentum_view::known::choice(provider, model));
+        self.set("models.plans", Value::is(&model.unwrap_or_default()), cx);
+        self.store(cx);
+    }
+
     /// A side of the window is dragged to another width.
     pub fn set_width(&mut self, side: Width, width: i64, cx: &mut Context<Self>) {
         self.book.set_width(side, width);

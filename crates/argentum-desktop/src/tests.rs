@@ -31,11 +31,13 @@ use crate::{
 mod adds;
 mod aside;
 mod chats;
+mod composer;
 mod first;
 mod goal;
 mod market;
 mod moved;
 mod panel;
+mod planning;
 mod reader;
 mod rewind;
 mod search;
@@ -609,10 +611,15 @@ fn escape_goes_back_one_step_at_a_time() {
     assert!(desk.spot("Your theme").is_some());
 
     desk.click("Models");
-    desk.click("Planning");
+    // A plan can be made by any model. A step stays with the provider of the chat.
+    desk.click("Plans");
     assert!(desk.spot("Claude Opus 5.6").is_some(), "the list is open");
     desk.keys("escape");
+    desk.click("First request");
+    assert!(desk.spot("DeepSeek V4.1 Pro").is_some(), "the list is open");
     assert!(desk.spot("Claude Opus 5.6").is_none());
+    desk.keys("escape");
+    assert!(desk.spot("DeepSeek V4.1 Pro").is_none());
     assert!(desk.shell(|shell, _, _| shell.is_in_settings()));
     desk.keys("escape");
     assert!(!desk.shell(|shell, _, _| shell.is_in_settings()));

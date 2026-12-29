@@ -154,6 +154,9 @@ impl Shell {
         self.desk.count_goals(goals);
         self.follow_numbers(cx);
         self.follow_widgets(cx);
+        if let Some(planner) = self.planner(cx) {
+            self.desk.want_names(&planner.profile_id);
+        }
         loop {
             self.follow_voice(cx);
             self.show_changes(cx);

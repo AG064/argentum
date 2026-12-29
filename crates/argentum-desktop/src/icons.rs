@@ -122,6 +122,14 @@ pub fn known(name: &str) -> Option<&'static str> {
     NAMES.iter().find(|known| **known == name).copied()
 }
 
+/// The mark of a company or a model family, if it is built in.
+pub fn brand(mark: &str) -> Option<&'static str> {
+    NAMES
+        .iter()
+        .find(|name| name.strip_prefix("brand-") == Some(mark))
+        .copied()
+}
+
 /// An icon at the size used beside text.
 pub fn icon(name: &'static str, color: Hsla) -> Svg {
     icon_at(name, px(16.), color)

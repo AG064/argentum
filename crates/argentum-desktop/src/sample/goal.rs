@@ -92,7 +92,7 @@ impl Stage {
                 let mut script = Script::new();
                 script.extend(self.goal_works(chat, GoalInvocationState::Active, None));
                 let ids = (Uuid::new_v4(), Uuid::new_v4());
-                script.extend(self.send(ids, Some(self.chats[place].id), ASKED, Vec::new()));
+                script.extend(self.send(ids, Some(self.chats[place].id), ASKED, Vec::new(), false));
                 script
             }
             ToGoal::Reached { chat, .. } => {

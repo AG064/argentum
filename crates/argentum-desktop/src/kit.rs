@@ -77,7 +77,9 @@ pub fn chip(
         .active(move |style| style.bg(pressed))
         .focus_visible(move |style| style.border_1().border_color(focus))
         .children(name.map(|name| icon_at(name, px(15.), theme.text_3)))
-        .child(div().min_w_0().truncate().child(label))
+        .when(!label.is_empty(), |chip| {
+            chip.child(div().min_w_0().truncate().child(label))
+        })
         .children(detail.map(|detail| div().flex_none().text_color(theme.text_3).child(detail)))
         .when(opens, |chip| {
             chip.child(icon_at("chevron-down", px(13.), theme.text_3))
