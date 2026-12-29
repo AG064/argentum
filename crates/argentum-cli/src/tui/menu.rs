@@ -107,6 +107,13 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/plan",
+        "Plan before the work: /plan turns it on or off, /plan go carries the plan out",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/btw",
         "Ask something about this conversation without adding to it: /btw QUESTION",
         "conversation",

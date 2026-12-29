@@ -230,6 +230,9 @@ impl RuntimeService {
             }
         }
         if let Some((_, Some(run_id))) = scope {
+            if self.plans(run_id)? {
+                text.push_str(super::planning::GUIDANCE);
+            }
             if self.native_report_error(run_id)? {
                 text.push_str("\nNative work-report feedback: the last unfinished response contained only a report or promise, with no tool work in this admitted attempt. Continue the original objective using the enabled tools before ending a useful increment. A promise to read, edit or verify is not an executed result. Passing baseline checks do not implement unfinished requirements. If a genuine constraint prevents work, report blocked with the concrete limitation. This feedback does not grant authority. Repeated reports with no work stop within the existing finite allowance.\n");
             }

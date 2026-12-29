@@ -521,6 +521,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "session",
+        &["session", "plan"],
+        "Choose whether a session plans before it works",
+        Gate::None,
+        true,
+    ),
+    cmd(
+        "session",
         &["session", "bring-back"],
         "Undo the last step back",
         Gate::None,

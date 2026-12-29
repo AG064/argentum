@@ -11,6 +11,7 @@ use std::sync::{
 use std::thread;
 use std::time::Duration;
 
+use argentum_domain::session_work::CARRY_OUT_PLAN;
 use argentum_domain::{
     AppCommand, AppEvent, ApprovalRequest, ApprovalScope, ConversationRole,
     PlatformAuthoritySnapshot, ProviderProfile, RunId, SessionSummary, TaskLifecycle, ToolCallId,
@@ -131,6 +132,13 @@ pub enum TuiAction {
     },
     /// Saves the percentage of the window at which sessions are compacted.
     SetCompactPercent(u8),
+    /// Whether the next messages only plan.
+    PlanFirst {
+        session: argentum_domain::SessionId,
+        on: bool,
+    },
+    /// Has the plan of the session carried out.
+    StartWork(argentum_domain::SessionId),
     /// Asks something that does not become a part of the session.
     AskAside {
         session: argentum_domain::SessionId,
@@ -256,6 +264,13 @@ pub struct TuiState {
     model_tiers: argentum_domain::model_tiers::ModelTierSettings,
     /// The profile runs use now, for `/tier add` without a profile.
     tier_profile: Option<String>,
+    /// The model that makes plans, if it is not the session's own.
+    plan_model: Option<argentum_domain::model_tiers::PlanModel>,
+    /// How this session plans before it works.
+    plan: Option<(
+        argentum_domain::SessionId,
+        argentum_domain::session_work::ChatPlan,
+    )>,
     /// Print the tiers when the next snapshot arrives.
     tiers_listing: bool,
     next_skill: Option<argentum_workspaces::SelectedSkill>,
@@ -358,6 +373,8 @@ impl TuiState {
             memory_listing: false,
             model_tiers: Default::default(),
             tier_profile: None,
+            plan_model: None,
+            plan: None,
             tiers_listing: false,
             next_skill: None,
             workspace,
@@ -772,6 +789,7 @@ impl TuiState {
                 {
                     return;
                 }
+                self.show_chat_plan(snapshot.session_id, snapshot.plan);
                 // After a restart the context meter has no request yet, so it
                 // starts from the usage the newest stored reply reported.
                 if !self
@@ -1080,16 +1098,18 @@ impl TuiState {
             AppEvent::ModelTiersLoaded {
                 settings,
                 selected_profile_id,
+                plan_model,
                 notice,
                 ..
             } => {
                 self.model_tiers = settings;
+                self.plan_model = plan_model;
                 self.tier_profile = selected_profile_id;
                 if let Some(notice) = notice {
                     self.append_system(&notice);
                 }
                 if std::mem::take(&mut self.tiers_listing) {
-                    self.append_system(&tiers_listing(&self.model_tiers));
+                    self.append_system(&tiers_listing(&self.model_tiers, self.plan_model.as_ref()));
                 }
             }
             AppEvent::PlanUpdated { run_id, steps } => {
@@ -1864,6 +1884,77 @@ impl TuiState {
             }
         }
     }
+    /// Whether the session on screen plans before it works.
+    fn plans_first(&self) -> bool {
+        self.plan
+            .is_some_and(|(session, _)| Some(session) == self.active_session_id)
+    }
+
+    /// The session was read again. A plan that is new to this screen is announced.
+    fn show_chat_plan(
+        &mut self,
+        session: argentum_domain::SessionId,
+        plan: Option<argentum_domain::session_work::ChatPlan>,
+    ) {
+        let plan = plan.map(|plan| (session, plan));
+        let is_new = self.plan != plan;
+        self.plan = plan;
+        if is_new && plan.is_some_and(|(_, plan)| plan.ready.is_some()) {
+            self.append_system(
+                "Plan ready. /plan go starts the work, and another message changes the plan.",
+            );
+        }
+    }
+
+    fn plan_turned(&mut self, on: bool, turned: Result<(), HostError>) {
+        match turned {
+            Ok(()) if on => self.append_system(
+                "Plan first is on. Messages only plan, and nothing is changed until /plan go.",
+            ),
+            Ok(()) => self.append_system("Plan first is off. Messages start the work."),
+            Err(error) => self.append_system(&format!("Not changed: {error}")),
+        }
+    }
+
+    fn no_plan_started(&mut self, error: Option<HostError>) {
+        match error {
+            Some(error) => self.append_system(&format!("Not started: {error}")),
+            None => self.append_system("There is no plan to carry out. /plan on makes one first."),
+        }
+    }
+
+    /// `/plan [on | off | go]`.
+    fn plan_command(&mut self, what: Option<&str>) -> TuiAction {
+        let Some(session) = self.active_session_id else {
+            self.append_system("There is no session to plan in yet.");
+            return TuiAction::Redraw;
+        };
+        match what {
+            None => TuiAction::PlanFirst {
+                session,
+                on: !self.plans_first(),
+            },
+            Some(what @ ("on" | "off")) => TuiAction::PlanFirst {
+                session,
+                on: what == "on",
+            },
+            Some("go") if self.active_run_id.is_some() => {
+                self.append_system("Stop the run or wait for it first.");
+                TuiAction::Redraw
+            }
+            // What would hold the message back is checked before the planning ends.
+            Some("go") if self.settings_busy || self.manual_compaction.is_some() => {
+                self.append_system("Wait until the settings are applied and try again.");
+                TuiAction::Redraw
+            }
+            Some("go") => TuiAction::StartWork(session),
+            Some(_) => {
+                self.append_system("Usage: /plan [on | off | go]");
+                TuiAction::Redraw
+            }
+        }
+    }
+
     /// `/tiers`, `/tier add NAME MODEL [PROFILE]`, `/tier remove NAME`,
     /// `/tier use STEP NAME|selected`, `/tier titles on|off`. Changes go to
     /// the runtime, which checks them and refuses a profile that is not set up.
@@ -1871,7 +1962,7 @@ impl TuiState {
         use argentum_domain::model_tiers::{ModelStep, ModelTier};
         let words: Vec<&str> = prompt.split_whitespace().skip(1).collect();
         let mut settings = self.model_tiers.clone();
-        let usage = "Usage: /tiers, /tier add NAME MODEL [PROFILE], /tier remove NAME, /tier use planning|editing|summaries|titles NAME|selected, /tier titles on|off";
+        let usage = "Usage: /tiers, /tier add NAME MODEL [PROFILE], /tier remove NAME, /tier use planning|editing|summaries|titles NAME|selected, /tier plans MODEL [PROFILE]|selected, /tier titles on|off";
         match words.as_slice() {
             [] | ["list"] => {
                 self.tiers_listing = true;
@@ -1896,6 +1987,24 @@ impl TuiState {
             ["remove", name] => {
                 settings.tiers.retain(|tier| tier.name != *name);
                 settings.steps.retain(|_, tier| tier != name);
+            }
+            ["plans", "selected"] => {
+                self.tiers_listing = true;
+                return TuiAction::Dispatch(AppCommand::SetPlanModel { model: None });
+            }
+            ["plans", model, rest @ ..] if rest.len() <= 1 => {
+                let profile = rest.first().map(|profile| (*profile).to_owned());
+                let Some(profile_id) = profile.or_else(|| self.tier_profile.clone()) else {
+                    self.append_system("Run /tiers first, or name the provider profile.");
+                    return TuiAction::Redraw;
+                };
+                self.tiers_listing = true;
+                return TuiAction::Dispatch(AppCommand::SetPlanModel {
+                    model: Some(argentum_domain::model_tiers::PlanModel {
+                        profile_id,
+                        model: (*model).to_owned(),
+                    }),
+                });
             }
             ["titles", switch @ ("on" | "off")] => {
                 settings.session_titles = *switch == "on";
@@ -1963,7 +2072,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -1985,6 +2094,7 @@ impl TuiState {
                 }
             }
             "/back" => self.go_back(parts.next()),
+            "/plan" => self.plan_command(parts.next()),
             "/bring-back" => match self.active_session_id {
                 Some(session_id) if self.active_run_id.is_none() => {
                     self.jump_latest();
@@ -2940,8 +3050,21 @@ async fn handle_line_action<W>(
 where
     W: AsyncWrite + Unpin,
 {
-    let action = state.apply_input(input);
+    let action = match state.apply_input(input) {
+        TuiAction::StartWork(session) => match client.accept_plan(session) {
+            Ok(true) => state.submit_prompt(CARRY_OUT_PLAN.to_owned()),
+            refused => {
+                state.no_plan_started(refused.err());
+                TuiAction::Redraw
+            }
+        },
+        action => action,
+    };
     match action {
+        TuiAction::StartWork(_) => {}
+        TuiAction::PlanFirst { session, on } => {
+            state.plan_turned(on, client.plan_first(session, on));
+        }
         TuiAction::Ui(_) => state.append_system("Interactive views are available in a native terminal. Use the corresponding argentum inspection command here."),
         TuiAction::HistoryPage { .. } => state.append_system("History paging is available in the interactive terminal."),
         TuiAction::InspectContext(session_id) => {
@@ -3591,6 +3714,21 @@ fn dispatch_tui_action(
             let action = state.submit_prompt(prompt);
             dispatch_tui_action(state, local, command_tasks, action)
         }
+        // Done at once, so the next message cannot overtake it.
+        TuiAction::PlanFirst { session, on } => {
+            state.plan_turned(on, local.plan_first(session, on));
+            false
+        }
+        TuiAction::StartWork(session) => match local.accept_plan(session) {
+            Ok(true) => {
+                let action = state.submit_prompt(CARRY_OUT_PLAN.to_owned());
+                dispatch_tui_action(state, local, command_tasks, action)
+            }
+            refused => {
+                state.no_plan_started(refused.err());
+                false
+            }
+        },
         TuiAction::Dispatch(AppCommand::SetSessionArchived {
             session_id,
             archived: true,
@@ -4061,9 +4199,12 @@ fn memory_listing(notes: &[argentum_domain::memory::MemoryNote]) -> String {
     text
 }
 /// The tiers as `/tiers` shows them.
-fn tiers_listing(settings: &argentum_domain::model_tiers::ModelTierSettings) -> String {
+fn tiers_listing(
+    settings: &argentum_domain::model_tiers::ModelTierSettings,
+    plans: Option<&argentum_domain::model_tiers::PlanModel>,
+) -> String {
     use argentum_domain::model_tiers::ModelStep;
-    let mut text = String::from("Model per task. A tier only picks the model; permissions stay the same. Only tiers on the provider runs use now apply, so a step never sends the conversation to another provider.");
+    let mut text = String::from("Model per task. A tier only picks the model; permissions stay the same. Only tiers on the provider runs use now apply, so a step never sends the conversation to another provider. The model for plans can be on another one, which then reads the conversation while it plans.");
     if settings.tiers.is_empty() {
         text.push_str("\nNo tiers. Add one with /tier add NAME MODEL.");
     }
@@ -4082,6 +4223,13 @@ fn tiers_listing(settings: &argentum_domain::model_tiers::ModelTierSettings) -> 
                 .get(&step)
                 .map_or("selected model", String::as_str)
         ));
+    }
+    match plans {
+        Some(plans) => text.push_str(&format!(
+            "\nplans: {} on {} (/tier plans selected to stop)",
+            plans.model, plans.profile_id
+        )),
+        None => text.push_str("\nplans: the model of the session"),
     }
     text.push_str(if settings.session_titles {
         "
@@ -4134,8 +4282,74 @@ mod tests {
             panic!("titles off saves the tiers");
         };
         assert!(!settings.session_titles);
-        assert!(tiers_listing(&settings).contains("session titles: from the first prompt"));
-        assert!(tiers_listing(&settings).contains("titles: selected model"));
+        assert!(tiers_listing(&settings, None).contains("session titles: from the first prompt"));
+        assert!(tiers_listing(&settings, None).contains("titles: selected model"));
+    }
+
+    #[test]
+    fn a_session_plans_first_and_its_plan_is_carried_out_on_command() {
+        use argentum_domain::session_work::ChatPlan;
+        let mut state = TuiState::new(PathBuf::from("workspace"), false);
+        assert!(matches!(
+            state.handle_slash_command("/plan"),
+            TuiAction::Redraw
+        ));
+        let session = argentum_domain::SessionId::new_v4();
+        state.active_session_id = Some(session);
+        let turns = |state: &mut TuiState, text: &str| match state.handle_slash_command(text) {
+            TuiAction::PlanFirst { session: at, on } => {
+                assert_eq!(at, session);
+                on
+            }
+            _ => panic!("{text} turns nothing"),
+        };
+        assert!(turns(&mut state, "/plan"));
+        let footer = |state: &TuiState| screen::frame(state, 100, 30).rows.join("\n");
+        assert!(!footer(&state).contains("plan first"));
+        state.show_chat_plan(session, Some(ChatPlan::default()));
+        assert!(footer(&state).contains("plan first"));
+        assert!(!turns(&mut state, "/plan"));
+        assert!(turns(&mut state, "/plan on"));
+
+        let ready = Some(ChatPlan {
+            ready: Some(RunId::new_v4()),
+        });
+        let told = |state: &TuiState| {
+            let told = |entry: &&TimelineEntry| entry.text.starts_with("Plan ready");
+            state.timeline.iter().filter(told).count()
+        };
+        state.show_chat_plan(session, ready);
+        state.show_chat_plan(session, ready);
+        assert_eq!(told(&state), 1);
+        assert!(matches!(
+            state.handle_slash_command("/plan go"),
+            TuiAction::StartWork(at) if at == session
+        ));
+        state.active_run_id = Some(RunId::new_v4());
+        assert!(matches!(
+            state.handle_slash_command("/plan go"),
+            TuiAction::Redraw
+        ));
+        // Another session has its own.
+        state.active_session_id = Some(argentum_domain::SessionId::new_v4());
+        assert!(!footer(&state).contains("plan first"));
+    }
+
+    #[test]
+    fn the_model_for_plans_is_set_and_taken_back() {
+        let mut state = TuiState::new(PathBuf::from("workspace"), false);
+        state.tier_profile = Some("deepseek".into());
+        let mut chosen = |text: &str| match state.tier_command(text) {
+            TuiAction::Dispatch(AppCommand::SetPlanModel { model }) => model,
+            _ => panic!("{text} chooses nothing"),
+        };
+        let own = chosen("/tier plans deepseek-pro").expect("a model");
+        assert_eq!(own.profile_id, "deepseek");
+        let other = chosen("/tier plans big openrouter").expect("a model");
+        assert_eq!((&*other.model, &*other.profile_id), ("big", "openrouter"));
+        assert!(chosen("/tier plans selected").is_none());
+        let listing = tiers_listing(&state.model_tiers, Some(&other));
+        assert!(listing.contains("plans: big on openrouter"));
     }
 
     #[test]

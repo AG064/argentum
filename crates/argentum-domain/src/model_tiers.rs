@@ -123,6 +123,25 @@ impl ModelTierSettings {
     }
 }
 
+/// The model that makes plans, on any of the owner's provider profiles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanModel {
+    pub profile_id: String,
+    pub model: String,
+}
+
+impl PlanModel {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.profile_id.is_empty() || self.profile_id.len() > 64 {
+            return Err("a model for plans needs a provider profile");
+        }
+        if !valid_model(&self.model) {
+            return Err("a model for plans needs a model name without spaces");
+        }
+        Ok(())
+    }
+}
+
 /// The model a step used, and why, for run details.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepModelChoice {

@@ -87,6 +87,7 @@ pub use session_forks::{SessionForkPlan, SESSION_FORK_VERSION};
 mod context_summary;
 mod goal_accounting;
 mod goal_supervision;
+mod plans;
 mod recovery;
 mod working_context;
 pub use command_identity::{
@@ -2213,6 +2214,7 @@ impl Store {
             compactions,
             left_out: run_places::left_out_on(&connection, session_id)?,
             taken_back: run_places::taken_back_on(&connection, session_id)?,
+            plan: plans::chat_plan_on(&connection, session_id)?,
             continues,
             usage_totals,
             has_older,
@@ -4390,6 +4392,7 @@ impl Store {
         agent_hooks::migrate(&additive)?;
         compaction_marks::migrate(&additive)?;
         run_places::migrate(&additive)?;
+        plans::migrate(&additive)?;
         session_forks::migrate(&additive)?;
         local_runtime_settings::migrate(&additive)?;
         widgets::migrate(&additive)?;
@@ -6652,7 +6655,7 @@ mod tests {
         // the servers and skills the owner added one. The marks of summarized
         // messages are a table with an index by session, and so are the runs that were
         // taken back or are kept from the model. The widgets are one table.
-        assert_eq!((tables, indexes), (55, 34));
+        assert_eq!((tables, indexes), (57, 34));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

@@ -783,6 +783,7 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::GoBack { .. }
         | AppCommand::BringBack { .. }
         | AppCommand::KeepFromModel { .. }
+        | AppCommand::SetPlanFirst { .. }
         | AppCommand::SetGoal { .. }
         | AppCommand::PauseGoal
         | AppCommand::ResumeGoal
@@ -912,6 +913,7 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         // Model tiers are the owner's setting, like the selected model.
         | AppCommand::LoadModelTiers
         | AppCommand::SaveModelTiers { .. }
+        | AppCommand::SetPlanModel { .. }
         // A balance is read with the owner's key, only when the owner asks in the app.
         | AppCommand::LoadProviderBalance { .. }
         | AppCommand::LoadUsage { .. }
@@ -949,6 +951,7 @@ fn protected_command_kind(command: &AppCommand) -> Option<&'static str> {
         AppCommand::GoBack { .. } => Some("go_back"),
         AppCommand::BringBack { .. } => Some("bring_back"),
         AppCommand::KeepFromModel { .. } => Some("keep_from_model"),
+        AppCommand::SetPlanFirst { .. } => Some("set_plan_first"),
         AppCommand::SetGoal { .. } => Some("set_goal"),
         AppCommand::PauseGoal => Some("pause_goal"),
         AppCommand::ResumeGoal => Some("resume_goal"),
