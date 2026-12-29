@@ -80,6 +80,14 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 AG064"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
+# GPUI's Direct3D 11 renderer, copied from crates.io 0.3.0 and changed so that panels can
+# blur what is behind them. See third-party/README.md.
+[[annotations]]
+path = "third-party/gpui_renderer_d3d11/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2022 - 2025 Zed Industries, Inc.; 2026 AG064 (changes)"
+SPDX-License-Identifier = "Apache-2.0"
+
 # Slint's winit backend, copied from crates.io 1.19.1 and patched for issue #42. See
 # third-party/README.md. The file headers and the LICENSES folder inside the copy stay as upstream.
 [[annotations]]
