@@ -602,6 +602,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "argentum-phone"
+version = "0.1.10"
+dependencies = [
+ "argentum-host",
+ "argentum-platform",
+ "argentum-providers",
+ "argentum-sample",
+ "argentum-view",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "argentum-platform"
 version = "0.1.10"
 dependencies = [

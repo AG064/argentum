@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 AG064
+
+# What the phone shows, without anything that draws it. The screens are Kotlin and get
+# finished parts from here.
+[package]
+name = "argentum-phone"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Shows samples in place of a project, for pictures and tests of the screens.
+sample = ["dep:argentum-sample"]
+
+[dependencies]
+argentum-host.workspace = true
+argentum-platform.workspace = true
+argentum-providers.workspace = true
+argentum-sample = { workspace = true, optional = true }
+argentum-view.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+argentum-host = { workspace = true, features = ["stand-in"] }
+argentum-sample.workspace = true
+tempfile.workspace = true
