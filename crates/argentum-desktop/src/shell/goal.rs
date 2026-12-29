@@ -563,7 +563,7 @@ impl Shell {
             })
             .w_full()
             .max_w(px(500.))
-            .max_h(window.viewport_size().height - px(96.))
+            .max_h(room(window).height - px(96.))
             .occlude()
             .flex()
             .flex_col()

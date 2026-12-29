@@ -630,6 +630,12 @@ The release builds the window as the desktop program for Windows and Linux. It k
 file name `argentum-harness`, which updates from the app look for, so 0.1.10 updates to it
 like to any other version. The settings, chats and approvals it had stay.
 
+The window draws its own title bar. Every control in the bar takes its own presses, and
+the rest of the bar moves the window. On Linux with Wayland the system draws no frame at
+all, so the window also draws its shadow and takes hold at its edges there
+(`crates/argentum-desktop/src/frame.rs`). `--pictures FOLDER bar` asks a real, hidden
+window on Windows whether its bar works.
+
 The old desktop program is gone. `crates/argentum-app`, `crates/argentum-ui` and `ui/`
 stay for Android. When its new screens are there, they go too, and the window joins the
 root workspace.

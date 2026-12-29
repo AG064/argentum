@@ -24,14 +24,14 @@ use gpui::{
     Anchor, AnimationExt, AnyElement, AnyWindowHandle, App, Context, Div, Entity, FocusHandle,
     Focusable, FontWeight, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton,
     PathPromptOptions, Pixels, Render, Role, ScrollHandle, SharedString, Subscription, Task,
-    Window, WindowControlArea, actions, anchored, canvas, deferred, div, point, prelude::*, px,
-    relative, rems,
+    Window, actions, anchored, canvas, deferred, div, point, prelude::*, px, relative, rems,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::{
     chat::{Chat, ChatEvent},
     field::{Field, FieldEvent, Pasted},
+    frame::{Bar, around, room, window_buttons},
     icons::{icon, icon_alone, logo},
     kit::{Named, button, dot, floating, icon_button, live_dot, main_button},
     market::{At, Market, MarketEvent},
@@ -85,7 +85,8 @@ actions!(
         OpenSettings,
         Dictate,
         AskAside,
-        Search
+        Search,
+        CloseWindow
     ]
 );
 
@@ -1150,6 +1151,11 @@ impl Shell {
         cx.notify();
     }
 
+    #[cfg(feature = "pictures")]
+    pub fn has_sidebar(&self) -> bool {
+        self.sidebar
+    }
+
     /// Runs a sample up to where its command works.
     #[cfg(any(test, feature = "pictures"))]
     pub fn show_live(&mut self, cx: &mut Context<Self>) {
@@ -1319,15 +1325,15 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(6.))
-            .window_control_area(WindowControlArea::Drag)
+            .moves_window()
             .when((!self.sidebar || narrow(window)) && !closed, |row| {
                 row.child(
-                    icon_button("show", "panel-left", tr!("Show sidebar"), cx).on_click(
-                        cx.listener(|this, _, window, cx| {
+                    icon_button("show", "panel-left", tr!("Show sidebar"), cx)
+                        .stands_in_bar()
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.show_sidebar(true, window);
                             cx.notify();
-                        }),
-                    ),
+                        })),
                 )
             })
             .children(title.map(|title| {
@@ -1343,9 +1349,13 @@ impl Shell {
                 let opens = Open::Title(chat);
                 div()
                     .relative()
-                    .child(icon_button("more", "ellipsis", tr!("More"), cx).on_click(
-                        cx.listener(move |this, _, window, cx| this.toggle(opens, window, cx)),
-                    ))
+                    .child(
+                        icon_button("more", "ellipsis", tr!("More"), cx)
+                            .stands_in_bar()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.toggle(opens, window, cx)
+                            })),
+                    )
                     .when(self.open == Some(opens), |slot| {
                         slot.child(side::under(self.chat_menu(chat, cx)))
                     })
@@ -1355,6 +1365,7 @@ impl Shell {
                 let open = self.tab(cx).is_some();
                 row.child(
                     icon_button("side panel", "panel-right", tr!("Side panel (Ctrl .)"), cx)
+                        .stands_in_bar()
                         .aria_expanded(open)
                         .when(open, |button| button.bg(look.hover))
                         .on_click(cx.listener(|this, _, _, cx| this.turn_panel(cx))),
@@ -1693,65 +1704,7 @@ fn offset() -> i32 {
 
 /// Too small to show the sidebar beside the conversation.
 pub fn narrow(window: &Window) -> bool {
-    window.viewport_size().width < px(760.)
-}
-
-/// Minimize, maximize and close, drawn by us and handled by Windows, so window
-/// snapping keeps working.
-pub fn window_buttons(window: &Window, cx: &App) -> Div {
-    if !cfg!(windows) {
-        return div().w(px(12.));
-    }
-    let look = theme(cx);
-    let one =
-        |id: &'static str, name: &'static str, label: &'static str, area, hover: gpui::Hsla| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .named(label)
-                .w(px(46.))
-                .h(px(HEAD))
-                .flex()
-                .items_center()
-                .justify_center()
-                .window_control_area(area)
-                .hover(move |style| style.bg(hover))
-                .child(icon_alone(name, px(15.), look.text_2))
-        };
-    div()
-        .flex()
-        .pl(px(8.))
-        .child(one(
-            "min",
-            "minus",
-            tr!("Minimize"),
-            WindowControlArea::Min,
-            look.hover,
-        ))
-        .child(if window.is_maximized() {
-            one(
-                "max",
-                "restore",
-                tr!("Restore"),
-                WindowControlArea::Max,
-                look.hover,
-            )
-        } else {
-            one(
-                "max",
-                "maximize",
-                tr!("Maximize"),
-                WindowControlArea::Max,
-                look.hover,
-            )
-        })
-        .child(one(
-            "close",
-            "x",
-            tr!("Close"),
-            WindowControlArea::Close,
-            look.accent,
-        ))
+    room(window).width < px(760.)
 }
 
 impl Render for Shell {
@@ -1809,7 +1762,7 @@ impl Render for Shell {
                 .child(self.dock(cx))
                 .into_any_element()
         };
-        div()
+        let whole = div()
             .id("argentum")
             .role(Role::Application)
             .named(tr!("Argentum"))
@@ -1857,6 +1810,11 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.toggle_search(window, cx)))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                if this.may_close(cx) {
+                    window.remove_window();
+                }
+            }))
             .on_action(cx.listener(|this, _: &StopRun, window, cx| {
                 if this.close_file(cx) {
                     let handle = this.place_focus(cx);
@@ -1974,6 +1932,7 @@ impl Render for Shell {
             .children(self.viewer(window, cx))
             .children(self.goal_dialog(window, cx).filter(|_| !self.in_settings))
             .children(self.search(window, cx))
-            .children(self.toast(small, cx))
+            .children(self.toast(small, cx));
+        around(whole, window)
     }
 }

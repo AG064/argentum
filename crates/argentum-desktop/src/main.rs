@@ -13,6 +13,7 @@ mod behind;
 mod chat;
 mod field;
 mod files;
+mod frame;
 mod host;
 mod icons;
 mod kit;
@@ -29,7 +30,10 @@ mod theme;
 mod words;
 
 use argentum_view::domain::UiPreferences;
-use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px,
+    size,
+};
 
 pub fn prepare(cx: &mut App, preferences: &UiPreferences) {
     language::choose(preferences.language);
@@ -56,6 +60,8 @@ pub fn options(cx: &App) -> WindowOptions {
             traffic_light_position: None,
         }),
         app_id: Some("eu.ag064.argentum".into()),
+        // The same bar at the top everywhere, with our own buttons in it.
+        window_decorations: Some(WindowDecorations::Client),
         ..WindowOptions::default()
     }
 }

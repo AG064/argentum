@@ -323,7 +323,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let size = window.viewport_size();
+        let size = room(window);
         let small = narrow(window);
         let top = if small { px(56.) } else { size.height * 0.14 };
         let body = div()

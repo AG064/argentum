@@ -41,16 +41,17 @@ use argentum_view::{
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, IntoElement, KeyBinding, MouseButton, MouseMoveEvent, Pixels, Point, Render, Role,
-    ScrollHandle, SharedString, Subscription, Task, Window, WindowControlArea, actions, div, point,
-    prelude::*, px, relative,
+    ScrollHandle, SharedString, Subscription, Task, Window, actions, div, point, prelude::*, px,
+    relative,
 };
 
 use crate::{
     field::{Field, FieldEvent},
+    frame::{Bar, window_buttons},
     icons::{icon, icon_at},
     kit::{Named, Places, icon_button, input},
     market::At,
-    shell::{HEAD, column, head, narrow, window_buttons},
+    shell::{HEAD, column, head, narrow},
     theme::{Theme, arrive, theme},
 };
 use form::{Filling, Form};
@@ -1007,9 +1008,10 @@ impl Settings {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .window_control_area(WindowControlArea::Drag)
+                .moves_window()
                 .child(
                     icon_button("leave", "arrow-left", tr!("Back to the chat"), cx)
+                        .stands_in_bar()
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
                 )
                 .child(
@@ -1248,7 +1250,7 @@ impl Settings {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .window_control_area(WindowControlArea::Drag)
+                        .moves_window()
                         .when(small, |row| {
                             row.child(
                                 icon_button(
@@ -1257,6 +1259,7 @@ impl Settings {
                                     tr!("Back to {name}", name = leads),
                                     cx,
                                 )
+                                .stands_in_bar()
                                 .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                             )
                             .child(
