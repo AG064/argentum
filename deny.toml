@@ -10,9 +10,11 @@ unmaintained = "workspace"
 yanked = "deny"
 # Each exception names its advisory, why it is accepted, and when it ends.
 ignore = [
-    # chrono is unmaintained, with no known vulnerability. Argentum uses it only to
-    # show a reply's local time, on Windows and Android, where the time crate
-    # cannot read the local offset. It is replaced with jiff in 0.1.1.
+    # The parser of eventsource-stream panics when a reply starts with a byte order mark,
+    # and no release has the fix. The only reply that reaches it, in sse.rs of
+    # argentum-providers, loses such marks first. This ends with the next release of
+    # eventsource-stream.
+    { id = "RUSTSEC-2026-0733", reason = "byte order marks are removed before the parser" },
 ]
 
 [bans]
