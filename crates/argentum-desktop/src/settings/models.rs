@@ -802,7 +802,7 @@ impl Settings {
                 Speed::Measuring => tr!("Measuring").to_owned(),
                 Speed::Is { tenths, .. } => tr!(
                     "{speed} tokens/s",
-                    speed = say::tenth((tenths / 10).into(), (tenths % 10).into())
+                    speed = say::tenth(tenths / 10, tenths % 10)
                 ),
             }),
             _ => None,

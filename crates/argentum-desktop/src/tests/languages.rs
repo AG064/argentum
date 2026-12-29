@@ -173,6 +173,12 @@ impl Names {
         for language in Language::ALL {
             add(language.own_name());
         }
+        for font in gpui_platform::current_platform(true)
+            .text_system()
+            .all_font_names()
+        {
+            add(&font);
+        }
         // The font of the window, the owner of the code, and what reads the same in
         // German: "In {folder}" and the plural of a module.
         for name in [
