@@ -695,10 +695,13 @@ impl Shelf {
         key: Option<(&str, &str)>,
         by: By,
     ) -> Result<(Text, Vec<Order>), Refused> {
-        let item = own_server(name.trim(), at.trim(), key.map(|(variable, _)| variable))?;
-        if !PROGRAMS && matches!(item.variants[0].run, Run::Program(_)) {
+        let (name, at) = (name.trim(), at.trim());
+        // Where programs cannot run, that comes before anything else about them.
+        let runs = |item: &Item| matches!(item.variants[0].run, Run::Program(_));
+        if !PROGRAMS && own_server(name, at, None).is_ok_and(|item| runs(&item)) {
             return Err(Refused::Address);
         }
+        let item = own_server(name, at, key.map(|(variable, _)| variable))?;
         let id = item.id.clone();
         let key = key.map(|(_, key)| Secret::new(key.trim()));
         let orders = self.add(item, key, by)?;
