@@ -45,6 +45,7 @@ pub fn allowed_remotely(command: &AppCommand) -> bool {
             | AppCommand::GoBack { .. }
             | AppCommand::BringBack { .. }
             | AppCommand::KeepFromModel { .. }
+            | AppCommand::SetPlanFirst { .. }
             | AppCommand::ListProviderProfiles
             | AppCommand::ListToolCatalog
             | AppCommand::ListSkillCatalog

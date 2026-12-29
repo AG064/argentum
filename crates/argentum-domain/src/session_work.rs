@@ -32,6 +32,17 @@ pub struct CompactionMark {
     pub summary: SummaryText,
 }
 
+/// The message that starts the work on a plan. It stands in the session like any other.
+pub const CARRY_OUT_PLAN: &str = "Carry out this plan.";
+
+/// A session whose messages make a plan first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatPlan {
+    /// The run whose reply is a finished plan that nobody has acted on yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<RunId>,
+}
+
 /// What a summary says, without the names of its sources.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummaryText {

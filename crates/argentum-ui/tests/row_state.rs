@@ -114,6 +114,7 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
     ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
         ConversationSnapshot {
             left_out: Vec::new(),
+            plan: None,
             taken_back: None,
             continues: None,
             compactions: Vec::new(),

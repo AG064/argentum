@@ -2762,7 +2762,9 @@ impl UiHandle {
 
     pub fn apply_command_failure(&self, command: &AppCommand, message: &str) {
         match command {
-            AppCommand::LoadModelTiers | AppCommand::SaveModelTiers { .. } => {
+            AppCommand::LoadModelTiers
+            | AppCommand::SaveModelTiers { .. }
+            | AppCommand::SetPlanModel { .. } => {
                 tiers::failed(&self.window, &present_error(message));
             }
             AppCommand::SteerRun { run_id, .. } => {
@@ -9749,6 +9751,7 @@ mod tests {
         let snapshot = |messages: Vec<ConversationMessage>| {
             AppEvent::ConversationSnapshotLoaded(ConversationSnapshot {
                 left_out: Vec::new(),
+                plan: None,
                 taken_back: None,
                 continues: None,
                 compactions: Vec::new(),
@@ -10523,6 +10526,7 @@ mod tests {
         ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
             ConversationSnapshot {
                 left_out: Vec::new(),
+                plan: None,
                 taken_back: None,
                 continues: None,
                 compactions: Vec::new(),
@@ -10742,6 +10746,7 @@ mod tests {
         let page = move |ids: &[argentum_domain::MessageId], range: std::ops::Range<usize>| {
             ConversationSnapshot {
                 left_out: Vec::new(),
+                plan: None,
                 taken_back: None,
                 continues: None,
                 compactions: Vec::new(),
@@ -11096,6 +11101,7 @@ mod tests {
             selected_profile_id: Some("deepseek".into()),
             notice: None,
             refused: false,
+            plan_model: None,
         };
 
         // Nothing can be saved before the stored tiers arrive.
@@ -11714,6 +11720,7 @@ mod tests {
         ui.window().set_running(false);
         let snapshot = AppEvent::ConversationSnapshotLoaded(ConversationSnapshot {
             left_out: Vec::new(),
+            plan: None,
             taken_back: None,
             continues: None,
             compactions: Vec::new(),
@@ -13185,6 +13192,7 @@ Second grows
         ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
             ConversationSnapshot {
                 left_out: Vec::new(),
+                plan: None,
                 taken_back: None,
                 continues: None,
                 compactions: Vec::new(),

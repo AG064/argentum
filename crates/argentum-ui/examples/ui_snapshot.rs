@@ -608,6 +608,7 @@ fn session_usage(ui: &UiHandle) {
     ui.apply_event(&AppEvent::ConversationSnapshotLoaded(
         ConversationSnapshot {
             left_out: Vec::new(),
+            plan: None,
             taken_back: None,
             continues: None,
             compactions: Vec::new(),
@@ -1453,6 +1454,7 @@ fn sent_with_files(ui: &UiHandle) {
     ui.apply_event(&argentum_domain::AppEvent::ConversationSnapshotLoaded(
         argentum_domain::ConversationSnapshot {
             left_out: Vec::new(),
+            plan: None,
             taken_back: None,
             continues: None,
             compactions: Vec::new(),
@@ -2007,6 +2009,7 @@ fn tiers_reply(ui: &UiHandle) {
         },
         profiles: vec![("lm-studio".into(), "LM Studio".into())],
         selected_profile_id: Some("lm-studio".into()),
+        plan_model: None,
         notice: None,
         refused: false,
     });

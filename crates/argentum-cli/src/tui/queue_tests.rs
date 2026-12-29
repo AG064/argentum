@@ -429,6 +429,7 @@ fn a_steering_note_stays_in_the_transcript_and_in_reloaded_history() {
     let snapshot = || {
         AppEvent::ConversationSnapshotLoaded(argentum_domain::ConversationSnapshot {
             left_out: Vec::new(),
+            plan: None,
             taken_back: None,
             continues: None,
             compactions: Vec::new(),

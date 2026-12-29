@@ -75,6 +75,7 @@ mod goal_report;
 mod goal_supervision;
 pub mod instructions;
 mod plan;
+mod planning;
 mod retry;
 mod submission;
 mod token_calibration;
@@ -240,6 +241,8 @@ pub enum RuntimeError {
     FilesRefused(String),
     #[error("no provider is configured")]
     NoProvider,
+    #[error("the model for plans is on a provider that is not set up")]
+    PlanModelMissing,
     #[error("task prompt must not be empty")]
     EmptyPrompt,
     #[error("workspace has no active session")]
@@ -644,6 +647,8 @@ pub struct RuntimeService {
     session_models: Arc<Mutex<BTreeMap<SessionId, (String, String)>>>,
     /// What the working run of a session sent last, for a question on the side.
     runs_so_far: aside::RunsSoFar,
+    /// Runs that only make a plan now; see `planning`.
+    planning: planning::Planning,
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
     prompt_images: Arc<Mutex<BTreeMap<RunId, Vec<argentum_providers::ModelImage>>>>,
@@ -1006,6 +1011,8 @@ struct RunOutput {
     text: String,
     reasoning: String,
     usage: Option<DomainModelUsage>,
+    /// The reply is a question to the owner.
+    asks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1149,6 +1156,7 @@ impl RuntimeService {
             prompt_files: Arc::new(Mutex::new(BTreeMap::new())),
             session_models: Arc::new(Mutex::new(BTreeMap::new())),
             runs_so_far: aside::RunsSoFar::default(),
+            planning: planning::Planning::default(),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
             approval_responder: Arc::new(Mutex::new(None)),
@@ -1226,6 +1234,7 @@ impl RuntimeService {
             prompt_files: Arc::new(Mutex::new(BTreeMap::new())),
             session_models: Arc::new(Mutex::new(BTreeMap::new())),
             runs_so_far: aside::RunsSoFar::default(),
+            planning: planning::Planning::default(),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
             approval_responder: Arc::new(Mutex::new(None)),
@@ -2779,6 +2788,7 @@ impl RuntimeService {
                 run_id,
                 left_out,
             } => self.keep_from_model(session_id, run_id, left_out),
+            AppCommand::SetPlanFirst { session_id, on } => self.set_plan_first(session_id, on),
             AppCommand::SelectSession { session_id } => {
                 let _organization_guard = self
                     .session_organization_admission
@@ -3428,6 +3438,7 @@ impl RuntimeService {
             AppCommand::LoadUsageSources => self.load_usage_sources().await,
             AppCommand::LoadModelTiers => self.publish_model_tiers(None),
             AppCommand::SaveModelTiers { settings } => self.save_model_tiers(settings),
+            AppCommand::SetPlanModel { model } => self.set_plan_model(model),
             AppCommand::SetRunBudget { budget } => {
                 self.store.set_run_budget(self.project_id, &budget)?;
                 Ok(())
@@ -5650,6 +5661,7 @@ impl RuntimeService {
         defer_success_terminal: bool,
         durable_execution: Option<DurableSubmissionExecution>,
     ) -> Result<(), RuntimeError> {
+        let plans = self.begin_planning(session_id, run_id, defer_success_terminal)?;
         let (profile, budget_snapshot, durable_policy, enforce_execution_snapshot) =
             match durable_execution {
                 Some(execution) => (
@@ -5665,6 +5677,18 @@ impl RuntimeService {
                     false,
                 ),
             };
+        let (profile, budget_snapshot) = if self.plans_with(run_id)?.is_some() {
+            match self.route_for_plans(run_id) {
+                Ok((profile, budget)) => (Some(profile), Some(Some(budget))),
+                Err(error_value) => {
+                    self.publish_conversation_snapshot(session_id)?;
+                    self.fail_run(run_id, &error_value)?;
+                    return Err(error_value);
+                }
+            }
+        } else {
+            (profile, budget_snapshot)
+        };
         let provider = profile
             .as_ref()
             .ok_or(RuntimeError::NoProvider)
@@ -5729,6 +5753,7 @@ impl RuntimeService {
             run_id,
             self.model_tool_definitions_for_policy(&catalog_policy, Some(&profile)),
         )?;
+        let tools = self.tools_for_run(run_id, tools)?;
         let overrides = self
             .tool_limit_overrides
             .lock()
@@ -5837,6 +5862,9 @@ impl RuntimeService {
         match result {
             Ok(RunCompletion::Complete) => {
                 let first_reply = output.text.clone();
+                if plans.is_some() && !output.asks && !first_reply.trim().is_empty() {
+                    self.store.set_plan_ready(session_id, Some(run_id))?;
+                }
                 self.persist_assistant_message(
                     session_id,
                     run_id,
@@ -5930,6 +5958,7 @@ impl RuntimeService {
         );
         let mut pending_intermediate_assistant = None;
         let mut terminal_answer = None;
+        let mut asks = false;
         // Text the model wrote in rounds before its final answer. The saved
         // reply keeps it, so it matches what streamed on screen.
         let mut earlier_rounds_text: Vec<String> = Vec::new();
@@ -6121,7 +6150,7 @@ impl RuntimeService {
                     history.messages.drain(..excess.min(history.messages.len()));
                 }
                 history.messages.extend(promoted_run_history.clone());
-                let profile = self.store.selected_provider_profile(self.project_id)?;
+                let profile = self.profile_for_run(Some(context.run_id))?;
                 if profile.as_ref() != Some(&context.profile) {
                     return Err(if context.enforce_execution_snapshot {
                         RuntimeError::DurableCommandSnapshotChanged
@@ -6174,7 +6203,12 @@ impl RuntimeService {
                 let selected_budget = budget.clone();
                 // A session's own model, like a fallback, changes only the
                 // model; the run keeps its profile, budget and permissions.
-                let session_model = self.session_model(context.session_id, &profile)?;
+                let plans_with = self.plans_with(context.run_id)?.is_some();
+                let session_model = if plans_with {
+                    None
+                } else {
+                    self.session_model(context.session_id, &profile)?
+                };
                 let (profile, budget, step_choice) = match (fallback.as_ref(), &session_model) {
                     (Some(choice), _) => {
                         self.fallback_route(step, &selected_profile, &selected_budget, choice)?
@@ -6185,10 +6219,14 @@ impl RuntimeService {
                         &selected_budget,
                         model,
                     )?,
+                    (None, None) if plans_with => {
+                        let choice = Self::plan_step(&profile.model);
+                        (profile, budget, choice)
+                    }
                     (None, None) => self.step_route(step, &profile, &budget)?,
                 };
                 if stream.step_choice.as_ref() != Some(&step_choice) {
-                    if fallback.is_none() && session_model.is_some() {
+                    if fallback.is_none() && (session_model.is_some() || plans_with) {
                         self.record_session_model(
                             context.session_id,
                             context.run_id,
@@ -6242,10 +6280,11 @@ impl RuntimeService {
                     } else if context.tools.is_empty() {
                         Vec::new()
                     } else {
-                        self.with_goal_report_tool(
+                        let tools = self.with_goal_report_tool(
                             context.run_id,
                             self.model_tool_definitions_for_policy(&policy, Some(&context.profile)),
-                        )?
+                        )?;
+                        self.tools_for_run(context.run_id, tools)?
                     },
                     tool_exchanges: exchanges.clone(),
                 };
@@ -6464,11 +6503,10 @@ impl RuntimeService {
                     });
                     let current_policy = self.load_execution_policy()?;
                     let current_profile = self
-                        .store
-                        .selected_provider_profile(self.project_id)?
+                        .profile_for_run(Some(context.run_id))?
                         .ok_or(RuntimeError::NoProvider)?;
                     let current_budget =
-                        self.store.model_budget(self.project_id, &selected_profile)?;
+                        self.budget_for_run(Some(context.run_id), &selected_profile)?;
                     let snapshot_changed = current_profile != selected_profile
                         || current_budget.as_ref() != Some(&selected_budget)
                         || (context.enforce_execution_snapshot
@@ -6502,13 +6540,14 @@ impl RuntimeService {
                     request.tools = if context.tools.is_empty() {
                         Vec::new()
                     } else {
-                        self.with_goal_report_tool(
+                        let tools = self.with_goal_report_tool(
                             context.run_id,
                             self.model_tool_definitions_for_policy(
                                 request_policy,
                                 Some(&context.profile),
                             ),
-                        )?
+                        )?;
+                        self.tools_for_run(context.run_id, tools)?
                     };
                     let promoted_bytes = if promoted_run_history.is_empty() {
                         0
@@ -7269,6 +7308,7 @@ impl RuntimeService {
                         text.clone(),
                     )?;
                     terminal_answer = Some(text);
+                    asks = true;
                     return Ok(RunCompletion::Complete);
                 }
                 exchanges.push(ModelToolExchange {
@@ -7296,6 +7336,7 @@ impl RuntimeService {
             RunOutput {
                 text,
                 reasoning,
+                asks,
                 usage: stream.latest_usage.map(|mut usage| {
                     usage.turn_total = Some(stream.turn_total);
                     usage
@@ -8140,6 +8181,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         }
         if let Some((profile, identity, runtime_evidence)) = expected_provider {
             self.ensure_provider_capability_identity(
+                invocation.run_id,
                 profile,
                 identity,
                 enforce_execution_snapshot,
@@ -8171,6 +8213,9 @@ The reply stream broke. Retrying (attempt {} of {}).
                 None,
                 None,
             );
+        }
+        if self.own_tool_waits(invocation.run_id, &call.name)? {
+            return Ok(ModelToolStep::Ready(Self::waits_for_work(&call)));
         }
         if call.name == goal_report::TOOL_ID {
             return Ok(ModelToolStep::Ready(
@@ -8269,6 +8314,10 @@ The reply stream broke. Retrying (attempt {} of {}).
                 None,
                 None,
             );
+        }
+        // A run that plans changes nothing, whatever the permissions are.
+        if self.tool_waits(invocation.run_id, &descriptor)? {
+            return Ok(ModelToolStep::Ready(Self::waits_for_work(&call)));
         }
         match self.ensure_tool_enabled_for_policy(&descriptor, &policy) {
             Ok(()) => {}
@@ -8556,11 +8605,12 @@ The reply stream broke. Retrying (attempt {} of {}).
 
     fn ensure_provider_capability_identity(
         &self,
+        run_id: RunId,
         profile: &ProviderProfile,
         expected: &argentum_providers::ProviderCapabilityIdentity,
         durable: bool,
     ) -> Result<(), RuntimeError> {
-        let current_profile = self.store.selected_provider_profile(self.project_id)?;
+        let current_profile = self.profile_for_run(Some(run_id))?;
         let current = current_profile
             .as_ref()
             .filter(|current| *current == profile)
@@ -8667,12 +8717,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                 RuntimeError::InstructionRefresh
             });
         }
-        if self
-            .store
-            .selected_provider_profile(self.project_id)?
-            .as_ref()
-            != Some(&context.profile)
-        {
+        if self.profile_for_run(Some(context.run_id))?.as_ref() != Some(&context.profile) {
             return Err(if context.enforce_execution_snapshot {
                 RuntimeError::DurableCommandSnapshotChanged
             } else {
@@ -8680,8 +8725,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             });
         }
         if self
-            .store
-            .model_budget(self.project_id, &context.profile)?
+            .budget_for_run(Some(context.run_id), &context.profile)?
             .as_ref()
             != Some(budget)
         {
@@ -10597,6 +10641,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                 enforce_execution_snapshot,
                 ..
             } => match self.ensure_provider_capability_identity(
+                request.run_id,
                 profile,
                 identity,
                 *enforce_execution_snapshot,
@@ -11946,7 +11991,8 @@ The reply stream broke. Retrying (attempt {} of {}).
             | AppCommand::SetSessionArchived { session_id, .. }
             | AppCommand::GoBack { session_id, .. }
             | AppCommand::BringBack { session_id }
-            | AppCommand::KeepFromModel { session_id, .. } => {
+            | AppCommand::KeepFromModel { session_id, .. }
+            | AppCommand::SetPlanFirst { session_id, .. } => {
                 if !self
                     .store
                     .session_belongs_to_project(self.project_id, *session_id)?
@@ -15467,6 +15513,7 @@ mod tests {
     mod minimax_continuation_tests;
     mod module_tests;
     mod parallel_read_tests;
+    mod planning_tests;
     mod request_refresh_tests;
     mod review_tests;
     mod routed_model_tests;

@@ -163,7 +163,7 @@ approval or widen the policy.
 In chat:
 
 - `/help` lists the session commands: `/new`, `/fork`, `/back [N]`, `/bring-back`,
-  `/btw QUESTION`, `/widgets`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
+  `/btw QUESTION`, `/plan`, `/widgets`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
 - `/back` takes your last message and everything after it back and puts its text in the
   composer, so you can change it and send it again. `/back 3` does the same with the third
   last message. Files stay as they are. `/bring-back` undoes it, also after you sent something
@@ -172,6 +172,11 @@ In chat:
   works, but it uses no tools, and neither the question nor the answer becomes part of the
   session. The next `/btw` knows the ones before it. `/btw stop` ends an answer. The tokens
   count like any other request.
+- `/plan on` makes the next messages only plan: the model reads, but changes no file, runs no
+  command and uses nothing outside the workspace, whatever the permissions allow. Send more
+  messages to change the plan. `/plan go` ends the planning and carries the plan out with your
+  usual permissions, and `/plan off` ends it without doing anything. The footer says `plan
+  first` while it is on.
 - `/widgets` lists the widgets that the agent or you made, and `/widgets ID` prints what one
   shows now. A command or a page that a widget wants to read is shown first and runs only
   after `/widgets allow ID`. `argentum widgets` does the same outside a chat, and
@@ -207,6 +212,9 @@ In chat:
   `/tier remove NAME` change them, and `/tier use planning|editing|summaries NAME|selected`
   picks the tier for a step. A tier only picks the model on the provider the run already
   uses; it never changes permissions. Run details show which model each step used.
+- `/tier plans MODEL [PROFILE]` makes another model write the plans of `/plan`, also one of
+  another provider. That provider then receives the session's messages. `/tier plans selected`
+  goes back to the session's own model.
 - `/tier titles on` lets a model write session titles, and `/tier titles off` goes back to
   titles from the first prompt. It is off by default. The desktop app has the same setting
   under Settings, Providers.
@@ -652,6 +660,7 @@ few suggest. Shell completion is not included.
 | `session title` | session | Set a session title |  |
 | `session fork` | session | Fork a session, or only its messages up to one run with `--through RUN_ID`. It asks to confirm in a terminal; without one, add `--json` |  |
 | `session ask` | session | Ask about a session without changing it |  |
+| `session plan` | session | Choose whether a session plans before it works, with `on` or `off` |  |
 | `session back` | session | Take a message and everything after it back, named by its run |  |
 | `session bring-back` | session | Undo the last `session back` |  |
 | `session leave-out` | session | Keep a message, and all that was done for it, from the model |  |

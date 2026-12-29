@@ -474,9 +474,11 @@ impl RuntimeService {
         capability_identity: argentum_providers::ProviderCapabilityIdentity,
         runtime_capability_evidence: Option<String>,
     ) -> Result<ChildOutcome, RuntimeError> {
-        let parent_budget = self.store.model_budget(self.project_id, &profile)?.ok_or(
-            RuntimeError::ContextBudget("usable model limits are unknown"),
-        )?;
+        let parent_budget = self
+            .budget_for_run(Some(invocation.run_id), &profile)?
+            .ok_or(RuntimeError::ContextBudget(
+                "usable model limits are unknown",
+            ))?;
         if parent_budget.requested_output_tokens == 0 {
             return Ok(child_failed("finite_output_limit_required"));
         }
@@ -996,14 +998,9 @@ impl RuntimeService {
     ) -> Result<(), RuntimeError> {
         let policy = self.load_execution_policy()?;
         if policy != context.catalog_policy
+            || self.profile_for_run(Some(context.run_id))?.as_ref() != Some(&context.profile)
             || self
-                .store
-                .selected_provider_profile(self.project_id)?
-                .as_ref()
-                != Some(&context.profile)
-            || self
-                .store
-                .model_budget(self.project_id, &context.profile)?
+                .budget_for_run(Some(context.run_id), &context.profile)?
                 .as_ref()
                 != Some(parent_budget)
         {
