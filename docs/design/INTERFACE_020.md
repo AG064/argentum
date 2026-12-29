@@ -140,6 +140,11 @@ beside the mark of its maker and "DeepSeek V4.1 Flash" where there is no mark, a
 terminal. A name that cannot be shortened safely stays whole, and so do two names that
 would become the same. The list and the tip show the full name.
 
+A model carries the mark of who made it and a provider its own, in the color of the text
+beside it. A provider gets its mark only at its own address, so another server cannot
+borrow a known name. Without a mark, a server stands beside a provider and a chip beside
+this computer.
+
 ### What a run changed
 
 After the answer stands one card with everything that the run changed. The files come

@@ -8,6 +8,42 @@
 
 use crate::ProviderKind;
 
+/// The hosts of known providers and the names of their marks.
+pub const PROVIDERS: [(&str, &str); 32] = [
+    ("api.openai.com", "openai"),
+    ("chatgpt.com", "openai"),
+    ("api.anthropic.com", "anthropic"),
+    ("api.deepseek.com", "deepseek"),
+    ("api.minimax.io", "minimax"),
+    ("generativelanguage.googleapis.com", "gemini"),
+    ("openrouter.ai", "openrouter"),
+    ("opencode.ai", "opencode"),
+    ("api.groq.com", "groq"),
+    ("api.mistral.ai", "mistral"),
+    ("api.x.ai", "xai"),
+    ("api.together.xyz", "together"),
+    ("api.fireworks.ai", "fireworks"),
+    ("api.cerebras.ai", "cerebras"),
+    ("api.perplexity.ai", "perplexity"),
+    ("api.cohere.com", "cohere"),
+    ("api.moonshot.ai", "moonshot"),
+    ("api.z.ai", "zai"),
+    ("dashscope-intl.aliyuncs.com", "qwen"),
+    ("models.github.ai", "github"),
+    ("api.deepinfra.com", "deepinfra"),
+    ("api.novita.ai", "novita"),
+    ("api.sambanova.ai", "sambanova"),
+    ("integrate.api.nvidia.com", "nvidia"),
+    ("router.huggingface.co", "huggingface"),
+    ("llm.chutes.ai", "chutes"),
+    ("api.venice.ai", "venice"),
+    ("ai-gateway.vercel.sh", "vercel"),
+    ("api.tokenfactory.nebius.com", "nebius"),
+    ("api.hyperbolic.xyz", "hyperbolic"),
+    ("api.siliconflow.com", "siliconcloud"),
+    ("api.featherless.ai", "featherless"),
+];
+
 /// The name of a provider's mark. The address must be the provider's own, so another
 /// server cannot carry it.
 #[must_use]
@@ -27,40 +63,8 @@ pub fn provider_mark(endpoint: &str, kind: ProviderKind) -> Option<&'static str>
     if host.ends_with(".openai.azure.com") && !host.contains('@') {
         return Some("azure");
     }
-    Some(match host {
-        "api.openai.com" => "openai",
-        "api.anthropic.com" => "anthropic",
-        "api.deepseek.com" => "deepseek",
-        "api.minimax.io" => "minimax",
-        "generativelanguage.googleapis.com" => "gemini",
-        "openrouter.ai" => "openrouter",
-        "opencode.ai" => "opencode",
-        "api.groq.com" => "groq",
-        "api.mistral.ai" => "mistral",
-        "api.x.ai" => "xai",
-        "api.together.xyz" => "together",
-        "api.fireworks.ai" => "fireworks",
-        "api.cerebras.ai" => "cerebras",
-        "api.perplexity.ai" => "perplexity",
-        "api.cohere.com" => "cohere",
-        "api.moonshot.ai" => "moonshot",
-        "api.z.ai" => "zai",
-        "dashscope-intl.aliyuncs.com" => "qwen",
-        "models.github.ai" => "github",
-        "api.deepinfra.com" => "deepinfra",
-        "api.novita.ai" => "novita",
-        "api.sambanova.ai" => "sambanova",
-        "integrate.api.nvidia.com" => "nvidia",
-        "router.huggingface.co" => "huggingface",
-        "llm.chutes.ai" => "chutes",
-        "api.venice.ai" => "venice",
-        "ai-gateway.vercel.sh" => "vercel",
-        "api.tokenfactory.nebius.com" => "nebius",
-        "api.hyperbolic.xyz" => "hyperbolic",
-        "api.siliconflow.com" => "siliconcloud",
-        "api.featherless.ai" => "featherless",
-        _ => return None,
-    })
+    let known = PROVIDERS.iter().find(|(own, _)| *own == host);
+    known.map(|(_, mark)| *mark)
 }
 
 /// Who made a model.
@@ -88,6 +92,28 @@ pub enum Maker {
 }
 
 impl Maker {
+    pub const ALL: [Self; 19] = [
+        Self::Claude,
+        Self::Cohere,
+        Self::DeepSeek,
+        Self::Gemini,
+        Self::Gemma,
+        Self::Glm,
+        Self::Granite,
+        Self::Grok,
+        Self::Hunyuan,
+        Self::Kimi,
+        Self::Llama,
+        Self::MiMo,
+        Self::MiniMax,
+        Self::Mistral,
+        Self::Nemotron,
+        Self::OpenAi,
+        Self::Phi,
+        Self::Qwen,
+        Self::Step,
+    ];
+
     /// The name of its mark.
     #[must_use]
     pub const fn mark(self) -> &'static str {
@@ -96,14 +122,14 @@ impl Maker {
             Self::Cohere => "cohere",
             Self::DeepSeek => "deepseek",
             Self::Gemini => "gemini",
-            Self::Gemma => "gemma",
+            Self::Gemma => "google",
             Self::Glm => "zai",
             Self::Granite => "ibm",
             Self::Grok => "grok",
             Self::Hunyuan => "hunyuan",
             Self::Kimi => "kimi",
             Self::Llama => "meta",
-            Self::MiMo => "xiaomimimo",
+            Self::MiMo => "xiaomi",
             Self::MiniMax => "minimax",
             Self::Mistral => "mistral",
             Self::Nemotron => "nvidia",
@@ -497,6 +523,7 @@ mod tests {
             mark("https://opencode.ai/inference/go/openai/v1/"),
             Some("opencode")
         );
+        assert_eq!(mark("https://chatgpt.com/backend-api/"), Some("openai"));
         assert_eq!(mark("http://127.0.0.1:11434/v1/"), Some("ollama"));
         assert_eq!(mark("https://my.openai.azure.com/v1/"), Some("azure"));
         for other in [

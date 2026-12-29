@@ -248,6 +248,7 @@ fn profile(id: &str, label: &str, model: &str, selected: bool) -> ProviderProfil
         },
         endpoint: match id {
             "deepseek" => "https://api.deepseek.com/v1/".into(),
+            "anthropic" => "https://api.anthropic.com/v1/".into(),
             "opencode-go" => "https://opencode.ai/inference/go/openai/v1".into(),
             _ => format!("https://{id}.example/v1/"),
         },
