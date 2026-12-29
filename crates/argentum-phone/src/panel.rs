@@ -7,13 +7,9 @@
 use argentum_view::{
     compose::Raw,
     desk::{Back, Earlier, READER, Taken},
-    domain::{
-        AppCommand, FileChangeKind, GitFileStatus, RunId, session_work::PutBack,
-        widgets::WidgetPlace,
-    },
+    domain::{FileChangeKind, RunId, session_work::PutBack, widgets::WidgetPlace},
     panel::{
-        Bar, Changed, Filled, Pace, Part, Sort, Tab, bars, only_lines, pace, short, status_word,
-        time, total,
+        Bar, Changed, Filled, Pace, Part, Sort, Tab, bars, only_lines, pace, short, time, total,
     },
     say,
     settings::Place,
@@ -256,9 +252,6 @@ impl Phone {
         } else if own {
             paper.section("").words(tr!("This chat changed no files"));
         }
-        if self.is_shown("shown.git") {
-            self.git(paper, layer);
-        }
     }
 
     fn changed_file(&self, paper: &mut Paper, layer: &Layer, file: &Changed) {
@@ -372,46 +365,6 @@ impl Phone {
                 row.about(tr!("Restore {name}", name));
             }
         }
-    }
-
-    fn git(&self, paper: &mut Paper, layer: &Layer) {
-        let files: &[GitFileStatus] = match self.desk.git_files() {
-            Ok(files) => files,
-            Err(None) => return,
-            Err(Some(why)) => {
-                paper.section(tr!("Git")).trouble(why);
-                return;
-            }
-        };
-        paper.section(tr!("Not committed"));
-        if files.is_empty() {
-            paper.words(tr!("Everything is committed"));
-        }
-        for file in files {
-            let group = format!("git {}", file.path);
-            let open = layer.is_open(&group);
-            let path = file.path.clone();
-            let word = status_word(&file.status).unwrap_or_default();
-            file_row(
-                paper,
-                &group,
-                &file.path,
-                word.into(),
-                move |phone, group| {
-                    phone.unfold(group);
-                    phone.desk.want_git(&path);
-                },
-            )
-            .folds(open);
-            if open {
-                self.lines(paper, &file.path, self.desk.side().git_lines(&file.path));
-            }
-        }
-        paper
-            .open("git again", tr!("Read again"), "", |phone| {
-                phone.desk.look(AppCommand::RefreshGitStatus);
-            })
-            .icon("refresh");
     }
 
     /// Shows the files a run changed, with their lines.
