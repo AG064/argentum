@@ -8,8 +8,11 @@
 //! means. See `docs/AGENT_MODULES.md`.
 
 use argentum_domain::hooks::{AgentHook, HookPoint, HOOKS_CAPABILITY};
-use argentum_domain::{ExecutionOutcome, RunId, Sha256Digest, ToolRequest};
-use argentum_security::LocalAuthorityAction;
+use argentum_domain::{
+    now, AppEvent, ApprovalGrantRecord, ExecutionOutcome, GrantIssuer, GrantScope, GrantSubject,
+    HarnessExecutionPolicy, RunId, Sha256Digest, ToolRequest,
+};
+use argentum_security::{LocalAuthorityAction, SecurityError};
 use argentum_tools::{ToolError, ToolResult};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -115,10 +118,93 @@ pub(crate) fn remove_hook_action(hook_id: &str) -> LocalAuthorityAction {
 }
 
 impl RuntimeService {
+    pub(crate) fn publish_agent_hooks(&self) -> Result<(), RuntimeError> {
+        let hooks = self.store.load_agent_hooks(self.project_id)?;
+        self.publish_transient(AppEvent::AgentHooksSnapshot { hooks });
+        Ok(())
+    }
+
+    /// Keeps a hook that the owner added. A tool that does not exist is refused, since a
+    /// hook for it would never run and nobody would notice.
+    pub(crate) fn add_agent_hook(&self, hook: AgentHook) -> Result<(), RuntimeError> {
+        if let Some(tool) = &hook.tool {
+            if !self.tools.descriptors().iter().any(|one| one.id == *tool) {
+                return Err(RuntimeError::AgentHookRejected(format!(
+                    "There is no tool named {tool}."
+                )));
+            }
+        }
+        let mut hooks = self.store.load_agent_hooks(self.project_id)?;
+        hooks.push(hook);
+        self.store.save_agent_hooks(self.project_id, &hooks)?;
+        self.publish_agent_hooks()
+    }
+
+    pub(crate) fn remove_agent_hook(&self, hook_id: &str) -> Result<(), RuntimeError> {
+        let mut hooks = self.store.load_agent_hooks(self.project_id)?;
+        let before = hooks.len();
+        hooks.retain(|hook| hook.id != hook_id);
+        if hooks.len() == before {
+            return Err(RuntimeError::AgentHookRejected(format!(
+                "There is no hook named {hook_id}."
+            )));
+        }
+        self.store.save_agent_hooks(self.project_id, &hooks)?;
+        self.publish_agent_hooks()
+    }
+
+    /// The owner wrote this command and said yes to exactly it by adding it, which needs
+    /// their local authority. So a mode that asks about commands does not ask again: the
+    /// yes is recorded for this one call. A mode without commands has no hooks either,
+    /// and then this says why.
+    fn admit_hook(
+        &self,
+        hook: &AgentHook,
+        request: &ToolRequest,
+        policy: &HarnessExecutionPolicy,
+    ) -> Result<Option<&'static str>, RuntimeError> {
+        const NO_COMMANDS: &str = "The permission mode runs no commands.";
+        let descriptor = self.tool_descriptor(request)?;
+        match self.ensure_tool_enabled_for_policy(&descriptor, policy) {
+            Err(RuntimeError::CapabilityDisabled(_)) => return Ok(Some(NO_COMMANDS)),
+            other => other?,
+        }
+        let asked =
+            match self.authorize_tool_request_with_policy(request, &descriptor, policy, false) {
+                Err(RuntimeError::Security(
+                    SecurityError::CapabilityDenied(_) | SecurityError::SandboxDenied(_),
+                )) => return Ok(Some(NO_COMMANDS)),
+                other => other?,
+            };
+        if !asked.prompt && !asked.try_without_grant {
+            return Ok(None);
+        }
+        let audit_id = Uuid::new_v4();
+        for capability in descriptor.capabilities {
+            let grant = ApprovalGrantRecord {
+                id: Uuid::new_v4(),
+                audit_id,
+                capability,
+                scope: GrantScope::ToolCall,
+                subject: GrantSubject::ToolCall {
+                    tool_call_id: request.call_id,
+                },
+                created_at: now(),
+                expires_at: None,
+                issuer: GrantIssuer::User,
+                reason: format!("The owner added the hook {}", hook.id),
+                revoked_at: None,
+            };
+            self.store.save_approval_grant(self.project_id, &grant)?;
+            self.emit_for_run(AppEvent::ApprovalGrantIssued(grant), request.run_id)?;
+        }
+        Ok(None)
+    }
+
     /// Run the owner's hooks at one point. Returns one entry per hook that ran.
-    /// With `stop_on_failure`, the first failing hook ends the list. An
-    /// approval the hook needs is returned as `ApprovalRequired`, so the run
-    /// waits for it the same way it waits for a tool call.
+    /// With `stop_on_failure`, the first failing hook ends the list. One that the
+    /// permission mode does not let run has failed, so a check that cannot be made is
+    /// never taken for one that was passed.
     pub(crate) async fn run_owner_hooks(
         &self,
         point: HookPoint,
@@ -141,10 +227,17 @@ impl RuntimeService {
                 run_id,
                 input: argentum_modules::hooks::hook_input(hook, point, tool),
             };
-            // An approval the hook needs, or a runtime error, is the same
-            // outcome a tool call would have: the run waits or fails.
-            let outcome = self.execute_tool_with_trace(request, None).await?;
-            let run = hook_run_from_result(&hook.id, outcome);
+            let run = match self.admit_hook(hook, &request, &policy)? {
+                Some(why) => HookRun {
+                    hook_id: hook.id.clone(),
+                    succeeded: false,
+                    text: format!("The hook {} could not run: {why}", hook.id),
+                },
+                None => {
+                    let outcome = self.execute_tool_with_trace(request, None).await?;
+                    hook_run_from_result(&hook.id, outcome)
+                }
+            };
             let failed = !run.succeeded;
             runs.push(run);
             if failed && stop_on_failure {
