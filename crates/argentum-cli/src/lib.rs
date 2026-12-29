@@ -2916,6 +2916,14 @@ impl LocalCommandHandle {
             .ask_aside(session, earlier, question, cancellation, tell)
             .await?)
     }
+    /// What the agent did beyond files in a session, oldest first.
+    pub fn action_undos(
+        &self,
+        session: argentum_domain::SessionId,
+    ) -> Result<Vec<argentum_domain::undo::ActionUndo>, HostError> {
+        Ok(self.runtime.action_undos(session)?)
+    }
+
     /// A new recap of a session. The session stays as it is.
     pub async fn make_recap(
         &self,

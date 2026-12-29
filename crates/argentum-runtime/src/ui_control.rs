@@ -190,11 +190,12 @@ impl RuntimeService {
 
     /// Applies a patch from any source. Modules and appearance are resolved first,
     /// so a failure in either leaves both unchanged.
+    /// Gives the patch that takes the change back.
     pub(super) fn apply_ui_patch(
         &self,
         patch: &UiPatch,
         source: UiChangeSource,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<UiPatch, RuntimeError> {
         let previous = self.store.load_ui_preferences()?;
         let next = previous
             .with_patch(patch)
@@ -227,9 +228,18 @@ impl RuntimeService {
             preferences: Box::new(next),
             source,
             summary: patch.describe(),
-            undo: Some(Box::new(undo)),
+            undo: Some(Box::new(undo.clone())),
         });
-        Ok(())
+        Ok(undo)
+    }
+
+    /// Whether the interface still is as `patch` made it.
+    pub(super) fn ui_patch_holds(&self, patch: &UiPatch) -> Result<bool, RuntimeError> {
+        let now = self.store.load_ui_preferences()?;
+        let same = now.with_patch(patch).is_ok_and(|next| next == now);
+        let layout = self.load_harness_layout()?;
+        let modules = self.resolve_patch_modules(patch)?;
+        Ok(same && modules.is_none_or(|next| next.visible == layout.visible))
     }
 
     /// What the agent sees when it inspects the interface. Presentation facts only:
@@ -369,7 +379,10 @@ impl RuntimeService {
 
     /// A module being on grants nothing. Its own capability in the execution policy
     /// is what lets the action run.
-    fn module_capability_enabled(&self, capability_id: &str) -> Result<bool, RuntimeError> {
+    pub(super) fn module_capability_enabled(
+        &self,
+        capability_id: &str,
+    ) -> Result<bool, RuntimeError> {
         let policy = self.load_execution_policy()?;
         Ok(self.with_harness(|harness| harness.capability_is_enabled(&policy, capability_id)))
     }

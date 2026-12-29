@@ -399,6 +399,15 @@ fn recap(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.recap_for_picture(cx);
 }
 
+/// The end of a run that committed its work, before and after the commit is taken back.
+fn committed(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+}
+
+fn undone(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.undo_for_picture(cx);
+}
+
 /// The message box with nothing in it, with a message, and while the agent works.
 fn box_empty(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_session(1, cx);
@@ -1427,6 +1436,9 @@ const SCENES: &[Scene] = &[
     scene("recap-dark", "argentum", 1., WIDE, recap),
     scene("recap-light", "silver", 1.5, WIDE, recap),
     scene("recap-small", "argentum", 1.5, (400., 700.), recap),
+    scene("took-back-dark", "argentum", 1., WIDE, committed),
+    scene("took-back-light", "silver", 1.5, WIDE, undone),
+    scene("took-back-small", "argentum", 1.5, (400., 700.), undone),
     scene("planned-dark", "argentum", 1., WIDE, planned),
     scene("planned-light", "silver", 1., WIDE, planned),
     scene("planned-switch", "argentum", 1.5, WIDE, plan_switch),

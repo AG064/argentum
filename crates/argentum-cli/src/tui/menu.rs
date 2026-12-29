@@ -121,6 +121,13 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/undo",
+        "Undo what the agent did in Git or changed in Argentum: /undo lists it, /undo N takes one back",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/btw",
         "Ask something about this conversation without adding to it: /btw QUESTION",
         "conversation",

@@ -1722,6 +1722,29 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             })
             .await?;
         }
+        Arguments::SessionUndo {
+            options,
+            session_id,
+            call_id,
+            json,
+        } => {
+            let at_terminal = direct_local_user_interaction(
+                options.non_interactive,
+                json,
+                io::stdin().is_terminal(),
+                io::stdout().is_terminal(),
+            );
+            with_one_shot_host(options.host_config()?, move |host| {
+                Box::pin(async move {
+                    match call_id {
+                        Some(_) if !at_terminal => Err("undoing something needs a terminal".into()),
+                        Some(call_id) => undo_action(host, session_id, call_id).await,
+                        None => list_undos(host, session_id, json),
+                    }
+                })
+            })
+            .await?;
+        }
         Arguments::SessionRecap {
             options,
             session_id,
@@ -7312,6 +7335,60 @@ async fn ask_aside(
     Ok(())
 }
 
+/// Lists what the agent did beyond files, the newest first.
+fn list_undos(
+    host: &CommandHost,
+    session_id: argentum_domain::SessionId,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    host.inspect_session(session_id)
+        .map_err(|error| missing_record("session", session_id, error))?;
+    let undos = host.local_handle().action_undos(session_id)?;
+    let shown: Vec<_> = argentum_domain::undo::shown_actions(&undos).rev().collect();
+    if json {
+        println!("{}", serde_json::to_string(&shown)?);
+        return Ok(());
+    }
+    if shown.is_empty() {
+        println!("Nothing in this session can be undone here.");
+    }
+    for undo in shown {
+        let undone = if undo.undone { "  (undone)" } else { "" };
+        println!("{}  {}{undone}", undo.call_id, for_terminal(&undo.what));
+    }
+    Ok(())
+}
+
+/// Takes one action of the agent back, once the owner said yes to it.
+async fn undo_action(
+    host: &CommandHost,
+    session_id: argentum_domain::SessionId,
+    call_id: argentum_domain::ToolCallId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    host.inspect_session(session_id)
+        .map_err(|error| missing_record("session", session_id, error))?;
+    let undos = host.local_handle().action_undos(session_id)?;
+    let undo = undos
+        .iter()
+        .find(|undo| undo.call_id == call_id)
+        .ok_or("this session has no such action; argentum session undo SESSION_ID lists them")?;
+    print!("Undo: {}? [y/N]: ", for_terminal(&undo.what));
+    std::io::Write::flush(&mut io::stdout())?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        println!("Nothing was undone.");
+        return Ok(());
+    }
+    let command = AppCommand::UndoAction {
+        session_id,
+        call_id,
+    };
+    host.local_handle().dispatch(command).await?;
+    println!("Undone: {}", for_terminal(&undo.what));
+    Ok(())
+}
+
 /// Prints where a session stands.
 async fn print_recap(
     host: &CommandHost,
@@ -8059,6 +8136,12 @@ enum Arguments {
         options: CommonOptions,
         session_id: argentum_domain::SessionId,
         question: String,
+        json: bool,
+    },
+    SessionUndo {
+        options: CommonOptions,
+        session_id: argentum_domain::SessionId,
+        call_id: Option<argentum_domain::ToolCallId>,
         json: bool,
     },
     SessionRecap {
@@ -8909,6 +8992,7 @@ where
     let mut session_plan = None;
     let mut session_title = None;
     let mut session_run: Option<argentum_domain::RunId> = None;
+    let mut session_call = None;
     let mut session_query = String::new();
     let mut session_filter = SessionArchiveFilter::Active;
     let mut session_limit: u16 = 20;
@@ -9435,6 +9519,7 @@ where
                                 | "include"
                                 | "plan"
                                 | "recap"
+                                | "undo"
                                 | "ask"
                         )
                     )
@@ -9457,6 +9542,17 @@ where
             {
                 session_run = Some(value.parse().map_err(|_| {
                     "the message is named by its run ID; argentum session work SESSION_ID lists them"
+                        .to_owned()
+                })?);
+            }
+            value
+                if command == "session"
+                    && session_action.as_deref() == Some("undo")
+                    && session_target.is_some()
+                    && session_call.is_none() =>
+            {
+                session_call = Some(value.parse().map_err(|_| {
+                    "the action is named by its call ID; argentum session undo SESSION_ID lists them"
                         .to_owned()
                 })?);
             }
@@ -10411,6 +10507,14 @@ where
                     json,
                 });
             }
+            if session_action.as_deref() == Some("undo") && session_title.is_none() {
+                return Ok(Arguments::SessionUndo {
+                    options,
+                    session_id: target,
+                    call_id: session_call,
+                    json,
+                });
+            }
             if session_action.as_deref() == Some("recap") && session_title.is_none() {
                 return Ok(Arguments::SessionRecap {
                     options,
@@ -10481,7 +10585,7 @@ where
                 Some("bring-back") if session_title.is_none() => SessionAction::BringBack {
                     session_id: target,
                 },
-                _ => return Err("session requires 'select ID', 'inspect ID', 'work ID', 'title ID TITLE', 'pin ID', 'unpin ID', 'archive ID', 'unarchive ID', 'back ID RUN_ID', 'bring-back ID', 'leave-out ID RUN_ID', 'include ID RUN_ID', 'plan ID on|off', 'recap ID', 'ask ID QUESTION', or 'fork ID --title TITLE'".into()),
+                _ => return Err("session requires 'select ID', 'inspect ID', 'work ID', 'title ID TITLE', 'pin ID', 'unpin ID', 'archive ID', 'unarchive ID', 'back ID RUN_ID', 'bring-back ID', 'leave-out ID RUN_ID', 'include ID RUN_ID', 'plan ID on|off', 'recap ID', 'undo ID [CALL_ID]', 'ask ID QUESTION', or 'fork ID --title TITLE'".into()),
             };
             Ok(Arguments::SessionOrganize { options, action, json })
         }
@@ -11792,6 +11896,7 @@ argentum session bring-back SESSION_ID [OPTIONS]  (undoes the last step back)\n 
 argentum session leave-out|include SESSION_ID RUN_ID [OPTIONS]  (whether the model reads a message)\n  \
 argentum session plan SESSION_ID on|off [OPTIONS]  (whether its messages only plan)\n  \
 argentum session recap SESSION_ID [--json] [OPTIONS]  (sums up where it stands)\n  \
+argentum session undo SESSION_ID [CALL_ID] [--json] [OPTIONS]  (lists what the agent did beyond files, or takes one action back)\n  \
 argentum session ask SESSION_ID QUESTION [--json] [OPTIONS]  (answers from the session, which stays as it is)\n  \
 argentum session export SESSION_ID [--database PATH] [--out FILE]\n  \
 argentum goal status [OPTIONS]\n  \
@@ -13293,6 +13398,23 @@ mod tests {
             Arguments::SessionRecap { json: true, .. }
         ));
         assert!(parse_args(["session", "recap"]).is_err());
+        assert!(matches!(
+            parse_args(["session", "undo", session_id, "--json"]).expect("a list"),
+            Arguments::SessionUndo {
+                call_id: None,
+                json: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_args(["session", "undo", session_id, session_id]).expect("an undo"),
+            Arguments::SessionUndo {
+                call_id: Some(_),
+                json: false,
+                ..
+            }
+        ));
+        assert!(parse_args(["session", "undo", session_id, "last"]).is_err());
         assert!(parse_args(["session", "ask", session_id, " "]).is_err());
         assert!(parse_args(["version", "extra"]).is_err());
         assert!(parse_args(["session", "select", "invalid"]).is_err());

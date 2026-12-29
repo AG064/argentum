@@ -123,6 +123,11 @@ pub enum LocalAuthorityAction {
     AllowWidget {
         digest: Sha256Digest,
     },
+    /// Take back one action of the agent. `digest` is the SHA-256 of the action and of
+    /// how it is taken back.
+    TakeBack {
+        digest: Sha256Digest,
+    },
 }
 
 impl LocalAuthorityAction {
@@ -140,6 +145,7 @@ impl LocalAuthorityAction {
             Self::ChangeAgentHook { .. } => "change_agent_hook",
             Self::ChangeWorkflow { .. } => "change_workflow",
             Self::AllowWidget { .. } => "allow_widget",
+            Self::TakeBack { .. } => "take_back",
         }
     }
 
@@ -175,7 +181,8 @@ impl LocalAuthorityAction {
             Self::ActivateExtension { binding } => validate_digest(binding),
             Self::ChangeAgentHook { digest }
             | Self::ChangeWorkflow { digest }
-            | Self::AllowWidget { digest } => validate_digest(digest),
+            | Self::AllowWidget { digest }
+            | Self::TakeBack { digest } => validate_digest(digest),
             Self::ChangeModuleSetting {
                 module_id,
                 key,

@@ -163,7 +163,7 @@ approval or widen the policy.
 In chat:
 
 - `/help` lists the session commands: `/new`, `/fork`, `/back [N]`, `/bring-back`,
-  `/btw QUESTION`, `/plan`, `/recap`, `/widgets`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
+  `/btw QUESTION`, `/plan`, `/recap`, `/undo`, `/widgets`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
 - `/back` takes your last message and everything after it back and puts its text in the
   composer, so you can change it and send it again. `/back 3` does the same with the third
   last message. Files stay as they are. `/bring-back` undoes it, also after you sent something
@@ -182,6 +182,12 @@ In chat:
   any other request. One also comes by itself when you return to a session after 4 hours, if
   the provider that wrote the last reply is still the selected one. `/recap 1`, `/recap 4`
   and `/recap 24` set that time in hours, and `/recap off` turns it off.
+- `/undo` lists what the agent did in Git or changed in Argentum, the newest first, and
+  `/undo N` takes one of these back: staging, a commit, a new branch or worktree, a switch to
+  another branch, a change to the interface, to sessions, or to models and what the agent may
+  use. Files keep their content. It is refused, with the reason, when something came after it
+  that would be lost, such as a later commit or a push. Commands, web requests and actions in
+  other programs cannot be taken back.
 - `/widgets` lists the widgets that the agent or you made, and `/widgets ID` prints what one
   shows now. A command or a page that a widget wants to read is shown first and runs only
   after `/widgets allow ID`. `argentum widgets` does the same outside a chat, and
@@ -666,6 +672,7 @@ few suggest. Shell completion is not included.
 | `session fork` | session | Fork a session, or only its messages up to one run with `--through RUN_ID`. It asks to confirm in a terminal; without one, add `--json` |  |
 | `session ask` | session | Ask about a session without changing it |  |
 | `session recap` | session | Sum up in a few sentences where a session stands |  |
+| `session undo` | session | List what the agent did beyond files, or take one action back |  |
 | `session plan` | session | Choose whether a session plans before it works, with `on` or `off` |  |
 | `session back` | session | Take a message and everything after it back, named by its run |  |
 | `session bring-back` | session | Undo the last `session back` |  |

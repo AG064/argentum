@@ -158,14 +158,9 @@ impl GitExecutor {
                 args.extend(["--".into(), path.clone()]);
             }
         }
-        let environment = BTreeMap::from([
-            ("GIT_TERMINAL_PROMPT".into(), "0".into()),
-            ("GIT_PAGER".into(), "cat".into()),
-            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-        ]);
         Ok(
             ProcessSpec::argv(executable.to_string_lossy().into_owned(), args, repository)?
-                .with_environment(environment)?,
+                .with_environment(git_environment())?,
         )
     }
 
@@ -183,7 +178,15 @@ impl GitExecutor {
     }
 }
 
-fn validate_git_paths(paths: &[String]) -> Result<(), GitError> {
+pub(crate) fn git_environment() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+        ("GIT_PAGER".into(), "cat".into()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+    ])
+}
+
+pub(crate) fn validate_git_paths(paths: &[String]) -> Result<(), GitError> {
     if paths.is_empty() || paths.len() > MAX_GIT_PATHS {
         return Err(GitError::PathLimit);
     }
@@ -193,7 +196,7 @@ fn validate_git_paths(paths: &[String]) -> Result<(), GitError> {
     Ok(())
 }
 
-fn validate_git_path(path: &str) -> Result<(), GitError> {
+pub(crate) fn validate_git_path(path: &str) -> Result<(), GitError> {
     let path_value = Path::new(path);
     if path.is_empty()
         || path.len() > MAX_GIT_PATH_BYTES
@@ -211,7 +214,7 @@ fn validate_git_path(path: &str) -> Result<(), GitError> {
     Ok(())
 }
 
-fn validate_worktree_path(path: &str) -> Result<(), GitError> {
+pub(crate) fn validate_worktree_path(path: &str) -> Result<(), GitError> {
     if path.is_empty()
         || path.len() > MAX_GIT_PATH_BYTES
         || path.chars().any(char::is_control)
@@ -225,7 +228,7 @@ fn validate_worktree_path(path: &str) -> Result<(), GitError> {
     }
 }
 
-fn validate_git_reference(reference: &str) -> Result<(), GitError> {
+pub(crate) fn validate_git_reference(reference: &str) -> Result<(), GitError> {
     let valid = !reference.is_empty()
         && reference.len() <= MAX_GIT_REF_BYTES
         && !reference.starts_with('-')
@@ -243,7 +246,7 @@ fn validate_git_reference(reference: &str) -> Result<(), GitError> {
     }
 }
 
-fn validate_branch_name(name: &str) -> Result<(), GitError> {
+pub(crate) fn validate_branch_name(name: &str) -> Result<(), GitError> {
     validate_git_reference(name)?;
     if name.contains("..")
         || name.contains("//")

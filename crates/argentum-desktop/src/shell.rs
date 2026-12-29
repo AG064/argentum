@@ -845,6 +845,7 @@ impl Shell {
             ChatEvent::Look(file) => self.desk.want_file(file),
             ChatEvent::Review(row) => self.review(*row, cx),
             ChatEvent::Restore(row) => self.restore_run(*row, cx),
+            ChatEvent::Undo(call) => self.desk.undo(*call),
             ChatEvent::Rewrite(row) => self.rewrite(*row, window, cx),
             ChatEvent::BringBack => self.bring_back(cx),
             ChatEvent::Include(row) => self.desk.leave_out(*row, false),
@@ -1059,6 +1060,19 @@ impl Shell {
         self.show_session(1, cx);
         self.rush = true;
         self.desk.sum_up();
+        self.settle(cx);
+        self.rush = false;
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn undo_for_picture(&mut self, cx: &mut Context<Self>) {
+        self.show_session(1, cx);
+        self.rush = true;
+        let last = self.desk.entries().len().saturating_sub(1);
+        let turn = self.desk.turn(last);
+        if let Some(undo) = turn.and_then(|turn| turn.undos.last().cloned()) {
+            self.desk.undo(undo.call_id);
+        }
         self.settle(cx);
         self.rush = false;
     }

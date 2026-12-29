@@ -15,7 +15,11 @@ use argentum_view::{
     code,
     compose::{Attached, Place},
     desk::quotes,
-    domain::{MessageId, attachments::AttachmentKind},
+    domain::{
+        MessageId, ToolCallId,
+        attachments::AttachmentKind,
+        undo::{ActionKind, ActionUndo},
+    },
     markdown::{Align, Block, Rich, blocks},
     turn::{Act, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
 };
@@ -31,7 +35,10 @@ use uuid::Uuid;
 use crate::{
     files::{photo, tile},
     icons::{icon, icon_alone, icon_at},
-    kit::{Named, OnPane, button, chip, counts, dot, floating, icon_button, live_dot, quiet, tip},
+    kit::{
+        Named, OnPane, button, chip, counts, dot, floating, icon_button, live_dot, quiet,
+        quiet_for, tip,
+    },
     theme::{Theme, arrive, theme},
     words::{At, Look, Shared, Spot, Words, range_in},
 };
@@ -65,6 +72,8 @@ pub enum ChatEvent {
     /// The files a run changed are to be seen, or put back.
     Review(usize),
     Restore(usize),
+    /// Something else that the agent did is to be taken back.
+    Undo(ToolCallId),
     /// A sent message is to be written anew.
     Rewrite(usize),
     /// What was there before a message was sent anew is to return.
@@ -79,6 +88,16 @@ pub enum ChatEvent {
     Picked(Pick, String),
     /// A web page is to be opened. Only http and https links get here.
     Follow(SharedString),
+}
+
+const fn action_icon(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::Staging | ActionKind::Commit | ActionKind::Branch | ActionKind::Worktree => {
+            "git-branch"
+        }
+        ActionKind::Interface => "palette",
+        ActionKind::Argentum => "settings",
+    }
 }
 
 /// What a selected part of the chat can start.
@@ -1003,7 +1022,7 @@ impl Chat {
         if !turn.is_live() {
             let last = row + 1 == self.turns.len();
             column = column
-                .children(self.files(row, &turn, cx))
+                .children(self.changed(row, &turn, cx))
                 .children(self.problem(row, &turn, cx))
                 .child(self.footer(row, &turn, text.map(|(_, text)| text), last, cx));
         }
@@ -2086,8 +2105,8 @@ impl Chat {
         .collect()
     }
 
-    /// The files a run changed, after its answer.
-    fn files(&self, row: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
+    /// What a run changed, after its answer: the files, and what else can be undone.
+    fn changed(&self, row: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
         let look = theme(cx).clone();
         let edits = turn.steps().iter().filter_map(|(_, step)| match step {
             Step::Edited {
@@ -2108,9 +2127,10 @@ impl Chat {
                 .collect(),
             None => edits.collect(),
         };
-        if files.is_empty() {
+        if files.is_empty() && turn.undos.is_empty() {
             return None;
         }
+        let any = !files.is_empty();
         let (added, removed) = files.iter().fold((0u32, 0u32), |(added, removed), file| {
             (added.saturating_add(file.1), removed.saturating_add(file.2))
         });
@@ -2129,7 +2149,7 @@ impl Chat {
                 .border_color(look.line)
                 .shadow(look.resting())
                 .overflow_hidden()
-                .child(
+                .children(any.then(|| {
                     div()
                         .h(look.space(44.))
                         .pl(px(14.))
@@ -2156,8 +2176,8 @@ impl Chat {
                                     cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Review(row))),
                                 ),
                             )
-                        }),
-                )
+                        })
+                }))
                 .children(files.into_iter().map(|(path, added, removed)| {
                     div()
                         .h(look.space(34.))
@@ -2170,8 +2190,64 @@ impl Chat {
                         .text_size(look.size(13.))
                         .child(div().flex_1().min_w_0().child(file_name(&path, &look)))
                         .child(counts(added, removed, cx))
+                }))
+                .children(turn.undos.iter().enumerate().map(|(ix, undo)| {
+                    self.action(undo, cx).when(any || ix > 0, |row| {
+                        row.border_t_1().border_color(look.line)
+                    })
                 })),
         )
+    }
+
+    /// One action beyond files, with the button that takes it back.
+    fn action(&self, undo: &ActionUndo, cx: &mut Context<Self>) -> Div {
+        let look = theme(cx).clone();
+        let (can, call) = (self.restores, undo.call_id);
+        let ink = if undo.undone {
+            look.text_3
+        } else {
+            look.text_2
+        };
+        let button = || {
+            quiet_for(
+                SharedString::from(format!("undo {call}")),
+                "Undo",
+                format!("Undo: {}", undo.what),
+                cx,
+            )
+            .when(!can, |button| button.opacity(0.45).cursor_default())
+            .when(can, |button| {
+                button.on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Undo(call))))
+            })
+        };
+        div()
+            .min_h(look.space(44.))
+            .pl(px(14.))
+            .pr(px(7.))
+            .py(look.space(7.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(icon(action_icon(undo.kind), ink))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(relative(1.45))
+                    .when(undo.undone, |words| words.text_color(look.text_3))
+                    .child(undo.what.clone()),
+            )
+            .child(if undo.undone {
+                div()
+                    .flex_none()
+                    .px(px(9.))
+                    .text_size(look.size(12.5))
+                    .text_color(look.text_3)
+                    .child("Undone")
+                    .into_any_element()
+            } else {
+                button().into_any_element()
+            })
     }
 
     /// Why there is no answer, and the button that helps.

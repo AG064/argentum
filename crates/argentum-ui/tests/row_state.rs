@@ -117,6 +117,7 @@ fn an_opened_row_stays_open_after_being_dropped_and_rebuilt() {
             plan: None,
             taken_back: None,
             recap: None,
+            undos: Vec::new(),
             continues: None,
             compactions: Vec::new(),
             project_id,

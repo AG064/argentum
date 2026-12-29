@@ -33,6 +33,7 @@ use argentum_view::{
         recap::Recap,
         reply_steps::{step_start, thought_mark, tool_mark},
         session_work::{ChatPlan, CompactionMark, Continues},
+        undo::{ActionKind, ActionUndo},
     },
 };
 use time::{Duration, OffsetDateTime};
@@ -173,6 +174,8 @@ struct Chat {
     /// It plans before it works.
     plan: Option<ChatPlan>,
     recap: Option<Recap>,
+    /// What the agent did beyond files, and can be taken back.
+    undos: Vec<ActionUndo>,
     gone: Option<rewind::Gone>,
     /// The chat it goes on from.
     continues: Option<Continues>,
@@ -194,6 +197,7 @@ impl Chat {
             left_out: Vec::new(),
             plan: None,
             recap: None,
+            undos: Vec::new(),
             gone: None,
             continues: None,
         }
@@ -313,6 +317,12 @@ impl Stage {
             stage.store(chat, ASKED_FIRST, FIRST_RUN, 125);
         }
         stage.store(1, ASKED_SECOND, SECOND_RUN, 72);
+        stage.did(1, ActionKind::Staging, "Staged import.rs and 2 more");
+        stage.did(
+            1,
+            ActionKind::Commit,
+            "Committed \"Show how far the import is\"",
+        );
         stage
     }
 
@@ -381,6 +391,20 @@ impl Stage {
         })
     }
 
+    /// The last run of a chat did something beyond files.
+    fn did(&mut self, ix: usize, kind: ActionKind, what: &str) {
+        let chat = &mut self.chats[ix];
+        if let Some(run_id) = chat.messages.last().map(|message| message.run_id) {
+            chat.undos.push(ActionUndo {
+                call_id: Uuid::new_v4(),
+                run_id,
+                kind,
+                what: what.into(),
+                undone: false,
+            });
+        }
+    }
+
     fn conversation(&self, ix: usize) -> AppEvent {
         AppEvent::ConversationSnapshotLoaded(self.stored(&self.chats[ix]))
     }
@@ -391,6 +415,7 @@ impl Stage {
             taken_back: chat.gone.as_ref().map(rewind::Gone::told),
             plan: chat.plan,
             recap: chat.recap.clone(),
+            undos: chat.undos.clone(),
             continues: chat.continues.clone(),
             compactions: chat.marks.clone(),
             project_id: self.project.id,

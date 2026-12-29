@@ -38,6 +38,7 @@ mod aside;
 mod attach;
 mod credential_input;
 mod recap;
+mod undo;
 pub use attach::{AttachMessage, AttachRequest};
 mod local_text;
 pub use credential_input::prompt_provider_secret;
@@ -268,6 +269,8 @@ pub struct TuiState {
     /// The model that makes plans, if it is not the session's own.
     plan_model: Option<argentum_domain::model_tiers::PlanModel>,
     recaps: recap::Recaps,
+    /// What the agent did beyond files, oldest first.
+    undos: Vec<argentum_domain::undo::ActionUndo>,
     /// How this session plans before it works.
     plan: Option<(
         argentum_domain::SessionId,
@@ -377,6 +380,7 @@ impl TuiState {
             tier_profile: None,
             plan_model: None,
             recaps: recap::Recaps::default(),
+            undos: Vec::new(),
             plan: None,
             tiers_listing: false,
             next_skill: None,
@@ -796,6 +800,7 @@ impl TuiState {
                 let last = snapshot.messages.last();
                 let last = last.map(|message| message.created_at.unix_timestamp());
                 self.recap_stored(snapshot.session_id, snapshot.recap, last);
+                self.undos = snapshot.undos;
                 // After a restart the context meter has no request yet, so it
                 // starts from the usage the newest stored reply reported.
                 if !self
@@ -1106,6 +1111,9 @@ impl TuiState {
                 recap,
                 problem,
             } => self.recap_changed(session_id, recap, problem),
+            AppEvent::ActionUndoChanged { session_id, undo } => {
+                self.undo_changed(session_id, undo);
+            }
             AppEvent::ModelTiersLoaded {
                 settings,
                 selected_profile_id,
@@ -2089,7 +2097,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /recap [off|1|4|24] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /recap [off|1|4|24] /undo [N] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -2113,6 +2121,7 @@ impl TuiState {
             "/back" => self.go_back(parts.next()),
             "/plan" => self.plan_command(parts.next()),
             "/recap" => self.recap_command(parts.next()),
+            "/undo" => self.undo_command(parts.next()),
             "/bring-back" => match self.active_session_id {
                 Some(session_id) if self.active_run_id.is_none() => {
                     self.jump_latest();

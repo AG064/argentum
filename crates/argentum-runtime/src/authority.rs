@@ -125,6 +125,10 @@ impl RuntimeService {
             AppCommand::AllowWidget { id, source } => {
                 Ok(Some(crate::widgets::allow_action(id, source)))
             }
+            AppCommand::UndoAction {
+                session_id,
+                call_id,
+            } => Ok(Some(self.undo_authority(*session_id, *call_id)?)),
             AppCommand::RemoveAgentHook { hook_id } => {
                 Ok(Some(crate::hooks::remove_hook_action(hook_id)))
             }

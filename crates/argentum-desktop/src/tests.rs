@@ -43,6 +43,7 @@ mod recap;
 mod rewind;
 mod search;
 mod status;
+mod undo;
 mod voice;
 mod whole;
 mod widgets;
