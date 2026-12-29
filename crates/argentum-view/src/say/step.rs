@@ -26,10 +26,31 @@ pub fn of_step(line: &str) -> String {
 
 /// Every change of a list, such as "theme to nord, text size to 110%".
 fn each(list: &str, one: impl Fn(&str) -> Option<String>) -> String {
-    let parts = list
-        .split(", ")
+    let parts = parts(list)
+        .into_iter()
         .map(|part| one(part).unwrap_or_else(|| part.to_owned()));
     parts.collect::<Vec<_>>().join(", ")
+}
+
+/// The parts between the commas. What stands in quotes is a name that someone chose, so a
+/// comma in it starts no new change.
+fn parts(list: &str) -> Vec<&str> {
+    let (mut parts, mut from) = (Vec::new(), 0);
+    let (mut quoted, mut escaped) = (false, false);
+    for (at, letter) in list.char_indices() {
+        match letter {
+            _ if escaped => escaped = false,
+            '\\' => escaped = quoted,
+            '"' => quoted = !quoted,
+            ',' if !quoted && at >= from && list[at..].starts_with(", ") => {
+                parts.push(&list[from..at]);
+                from = at + 2;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&list[from..]);
+    parts
 }
 
 fn git(line: &str) -> Option<String> {

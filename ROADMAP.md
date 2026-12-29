@@ -340,9 +340,9 @@ What 0.1.5 started on model use and speed, and what is left of it.
 - **Accessibility:** every control reachable by keyboard and named for screen
   readers on Windows and Android, visible focus everywhere, text that scales,
   contrast that meets WCAG 2.1 AA in every theme, and reduced motion respected.
-- **Languages:** every interface string translatable, with the language chosen
-  in Settings or taken from the system, dates and numbers in the local format,
-  and layouts that hold up with longer text.
+- **Languages (built for the desktop):** every text of the new window in English, German
+  and Russian, with the language chosen in Settings or taken from the system, and dates
+  and numbers in the local format. The phone gets the same with its new interface.
 - **Marketplace:** browse and install add-ons, such as modules, themes, skills and
   MCP servers, and local models from inside the app, with each item's source,
   permissions and checksum shown before it installs.

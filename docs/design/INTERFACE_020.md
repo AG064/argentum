@@ -242,8 +242,8 @@ taken back from the message that says so, and General has a list of recent chang
 who made each. A group that counts for one project shows the project's name.
 
 A setting appears only when it does something. These wait for their function:
-language, notifications, update channel, hands-free voice, and a monthly limit in money. Today's monthly limits are in tokens for each provider, and the page shows them
-that way.
+notifications, update channel, hands-free voice, and a monthly limit in money. Today's
+monthly limits are in tokens for each provider, and the page shows them that way.
 
 Helpers are a module. Their page in the Marketplace says what they do and what they can
 reach, and their two settings are in Models, under "For each task": the model they use and
@@ -498,6 +498,37 @@ have added about 45 more.
 - **Marketplace items.** Cards, access and the difference between two versions.
 - **Theme values** and the contrast check.
 - **Words.** Every text comes from a language file.
+
+## Languages
+
+The window speaks English, German and Russian. It follows the language of the system
+until another one is chosen in General. The agent can change it like the rest of the look,
+and the change can be undone. An open window changes at once, and a draft in the message
+box stays as it was typed.
+
+- Numbers, dates, amounts of money and plural forms follow the language. An amount can be
+  typed the way it is shown.
+- Search in the settings finds a setting by its name in the language of the window and in
+  English.
+- Names stay as they are: models, providers, themes, programs, files. So does what a
+  person, a model, a tool or a server wrote.
+- An approval shows the exact command, address or path. Only the words around it are
+  translated.
+- The core speaks English, as the command line does. The window translates the sentences
+  of the core that it knows and shows every other one as it came. Rare errors of a
+  provider, of Git or of the system therefore stay English.
+- The setting is about the window only. The command line has no appearance settings, and
+  the language of the answers is up to the model and your instructions.
+
+The English text in the code is the key of its translation, in
+`crates/argentum-view/languages/`. A test fails when a text has no translation, has one
+that nothing uses, or loses a value such as `{name}`. Another test draws every page of the
+sample in each language and fails when a text of ours stays English.
+
+To add a language: a file with every text, an entry in `Language` in
+`crates/argentum-view/src/say.rs` with its plural rule and number format, and an entry in
+`UiLanguage` in the domain crate. The tests list what is missing. No native speaker has
+checked the German and Russian texts yet, so corrections are welcome.
 
 ## Steps
 

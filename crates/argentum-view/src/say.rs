@@ -388,6 +388,7 @@ impl Said {
 }
 
 /// A text of the list of things to add. What an owner or a publisher wrote stays.
+#[expect(clippy::ptr_arg, reason = "whose text it is decides")]
 pub fn listed(known: &Cow<'static, str>) -> Cow<'static, str> {
     match known {
         Cow::Borrowed(english) => Cow::Borrowed(look(english)),
@@ -396,6 +397,7 @@ pub fn listed(known: &Cow<'static, str>) -> Cow<'static, str> {
 }
 
 /// The same with the English text beside it, to be found by either.
+#[expect(clippy::ptr_arg, reason = "whose text it is decides")]
 pub fn listed_both(known: &Cow<'static, str>) -> String {
     match listed(known) {
         now if now == *known => now.into_owned(),
