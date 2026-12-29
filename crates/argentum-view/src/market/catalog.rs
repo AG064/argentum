@@ -8,6 +8,7 @@
 use argentum_domain::UiColor;
 
 use super::{Area, Entry, Fits, Item, Kind, Need, Run, Sign, Text, Variant};
+use crate::desk::widgets::WIDGETS;
 
 /// Whether a program of this computer can be a server. Only Windows can hold one to its
 /// limits so far.
@@ -297,6 +298,21 @@ fn modules() -> Vec<Item> {
         ]),
         item(
             Module,
+            WIDGETS,
+            "layout-dashboard",
+            "Widgets",
+            "Small cards that the agent makes",
+            "Ask for one in a chat: test results, a build, open issues, a checklist. It stands in the sidebar, above the message box, in the side panel, in the status bar, on the new chat page or over the window, and you can move it.",
+        )
+        .words("dashboard cards sidebar panel figures charts status custom interface")
+        .reaches(vec![
+            does(Files, "Files of the project that a widget shows"),
+            asks(Programs, "A command that a widget runs"),
+            asks(Sites, "A page that a widget reads"),
+            asks(Tools, "Change the widgets"),
+        ]),
+        item(
+            Module,
             "module.hooks",
             "webhook",
             "Hooks",
@@ -304,7 +320,7 @@ fn modules() -> Vec<Item> {
             "Your own commands run before or after a tool, and when a run starts or ends. One that fails before a tool stops it.",
         )
         .words("commands scripts events automation")
-        .reaches(vec![asks(Programs, "The commands you write")]),
+        .reaches(vec![does(Programs, "The commands you write")]),
         item(
             Module,
             EXTENSIONS,

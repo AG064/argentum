@@ -28,15 +28,18 @@ pub enum Tab {
     Context,
     /// Web pages. It has a module of its own instead of a setting.
     Reader,
+    /// There while one of them stands in the panel.
+    Widgets,
 }
 
 impl Tab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Work,
         Self::Changes,
         Self::Files,
         Self::Context,
         Self::Reader,
+        Self::Widgets,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -46,6 +49,7 @@ impl Tab {
             Self::Files => "Files",
             Self::Context => "Context",
             Self::Reader => "Reader",
+            Self::Widgets => "Widgets",
         }
     }
 
@@ -56,7 +60,7 @@ impl Tab {
             Self::Changes => &["shown.changes", "shown.git"],
             Self::Files => &["shown.files"],
             Self::Context => &["shown.usage", "shown.requests"],
-            Self::Reader => &[],
+            Self::Reader | Self::Widgets => &[],
         }
     }
 }

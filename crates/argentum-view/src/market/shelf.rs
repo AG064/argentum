@@ -87,6 +87,8 @@ pub struct Shelf {
     answered: BTreeMap<Text, BTreeSet<Text>>,
     /// Modules that were turned here, until the runtime says the same.
     asked: BTreeMap<Text, bool>,
+    /// Whether the module of the servers was on when they were read last.
+    read_with: bool,
     /// The same for who runs the web search, and whether its address was typed with it.
     asked_search: Option<(Text, bool)>,
     /// Whether it is known which keys are saved.
@@ -931,9 +933,13 @@ impl Shelf {
                 Some(asked) => on = *asked,
                 None => {}
             }
-            let was = self.is_on(&item.id);
-            if item.id == EXTENSIONS && was != on {
-                orders.push(Order::Job(Job::LoadAdded));
+            if item.id == EXTENSIONS {
+                // Also once it is really so: what was read before that is of no use.
+                let is = known.is_on(&item.id);
+                if self.is_on(&item.id) != on || self.read_with != is {
+                    orders.push(Order::Job(Job::LoadAdded));
+                }
+                self.read_with = is;
             }
             if !on && self.have(&item.id).is_none() {
                 continue;

@@ -40,6 +40,7 @@ mod reader;
 mod rewind;
 mod side;
 mod trouble;
+pub mod widgets;
 
 pub use aside::{quoted, quotes, Aside, Heard, Redraw, EXPLAIN};
 pub use ask::{Ask, Kind, Offer};
@@ -48,6 +49,7 @@ pub use reader::{Reader, Sheet, READER};
 pub use rewind::{Before, Rewind, Rewriting, Taken};
 pub use side::{Back, Earlier, Folder, Found, Preview, Returned, Side};
 pub use trouble::problem;
+pub use widgets::{in_short, WIDGETS};
 
 /// What the surface asks the runtime to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -319,6 +321,7 @@ pub struct Desk {
     changes: Vec<FileChangeRecord>,
     side: Side,
     reader: Reader,
+    widgets: widgets::Widgets,
     asides: aside::Asides,
     /// Runs of this window that the runtime still puts away. They may look done already.
     unsettled: HashSet<RunId>,
@@ -1198,6 +1201,7 @@ impl Desk {
                     AppCommand::LoadDrafts,
                     AppCommand::LoadProviderUsage,
                     AppCommand::RefreshGitStatus,
+                    AppCommand::ListWidgets,
                 ] {
                     self.out.push(Order::App(command));
                 }
@@ -1257,7 +1261,7 @@ impl Desk {
                 self.dirty.head = true;
             }
             News::Failed { order, error } => {
-                if self.side_failed(&order, &error) {
+                if self.side_failed(&order, &error) || self.widget_failed(&order, &error) {
                     return;
                 }
                 self.rewinding_failed(&order);
@@ -1386,6 +1390,7 @@ impl Desk {
         self.dirty.list = true;
         self.out.push(Order::App(AppCommand::RefreshGitStatus));
         self.out.push(Order::App(AppCommand::LoadProviderUsage));
+        self.widgets_after_run();
         let Some(chat) = chat else { return };
         if self.open == Some(chat) {
             // Files, Git and what was recorded may all be other now.
@@ -1727,6 +1732,7 @@ impl Desk {
     fn event(&mut self, event: &AppEvent, now: i64) {
         self.side_event(event);
         self.goal_event(event, now);
+        self.widget_event(event);
         match event {
             AppEvent::WorkspaceStateLoaded(snapshot) => self.workspace(snapshot),
             AppEvent::ConversationSnapshotLoaded(snapshot) => self.conversation(snapshot),

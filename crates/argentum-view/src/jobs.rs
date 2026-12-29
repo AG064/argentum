@@ -96,6 +96,9 @@ pub enum Job {
     /// Lets go of a check or a start.
     LeaveModel,
     StopModel,
+    /// Times one fixed prompt on the model that runs.
+    MeasureSpeed,
+    LeaveSpeed,
     /// Deletes the file of a model.
     DeleteModel {
         name: String,
@@ -339,6 +342,29 @@ pub struct Engine {
     pub fits: BTreeMap<String, Fit>,
 }
 
+/// How fast the model that runs answers on this computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Speed {
+    #[default]
+    Unknown,
+    Measuring,
+    Is {
+        /// Tokens in ten seconds.
+        tenths: u64,
+        /// None where it is not known where the file came from.
+        report: Option<SpeedReport>,
+    },
+}
+
+/// A speed for the list of the project. The owner sends it from their browser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeedReport {
+    /// Everything it says.
+    pub facts: Vec<(&'static str, String)>,
+    /// The form with those facts filled in.
+    pub address: String,
+}
+
 /// What is being done with an item of the Marketplace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -488,6 +514,7 @@ pub enum Report {
     Local(BTreeMap<String, String>),
     Engine(Engine),
     Start(Start),
+    Speed(Speed),
     SignIn(SignIn),
     /// Whether a token for Hugging Face is kept.
     Token(bool),

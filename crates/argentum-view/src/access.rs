@@ -422,6 +422,7 @@ mod tests {
             "module.voice-input",
             "module.read-aloud",
             "module.learn-corrections",
+            "module.widgets",
         ];
         for known in snapshot.capabilities.iter().filter(|c| c.configurable) {
             assert!(

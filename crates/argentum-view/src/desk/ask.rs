@@ -154,6 +154,8 @@ impl Ask {
             _ => None,
         };
         let wider = match kind {
+            // Without a permission there is nothing that a longer answer could keep.
+            Kind::Other if request.capabilities.is_empty() => Vec::new(),
             Kind::Command | Kind::Files | Kind::Computer | Kind::Server | Kind::Other => vec![
                 every(ApprovalScope::Run, "Allow in this run", "run"),
                 every(ApprovalScope::Session, "Allow in this chat", "chat"),

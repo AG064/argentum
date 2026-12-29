@@ -46,6 +46,7 @@ pub enum Place {
     About,
     YourTheme,
     Shown,
+    Widgets,
     Provider,
     AddProvider,
     LocalModels,
@@ -53,6 +54,7 @@ pub enum Place {
     Memory,
     Corrections,
     Checks,
+    Hooks,
     Voice,
     Tools,
     Approvals,
@@ -73,7 +75,7 @@ impl Place {
         Self::Devices,
     ];
 
-    pub const INSIDE: [Self; 20] = [
+    pub const INSIDE: [Self; 22] = [
         Self::Projects,
         Self::BringIn,
         Self::Changes,
@@ -81,6 +83,7 @@ impl Place {
         Self::About,
         Self::YourTheme,
         Self::Shown,
+        Self::Widgets,
         Self::Provider,
         Self::AddProvider,
         Self::LocalModels,
@@ -88,6 +91,7 @@ impl Place {
         Self::Memory,
         Self::Corrections,
         Self::Checks,
+        Self::Hooks,
         Self::Voice,
         Self::Tools,
         Self::Approvals,
@@ -112,6 +116,7 @@ impl Place {
             Self::About => "About",
             Self::YourTheme => "Your theme",
             Self::Shown => "What is shown",
+            Self::Widgets => "Widgets",
             Self::Provider => "Provider",
             Self::AddProvider => "Add a provider",
             Self::LocalModels => "Local models",
@@ -119,6 +124,7 @@ impl Place {
             Self::Memory => "Memory",
             Self::Corrections => "Corrections",
             Self::Checks => "Checks",
+            Self::Hooks => "Hooks",
             Self::Voice => "Voice",
             Self::Tools => "Every tool",
             Self::Approvals => "Always allowed",
@@ -140,11 +146,14 @@ impl Place {
             Self::Projects | Self::BringIn | Self::Changes | Self::Diagnostics | Self::About => {
                 Some(Self::General)
             }
-            Self::YourTheme | Self::Shown => Some(Self::Appearance),
+            Self::YourTheme | Self::Shown | Self::Widgets => Some(Self::Appearance),
             Self::Provider | Self::AddProvider | Self::LocalModels => Some(Self::Models),
-            Self::Instructions | Self::Memory | Self::Corrections | Self::Checks | Self::Voice => {
-                Some(Self::Agent)
-            }
+            Self::Instructions
+            | Self::Memory
+            | Self::Corrections
+            | Self::Checks
+            | Self::Hooks
+            | Self::Voice => Some(Self::Agent),
             Self::Tools | Self::Approvals => Some(Self::Permissions),
             Self::Sources | Self::Prices | Self::ToolLimits => Some(Self::Usage),
         }
@@ -156,6 +165,8 @@ impl Place {
             Self::Voice => Some("module.read-aloud"),
             Self::LocalModels => Some(ENGINE),
             Self::Corrections => Some("module.learn-corrections"),
+            Self::Widgets => Some(crate::desk::widgets::WIDGETS),
+            Self::Hooks => Some(crate::hooks::HOOKS),
             _ => None,
         }
     }
@@ -185,6 +196,7 @@ impl Place {
             Self::About => "version licence license notices source",
             Self::YourTheme => "colour color accent background custom",
             Self::Shown => "hide show panels status bar plan modules layout",
+            Self::Widgets => "cards sidebar figures numbers charts agent made",
             Self::Provider => "key address context balance",
             Self::AddProvider => "api key openai anthropic gemini mistral custom endpoint",
             Self::LocalModels => "llama.cpp gguf gpu offline hugging face engine",
@@ -192,6 +204,7 @@ impl Place {
             Self::Memory => "notes remember facts",
             Self::Corrections => "learn mistakes",
             Self::Checks => "tests clippy verification verify evidence",
+            Self::Hooks => "own commands scripts before after tool format lint automation",
             Self::Voice => "speak read aloud listen speech speed pitch",
             Self::Tools => "files commands network git switch off",
             Self::Approvals => "revoke standing remembered grants",
