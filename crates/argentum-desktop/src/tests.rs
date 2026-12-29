@@ -870,6 +870,19 @@ fn the_chat_follows_the_models_and_the_parts_that_are_set() {
     desk.click("Minimal");
     desk.keys("escape escape");
     assert!(desk.spot("Context used").is_none());
+    // The standard set is what a new project starts with.
+    desk.page(Place::Shown);
+    for (set, plan, bar) in [
+        ("Standard", true, false),
+        ("Everything", true, true),
+        ("Minimal", false, false),
+    ] {
+        desk.click(set);
+        assert_eq!(desk.setting("shown.plan").on(), plan, "{set}");
+        assert_eq!(desk.setting("shown.status-bar").on(), bar, "{set}");
+        assert!(desk.setting("shown.reasoning").on(), "{set}");
+    }
+    desk.keys("escape escape");
     desk.keys("ctrl-,");
     desk.click("Models");
     desk.click("Low");

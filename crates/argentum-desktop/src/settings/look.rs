@@ -9,7 +9,7 @@ use argentum_view::say;
 use argentum_view::{
     domain::{AppCommand, UI_COLOR_TOKENS, UiColor, UiPreferences, widgets::WidgetPlace},
     palette::{from_hsv, hex, readings, theme as made_of, to_hsv, token_label},
-    settings::{By, Place, SETTINGS, Value, themes},
+    settings::{By, Place, SETTINGS, Setting, Value, themes},
 };
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent,
@@ -43,13 +43,13 @@ const THREE: [(&str, &str, [u32; 6]); 3] = [
     ),
 ];
 
-const SETS: [(&str, &[&str]); 3] = [
-    (said!("Minimal"), &["reasoning"]),
-    (
-        said!("Standard"),
-        &["sessions", "context-meter", "reasoning", "command-palette"],
-    ),
-    (said!("Everything"), &["*"]),
+/// Whether a set of what is shown has a part.
+type Has = fn(&Setting) -> bool;
+
+const SETS: [(&str, Has); 3] = [
+    (said!("Minimal"), |part| part.id == "shown.reasoning"),
+    (said!("Standard"), |part| part.default().on()),
+    (said!("Everything"), |_| true),
 ];
 
 fn paint(color: UiColor) -> Hsla {
@@ -153,7 +153,7 @@ impl Settings {
             self.go(
                 None,
                 tr!("What is shown"),
-                self.set_shown().map(|set| say::text(set).into()),
+                self.set_shown().map(|set| say::text(SETS[set].0).into()),
                 Place::Shown,
                 cx,
             )
@@ -739,29 +739,20 @@ impl Settings {
 
     // What is shown
 
-    fn parts() -> impl Iterator<Item = &'static str> {
-        SETTINGS
-            .iter()
-            .filter_map(|setting| setting.id.strip_prefix("shown."))
+    fn parts() -> impl Iterator<Item = &'static Setting> {
+        let settings = SETTINGS.iter();
+        settings.filter(|setting| setting.id.starts_with("shown."))
     }
 
-    fn set_shown(&self) -> Option<&'static str> {
-        SETS.iter()
-            .find(|(_, set)| {
-                Self::parts().all(|part| {
-                    let wanted = set.contains(&part) || set == &["*"];
-                    self.book.get(&format!("shown.{part}")).on() == wanted
-                })
-            })
-            .map(|(label, _)| *label)
+    /// Which of the sets it is, if it is one of them.
+    fn set_shown(&self) -> Option<usize> {
+        let same = |has: Has| Self::parts().all(|part| self.book.get(part.id).on() == has(part));
+        SETS.iter().position(|(_, has)| same(*has))
     }
 
     /// Three sets of what is shown.
     pub(super) fn sets(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let chosen = self
-            .set_shown()
-            .and_then(|set| SETS.iter().position(|(label, _)| *label == set))
-            .unwrap_or(usize::MAX);
+        let chosen = self.set_shown().unwrap_or(usize::MAX);
         let labels = SETS.map(|(label, _)| say::text(label));
         segments(
             "set",
@@ -769,12 +760,9 @@ impl Settings {
             chosen,
             &Segments::of(theme(cx)),
             cx.listener(|this, ix: &usize, _, cx| {
-                let set = SETS[*ix].1;
-                for setting in SETTINGS {
-                    if let Some(part) = setting.id.strip_prefix("shown.") {
-                        let on = set.contains(&part) || set == ["*"];
-                        this.set(setting.id, Value::On(on), cx);
-                    }
+                let has = SETS[*ix].1;
+                for part in Self::parts() {
+                    this.set(part.id, Value::On(has(part)), cx);
                 }
                 this.moved = None;
             }),

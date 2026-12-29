@@ -25,7 +25,7 @@ use argentum_domain::{
         READ_LINES_MAX, READ_LINES_MIN, SEARCH_FILES_MAX, SEARCH_FILES_MIN, WRITE_BYTES_MAX,
         WRITE_BYTES_MIN,
     },
-    usage_settings::MAX_CURRENCY_CHARS,
+    usage_settings::{StatusBarItem, UsageSettings, MAX_CURRENCY_CHARS},
     UiBackdrop, UiDensity, UiLanguage, UiMaterial, UiPanelSide, UiPanes, UiPatch, UiPreferences,
     UiPreset, UI_CHAT_WIDTH_RANGE, UI_FONT_PERCENT_RANGE, UI_PRESETS, UI_RADIUS_PERCENT_RANGE,
 };
@@ -1117,10 +1117,13 @@ impl Setting {
             "usage.currency" => Value::is("$"),
             "usage.refresh" => Value::is("15"),
             "voice.speed" | "voice.pitch" => amount(0),
-            "shown.sessions"
-            | "shown.command-palette"
-            | "shown.reasoning"
-            | "shown.context-meter" => Value::On(true),
+            // The set a new project starts with has everything but the status bar.
+            id if id.starts_with("shown.") => Value::On(id != BAR),
+            id if id.starts_with("bar.") => {
+                let item = id.strip_prefix("bar.").and_then(StatusBarItem::from_id);
+                let first = UsageSettings::default().status_bar;
+                Value::On(item.is_some_and(|item| first.contains(&item)))
+            }
             id if id.starts_with("look.") => read_look(&UiPreferences::default(), id),
             _ => match self.kind {
                 Kind::Switch => Value::On(false),
@@ -1816,18 +1819,23 @@ impl Book {
     /// Whether anything on a page, or inside it, differs from its default.
     pub fn is_changed(&self, page: Place) -> bool {
         (page == Place::Appearance && !self.look.colors.is_empty())
-            || SETTINGS.iter().any(|setting| {
-                setting.place.page() == page && self.get(setting.id) != setting.default()
-            })
+            || with_default(page).any(|setting| self.get(setting.id) != setting.default())
     }
 
     /// Every setting of a page back to its default, as separate changes.
     pub fn reset(&mut self, page: Place) {
-        for setting in SETTINGS.iter().filter(|s| s.place.page() == page) {
+        for setting in with_default(page) {
             // A default always fits.
             let _ = self.set(setting.id, setting.default(), By::Owner);
         }
     }
+}
+
+/// The settings of a page that have something to go back to. The model of the chat has
+/// not: without one, nothing answers.
+fn with_default(page: Place) -> impl Iterator<Item = &'static Setting> {
+    let settings = SETTINGS.iter().filter(|one| one.id != "models.chat");
+    settings.filter(move |one| one.place.page() == page)
 }
 
 /// Something search can find.
@@ -1884,7 +1892,6 @@ mod tests {
     use crate::market::catalog;
     use argentum_domain::{
         usage_refresh::{DEFAULT_REFRESH_MINUTES, REFRESH_CHOICES},
-        usage_settings::StatusBarItem,
         ThinkingMode, UI_PRESETS,
     };
 

@@ -21,7 +21,7 @@ use argentum_view::{
         code::{CODE_TOOL, IDLE_MINUTES, RUST},
     },
     goal::Aim,
-    jobs::{FoundModel, Report, Step},
+    jobs::{FoundModel, Report, Step, Update},
     market::{By, Kind},
     panel::Tab,
     say::Language,
@@ -857,6 +857,17 @@ macro_rules! page {
 
 page!(general, General);
 page!(projects, Projects);
+
+/// There is a newer version.
+fn newer(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let found = Update::Found {
+        version: "0.2.1".into(),
+        page: "https://github.com/AG064/argentum/releases".into(),
+        by_hand: None,
+    };
+    shell.hear_one(News::Report(Report::Update(found)), cx);
+    shell.show_settings(Some(Place::General), window, cx);
+}
 page!(bring_in, BringIn);
 page!(changes, Changes);
 page!(diagnostics, Diagnostics);
@@ -1315,6 +1326,7 @@ const SCENES: &[Scene] = &[
     scene("get-150-item", "silver", 1.5, (1000., 660.), web_search),
     scene("get-200-ask", "argentum", 2., (940., 500.), turn_on),
     scene("set-general", "argentum", 1., WIDE, general),
+    scene("set-newer", "argentum", 1., WIDE, newer),
     scene("set-projects", "argentum", 1., WIDE, projects),
     scene("set-bring", "argentum", 1., WIDE, bring_in),
     scene("set-changes", "argentum", 1., WIDE, changes),
