@@ -585,5 +585,23 @@ pub fn whole(number: u64) -> String {
     text
 }
 
+/// "3.9 million", "42 thousand" or "812".
+pub fn tokens(amount: u64) -> String {
+    match amount {
+        0..=999 => amount.to_string(),
+        1_000..=999_499 => tr!(
+            "{amount} thousand",
+            amount = decimal(amount as f64 / 1e3, 0)
+        ),
+        _ => tr!("{amount} million", amount = decimal(amount as f64 / 1e6, 1)),
+    }
+}
+
+/// "December 5".
+pub fn date(day: time::Date) -> String {
+    let (month, day) = (month_in_date(day.month()), day.day());
+    tr!("{month} {day}", month, day)
+}
+
 #[cfg(test)]
 mod tests;

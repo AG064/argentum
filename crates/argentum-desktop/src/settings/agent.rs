@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use argentum_view::{
     domain::{AppCommand, learning::WorkflowRevision, memory::MemoryNote},
+    forms::Form,
     settings::Place,
 };
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px, relative};
 
-use super::{Key, Settings, allow::Question, form::Form};
+use super::{Key, Settings, allow::Question};
 use crate::{
     icons::icon_at,
     kit::{input, live_dot, name, row},

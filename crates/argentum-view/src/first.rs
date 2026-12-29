@@ -7,7 +7,7 @@
 use argentum_domain::{AppCommand, DEFAULT_PROVIDER_ID};
 
 use crate::{
-    desk::Order,
+    desk::{Desk, Order},
     known::Known,
     market::{Fits, Item, Kind, Shelf, Variant},
 };
@@ -46,6 +46,24 @@ pub enum Folder {
     },
     /// Why it could not be opened.
     Not(String),
+}
+
+impl From<&Desk> for Folder {
+    fn from(desk: &Desk) -> Self {
+        if let Some(project) = desk.project() {
+            let path = project.workspace_root.display().to_string();
+            Self::Here {
+                name: project.name.clone(),
+                path: path.trim_start_matches(r"\\?\").to_owned(),
+            }
+        } else if let Some(why) = desk.not_started() {
+            Self::Not(why.to_owned())
+        } else if desk.needs_project() {
+            Self::Wanted
+        } else {
+            Self::Opening
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

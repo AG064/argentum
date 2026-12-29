@@ -14,14 +14,12 @@ mod chat;
 mod field;
 mod files;
 mod frame;
-mod host;
 mod icons;
 mod kit;
 mod language;
 mod market;
 #[cfg(feature = "pictures")]
 mod pictures;
-mod sample;
 mod settings;
 mod shell;
 #[cfg(all(test, feature = "pictures"))]
@@ -29,6 +27,7 @@ mod tests;
 mod theme;
 mod words;
 
+use argentum_host::Host;
 use argentum_view::domain::UiPreferences;
 use gpui::{
     App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px,
@@ -79,7 +78,7 @@ fn main() {
     let (host, source) = if sample {
         (None, shell::Source::Sample)
     } else {
-        let (host, news) = host::Host::start(host::Source::Own);
+        let (host, news) = Host::start(argentum_host::Source::Own);
         let source = shell::Source::Host(host.orders(), news);
         (Some(host), source)
     };
@@ -111,7 +110,7 @@ fn main() {
             cx.activate(true);
         });
     // The window is gone. Runs end and are written down before the program does.
-    if host.is_some_and(host::Host::close) {
+    if host.is_some_and(Host::close) {
         start_newer();
     }
 }

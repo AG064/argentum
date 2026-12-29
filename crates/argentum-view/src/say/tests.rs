@@ -237,12 +237,17 @@ fn wanted() -> All {
     let mut all = All::new();
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    for root in ["src", "../argentum-desktop/src"] {
+    for root in [
+        "src",
+        "../argentum-desktop/src",
+        "../argentum-host/src",
+        "../argentum-phone/src",
+    ] {
         sources(&here.join(root), &mut files);
     }
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
-        let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         in_code(text, &name, &mut all);
     }
@@ -479,4 +484,14 @@ fn every_text_is_in_every_language() {
     let many = wrong.len();
     wrong.truncate(40);
     assert!(wrong.is_empty(), "{many} are wrong:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn amounts_and_days_read_well() {
+    assert_eq!(tokens(812), "812");
+    assert_eq!(tokens(41_600), "42 thousand");
+    assert_eq!(tokens(999_600), "1.0 million");
+    assert_eq!(tokens(3_940_000), "3.9 million");
+    let day = time::Date::from_calendar_date(2026, time::Month::December, 5).expect("date");
+    assert_eq!(date(day), "December 5");
 }

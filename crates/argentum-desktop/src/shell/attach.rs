@@ -559,19 +559,7 @@ impl Shell {
 
     /// The skills that fit what stands after the slash.
     fn slashed(&self) -> Option<Vec<Skill>> {
-        let text = self.desk.compose.text().strip_prefix('/')?;
-        if self.slash.shut || text.contains(char::is_whitespace) {
-            return None;
-        }
-        let text = text.to_lowercase();
-        let all = self.desk.skills().iter();
-        let mut fits: Vec<_> = all
-            .filter(|skill| skill.name.to_lowercase().contains(&text))
-            .cloned()
-            .collect();
-        fits.sort_by_key(|skill| !skill.name.to_lowercase().starts_with(&text));
-        // "/usr/bin" is a path. "/" alone always says what it is for.
-        (text.is_empty() || !fits.is_empty()).then_some(fits)
+        self.desk.slashed().filter(|_| !self.slash.shut)
     }
 
     pub(super) fn slash_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {

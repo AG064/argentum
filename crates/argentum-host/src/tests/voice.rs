@@ -4,99 +4,9 @@
 //! The microphone and the speakers with a stand-in: it makes no sound and opens no
 //! microphone.
 
-use argentum_speech::{Live, Manner as Sound, SpeechError, Stop};
 use argentum_view::voice::{Ear, Fix, Heard, Reading, SAMPLE, Voice};
 
 use super::*;
-
-/// Writes down what it is asked for, and goes on until it is stopped.
-#[derive(Default)]
-pub struct Silent {
-    did: Mutex<Vec<String>>,
-    /// How many use the microphone and the speakers now, and the most there were.
-    open: Mutex<[(usize, usize); 2]>,
-    /// The sentences of live talk that are still to come.
-    says: Mutex<Vec<&'static str>>,
-    broken: AtomicBool,
-}
-
-const MICROPHONE: usize = 0;
-const SPEAKERS: usize = 1;
-
-impl Silent {
-    fn note(&self, what: String) {
-        self.did.lock().expect("the notes").push(what);
-    }
-
-    fn did(&self) -> Vec<String> {
-        self.did.lock().expect("the notes").clone()
-    }
-
-    fn uses(&self, which: usize, on: bool) {
-        let mut open = self.open.lock().expect("the count");
-        let (now, most) = &mut open[which];
-        if on {
-            *now += 1;
-        } else {
-            *now -= 1;
-        }
-        *most = (*most).max(*now);
-    }
-
-    fn until(stop: &Stop) {
-        while !stop.is_stopped() {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        // Closing takes a moment.
-        std::thread::sleep(Duration::from_millis(30));
-    }
-}
-
-impl Speech for Silent {
-    fn voices(&self) -> Result<Vec<String>, SpeechError> {
-        Ok(vec!["Test voice".into()])
-    }
-
-    fn listen(&self, stop: &Stop) -> Result<String, SpeechError> {
-        if self.broken.load(Ordering::SeqCst) {
-            return Err(SpeechError::NoMicrophone);
-        }
-        self.uses(MICROPHONE, true);
-        self.note("listens".into());
-        Self::until(stop);
-        self.uses(MICROPHONE, false);
-        Ok("Add a test.".into())
-    }
-
-    fn talk(&self, live: &Live, phrase: &mut dyn FnMut(String)) -> Result<(), SpeechError> {
-        self.uses(MICROPHONE, true);
-        self.note("talks".into());
-        while !live.stop.is_stopped() {
-            let next = if live.is_held() {
-                None
-            } else {
-                self.says.lock().expect("the sentences").pop()
-            };
-            if let Some(next) = next {
-                phrase(next.into());
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        phrase("Said too late".into());
-        self.uses(MICROPHONE, false);
-        Ok(())
-    }
-
-    fn speak(&self, text: &str, sound: &Sound, stop: &Stop) -> Result<(), SpeechError> {
-        self.uses(SPEAKERS, true);
-        self.note(format!("{}: {text}", sound.voice));
-        Self::until(stop);
-        self.uses(SPEAKERS, false);
-        Ok(())
-    }
-
-    fn prepare(&self, _: &Sound) {}
-}
 
 /// A window's voice with the real host.
 struct Spoken {

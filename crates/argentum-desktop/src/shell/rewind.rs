@@ -5,7 +5,7 @@
 //! before, and what the model reads.
 
 use argentum_view::{
-    desk::{Before, Rewriting, Taken},
+    desk::{Rewriting, Taken},
     panel::short,
 };
 
@@ -18,27 +18,6 @@ use crate::{
 
 /// How many messages the list shows before all are asked for.
 const FEW: usize = 6;
-
-fn messages(count: usize) -> String {
-    count!(count, "{n} message", "{n} messages")
-}
-
-fn files(count: usize) -> String {
-    count!(count, "{n} file", "{n} files")
-}
-
-/// What a button says that returns what was there before.
-fn returns(before: &Before) -> String {
-    let messages = messages(before.messages as usize);
-    match before.files.len() {
-        0 => tr!("Bring back {messages} that stood here", messages),
-        count => tr!(
-            "Bring back {messages} and {files} from before",
-            messages,
-            files = files(count)
-        ),
-    }
-}
 
 impl Shell {
     /// What can be done with each message now, for the chat.
@@ -54,7 +33,7 @@ impl Shell {
             before: before
                 .as_ref()
                 .filter(|_| place == Some(ix))
-                .map(|before| returns(before).into()),
+                .map(|before| before.returns().into()),
         };
         let from = desk.continues();
         Stands {
@@ -66,7 +45,10 @@ impl Shell {
 
     #[cfg(test)]
     pub fn returns_for_test(&self) -> String {
-        returns(&self.desk.before().expect("something was taken back"))
+        self.desk
+            .before()
+            .expect("something was taken back")
+            .returns()
     }
 
     pub fn rewrite(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {

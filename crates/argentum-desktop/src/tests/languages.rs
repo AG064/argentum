@@ -129,8 +129,8 @@ struct Names {
 impl Names {
     fn gather() -> Self {
         let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = vec![here.join("sample.rs"), here.join("pictures.rs")];
-        let more = std::fs::read_dir(here.join("sample")).unwrap();
+        let mut files = vec![here.join("pictures.rs")];
+        let more = std::fs::read_dir(here.join("../../argentum-sample/src")).unwrap();
         files.extend(more.map(|file| file.unwrap().path()));
         let mut names = Self {
             lines: BTreeSet::new(),

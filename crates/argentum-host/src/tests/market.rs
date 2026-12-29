@@ -41,7 +41,7 @@ fn serve(
     quiet: &AtomicBool,
     called: &Mutex<Vec<Value>>,
 ) -> std::io::Result<()> {
-    let (_, body) = read(&mut stream)?;
+    let (_, body) = request(&mut stream)?;
     let began = Instant::now();
     while quiet.load(Ordering::SeqCst) && began.elapsed() < TIME {
         std::thread::sleep(Duration::from_millis(5));

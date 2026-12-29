@@ -10,9 +10,8 @@ mod pages;
 mod sheet;
 
 use argentum_view::{
-    desk::{Order, widgets::WIDGETS},
-    domain::{code::CODE_CAPABILITY, helpers::HELPERS_CAPABILITY},
-    hooks::HOOKS,
+    desk::Order,
+    domain::code::CODE_CAPABILITY,
     market::{By, ENGINE, Item, Kind, Need, Refused, Review, Shelf, Text, Variant},
     settings::Place,
 };
@@ -110,20 +109,6 @@ impl EventEmitter<MarketEvent> for Market {}
 impl Focusable for Market {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
-    }
-}
-
-/// The page of the settings that belongs to an item.
-fn settings_of(item: &str) -> Option<Place> {
-    match item {
-        "module.web-search" | "module.web-fetch" => Some(Place::Agent),
-        "module.read-aloud" => Some(Place::Voice),
-        "module.learn-corrections" => Some(Place::Corrections),
-        WIDGETS => Some(Place::Widgets),
-        HELPERS_CAPABILITY => Some(Place::Models),
-        HOOKS => Some(Place::Hooks),
-        ENGINE => Some(Place::LocalModels),
-        _ => None,
     }
 }
 

@@ -82,7 +82,6 @@ impl Stage {
     }
 
     /// A chat whose last message was taken back, or took the place of two others.
-    #[cfg(feature = "pictures")]
     pub fn change_the_past(&mut self, chat: usize, is_sent: bool) {
         let chat = &mut self.chats[chat];
         let last = chat.messages.last().map(|message| message.run_id);
@@ -100,7 +99,6 @@ impl Stage {
         });
     }
 
-    #[cfg(feature = "pictures")]
     pub fn leave_first_out(&mut self, chat: usize) {
         let chat = &mut self.chats[chat];
         let first = chat.messages.first().map(|message| message.run_id);
@@ -109,7 +107,6 @@ impl Stage {
 
     /// Makes a chat that goes on from another and has a message of its own.
     /// A chat with a plan that waits to be carried out, made by another model.
-    #[cfg(feature = "pictures")]
     pub fn plan_a_chat(&mut self) -> SessionId {
         self.chats
             .push(super::Chat::new("Show progress", Duration::ZERO, false));
@@ -129,7 +126,6 @@ impl Stage {
         self.chats[new].id
     }
 
-    #[cfg(feature = "pictures")]
     pub fn make_later_chat(&mut self, chat: usize) -> SessionId {
         let (source_session_id, last) = {
             let chat = &self.chats[chat];

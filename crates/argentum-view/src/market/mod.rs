@@ -9,6 +9,7 @@
 
 mod catalog;
 mod shelf;
+mod stand;
 
 use std::borrow::Cow;
 
@@ -17,6 +18,7 @@ pub use crate::settings::By;
 
 pub use catalog::{catalog, offered, CHECKED, ENGINE, EXTENSIONS, PROGRAMS};
 pub use shelf::{agreed_to, Have, Hub, Loading, Shelf};
+pub use stand::{brief, Act, Fix, Stand};
 
 pub type Text = Cow<'static, str>;
 

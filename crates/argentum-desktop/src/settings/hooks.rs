@@ -8,11 +8,12 @@ use argentum_view::{
         AppCommand,
         hooks::{AgentHook, DEFAULT_HOOK_TIMEOUT_MS, HookPoint},
     },
+    forms::Form,
     hooks::{follows, time, tool, when},
 };
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px, relative};
 
-use super::{Settings, form::Form};
+use super::Settings;
 use crate::{kit::Named, theme::theme};
 
 impl Settings {

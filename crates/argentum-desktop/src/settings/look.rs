@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use argentum_view::say;
 use argentum_view::{
     domain::{AppCommand, UI_COLOR_TOKENS, UiColor, UiPreferences, widgets::WidgetPlace},
-    palette::{from_hsv, hex, readings, theme as made_of, to_hsv, token_label},
-    settings::{By, Place, SETTINGS, Setting, Value, themes},
+    palette::{THREE, from_hsv, hex, of, readings, theme as made_of, to_hsv, token_label},
+    settings::{By, Place, SETS, SETTINGS, Value, themes},
 };
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent,
@@ -24,34 +24,6 @@ use crate::{
     theme::{Theme, theme},
 };
 
-/// The three colours a theme is made of, and choices for each that go together.
-const THREE: [(&str, &str, [u32; 6]); 3] = [
-    (
-        "canvas",
-        said!("Background"),
-        [0x0B0B0D, 0x000000, 0x11151C, 0x15110E, 0xF6F6F7, 0xFBF6EE],
-    ),
-    (
-        "text",
-        said!("Text"),
-        [0xEDEDEF, 0xDCE4EC, 0xF1E6D6, 0xC9D3C5, 0x17171A, 0x2B2622],
-    ),
-    (
-        "accent",
-        said!("Accent"),
-        [0xD2202E, 0xC8C8CE, 0x2F8F7B, 0xC4762B, 0x4A78DB, 0x8B66CC],
-    ),
-];
-
-/// Whether a set of what is shown has a part.
-type Has = fn(&Setting) -> bool;
-
-const SETS: [(&str, Has); 3] = [
-    (said!("Minimal"), |part| part.id == "shown.reasoning"),
-    (said!("Standard"), |part| part.default().on()),
-    (said!("Everything"), |_| true),
-];
-
 fn paint(color: UiColor) -> Hsla {
     Rgba {
         r: f32::from(color.r) / 255.,
@@ -60,11 +32,6 @@ fn paint(color: UiColor) -> Hsla {
         a: f32::from(color.a) / 255.,
     }
     .into()
-}
-
-fn of(value: u32) -> UiColor {
-    let [_, r, g, b] = value.to_be_bytes();
-    UiColor { r, g, b, a: 255 }
 }
 
 /// The window, small, in a theme's own colours.
@@ -153,7 +120,9 @@ impl Settings {
             self.go(
                 None,
                 tr!("What is shown"),
-                self.set_shown().map(|set| say::text(SETS[set].0).into()),
+                self.book
+                    .shown_set()
+                    .map(|set| say::text(SETS[set].0).into()),
                 Place::Shown,
                 cx,
             )
@@ -739,20 +708,9 @@ impl Settings {
 
     // What is shown
 
-    fn parts() -> impl Iterator<Item = &'static Setting> {
-        let settings = SETTINGS.iter();
-        settings.filter(|setting| setting.id.starts_with("shown."))
-    }
-
-    /// Which of the sets it is, if it is one of them.
-    fn set_shown(&self) -> Option<usize> {
-        let same = |has: Has| Self::parts().all(|part| self.book.get(part.id).on() == has(part));
-        SETS.iter().position(|(_, has)| same(*has))
-    }
-
     /// Three sets of what is shown.
     pub(super) fn sets(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let chosen = self.set_shown().unwrap_or(usize::MAX);
+        let chosen = self.book.shown_set().unwrap_or(usize::MAX);
         let labels = SETS.map(|(label, _)| say::text(label));
         segments(
             "set",
@@ -761,7 +719,7 @@ impl Settings {
             &Segments::of(theme(cx)),
             cx.listener(|this, ix: &usize, _, cx| {
                 let has = SETS[*ix].1;
-                for part in Self::parts() {
+                for part in this.book.parts().collect::<Vec<_>>() {
                     this.set(part.id, Value::On(has(part)), cx);
                 }
                 this.moved = None;

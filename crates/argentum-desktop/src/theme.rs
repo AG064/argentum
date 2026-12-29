@@ -6,8 +6,9 @@
 
 use std::time::Duration;
 
-use argentum_view::domain::{
-    UiBackdrop, UiColor, UiMaterial, UiPanelSide, UiPanes, UiPreferences, UiStyle,
+use argentum_view::{
+    domain::{UiBackdrop, UiColor, UiMaterial, UiPanelSide, UiPanes, UiPreferences, UiStyle},
+    palette,
 };
 use gpui::{
     Animation, App, Background, Bounds, BoxShadow, Div, FontWeight, Global, Hsla, Pixels, Rgba,
@@ -148,74 +149,6 @@ fn shown(color: UiColor) -> Hsla {
     .into()
 }
 
-fn known(color: Hsla) -> UiColor {
-    let color = Rgba::from(color);
-    let part = |value: f32| (value * 255.).round() as u8;
-    UiColor {
-        r: part(color.r),
-        g: part(color.g),
-        b: part(color.b),
-        a: 255,
-    }
-}
-
-/// How well a text reads.
-pub fn contrast(text: Hsla, under: Hsla) -> f64 {
-    known(text).contrast(known(under))
-}
-
-/// `color` with `other` over it.
-pub fn over(color: Hsla, other: Hsla) -> Hsla {
-    let (under, over) = (Rgba::from(color), Rgba::from(other));
-    let part = |under: f32, above: f32| under + (above - under) * over.a;
-    Rgba {
-        r: part(under.r, over.r),
-        g: part(under.g, over.g),
-        b: part(under.b, over.b),
-        a: 1.,
-    }
-    .into()
-}
-
-/// Four fields of light, as strong as text on them allows. A gray theme gets gray light
-/// with a touch of its accent, every other theme gets colors around its accent.
-fn fields(canvas: Hsla, accent: Hsla, quiet: Hsla) -> [Hsla; 4] {
-    let light = canvas.l > 0.5;
-    let gray = canvas.s < 0.1;
-    let field = |color: Hsla, most: f32| {
-        // Two of them lie over each other in places.
-        let twice = |a: f32| 1. - (1. - a) * (1. - a);
-        let fits = |a: &f32| contrast(quiet, over(canvas, color.opacity(twice(*a)))) >= 3.6;
-        let mut steps = (0..=24).map(|step| most * (1. - step as f32 / 24.));
-        color.opacity(steps.find(fits).unwrap_or(0.))
-    };
-    if gray {
-        let lamp = if light {
-            gpui::white()
-        } else {
-            hsla(0.62, 0.06, 0.6, 1.)
-        };
-        let shade = if light {
-            hsla(0.62, 0.1, 0.72, 1.)
-        } else {
-            lamp
-        };
-        let touch = hsla(accent.h, accent.s, if light { 0.72 } else { 0.4 }, 1.);
-        return [
-            field(lamp, if light { 0.9 } else { 0.16 }),
-            field(shade, if light { 0.34 } else { 0.1 }),
-            field(shade, if light { 0.3 } else { 0.08 }),
-            field(touch, if light { 0.16 } else { 0.2 }),
-        ];
-    }
-    let hue = if accent.s < 0.12 { 0.62 } else { accent.h };
-    let (s, l) = if light { (0.9, 0.72) } else { (0.78, 0.5) };
-    [0., 0.13, -0.1, 0.07].map(|turn| {
-        let color = hsla((hue + turn).rem_euclid(1.), s, l, 1.);
-        field(color, if light { 0.75 } else { 0.62 })
-    })
-}
-
 /// The name the system knows a font by.
 pub fn family(font: &str) -> SharedString {
     match font {
@@ -277,15 +210,12 @@ impl Theme {
             sidebar_width: px(f32::from(preferences.sidebar_width)),
             panel_width: px(f32::from(preferences.panel_width)),
             panel_left: preferences.panel_side == UiPanelSide::Left,
-            parts: if canvas.l > 0.5 {
-                [0x3B6FA8, 0x3E8556, 0x8455A8, 0xA8701A]
-            } else {
-                [0x4F86C6, 0x4E9A66, 0xA06CC4, 0xBD882B]
-            }
-            .map(|color| rgb(color).into()),
+            parts: palette::parts(canvas.l > 0.5).map(|color| rgb(color).into()),
             style: preferences.style(),
-            fields: (preferences.style().backdrop == UiBackdrop::Colors)
-                .then(|| fields(canvas, get("accent"), get("text-3"))),
+            fields: (preferences.style().backdrop == UiBackdrop::Colors).then(|| {
+                palette::fields(colors["canvas"], colors["accent"], colors["text-3"])
+                    .map(|[h, s, l, a]| hsla(h, s, l, a))
+            }),
         }
     }
 
@@ -595,12 +525,28 @@ pub mod trust {
 #[cfg(test)]
 mod tests {
     use argentum_view::{
-        domain::{UI_PRESETS, UiMaterial, UiPreferences},
+        domain::{UI_PRESETS, UiColor, UiMaterial, UiPreferences},
         settings::themes,
     };
     use gpui::Hsla;
 
-    use super::{Paper, Rgba, Theme, contrast};
+    use super::{Paper, Rgba, Theme};
+
+    fn known(color: Hsla) -> UiColor {
+        let color = Rgba::from(color);
+        let part = |value: f32| (value * 255.).round() as u8;
+        UiColor {
+            r: part(color.r),
+            g: part(color.g),
+            b: part(color.b),
+            a: 255,
+        }
+    }
+
+    /// How well a text reads.
+    fn contrast(text: Hsla, under: Hsla) -> f64 {
+        known(text).contrast(known(under))
+    }
 
     /// What our renderer makes of a pane over one color, as `glass_fragment` does it.
     fn seen(paper: Paper, behind: Rgba) -> Hsla {

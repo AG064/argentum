@@ -358,7 +358,6 @@ impl Kept {
     }
 
     /// Nothing was added, saved or written yet.
-    #[cfg(any(test, feature = "pictures"))]
     pub fn never_used(&mut self) {
         self.keys = BTreeMap::from([(super::HERE.into(), false)]);
         self.engine.version = None;

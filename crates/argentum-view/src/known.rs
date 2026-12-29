@@ -1252,6 +1252,24 @@ impl Known {
             .collect()
     }
 
+    /// The names of everything that brings settings of its own, as the settings ask for
+    /// them.
+    pub fn places_there(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.modules().into_iter().map(str::to_owned).collect();
+        if names.iter().any(|id| id == WEB_SEARCH.id) {
+            // A server of one's own has an address to set. The services have none.
+            let service = self.search_service();
+            names.extend(service.map(|id| format!("{}/{id}", WEB_SEARCH.id)));
+        }
+        if self.engine.version.is_some() {
+            names.push(crate::market::ENGINE.to_owned());
+        }
+        if self.worktrees.as_ref().is_some_and(|all| all.available) {
+            names.push(crate::settings::GIT.to_owned());
+        }
+        names
+    }
+
     /// Who runs the web search. Nothing until it was read.
     pub fn search_service(&self) -> Option<&'static str> {
         let values = self.modules.as_ref()?.get(WEB_SEARCH.id);

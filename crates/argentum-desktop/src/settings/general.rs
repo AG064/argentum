@@ -6,6 +6,7 @@
 use argentum_view::say;
 use argentum_view::{
     domain::{AppCommand, imports::ImportItemView},
+    forms::Form,
     jobs::{Job, Pairing, Update},
     settings::{By, Place, REMOVES_FOLDER},
 };
@@ -13,7 +14,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px,
 };
 
-use super::{Asked, Settings, SettingsEvent, allow::Question, form::Form};
+use super::{Asked, Settings, SettingsEvent, allow::Question};
 use crate::{
     icons::{icon, icon_at, logo},
     kit::{live_dot, main_button, name, row, switch},

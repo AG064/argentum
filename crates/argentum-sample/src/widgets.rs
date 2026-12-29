@@ -22,7 +22,6 @@ pub struct Shown {
 }
 
 /// One for every place and every part.
-#[cfg(any(test, feature = "pictures"))]
 pub fn examples() -> Vec<KeptWidget> {
     let widget = |widget: Value| {
         let kept = json!({ "widget": widget });

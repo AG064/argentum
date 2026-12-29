@@ -7,7 +7,7 @@
 //! when the one before has come, so a busy run cannot pile up requests.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -38,6 +38,20 @@ pub struct Preview {
     pub text: Option<Result<Arc<str>, String>>,
 }
 
+/// A line of the tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leaf {
+    pub depth: usize,
+    pub path: String,
+    pub name: String,
+    pub folder: bool,
+    pub open: bool,
+    /// This chat or Git changed it.
+    pub changed: bool,
+    /// Says that a folder holds more than fits, instead of a file.
+    pub more: bool,
+}
+
 /// A file that can be put back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Earlier {
@@ -47,6 +61,17 @@ pub struct Earlier {
     pub removes: bool,
     /// Later changes to the same file go back with it.
     pub later: bool,
+}
+
+impl From<&ChangeRecoveryEntry> for Earlier {
+    fn from(one: &ChangeRecoveryEntry) -> Self {
+        Self {
+            path: one.relative_path.clone(),
+            what: PutBack::Interrupted(one.operation_id),
+            removes: one.pre_image_digest.is_none(),
+            later: false,
+        }
+    }
 }
 
 /// What came of putting files back.
@@ -488,6 +513,61 @@ impl Desk {
             self.look(AppCommand::PreviewWorkspaceFile { path });
         }
         self.dirty.head = true;
+    }
+
+    /// The folders that are open, with what is in them.
+    pub fn leaves(&self) -> Vec<Leaf> {
+        let mut changed: HashSet<String> = self
+            .changed_files()
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        if let Ok(files) = self.git_files() {
+            changed.extend(files.iter().map(|file| file.path.clone()));
+        }
+        let mut leaves = Vec::new();
+        self.grow("", 0, &changed, &mut leaves);
+        leaves
+    }
+
+    fn grow(&self, folder: &str, depth: usize, changed: &HashSet<String>, out: &mut Vec<Leaf>) {
+        let side = self.side();
+        let Some(here) = side.folder(folder) else {
+            return;
+        };
+        for entry in &here.entries {
+            let WorkspaceEntry {
+                path,
+                name,
+                directory,
+                ..
+            } = entry;
+            let open = *directory && side.is_unfolded(path);
+
+            out.push(Leaf {
+                depth,
+                path: path.clone(),
+                name: name.clone(),
+                folder: *directory,
+                open,
+                changed: changed.contains(path),
+                more: false,
+            });
+            if open {
+                self.grow(path, depth + 1, changed, out);
+            }
+        }
+        if here.more {
+            out.push(Leaf {
+                depth,
+                path: folder.to_owned(),
+                name: tr!("More files are not shown").to_owned(),
+                folder: false,
+                open: false,
+                changed: false,
+                more: true,
+            });
+        }
     }
 
     pub fn find_files(&mut self, text: &str) {

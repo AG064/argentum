@@ -273,3 +273,12 @@ fn a_bar_stands_for_what_was_sent_and_a_total_says_when_a_price_is_missing() {
     let none = total(&[used("other")], Some(&prices));
     assert_eq!((none.cost, none.partly), (None, false));
 }
+
+#[test]
+fn a_difference_starts_at_its_first_lines() {
+    let whole = "--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-a\n+b @@\n";
+    assert_eq!(only_lines(whole), "@@ -1 +1 @@\n-a\n+b @@\n");
+    for text in ["Binary files differ", "+mail@@x\n"] {
+        assert_eq!(only_lines(text), text);
+    }
+}

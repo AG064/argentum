@@ -6,6 +6,10 @@
 
 use std::time::Instant;
 
+use argentum_host::{
+    Host,
+    stand_in::{Model, connect, source},
+};
 use argentum_view::{
     compose::Raw,
     desk::{Order, WIDGETS, widgets::in_short},
@@ -15,10 +19,6 @@ use argentum_view::{
 };
 
 use super::*;
-use crate::host::{
-    Host,
-    tests::{Model, connect, source},
-};
 
 #[track_caller]
 fn until(desk: &mut Desk, what: &str, is: impl Fn(&mut Desk) -> bool) {

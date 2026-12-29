@@ -74,6 +74,21 @@ pub struct Before {
     pub files: Vec<Earlier>,
 }
 
+impl Before {
+    /// What a button says that returns it.
+    pub fn returns(&self) -> String {
+        let messages = count!(self.messages, "{n} message", "{n} messages");
+        match self.files.len() {
+            0 => tr!("Bring back {messages} that stood here", messages),
+            files => tr!(
+                "Bring back {messages} and {files} from before",
+                messages,
+                files = count!(files, "{n} file", "{n} files")
+            ),
+        }
+    }
+}
+
 /// The message that is written anew now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rewriting {

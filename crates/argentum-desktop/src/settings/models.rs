@@ -6,6 +6,7 @@
 use argentum_view::say;
 use argentum_view::{
     domain::{AppCommand, DEFAULT_PROVIDER_ID, ProviderPresetSummary, ProviderProfile},
+    forms::{Form, shown_tokens},
     jobs::{Job, LocalModel, SignIn, Speed, Start},
     market::{ENGINE, Kind as MarketKind, size},
     settings::{Place, Unit},
@@ -15,7 +16,6 @@ use gpui::{AnyElement, Context, IntoElement, Role, SharedString, Window, div, pr
 use super::{
     Asked, Key, Settings, SettingsEvent,
     allow::Question,
-    form::{Form, shown_tokens},
     rows::{Choice, Stands},
 };
 use crate::{
@@ -250,7 +250,7 @@ impl Settings {
         if own {
             let key = Key::Room(id.clone());
             let room = self.known.budgets.get(id.as_ref());
-            let shown = room.map(|room| shown_tokens(room.usable_context_tokens));
+            let shown = room.map(|room| shown_tokens(room.usable_context_tokens).into());
             let value = self.text_value(
                 key.clone(),
                 tr!("Context size"),
@@ -468,7 +468,10 @@ impl Settings {
                 ))
             }));
         let key = Key::MonthLimit(id.clone());
-        let shown = limit.map_or_else(|| tr!("No limit").into(), shown_tokens);
+        let shown = limit.map_or_else(
+            || tr!("No limit").into(),
+            |limit| shown_tokens(limit).into(),
+        );
         let limit_row = row(
             name(tr!("Stop at"), None, cx),
             self.text_value(
@@ -547,7 +550,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let id = SharedString::from(preset.id.clone());
-        let form = Form::Provider(id.clone());
+        let form = Form::Provider(id.to_string());
         let endpoint = preset.endpoint.as_deref().unwrap_or_default();
         let mark = provider_icon(endpoint, preset.kind);
         if self.known.profile(&id).is_some() {
@@ -870,7 +873,7 @@ impl Settings {
         }
         let list = room.choices.iter().map(|tokens| Choice {
             value: tokens.to_string().into(),
-            label: shown_tokens(u64::from(*tokens)),
+            label: shown_tokens(u64::from(*tokens)).into(),
             detail: "".into(),
         });
         let key = Key::Room(DEFAULT_PROVIDER_ID.into());

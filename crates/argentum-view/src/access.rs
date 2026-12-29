@@ -111,6 +111,19 @@ impl Mode {
         }
     }
 
+    /// What it lets happen without asking. Empty for the careful ones.
+    pub fn warning(self) -> &'static str {
+        match self {
+            Self::Developer => {
+                tr!("Commands, network and other apps run without asking. Files stay in the project.")
+            }
+            Self::FullAccess => {
+                tr!("Commands, network and other apps run without asking, on the whole computer.")
+            }
+            _ => "",
+        }
+    }
+
     /// One line for the modes that are not in the table.
     pub fn line(self) -> &'static str {
         match self {

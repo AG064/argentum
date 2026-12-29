@@ -1582,6 +1582,8 @@ pub struct Book {
     modules: Vec<String>,
     /// Only these pages are there, when it is not empty.
     places: Vec<Place>,
+    /// Settings that do nothing on this surface.
+    left_out: &'static [&'static str],
     changes: Vec<Change>,
     /// What was read. The first value of a setting is no change.
     read: BTreeSet<&'static str>,
@@ -1621,6 +1623,23 @@ impl Book {
     /// Leaves out every page but these.
     pub fn set_places(&mut self, places: &[Place]) {
         self.places = places.to_vec();
+    }
+
+    /// Leaves out settings that do nothing here.
+    pub fn leave_out(&mut self, settings: &'static [&'static str]) {
+        self.left_out = settings;
+    }
+
+    /// The parts that can be shown or not.
+    pub fn parts(&self) -> impl Iterator<Item = &'static Setting> + '_ {
+        let parts = SETTINGS.iter().filter(|one| one.id.starts_with("shown."));
+        parts.filter(|one| !self.left_out.contains(&one.id))
+    }
+
+    /// Which of the sets is chosen, if it is one of them.
+    pub fn shown_set(&self) -> Option<usize> {
+        let same = |has: Has| self.parts().all(|one| self.get(one.id).on() == has(one));
+        SETS.iter().position(|(_, has)| same(*has))
     }
 
     /// The look as it is stored. Not a change.
@@ -1708,10 +1727,11 @@ impl Book {
     }
 
     pub fn is_shown(&self, setting: &Setting) -> bool {
-        setting.needs.is_none_or(|id| match find(id) {
-            Some(needed) => self.get(needed.id).on() && self.is_shown(needed),
-            None => self.has_module(id),
-        })
+        !self.left_out.contains(&setting.id)
+            && setting.needs.is_none_or(|id| match find(id) {
+                Some(needed) => self.get(needed.id).on() && self.is_shown(needed),
+                None => self.has_module(id),
+            })
     }
 
     fn put(&mut self, setting: &'static Setting, value: Value) -> Result<(), Refused> {
@@ -1819,12 +1839,16 @@ impl Book {
     /// Whether anything on a page, or inside it, differs from its default.
     pub fn is_changed(&self, page: Place) -> bool {
         (page == Place::Appearance && !self.look.colors.is_empty())
-            || with_default(page).any(|setting| self.get(setting.id) != setting.default())
+            || with_default(page)
+                .any(|one| !self.left_out.contains(&one.id) && self.get(one.id) != one.default())
     }
 
     /// Every setting of a page back to its default, as separate changes.
     pub fn reset(&mut self, page: Place) {
         for setting in with_default(page) {
+            if self.left_out.contains(&setting.id) {
+                continue;
+            }
             // A default always fits.
             let _ = self.set(setting.id, setting.default(), By::Owner);
         }
@@ -1837,6 +1861,34 @@ fn with_default(page: Place) -> impl Iterator<Item = &'static Setting> {
     let settings = SETTINGS.iter().filter(|one| one.id != "models.chat");
     settings.filter(move |one| one.place.page() == page)
 }
+
+impl Refused {
+    /// What is wrong with a value for this setting, in a few words.
+    pub fn why(self, id: &str) -> String {
+        match (self, find(id).map(|setting| setting.kind)) {
+            (Self::OutOfRange { min, max }, Some(Kind::Amount { unit, .. })) => tr!(
+                "From {least} to {most}",
+                least = unit.show(min),
+                most = unit.show(max)
+            ),
+            (Self::NotANumber, _) => tr!("Not a number").to_owned(),
+            (Self::Letters { min: 0, max }, _) => tr!("Up to {max} characters", max),
+            (Self::Letters { min, max }, _) => tr!("From {min} to {max} characters", min, max),
+            (Self::Contrast, _) => tr!("Text would be hard to read").to_owned(),
+            _ => tr!("Does not fit here").to_owned(),
+        }
+    }
+}
+
+/// Whether a set of what is shown has a part.
+pub type Has = fn(&Setting) -> bool;
+
+/// Sets of what is shown, from little to all of it.
+pub const SETS: [(&str, Has); 3] = [
+    (said!("Minimal"), |part| part.id == "shown.reasoning"),
+    (said!("Standard"), |part| part.default().on()),
+    (said!("Everything"), |_| true),
+];
 
 /// Something search can find.
 #[derive(Clone, Copy, Debug)]

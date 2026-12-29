@@ -282,7 +282,7 @@ impl Shell {
     pub(super) fn wants_mode(&self, mode: Mode, cx: &mut Context<Self>) -> impl IntoElement {
         self.wants_yes(
             tr!("Turn on {label}?", label = mode.label()),
-            crate::settings::mode_warning(mode),
+            mode.warning(),
             ("turn on", tr!("Turn on")),
             move |this, cx| this.choose_mode(mode, cx),
             cx,

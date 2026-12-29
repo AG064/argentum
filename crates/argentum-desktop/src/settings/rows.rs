@@ -4,19 +4,17 @@
 //! One row for one setting, whatever its kind, and the rows that are not settings.
 
 use argentum_view::domain::{AppCommand, usage_settings::parse_price};
+use argentum_view::forms::{shown_tokens, tokens};
 use argentum_view::jobs::{Job, Secret};
 use argentum_view::known::room;
 use argentum_view::say::{self, Said};
-use argentum_view::settings::{Kind, Place, Reach, Refused, SETTINGS, Setting, Unit, Value, find};
+use argentum_view::settings::{Kind, Place, Reach, SETTINGS, Setting, Unit, Value, find};
 use gpui::{
     AnyElement, App, Context, Div, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
     Role, SharedString, Window, div, prelude::*, px, uniform_list,
 };
 
-use super::{
-    Drag, Key, Settings,
-    form::{shown_tokens, tokens},
-};
+use super::{Drag, Key, Settings};
 use crate::{
     icons::{icon, icon_at},
     kit::{
@@ -25,24 +23,6 @@ use crate::{
     },
     theme::{family, theme},
 };
-
-/// What is wrong with a value, in a few words.
-pub fn why(id: &str, refused: Refused) -> String {
-    match (refused, find(id).map(|setting| setting.kind)) {
-        (Refused::OutOfRange { min, max }, Some(Kind::Amount { unit, .. })) => {
-            tr!(
-                "From {least} to {most}",
-                least = unit.show(min),
-                most = unit.show(max)
-            )
-        }
-        (Refused::NotANumber, _) => tr!("Not a number").to_owned(),
-        (Refused::Letters { min: 0, max }, _) => tr!("Up to {max} characters", max),
-        (Refused::Letters { min, max }, _) => tr!("From {min} to {max} characters", min, max),
-        (Refused::Contrast, _) => tr!("Text would be hard to read").to_owned(),
-        _ => tr!("Does not fit here").to_owned(),
-    }
-}
 
 /// One line of an open list.
 pub struct Choice {
@@ -556,14 +536,13 @@ impl Settings {
             Key::MonthLimit(id) => {
                 let row = self.known.rows.iter().find(|row| row.profile_id == **id);
                 let limit = row.and_then(|row| row.monthly_limit);
-                let text = limit.map_or_else(String::new, |limit| shown_tokens(limit).to_string());
+                let text = limit.map_or_else(String::new, shown_tokens);
                 plain(tr!("Monthly limit"), tr!("No limit"), text)
             }
             Key::Room(id) => {
                 let room = self.known.budgets.get(id.as_ref());
-                let text = room.map_or_else(String::new, |room| {
-                    shown_tokens(room.usable_context_tokens).to_string()
-                });
+                let text =
+                    room.map_or_else(String::new, |room| shown_tokens(room.usable_context_tokens));
                 plain(tr!("Context size"), "32,768", text)
             }
             Key::Memory(id) => {
@@ -601,7 +580,7 @@ impl Settings {
             Key::Setting(id) => {
                 let id = *id;
                 let setting = find(id).ok_or(tr!("Does not fit here"))?;
-                let value = setting.read(text).map_err(|refused| why(id, refused))?;
+                let value = setting.read(text).map_err(|refused| refused.why(id))?;
                 self.set(id, value, cx);
                 match self.refused.take() {
                     Some((_, why)) => Err(why),
