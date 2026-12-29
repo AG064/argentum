@@ -863,6 +863,7 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::AddAgentHook { .. }
         | AppCommand::RemoveAgentHook { .. }
         | AppCommand::ListAgentHooks
+        | AppCommand::ListCodeServers
         | AppCommand::SetHarnessModule { .. }
         | AppCommand::SetLocalBackendEnabled { .. }
         | AppCommand::BeginOnboarding

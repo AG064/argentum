@@ -120,7 +120,9 @@ impl Shell {
             News::Failed { .. } => true,
             News::Event(event) => matches!(
                 **event,
-                AppEvent::HarnessSnapshotLoaded(_) | AppEvent::ModuleSettingsSnapshot { .. }
+                AppEvent::HarnessSnapshotLoaded(_)
+                    | AppEvent::ModuleSettingsSnapshot { .. }
+                    | AppEvent::CodeServersLoaded { .. }
             ),
             _ => false,
         };

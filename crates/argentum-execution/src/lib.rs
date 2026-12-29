@@ -6,6 +6,10 @@ mod diagnostics;
 #[cfg(feature = "artifact-render")]
 pub use artifact_render::*;
 mod executable;
+pub use executable::{
+    find_extension_program, find_installed_program, find_node_script, find_program,
+    find_toolchain_program,
+};
 mod git;
 mod git_undo;
 mod git_worktree;

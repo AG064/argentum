@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use argentum_domain::{
     added::{AddedKind, AddedProblem, AddedState, AddedTool, AgreedAccess},
+    code::{CodeServer, CODE_CAPABILITY},
     modules::{SearchService, SETTING_SEARCH_ADDRESS, SETTING_SEARCH_SERVICE, WEB_SEARCH},
     AppCommand,
 };
@@ -97,6 +98,8 @@ pub struct Shelf {
     taken: Option<(Text, Vec<Text>)>,
     signs: Vec<Sign>,
     hub: Option<Hub>,
+    /// What the code checks work with, once their page was opened.
+    code_servers: Vec<CodeServer>,
 }
 
 fn turned(module: &str, on: bool) -> Order {
@@ -744,7 +747,19 @@ impl Shelf {
     }
 
     /// Asks for the files of a model that was found there and is opened.
+    /// The language servers of an item, if it works with them.
+    pub fn code_servers(&self, id: &str) -> &[CodeServer] {
+        if id == CODE_CAPABILITY {
+            &self.code_servers
+        } else {
+            &[]
+        }
+    }
+
     pub fn look_at(&mut self, id: &str) -> Vec<Order> {
+        if id == CODE_CAPABILITY {
+            return vec![Order::App(AppCommand::ListCodeServers)];
+        }
         let Some(repo) = self.find(id).and_then(Item::unread) else {
             return Vec::new();
         };
@@ -903,6 +918,7 @@ impl Shelf {
 
     /// Takes which modules are on. Returns what has to be asked because of it.
     pub fn see(&mut self, known: &Known) -> Vec<Order> {
+        self.code_servers.clone_from(&known.code_servers);
         let Some(mut service) = known.search_service().filter(|_| known.harness().is_some()) else {
             return Vec::new();
         };

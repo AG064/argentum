@@ -14,7 +14,7 @@ use crate::{
     turn::{Act, Phase, Step},
     voice::{Reading, Voice},
 };
-use argentum_domain::modules::VoiceChoice;
+use argentum_domain::{code::CODE_TOOL, modules::VoiceChoice};
 
 pub const NOW: i64 = 1_798_200_000_000;
 
@@ -595,6 +595,7 @@ fn wide_answers_are_labeled_as_wide() {
         ("argentum_update", Capability::WriteFiles, false, 0),
         ("desktop_run", Capability::ControlDesktop, false, 2),
         ("extension", Capability::UseExtensions, true, 2),
+        (CODE_TOOL, Capability::ExternalProcess, true, 0),
     ] {
         let id = stage.approval(run, tool, "example.com: read", can);
         let ask = stage.desk.ask().unwrap().clone();

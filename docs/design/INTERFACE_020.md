@@ -103,7 +103,7 @@ three bars, and Argentum itself is the logo.
 | message-circle | A chat, in the search | eye, eye-off | The model reads a message, or not |
 | download | Save to a file | refresh | Load or try again |
 | layout-dashboard | Widgets | arrow-right-left | Web requests; move to another place |
-| git-merge | Bring changes into the project | | |
+| git-merge | Bring changes into the project | code | Code checks |
 
 `scripts/validate-icon-system.ps1` gets a check that every icon used in the
 interface is in the catalog, with one role each.
@@ -242,7 +242,7 @@ taken back from the message that says so, and General has a list of recent chang
 who made each. A group that counts for one project shows the project's name.
 
 A setting appears only when it does something. These wait for their function:
-language, notifications, language server errors, update channel, hands-free voice, and a monthly limit in money. Today's monthly limits are in tokens for each provider, and the page shows them
+language, notifications, update channel, hands-free voice, and a monthly limit in money. Today's monthly limits are in tokens for each provider, and the page shows them
 that way.
 
 Helpers are a module. Their page in the Marketplace says what they do and what they can

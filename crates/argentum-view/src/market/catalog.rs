@@ -8,7 +8,7 @@
 use argentum_domain::{UiMaterial, UiPreferences};
 
 use super::{Area, Entry, Fits, Item, Kind, Need, Run, Sign, Text, Variant};
-use argentum_domain::helpers::HELPERS_CAPABILITY;
+use argentum_domain::{code::CODE_CAPABILITY, helpers::HELPERS_CAPABILITY};
 
 use crate::desk::widgets::WIDGETS;
 
@@ -325,6 +325,20 @@ fn modules() -> Vec<Item> {
         .reaches(vec![
             does(Tools, "Start helpers, which can do what the agent can"),
             does(Sends, "What a helper reads to your model, in requests of its own"),
+        ]),
+        item(
+            Module,
+            CODE_CAPABILITY,
+            "code",
+            "Code checks",
+            "Shows the agent errors and types",
+            "The agent asks the language server of your project what an editor would show you: errors, types, and where a name is used. That is quicker than a build. Argentum brings no language server and uses the ones on this computer.",
+        )
+        .words("lsp language server diagnostics lint errors types references rust typescript python go c++ editor")
+        .reaches(vec![
+            does(Files, "The project"),
+            asks(Programs, "A language server, and what it starts, such as cargo"),
+            asks(Tools, "Check code"),
         ]),
         item(
             Module,
@@ -1084,7 +1098,8 @@ pub fn offered() -> Vec<Item> {
     items.retain_mut(|item| {
         item.variants.retain(|one| PROGRAMS || !is_program(one));
         let model = item.kind == Kind::Model || item.id == ENGINE;
-        !item.variants.is_empty() && (MODELS || !model)
+        let code = item.id == CODE_CAPABILITY;
+        !item.variants.is_empty() && (MODELS || !model) && (PROGRAMS || !code)
     });
     items
 }

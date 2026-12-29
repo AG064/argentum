@@ -2428,6 +2428,7 @@ impl UiHandle {
             }
             // Hooks and widgets are shown in the new window only.
             AppEvent::AgentHooksSnapshot { .. }
+            | AppEvent::CodeServersLoaded { .. }
             | AppEvent::WidgetsLoaded { .. }
             | AppEvent::WidgetRead(_) => {}
             AppEvent::ApprovalGrantsSnapshot { grants, coverage } => {

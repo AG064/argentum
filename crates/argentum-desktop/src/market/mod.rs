@@ -11,7 +11,7 @@ mod sheet;
 
 use argentum_view::{
     desk::{Order, widgets::WIDGETS},
-    domain::helpers::HELPERS_CAPABILITY,
+    domain::{code::CODE_CAPABILITY, helpers::HELPERS_CAPABILITY},
     hooks::HOOKS,
     market::{By, ENGINE, Item, Kind, Need, Refused, Review, Shelf, Text, Variant},
     settings::Place,
@@ -235,6 +235,14 @@ impl Market {
         self.moved = None;
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// The owner is back in the window, and may have installed what a page misses.
+    pub fn came_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.item.clone().filter(|id| id == CODE_CAPABILITY) {
+            let orders = self.change(cx, |shelf| shelf.look_at(&id));
+            self.send(orders, cx);
+        }
     }
 
     fn leave_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {

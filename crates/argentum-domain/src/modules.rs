@@ -402,6 +402,26 @@ pub const HELPERS: ModuleManifest = ModuleManifest {
     surfaces: &[],
 };
 
+/// What the language servers of this computer say about the project. See `crate::code`.
+pub const CODE_CHECKS: ModuleManifest = ModuleManifest {
+    id: "code-checks",
+    capability_id: crate::code::CODE_CAPABILITY,
+    existing_capability: false,
+    label: "Code checks",
+    summary: "The agent sees errors, types and uses as an editor shows them, before it runs a build. It uses the language servers that are on this computer. Each one asks before it starts.",
+    access: Some("The project, and programs that a language server starts to read it, such as cargo"),
+    permissions: &[Capability::ExternalProcess],
+    tools: &[ModuleToolSpec {
+        name: crate::code::CODE_TOOL,
+        title: "Check code",
+        summary: "Ask the language server about files of the project. With paths alone: errors and warnings in them, after your changes, and what is wrong elsewhere. With one path and a symbol in it: its type, where it is defined and where it is used. Quicker than a build. The first call of a project can take a minute.",
+        risk: ToolRisk::Process,
+        requires_approval: true,
+    }],
+    settings: &[],
+    surfaces: &[],
+};
+
 /// How Argentum sounds, from the saved settings of this module.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VoiceChoice {
@@ -443,6 +463,7 @@ pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[
     PAGE_READER,
     WIDGETS,
     HELPERS,
+    CODE_CHECKS,
 ];
 
 /// Whether a capability is the switch of a module on the Modules page. The rest

@@ -4378,6 +4378,7 @@ async fn run_harness_command(
                     }
                     return Ok(());
                 }
+                HarnessAction::CodeServers => return print_code_servers(host, json).await,
                 HarnessAction::Hook(HookCliAction::List) => print_hooks(host, json).await?,
                 HarnessAction::Hook(HookCliAction::Add(hook)) => {
                     let command = AppCommand::AddAgentHook { hook };
@@ -5618,6 +5619,27 @@ fn print_permissions(host: &CommandHost, json: bool) -> Result<(), Box<dyn std::
             };
             println!("  {} [{}]: {}", profile.id, state, profile.detail);
         }
+    }
+    Ok(())
+}
+
+async fn print_code_servers(
+    host: &CommandHost,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let client = host.client();
+    let mut events = client.subscribe();
+    client.dispatch(AppCommand::ListCodeServers).await?;
+    let servers = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            argentum_domain::AppEvent::CodeServersLoaded { servers } => Some(servers),
+            _ => None,
+        })
+        .ok_or("the list of language servers did not arrive")?;
+    if json {
+        println!("{}", serde_json::json!({ "code_servers": servers }));
+    } else {
+        print!("{}", argentum_cli::code_servers::list(&servers));
     }
     Ok(())
 }
@@ -8652,6 +8674,7 @@ enum VoiceAction {
 #[derive(Debug)]
 enum HarnessAction {
     Hook(HookCliAction),
+    CodeServers,
     SetBackend {
         enabled: bool,
     },
@@ -10985,6 +11008,13 @@ where
                 };
                 Ok(Arguments::Harness { options, action: HarnessAction::SetModule { module_id, action }, json })
             }
+            Some("code-servers") if harness_target.is_none() && harness_visibility.is_none() => {
+                Ok(Arguments::Harness {
+                    options,
+                    action: HarnessAction::CodeServers,
+                    json,
+                })
+            }
             Some("status") if harness_target.is_none() && harness_visibility.is_none() => {
                 Ok(Arguments::Harness {
                     options,
@@ -12112,6 +12142,7 @@ argentum harness surface SURFACE show|hide [OPTIONS]\n  \
 argentum harness execution PROFILE_ID [OPTIONS]\n  \
 argentum harness capability CAPABILITY_ID enable|disable [OPTIONS]\n  \
 argentum harness module-setting MODULE_ID KEY=VALUE [OPTIONS]\n  \
+argentum harness code-servers [OPTIONS]\n  \
 argentum harness hook list|remove ID|add ID --point POINT -- PROGRAM [ARG...] [OPTIONS]
   \
 argentum harness backend enable|disable [OPTIONS]\n  \
@@ -13866,6 +13897,15 @@ mod tests {
                 ..
             }
         ));
+        assert!(matches!(
+            parse_args(["harness", "code-servers", "--json"]).expect("code servers"),
+            Arguments::Harness {
+                action: HarnessAction::CodeServers,
+                json: true,
+                ..
+            }
+        ));
+        assert!(parse_args(["harness", "code-servers", "rust"]).is_err());
         assert!(matches!(
             parse_args(["harness", "profile", "review"]).expect("harness profile"),
             Arguments::Harness {

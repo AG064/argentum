@@ -1253,6 +1253,7 @@ impl Market {
         }
         page.extend(self.saved(item, &variant, cx));
         page.extend(self.tools(item, cx));
+        page.extend(self.languages(item, cx));
         if !variant.access.is_empty() {
             page.push(section(
                 "Can reach",
@@ -1629,6 +1630,35 @@ impl Market {
             .map(|tool| self.tool_row(&item.id, tool, cx))
             .collect();
         Some(section("Tools", some, panel(rows, cx), cx))
+    }
+
+    /// The languages that the agent can check, and where to get what is missing.
+    fn languages(&self, item: &Item, cx: &App) -> Option<AnyElement> {
+        let look = theme(cx).clone();
+        let servers = self.shelf.read(cx).code_servers(&item.id);
+        if servers.is_empty() {
+            return None;
+        }
+        let rows = servers.iter().map(|one| {
+            let (server, home) = (SharedString::from(one.server.clone()), one.home.clone());
+            let state = if one.found {
+                div()
+                    .id(SharedString::from(format!("language {}", one.language)))
+                    .role(Role::Label)
+                    .aria_value(server.clone())
+                    .text_size(look.size(13.))
+                    .text_color(look.text_2)
+                    .child(server)
+            } else {
+                let id = SharedString::from(format!("get {server}"));
+                button(id, format!("Get {server}"), cx)
+                    .child(icon_at("external-link", px(13.), look.text_3))
+                    .on_click(move |_, _, cx| cx.open_url(&home))
+            };
+            row(name(one.language.clone(), None, cx), state, cx).into_any_element()
+        });
+        let rows = rows.collect();
+        Some(section("Languages", None, panel(rows, cx), cx))
     }
 
     fn tool_row(&self, item: &Text, tool: AddedTool, cx: &mut Context<Self>) -> AnyElement {

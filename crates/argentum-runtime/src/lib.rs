@@ -666,6 +666,8 @@ pub struct RuntimeService {
     trajectory_enabled: Arc<AtomicBool>,
     steering: Arc<Mutex<steering::SteeringControl>>,
     helpers: Arc<Mutex<helpers::HelperControl>>,
+    /// The language servers that run for this project and its worktrees.
+    code_servers: Arc<argentum_modules::code::CodeServers>,
     worktrees: Arc<worktrees::WorktreeControl>,
 }
 
@@ -826,6 +828,10 @@ fn parallel_read_tool_name(name: &str) -> bool {
             | argentum_domain::modules::WEB_SEARCH_TOOL
             | argentum_domain::helpers::HELPER_TOOL
     )
+}
+
+fn of_module(request: &ToolRequest) -> bool {
+    matches!(request.input, ToolInput::Module { .. })
 }
 
 /// Inputs that only read. Writes, commands, web requests and approvals never take
@@ -1119,7 +1125,7 @@ impl RuntimeService {
         // Module tools are always registered. Each one is offered to the model
         // and admitted only while its module's capability is on in the policy.
         let mut tools = tools;
-        argentum_modules::register_module_tools(&mut tools);
+        let code_servers = argentum_modules::register_module_tools(&mut tools);
         let runtime = Self {
             diagnostics: diagnostics::DiagnosticCapture::default(),
             harness_publication: Arc::new(Mutex::new(())),
@@ -1176,6 +1182,7 @@ impl RuntimeService {
             trajectory_enabled: Arc::new(AtomicBool::new(true)),
             steering: Arc::new(Mutex::new(steering::SteeringControl::default())),
             helpers: Arc::default(),
+            code_servers,
             worktrees: Arc::default(),
             #[cfg(feature = "extensions")]
             extension_owner: Arc::default(),
@@ -1257,6 +1264,7 @@ impl RuntimeService {
             trajectory_enabled: Arc::new(AtomicBool::new(true)),
             steering: Arc::new(Mutex::new(steering::SteeringControl::default())),
             helpers: Arc::default(),
+            code_servers: Arc::default(),
             worktrees: Arc::default(),
             #[cfg(feature = "extensions")]
             extension_owner: Arc::default(),
@@ -1455,6 +1463,7 @@ impl RuntimeService {
             return Err(RuntimeError::ShutdownPendingRuns(active_run_count));
         }
 
+        self.code_servers.stop_all().await;
         #[cfg(feature = "extensions")]
         if let Some(owner) = self.extension_owner.get() {
             owner.shutdown().await?;
@@ -2679,6 +2688,10 @@ impl RuntimeService {
     ) -> Result<(), RuntimeError> {
         use tracing::instrument::WithSubscriber;
         let inspect = matches!(command, AppCommand::ListHarnessState);
+        let takes_back = matches!(
+            command,
+            AppCommand::RevokeApprovalGrant { .. } | AppCommand::RevokeStandingApproval { .. }
+        );
         if !inspect {
             self.diagnostics
                 .record("command_started", "argentum.runtime", None, "INFO", None);
@@ -2693,6 +2706,7 @@ impl RuntimeService {
         } else {
             operation.await
         };
+        self.end_code_servers(takes_back).await;
         if !inspect {
             self.diagnostics.record(
                 if result.is_ok() {
@@ -3354,6 +3368,7 @@ impl RuntimeService {
                 self.remove_agent_hook(&hook_id)
             }
             AppCommand::ListAgentHooks => self.publish_agent_hooks(),
+            AppCommand::ListCodeServers => self.publish_code_servers().await,
             AppCommand::SetModuleSetting {
                 module_id,
                 key,
@@ -8594,6 +8609,9 @@ The reply stream broke. Retrying (attempt {} of {}).
                 }
                 Ok(Err(error)) => {
                     let content = tool_feedback::process_failure(&error)
+                        .or_else(|| {
+                            tool_feedback::module_failure(&error).filter(|_| of_module(&request))
+                        })
                         .or_else(|| tool_feedback::extension_failure(&error))
                         .unwrap_or_else(|| {
                             "Tool execution failed inside the active security boundary.".into()
@@ -11137,6 +11155,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         let tool_name = self.tool_descriptor(&request)?.id;
         let hook_seed = request.call_id;
         let hook_run = request.run_id;
+        let of_module = of_module(&request);
         let before = self
             .run_owner_hooks(
                 HookPoint::BeforeTool,
@@ -11186,6 +11205,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                 };
                 feedback
                     .or_else(|| tool_feedback::process_failure(&error))
+                    .or_else(|| tool_feedback::module_failure(&error).filter(|_| of_module))
                     .or_else(|| tool_feedback::extension_failure(&error))
                     .unwrap_or_else(|| {
                     serde_json::json!({
@@ -11605,16 +11625,31 @@ The reply stream broke. Retrying (attempt {} of {}).
         // A failed call says why in its trace, so the tool panel and chat show
         // the same reason the model receives: a refused rule, a missing
         // program, a spawn failure, or the exit code.
+        let failure = |error: &ToolError| {
+            tool_feedback::failure_reason(error)
+                .or_else(|| tool_feedback::module_reason(error).filter(|_| of_module(&request)))
+        };
         let failure_note = match &result {
-            Err(error) => tool_feedback::failure_reason(error),
+            Err(error) => failure(error),
             Ok(_) if evidence.outcome == ExecutionOutcome::Failed => evidence
                 .exit_code
                 .map(|code| format!("Exited with code {code}.")),
             Ok(_) => None,
         };
-        let summary = match failure_note {
-            Some(note) => format!("{summary} {note}"),
-            None => summary,
+        let summary = match (&request.input, failure_note) {
+            // What it looked at, and what came of it.
+            (ToolInput::Module { tool, arguments }, note)
+                if tool == argentum_domain::code::CODE_TOOL =>
+            {
+                let words = argentum_domain::code::CodeCall::read(arguments)
+                    .map_or_else(|_| summary, |call| call.words());
+                match note.or_else(|| result.as_ref().ok().map(|result| result.summary.clone())) {
+                    Some(note) => format!("{words}\n\n{note}"),
+                    None => words,
+                }
+            }
+            (_, Some(note)) => format!("{summary} {note}"),
+            (_, None) => summary,
         };
         self.emit(AppEvent::ToolFinished(ToolTrace {
             id: request.call_id,
@@ -11693,7 +11728,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             .err()
             .filter(|error| tool_feedback::invalid_input_feedback(error, None).is_none())
         {
-            let message = match tool_feedback::failure_reason(error) {
+            let message = match failure(error) {
                 Some(reason) => format!("Tool call failed: {reason}"),
                 None => "Tool execution failed inside the active security boundary.".into(),
             };
@@ -15437,6 +15472,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::ApprovalGrantsSnapshot { .. }
         | AppEvent::StandingApprovalsLoaded { .. }
         | AppEvent::AgentHooksSnapshot { .. }
+        | AppEvent::CodeServersLoaded { .. }
         | AppEvent::ExecutionAuditSnapshot { .. }
         | AppEvent::VerificationEvidenceSnapshot { .. }
         | AppEvent::VerificationRunnersSnapshot { .. }
@@ -15625,6 +15661,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ApprovalGrantsSnapshot { .. }
         | AppEvent::StandingApprovalsLoaded { .. }
         | AppEvent::AgentHooksSnapshot { .. }
+        | AppEvent::CodeServersLoaded { .. }
         | AppEvent::ExecutionAuditSnapshot { .. }
         | AppEvent::VerificationEvidenceSnapshot { .. }
         | AppEvent::VerificationRunnersSnapshot { .. }
@@ -15672,6 +15709,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
 mod tests {
     mod approval_tests;
     mod aside_tests;
+    mod code_tests;
     mod compaction_accounting_tests;
     mod endless_session_tests;
     mod goal_composer_tests;
@@ -19494,8 +19532,8 @@ mod tests {
         );
         assert_eq!(
             runtime.tool_count(),
-            // 28 built-in tools, the three Web module tools and the widgets.
-            32 + usize::from(cfg!(feature = "extensions"))
+            // 28 built-in tools, the three Web module tools, the widgets and code checks.
+            33 + usize::from(cfg!(feature = "extensions"))
                 + 8 * usize::from(cfg!(feature = "desktop-control"))
         );
         assert!(runtime
@@ -20667,9 +20705,9 @@ mod tests {
             requests[0].tools.len(),
             runtime.tools.descriptors().len() + 3
                 - 1
-                // The three Web module tools and the widgets are registered, but
-                // their modules are off by default, so they are not offered.
-                - 4
+                // The three Web module tools, the widgets and code checks are registered,
+                // but their modules are off by default, so they are not offered.
+                - 5
                 - usize::from(cfg!(feature = "extensions"))
                 - 8 * usize::from(cfg!(feature = "desktop-control"))
                 - hidden_by_workspace(

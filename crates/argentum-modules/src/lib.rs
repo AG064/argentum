@@ -18,6 +18,7 @@ use argentum_tools::{AgentTool, ToolContext, ToolError, ToolRegistry, ToolResult
 use async_trait::async_trait;
 use serde_json::Value;
 
+pub mod code;
 pub mod hooks;
 mod web;
 pub mod widgets;
@@ -59,6 +60,7 @@ pub fn module_tools() -> Vec<Arc<dyn ModuleTool>> {
         Arc::new(web::WebSearch),
         Arc::new(web::WebRequest),
         Arc::new(widgets::Widgets),
+        Arc::new(code::InspectCode::default()),
     ]
 }
 
@@ -111,11 +113,16 @@ pub fn descriptor(tool: &dyn ModuleTool) -> ToolDescriptor {
 }
 
 /// Add every module tool to a registry. A tool is offered to the model only
-/// while its module's capability is on in the persisted policy.
-pub fn register_module_tools(registry: &mut ToolRegistry) {
+/// while its module's capability is on in the persisted policy. The language servers
+/// that the tools start belong to who holds the answer.
+pub fn register_module_tools(registry: &mut ToolRegistry) -> Arc<code::CodeServers> {
+    let servers = Arc::<code::CodeServers>::default();
     for tool in module_tools() {
         registry.register(ModuleToolAdapter(tool));
     }
+    let checks = code::InspectCode::with(Arc::clone(&servers));
+    registry.register(ModuleToolAdapter(Arc::new(checks)));
+    servers
 }
 
 struct ModuleToolAdapter(Arc<dyn ModuleTool>);

@@ -3,7 +3,9 @@
 
 //! Lists the owner keeps: what is allowed for good, the providers and the projects.
 
-use argentum_domain::{AppEvent, AuditId};
+use std::sync::Arc;
+
+use argentum_domain::{code::CODE_CAPABILITY, AppEvent, AuditId, SandboxScope};
 use argentum_store::{PairedDeviceRecord, StoreError};
 
 use super::{now, valid_provider_id, RuntimeError, RuntimeService};
@@ -13,6 +15,34 @@ impl RuntimeService {
         let approvals = self.store.standing_approvals(self.project_id, now())?;
         self.publish_transient(AppEvent::StandingApprovalsLoaded { approvals });
         Ok(())
+    }
+
+    pub(super) async fn publish_code_servers(&self) -> Result<(), RuntimeError> {
+        let running = Arc::clone(&self.code_servers);
+        let project = self.workspace.root().to_path_buf();
+        let servers = tokio::task::spawn_blocking(move || running.list(&project))
+            .await
+            .unwrap_or_default();
+        self.publish_transient(AppEvent::CodeServersLoaded { servers });
+        Ok(())
+    }
+
+    /// Ends the language servers when an approval was taken back, or when the settings
+    /// no longer let one start.
+    pub(super) async fn end_code_servers(&self, takes_back: bool) {
+        if self.code_servers.is_idle() {
+            return;
+        }
+        let allowed = !takes_back
+            && self.load_execution_policy().is_ok_and(|policy| {
+                policy.sandbox_scope != SandboxScope::ReadOnly
+                    && self.with_harness(|harness| {
+                        harness.capability_is_enabled(&policy, CODE_CAPABILITY)
+                    })
+            });
+        if !allowed {
+            self.code_servers.stop_all().await;
+        }
     }
 
     /// Takes back every part of one answer of the owner.

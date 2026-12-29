@@ -10,13 +10,15 @@ license.workspace = true
 [dependencies]
 argentum-browser.workspace = true
 argentum-domain.workspace = true
+argentum-execution.workspace = true
 argentum-security.workspace = true
 argentum-tools.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 argentum-workspaces.workspace = true
 tempfile.workspace = true
-tokio-util.workspace = true

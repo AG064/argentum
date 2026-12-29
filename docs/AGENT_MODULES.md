@@ -83,8 +83,42 @@ module adds a manifest and an implementation, not new branches in the runtime.
 | 5 | `helpers` | Built. See below |
 | 6 | Hooks | Built. Owner-written commands before or after a tool, at run start and at run stop. See Hooks below |
 | 7 | Worktree per session | Built, as a choice for each chat and not as a module. See [Chats in a worktree](CLI_GUIDE.md#sessions-in-a-worktree) |
-| 8 | Language server diagnostics | Planned for 0.1.5. A language server runs as an approved process and reports errors, types and symbols |
+| 8 | `code-checks` | Built. See Code checks below |
 | 9 | Scheduled tasks, approval reviewer, run timeline, fork and replay | Planned for a later release. The reviewer only suggests and never grants |
+
+## Code checks
+
+`code-checks` (`module.code-checks`) gives the agent one tool, `inspect_code`. With paths
+alone it answers with the errors and warnings in these files and in the rest of the project.
+With one path and a symbol in it, it answers with its type, where it is defined and where it
+is used. The answers come from the language server of the project's language:
+
+| Language | Server | Where it is looked for |
+| --- | --- | --- |
+| Rust | rust-analyzer | The active Rust toolchains, then the Rust extension of VS Code |
+| TypeScript and JavaScript | TypeScript 7, or typescript-language-server | Global npm packages |
+| Python | Pyright | `PATH`, then global npm packages |
+| Go | gopls | `PATH` |
+| C and C++ | clangd | `PATH`, then `Program Files` |
+
+What holds for it:
+
+- Argentum brings no language server and downloads none. Its page in the Marketplace links
+  to the maker of each one that is missing. It never looks for one inside the project.
+- A language server is a program with the access of your account, and it can start others:
+  rust-analyzer builds the project and runs its build scripts and macros. So each server
+  asks before it starts, unless your permissions let programs run without a question.
+  "Always allow" covers this server in this project and nothing else.
+- What a server says is untrusted data. Argentum opens nothing that it names, and refuses
+  every change that it asks for.
+- At most three run at the same time. One ends after 15 minutes without a question, when you
+  turn the module off or take its approval back, when the permissions become read-only, when
+  its worktree is removed, and with Argentum.
+- It runs in the folder that the chat works in, with a limit on its processes and memory.
+- Only Windows can hold it to these limits so far. On other systems the module is not
+  offered, and the tool says why.
+
+`argentum harness code-servers` and `/code` in `argentum chat` list what is on this computer.
 
 ## Tools that need the runtime
 

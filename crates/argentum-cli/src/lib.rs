@@ -3,6 +3,7 @@
 
 pub mod attach_input;
 pub mod clipboard;
+pub mod code_servers;
 #[cfg(all(windows, feature = "desktop-control"))]
 mod desktop_question;
 #[cfg(feature = "extensions")]
@@ -4490,6 +4491,8 @@ mod tests {
             // Widgets change only the window, and what they read is asked on its own.
             let needs = if descriptor.id == argentum_domain::widgets::WIDGETS_TOOL {
                 vec![]
+            } else if descriptor.id == argentum_domain::code::CODE_TOOL {
+                vec![Capability::ExternalProcess]
             } else {
                 vec![Capability::Network]
             };

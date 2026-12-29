@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use argentum_domain::{
     added::{AddedItem, AddedKind, AddedState},
+    code::CODE_CAPABILITY,
     modules::{DESKTOP_CAPABILITY, FIRST_PARTY_MODULES},
     AppCommand, AppEvent, Capability, HarnessExecutionPolicy, LayoutProfile,
 };
@@ -730,6 +731,7 @@ fn only_what_works_on_this_system_is_offered() {
     let has = |id: &str| offered.iter().any(|item| item.id == id);
     assert_eq!(has(ENGINE), cfg!(windows));
     assert_eq!(has("model.qwen3.5-4b"), cfg!(windows));
+    assert_eq!(has(CODE_CAPABILITY), PROGRAMS);
     assert!(has("server.context7") && has("module.web-search") && has("theme.gruvbox"));
     assert!(offered.iter().all(|item| !item.variants.is_empty()));
 }

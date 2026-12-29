@@ -703,6 +703,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "harness",
+        &["harness", "code-servers"],
+        "List the language servers that the code checks can use on this computer",
+        Gate::None,
+        false,
+    ),
+    cmd(
+        "harness",
         &["harness", "backend"],
         "Enable or disable a local backend",
         Gate::None,

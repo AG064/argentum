@@ -8,6 +8,7 @@
 //! labels say which.
 
 use argentum_domain::{
+    code::CODE_TOOL,
     modules::{WEB_FETCH_TOOL, WEB_REQUEST_TOOL, WEB_SEARCH_TOOL},
     ApprovalId, ApprovalRequest, ApprovalScope, Capability, RunId, SessionId,
 };
@@ -22,6 +23,8 @@ pub enum Kind {
     App,
     /// A tool of a connected server.
     Server,
+    /// A language server of this computer.
+    Code,
     Other,
 }
 
@@ -59,6 +62,7 @@ impl Ask {
             "extension" => Kind::Server,
             _ if has(Capability::ControlDesktop) => Kind::Computer,
             WEB_FETCH_TOOL | WEB_SEARCH_TOOL | WEB_REQUEST_TOOL => Kind::Web,
+            CODE_TOOL => Kind::Code,
             _ if has(Capability::WriteFiles) => Kind::Files,
             _ => Kind::Other,
         };
@@ -82,6 +86,7 @@ impl Ask {
                 Some((server, _)) => format!("Use {server}?"),
                 None => "Use a connected server?".to_owned(),
             },
+            (Kind::Code, _) => "Use this language server?".to_owned(),
             (Kind::Other, _) => format!("{}?", request.action.trim_end_matches(['.', '?'])),
         };
         let mut notes = Vec::new();
@@ -150,6 +155,11 @@ impl Ask {
                 covers: format!("{tool} in this project, with any input"),
                 scope: ApprovalScope::Action,
             }),
+            Kind::Code => Some(Offer {
+                label: "Always allow",
+                covers: format!("{} in this project", request.target),
+                scope: ApprovalScope::Action,
+            }),
             // The same edit does not come twice, so a lasting answer would do nothing.
             _ => None,
         };
@@ -161,8 +171,9 @@ impl Ask {
                 every(ApprovalScope::Session, "Allow in this chat", "chat"),
             ],
             // The runtime narrows a longer answer for the web to this address, and each
-            // change to the settings is asked for on its own.
-            Kind::Web | Kind::App => Vec::new(),
+            // change to the settings is asked for on its own. What starts a language
+            // server for a chat would allow every program with it.
+            Kind::Web | Kind::App | Kind::Code => Vec::new(),
         };
         Self {
             id: request.id,

@@ -107,6 +107,38 @@ pub(super) fn failure_reason(error: &ToolError) -> Option<String> {
     value["error"].as_str().map(str::to_owned)
 }
 
+/// Why a tool of a module failed, in its own words. It is kept with the session, and can
+/// name an address or repeat what a program said, so what looks like a secret is hidden.
+pub(super) fn module_reason(error: &ToolError) -> Option<String> {
+    let ToolError::Execution(reason) = error else {
+        return None;
+    };
+    let reason: String = reason
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|letter| !letter.is_control())
+        .take(1000)
+        .collect();
+    let reason = argentum_domain::secret_mask::mask_command(&reason);
+    (!reason.is_empty()).then_some(reason)
+}
+
+/// The same for the model. Part of the text can come from a page or a program.
+pub(super) fn module_failure(error: &ToolError) -> Option<String> {
+    let reason = module_reason(error)?;
+    Some(
+        serde_json::json!({
+            "success": false,
+            "outcome": "tool_failed",
+            "reason_untrusted": reason,
+            "can_grant_authority": false,
+        })
+        .to_string(),
+    )
+}
+
 /// The rule a refused argument or command broke, named without its value.
 fn process_rule(error: &argentum_tools::ProcessError) -> Option<&'static str> {
     use argentum_tools::ProcessError;
@@ -1048,6 +1080,23 @@ fn correction_from_issue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reason_of_a_module_keeps_its_words_and_hides_keys() {
+        let reason = |text: &str| module_reason(&ToolError::Execution(text.into()));
+        let plain = "gopls is not on this computer. The user can get it at https://go.dev/gopls/.";
+        assert_eq!(reason(plain).as_deref(), Some(plain));
+        let key = format!("sk-{}", "a1B2".repeat(8));
+        let told = reason(&format!(
+            "the request failed: https://a.example/?api_key={key}"
+        ));
+        let told = told.expect("a reason");
+        assert!(
+            told.starts_with("the request failed") && !told.contains(&key),
+            "{told}"
+        );
+        assert_eq!(reason("\n \t"), None);
+    }
 
     #[test]
     fn recovery_read_is_bounded_observation_without_obsolete_mutation_fields() {

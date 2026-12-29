@@ -384,7 +384,9 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
   parallel chats in one repository do not collide. You choose it before the first message
   or for every new chat, bring the changes into the project with a click, and can take
   them back.
-- **Language server diagnostics:** errors, types and symbols for the agent.
+- **Language server diagnostics:** errors, types and symbols for the agent. Done: the Code
+  checks module, off until you turn it on, with the language servers that are on your
+  computer. Windows only so far.
 - **Skills in the marketplace:** a public catalog the project publishes, with
   each skill's source, checksum and what it can do. No account and no
   telemetry; nothing installs without your approval, and installing grants

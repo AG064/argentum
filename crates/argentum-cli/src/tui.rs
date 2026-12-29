@@ -316,6 +316,8 @@ pub struct TuiState {
     asides: aside::Asides,
     widgets: widgets::Widgets,
     trees: worktree::Trees,
+    /// The list of language servers was asked for here.
+    code_servers_asked: bool,
     pending_approval: Option<ApprovalRequest>,
     session_approvals: BTreeMap<argentum_domain::SessionId, ApprovalRequest>,
     followups: queue::FollowUps,
@@ -414,6 +416,7 @@ impl TuiState {
             asides: aside::Asides::default(),
             widgets: widgets::Widgets::default(),
             trees: worktree::Trees::default(),
+            code_servers_asked: false,
             pending_approval: None,
             session_approvals: BTreeMap::new(),
             followups: queue::FollowUps::default(),
@@ -1109,6 +1112,11 @@ impl TuiState {
             }
             AppEvent::WidgetsLoaded { widgets, change } => self.widgets_loaded(widgets, change),
             AppEvent::WidgetRead(reading) => self.widget_read(&reading),
+            AppEvent::CodeServersLoaded { servers } => {
+                if std::mem::take(&mut self.code_servers_asked) {
+                    self.append_system(crate::code_servers::list(&servers).trim_end());
+                }
+            }
             AppEvent::RecapChanged {
                 session_id,
                 recap,
@@ -2102,7 +2110,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /recap [off|1|4|24] /undo [N] /worktree [on|off|bring|take-back|remove|always|never] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /recap [off|1|4|24] /undo [N] /worktree [on|off|bring|take-back|remove|always|never] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /code /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -2266,6 +2274,10 @@ impl TuiState {
             }
             "/btw" => self.aside_command(prompt),
             "/widgets" => self.widgets_command(prompt),
+            "/code" => {
+                self.code_servers_asked = true;
+                TuiAction::Dispatch(AppCommand::ListCodeServers)
+            }
             "/compact" => {
                 let argument = parts.next();
                 if argument == Some("at") {
