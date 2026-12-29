@@ -1,41 +1,50 @@
-# Choose and add a provider
+# Choose a model
 
-A provider is the service that runs the model: a hosted API such as DeepSeek, an
-aggregator such as OpenRouter, a server on your computer, or any
-OpenAI-compatible server. Argentum has more than 40 presets.
+Argentum works with the model you choose: from a ChatGPT plan, from one of more than 40
+providers, or on your own computer. The model must be able to call tools to work as an
+agent. Nearly all current ones can.
 
-## Which one to pick
+## Which way suits you
 
-- **Tested with Argentum:** DeepSeek (Windows and Android) and OpenCode Go
-  (Windows).
-- **Supported, not yet tested:** Anthropic, OpenAI, Azure OpenAI, Google Gemini,
-  OpenRouter, Groq, Mistral, xAI and the other hosted entries. They are listed on
-  the Testing tab.
-- **On your computer:** llama.cpp, LM Studio, Ollama and vLLM. See
-  [run a local model](local-models.md).
-- **Not supported:** Amazon Bedrock and Google Vertex AI, because they need a cloud
-  sign-in instead of an API key.
+| You have | Choose |
+| --- | --- |
+| A ChatGPT Plus or Pro plan | **ChatGPT**, and sign in with your browser |
+| A key from a provider | The provider in the list. DeepSeek, OpenCode Go and OpenRouter are tested with Argentum, and the others should work |
+| A graphics card with 8 GB or more | [A model on this computer](local-models.md) |
+| A server of your own | **Your own server**, with its address and the name of the model |
 
-The model must support tool calling to work as a coding agent.
+Amazon Bedrock and Google Vertex AI are not supported, because they need a cloud sign-in
+instead of a key.
 
-## Add a provider in the app
+## Add a provider
 
-1. Open Settings > Providers.
+1. Open **Settings > Models > Add a provider**.
+2. Choose the provider. **Get a key** opens the page where it gives you one.
+3. Paste the key and press **Add**.
 
-   ![The Providers page in Settings](images/settings-providers.png)
+![Adding a provider](images/add-provider.webp)
 
-2. Pick a preset from the catalog. **Show all providers** lists every entry.
+The key goes to the credential store of your system. It is never shown again and is only
+sent to the address of its own provider. **Test** on the page of the provider checks the
+connection.
 
-   ![The provider catalog](images/settings-catalog.png)
+## Choose the model
 
-3. Paste the API key when asked. The key goes straight to Windows Credential
-   Manager or the Android Keystore, and the field is cleared. A key is only ever
-   sent to its own provider's address.
-4. Choose a model with the model chooser next to the composer.
+Click the model in the message box. The list shows the models of all your providers, with
+their prices where they are known, and the thinking level below.
 
-   ![The model chooser](images/provider-menu.png)
+![The list of models](images/models.webp)
 
-## Add a provider from the command line
+## A model for each task
+
+**Settings > Models > For each task** can use a cheaper model for simple work: for later
+requests of a run, for summaries, for the names of chats, for helpers, or a larger one for
+plans. What is not set uses the model of the chat.
+
+If you choose a model of another provider, that provider receives what the task needs, and
+the row says so.
+
+## In a terminal
 
 ```powershell
 argentum provider presets
@@ -44,18 +53,6 @@ argentum provider credential set deepseek
 argentum provider select deepseek
 ```
 
-`provider credential set` reads the key from standard input. You can also set the
-environment variable listed for the preset, such as `DEEPSEEK_API_KEY`. Never put a
-key in a command line.
-
-## Your own server
-
-Choose **OpenAI compatible** and give its address, model name and context size.
-Keys are stored only for the presets, so this works with servers that need no key.
-If the server's model list reports a context size, Argentum uses it. A size you set in
-Settings > Providers > **Budget and context** always wins.
-
-Every preset, with its address, default model and key variable, is in
+`provider credential set` reads the key from standard input. Never put a key into a command
+line. Every provider with its address and default model is in
 [Providers](https://github.com/AG064/argentum/blob/development/docs/PROVIDERS.md).
-ChatGPT plans use a browser sign-in from the command line:
-[ChatGPT sign-in](https://github.com/AG064/argentum/blob/development/docs/CHATGPT_SIGN_IN.md).

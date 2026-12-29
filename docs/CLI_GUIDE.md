@@ -475,7 +475,7 @@ take `--json`.
 The llama.cpp runtime and each model quantization are separate, optional downloads. Nothing
 downloads unless you run the command that downloads it, and each command shows its source,
 size, checks and destination first. The files, pins and checks are the same as in the
-desktop app's Settings > Providers (see `docs/LOCAL_MODEL_ADDON.md`).
+desktop app's Marketplace (see `docs/LOCAL_MODEL_ADDON.md`).
 
 ```powershell
 & $exe local status [--json]
@@ -594,17 +594,17 @@ Two devices on the same network can be paired, for example your phone and your P
 Pairing only lets them recognize each other. It grants no permission: settings, keys and
 approvals stay on each device.
 
-1. On one device, start waiting: in the app, Settings > Devices > Wait for a device, or
+1. On one device, start waiting: in the app, open Settings > Devices, or
    `argentum device pair --listen` in a terminal. It shows the address to connect to.
-2. On the other, connect to that address: enter it under Settings > Devices and press
-   Connect, or run `argentum device pair --connect 192.168.0.3:47910 --name Phone`.
+2. On the other, connect to that address: enter it under Settings > Devices > Pair a
+   device, or run `argentum device pair --connect 192.168.0.3:47910 --name Phone`.
 3. Both devices show the same six digits. Confirm only when they match.
 
 `device list` shows paired devices and `device forget FINGERPRINT` removes one. In the app,
 paired devices are listed under Settings > Devices with a Forget button.
 
-To control the app from a paired computer, turn on "Let paired devices control this app"
-under Settings > Devices. The app shows the address it listens on, port 47911 by default.
+To control the app from a paired computer, turn on "Let paired devices control
+Argentum" under Settings > Devices. The app shows the address it listens on, port 47911 by default.
 Then, on the computer:
 
 ```powershell

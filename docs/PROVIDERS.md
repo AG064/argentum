@@ -1,6 +1,6 @@
 # Providers
 
-Argentum ships with presets for the providers below. Pick one in Settings > Providers,
+Argentum ships with presets for the providers below. Add one in Settings > Models,
 or with `argentum provider add PRESET` in the terminal. Every preset can be changed:
 the address, the model, and the context size are yours to set.
 
@@ -8,8 +8,8 @@ API keys are stored in the system credential store (Windows Credential Manager o
 Android Keystore). Each key is only sent to the address of its own provider. In the
 terminal you can also give a key through the environment variable listed for it.
 
-DeepSeek, OpenCode Go and OpenRouter are tested with Argentum. The others are listed under Testing
-in Settings until they have been run against Argentum. Default models were checked in
+DeepSeek, OpenCode Go and OpenRouter are tested with Argentum. The list in Settings names
+them first. The others stand below until they have been run against Argentum. Default models were checked in
 November 2026; providers change their model lists often.
 
 ## Context sizes
@@ -17,8 +17,8 @@ November 2026; providers change their model lists often.
 A model's context size, and the budget a request is checked against, come from these
 sources, in order:
 
-1. Your own setting, if you have one: Settings > Providers > **Budget and context**, or
-   `argentum provider budget PROFILE_ID --limits ...` in the terminal. A size you set by
+1. Your own setting, if you have one: Settings > Models, the page of the provider,
+   **Context size**, or `argentum provider budget PROFILE_ID --limits ...` in the terminal. A size you set by
    hand always wins.
 2. A built-in table, for known models such as DeepSeek and MiniMax M2.
 3. The provider's own model list, when it reports a size. The fields read are in
@@ -111,13 +111,13 @@ shows each bound and which one is closest, in `limits` and `closest_limit`.
 ## OpenRouter
 
 OpenRouter is one of the providers Argentum is tested against, with DeepSeek and OpenCode Go.
-Every other preset in this list is in the catalog but untested, and the app keeps it on the
-Testing tab.
+Every other preset in this list is in the catalog but untested, and the app lists it below
+those three.
 
 Setup:
 
 1. Make an API key at [openrouter.ai/keys](https://openrouter.ai/keys).
-2. Add the `openrouter` preset in Settings > Providers, or run `argentum provider add openrouter`,
+2. Add OpenRouter in Settings > Models > Add a provider, or run `argentum provider add openrouter`,
    and save the key. Argentum also reads `OPENROUTER_API_KEY`.
 3. Open the model picker. Model IDs use the vendor/model form, such as `openai/gpt-5.6`.
 
@@ -406,10 +406,9 @@ The model picker shows the list the provider returned most recently. Argentum as
 provider again in three cases:
 
 - When the app starts, for the selected provider.
-- When the model picker opens. A list loaded less than five minutes earlier is reused,
-  so opening the picker again does not ask the provider again.
-- When you press **Refresh** in the picker or in Settings > Providers. Refresh always
-  asks, and it is the only way to reload a list sooner than five minutes.
+- When the model picker opens and the list is not there yet.
+- When you press **Try again** after a list could not be loaded, or open the page of a
+  provider in the settings.
 
 If a refresh fails, the picker keeps the last list that loaded and says that the refresh
 failed. Nothing else changes. The last list is kept while the app runs; lists are not

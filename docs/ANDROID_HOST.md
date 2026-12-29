@@ -124,7 +124,7 @@ Argentum works in its own private folder by default. Other apps cannot see it.
 
 To work in a folder other apps can also open, such as one under Documents:
 
-1. Open Settings > Workspace and tap Turn on in Android settings. Android opens
+1. Open Settings > General > Projects and tap Turn on in Android settings. Android opens
    the All files access screen for Argentum. Turn it on and come back.
 2. Tap Choose folder and pick a folder under Internal storage, or type its path,
    such as `/storage/emulated/0/Documents/my-app`.
@@ -160,11 +160,10 @@ controls. It uses the same two tools and the same steps as on Windows.
 
 To turn it on:
 
-1. Open Settings > Workspace, tap Turn on in Android settings under Phone use, and
-   turn on Argentum phone use there. Android calls this a restricted setting for
+1. Open Phone use in the Marketplace, tap Turn on in Android settings, and turn on Argentum phone use there. Android calls this a restricted setting for
    applications from outside a store. If it refuses, open the app info of Argentum,
    choose Allow restricted settings in the menu, and try again.
-2. Turn on Phone use in the capabilities of Argentum.
+2. Come back and turn on Phone use in the Marketplace.
 
 `desktop_look` lists the applications that have an icon. With the name of one, it
 opens that application and reads its controls. `desktop_run` carries out up to 32
@@ -193,7 +192,7 @@ Android side is `ArgentumPhoneUse.java`.
 
 ## Session export
 
-Settings > About > Export this session, or Export in a conversation's actions,
+**Export** in the menu of a chat
 writes the session as JSON: messages, reasoning, usage, and every stored event.
 Saved provider keys, provider keys set in the environment, and the device
 identity key are removed by exact value, along with the values of fields named

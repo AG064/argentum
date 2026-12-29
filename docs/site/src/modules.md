@@ -1,61 +1,58 @@
-# Modules
+# Marketplace
 
-Argentum starts small: a conversation, the model chooser and the approval prompt.
-Everything else is a module you turn on when you want it.
+The Marketplace has everything that can be added to Argentum: modules, MCP servers,
+skills, models for your own computer, and themes. Open it in the sidebar, or press
+`Ctrl K` and type what you look for.
 
-## Turn modules on
+![The Marketplace](images/marketplace.webp)
 
-1. Open Settings > Modules.
-2. In Browse, open a module to see what it does and what it can reach, then turn
-   it on. Installed lists the ones you have.
-3. In Interface, pick a set of panels, or switch them one by one.
-
-![The Modules page in Settings](images/settings-modules.png)
-
-| Set | What it includes |
+| Kind | What it is |
 | --- | --- |
-| Minimal | The conversation, the provider chooser and collapsed reasoning. The default |
-| Standard | Adds sessions, the context meter and the command palette |
-| Review | Standard plus agent changes and the Git diff |
-| Trace | Standard plus the saved trajectory and each model request |
-| Everything | Every module this build includes |
+| Module | A part of Argentum that is off until you want it, such as web search or voice |
+| MCP server | Tools of another program or service, such as GitHub |
+| Skill | Instructions for one kind of work, such as testing a web app |
+| Model | A model that runs on this computer |
+| Theme | Colors and the look of the window |
 
-The Interface tab shows exactly what each set includes.
+## Add something
+
+1. Open its page. It shows what it does, who makes it, its license, what it costs, and
+   everything it **can reach**.
+2. Press **Get** or **Turn on**. If it needs a key, Argentum asks for it. Keys go to the
+   credential store of your system and are never shown again.
+3. Read the question once more and confirm.
+
+![What a module can reach](images/marketplace-item.webp)
+
+Getting something never turns it on, and turning it on gives it no permission. What it
+does still asks as your [permissions](policy-and-approvals.md) say.
+
+## Look after what you have
+
+**Installed** lists everything you added, with updates on top. **Update all** takes only
+updates that can reach no more than before. The others show what is new and wait for your
+yes. Removing something and turning something off can be undone.
 
 ## The modules
 
 | Module | What it adds |
 | --- | --- |
-| Sessions | A sidebar with this project's sessions, search, rename, pin, archive and fork |
-| Context meter | How full the context is. See [compaction and budgets](compaction-and-budgets.md) |
-| Reasoning | Each step's thinking, a summary and the changed files |
-| Goal | A session objective with limits. See [goals](goals.md) |
-| Command palette | Ctrl+K search over commands, modules, themes and sessions |
-| Status bar | Project, run state, changed files and provider. Desktop only |
-| Changes | Files the agent changed, with a diff and restore for each |
-| Git diff | Working tree status and diffs from Git |
-| Usage | Tokens reported per provider, and monthly limits |
-| Activity | A live list of requests, tools, approvals and checks |
-| Trajectory | The saved record of one session |
-| Requests | Every model request in the session, with timing and what filled its context |
+| Web search | The agent finds pages. See [web search and web pages](web.md) |
+| Web pages | The agent reads a page as text |
+| Web requests | The agent calls a web API. You see the method, the address and the body first |
+| Page reader | You read web pages beside the chat, as text |
+| Images | You attach pictures to a message, for a model that reads them |
+| Voice input, Read aloud | You talk, Argentum talks back. See [voice](voice.md) |
+| Computer use | The agent works in your other apps. See [computer use](computer-use.md) |
+| Helpers | The agent hands out parts of a task. See [several chats at once](worktrees.md) |
+| Code checks | The agent sees the errors and types an editor would show, from the language servers on this computer |
+| Widgets | Small cards that the agent makes. See [widgets](widgets.md) |
+| Hooks | Your own commands run before or after a step |
+| Learn from corrections | Tries new instructions on past mistakes before you use them |
 
-![Git diff, Usage and the other panels with every module on](images/everything.png)
+## Add your own
 
-## A module never grants permission
+**Add your own** takes an MCP server by its address or command, and a skill from a folder.
+Skills of a project live in `.agents/skills`.
 
-Turning a module on changes what you see, not what the agent may do. For example,
-Git diff runs `git` only after you click, and only when the project policy allows
-`git.read`. See [project policy and approvals](policy-and-approvals.md).
-
-## Make it yours
-
-Settings > Appearance has five themes (Argentum, Obsidian, Graphite, Ember and
-Silver), text size, density, corner roundness, panel side, colors and fonts.
-
-![Appearance settings](images/settings-appearance.png)
-
-The agent can change the interface too, with its `ui_update` tool. Every change
-asks first and can be undone. It cannot change permissions or the approval prompt.
-
-More detail is in
-[Interface modules](https://github.com/AG064/argentum/blob/development/docs/UI_MODULES.md).
+In a terminal, `argentum market` does the same as this page.

@@ -21,9 +21,9 @@ github.com, ag064.eu and this site's own host.
 
 The pages are Markdown files in
 [`docs/site/src`](https://github.com/AG064/argentum/tree/development/docs/site/src),
-built with mdBook 0.5.4. The screenshots come from
-`cargo run -p argentum-ui --example ui_snapshot`, which draws the interface
-without opening a window.
+built with mdBook 0.5.4. The pictures come from the program itself, which draws them
+without showing a window. The page [every setting](settings.md) is written from the list
+of settings in the program, and a test fails when the two differ.
 
 To build the site yourself:
 

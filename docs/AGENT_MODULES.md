@@ -17,7 +17,7 @@ implementation in the `argentum-modules` crate. The manifest declares:
 | --- | --- |
 | `id` | Stable module id, such as `web-fetch` |
 | `capability_id` | The policy key that is the module's switch, such as `module.web-fetch` |
-| `label`, `summary` | What Settings shows before the module is turned on |
+| `label`, `summary` | What the Marketplace shows before the module is turned on |
 | `access` | What it reaches in plain words, when that is more than its permissions say |
 | `permissions` | The `Capability` values its tools need, such as `Network` |
 | `tools` | Each tool's model-facing name, title, risk and whether it asks first |
@@ -25,7 +25,7 @@ implementation in the `argentum-modules` crate. The manifest declares:
 | `surfaces` | Interface pieces it fills, as `SurfaceId` values, if any |
 
 The harness turns every manifest into a configurable capability that starts
-disabled. Settings > Modules lists it with its summary and permissions, and
+disabled. The Marketplace lists it with its summary and what it can reach, and
 `argentum harness capability <capability_id> enable` turns it on from the CLI.
 `argentum harness modules [SEARCH]` lists the same cards there.
 
@@ -180,16 +180,16 @@ accepted: a skill cannot widen what a tool may do.
 
 ## Voice input and Read replies aloud
 
-`voice-input` (`module.voice-input`) puts a Speak button in the composer.
+`voice-input` (`module.voice-input`) puts Dictate and Talk in the message box.
 `read-aloud` (`module.read-aloud`) puts a button on each reply. Both start off, add no
 tool for the agent, and run on Windows and Android for now, with the speech engine
 the system already has. On Windows, replies can also be read by Warden Titan,
 Argentum's own voice.
 
-- With Speak, the microphone is open only until you press Stop, for two minutes at
-  most, and the words are added to the message box. Speak never sends them.
-- With Live, each phrase is sent as you finish it: as a new message, or as a note to
-  the run at work, so you can talk to Argentum while it uses your computer. Live is on
+- With Dictate, the microphone is open only until you press Done, for two minutes at
+  most, and the words are added to the message box. Dictate never sends them.
+- With Talk, each phrase is sent as you finish it: as a new message, or as a note to
+  the run at work, so you can talk to Argentum while it uses your computer. It is on
   only after you press it, and it ends when you press it again or after five minutes
   without a word. Phrases the engine is unsure of are dropped. Saying only "stop" ends
   the run. While a reply is read aloud the microphone is closed.
@@ -198,11 +198,11 @@ Argentum's own voice.
   by voice has the same limits and asks the same approvals as a typed one.
 - Audio stays on this device. It is not saved, logged or sent.
 - The owner chooses which installed voice reads, its speed and pitch, and whether every
-  finished reply of the open session is read. The choices are in Settings > Modules on
-  the Read replies aloud card, and in `argentum voice set`. Changing one needs the
+  finished reply of the open session is read. The choices are in Settings > Agent > Voice,
+  and in `argentum voice set`. Changing one needs the
   owner, like any module setting.
 - Warden Titan is a 497 MB download from huggingface.co that starts only when you
-  press Download and install, or confirm `argentum voice install`. Every file is
+  confirm it after pressing Get, or confirm `argentum voice install`. Every file is
   pinned by size and SHA-256, and a download that stops or does not match is deleted.
   It speaks on this computer, on the graphics card if it can and on the processor if
   not. The model takes about 0.5 GB of memory while it is loaded, and is let go after
@@ -211,7 +211,7 @@ Argentum's own voice.
 - On Android, voice input needs Android 12 or later and an offline speech language.
   A phone that could only recognize speech by sending it away says so and does not
   listen. Reading aloud works from Android 9, with voices that work offline. Android
-  gives the microphone only to the application in front, so Live ends when you leave
+  gives the microphone only to the application in front, so Talk ends when you leave
   Argentum.
 - Windows desktop recognition is less accurate than a current cloud service. Check
   the words before you send them. No cloud service is offered yet.
@@ -243,7 +243,7 @@ writes and removes small cards in the window. What they are and how to use them 
 `learn-corrections` (`module.learn-corrections`) turns a correction into a test case
 and tries new working instructions against it before you use them. It starts off, and
 covers one thing for now: finding the right check to run before a pull request. It is
-in Settings > Workspace, next to project memory, and in `argentum learn`.
+in Settings > Agent > Corrections, and in `argentum learn`.
 
 1. **Keep a correction** with the command that was right. Argentum copies the
    project's CI, build and readme files next to it, so the case can be tried later and
@@ -272,11 +272,11 @@ a hint, not proof.
 ## Images in messages
 
 The `images` module (`module.images`) lets the owner attach PNG or JPEG pictures
-to a message, from the composer's Attach button on Windows or with
+to a message, from the plus beside the message box, by dropping or pasting them, or with
 `argentum run --image FILE`. It adds no tool and needs no permission beyond the
-model provider already chosen. The module is off by default. While it is off, the
-Attach button still shows and explains that Images in messages must be turned on
-in Settings > Modules.
+model provider already chosen. The module is off by default. While it is off, a picture
+can still be added, and the row above the message box offers to turn the module on before
+the message is sent.
 
 - At most four pictures per message, each at most 5 MiB and 8192 pixels a side.
   The format and size are checked from the file header before anything is sent.
@@ -287,7 +287,7 @@ in Settings > Modules.
   refused with the reason, and nothing is sent.
 - Pictures go with every request of that one run and are then dropped. They are
   never written to the session database or the event log when attached with
-  `--image`. Pictures attached as files (the composer's Attach button, `--file`)
+  `--image`. Pictures attached as files (from the plus, `--file`)
   are kept with the message; see [Attaching files](FILE_ATTACHMENTS.md).
 - The OpenAI-compatible, Anthropic and ChatGPT routes send them in their own
   formats. The local sidecar route refuses them.

@@ -28,14 +28,14 @@
   <a href="https://www.bestpractices.dev/projects/12957"><img alt="OpenSSF Best Practices" src="https://www.bestpractices.dev/projects/12957/badge"></a>
 </p>
 
-![The Argentum desktop app with the Git diff module open](docs/screenshots/desktop-git.png)
+![The Argentum window with a chat and the work of the agent](docs/screenshots/desktop.webp)
 
 Argentum is an AI coding agent you run on your own machine, with the model you
 choose. It reads your project, edits files, and runs commands, and it asks before
 it does anything your project's rules do not allow. Approvals, diffs, slash
 commands, and sessions work just like you are used to in other harnesses. The
-difference is that every part beyond the conversation is a module you can turn
-on or off, and the same agent runs natively on your phone.
+difference is that every part beyond the conversation can be turned on or off, and the
+same agent runs natively on your phone.
 
 ## Two products, one core
 
@@ -45,11 +45,11 @@ on or off, and the same agent runs natively on your phone.
     <th width="50%"><a href="crates/argentum-cli/README.md">Argentum Genesis</a></th>
   </tr>
   <tr>
-    <td><a href="crates/argentum-desktop/README.md"><img src="docs/screenshots/desktop-minimal.png" alt="The minimal desktop interface"></a></td>
+    <td><a href="crates/argentum-desktop/README.md"><img src="docs/screenshots/desktop-new-chat.webp" alt="A new chat in the desktop app"></a></td>
     <td><a href="crates/argentum-cli/README.md"><img src="docs/screenshots/cli-chat.png" alt="A conversation in the terminal shell"></a></td>
   </tr>
   <tr>
-    <td>The native app. It starts with a provider and a conversation. Everything else is an optional module: Git diff, a page reader, usage, goals, and more.</td>
+    <td>The native app, in English, German and Russian. It starts with a project, a model and a conversation. Everything else is there when you want it: goals, plans, web search, voice, widgets, computer use, and more.</td>
     <td>The CLI and terminal shell, <code>argentum</code>. Chat interactively, run headless tasks with JSON output, or serve JSONL to another program.</td>
   </tr>
   <tr>
@@ -117,11 +117,11 @@ and compare it with `SHA256SUMS.txt`. Check where it was built with
 
 ## What sets it apart
 
-- **Modular:** it starts as a conversation and a model picker. Sessions, Git diff,
-  goals, usage, the context meter, and the rest are modules you turn on when you want
-  them.
-- **Native on desktop and phone:** one Rust core with a native interface on Windows and
-  Android. The Android app runs the agent on the phone itself.
+- **Modular:** it starts as a conversation and a model picker. Web search, voice,
+  helpers, code checks, widgets, computer use, and the rest are modules you turn on in the
+  Marketplace when you want them. Each one shows first what it can reach.
+- **Native on desktop and phone:** one Rust core and a native window drawn by the graphics
+  card, with no browser inside. The Android app runs the agent on the phone itself.
 - **Uses your applications:** on Windows and Android, the agent can work in the
   applications you have open. It is off until you turn it on, shows on the screen
   while it works, and needs no model that sees pictures.
@@ -143,7 +143,7 @@ and compare it with `SHA256SUMS.txt`. Check where it was built with
 | Models | Over 40 presets, local models, any OpenAI-compatible server | OpenAI models, others through configuration | Anthropic models | Many providers | Many providers |
 | Native app on Windows | Yes | Separate app | Separate app | Terminal only | Separate Electron app |
 | Agent runs on an Android phone | Yes, native app | No | No, remote sessions only | No | No |
-| Interface | Every panel is an optional module | Fixed | Fixed | Minimal, extensible | Swappable runtime plugins |
+| Interface | Every part is optional, and the agent can make widgets for it | Fixed | Fixed | Minimal, extensible | Swappable runtime plugins |
 | Terminal agent | Argentum Genesis | Yes | Yes | Yes | Yes (`dsh`) |
 
 This comparison is drawn from each project's public documentation in November 2026.
@@ -160,7 +160,7 @@ No results have been published yet. They will be added here once the runs are do
 Each response starts with one line saying what the agent did, with the size of the change. Open
 it for the exact steps, and open a file to read its diff in place.
 
-![A response with its steps and a file diff open](docs/screenshots/desktop-activity.png)
+![An answer, its steps, and the card with everything it changed](docs/screenshots/desktop-steps.webp)
 
 From a real run with DeepSeek:
 
@@ -197,8 +197,8 @@ The terminal shows the same steps as they happen:
 
 ![The same kind of task in the terminal shell](docs/screenshots/cli-activity.png)
 
-Details are for your screen only. Command text is not saved, so after a restart you keep the
-answer and the recorded changes, and the step list is gone.
+After a restart the chat still shows each step, the recorded changes and the answer, but
+not what a command printed.
 
 ## Features
 
@@ -217,7 +217,7 @@ answer and the recorded changes, and the step list is gone.
 
 Give a session one objective, and let it work across several runs within limits you set.
 
-![The goal panel, with sample data](docs/screenshots/desktop-goal.png)
+![A goal at work above the message box](docs/screenshots/desktop-goal.webp)
 
 ```powershell
 argentum goal set "Migrate the parser and keep the tests passing" --token-budget 1000000 --tool-budget 200 --time-budget 3600
@@ -246,55 +246,60 @@ The catalog covers hosted services, aggregators, your own server, and local mode
 Every preset, with its address, default model, and key variable, is listed in
 [docs/PROVIDERS.md](docs/PROVIDERS.md).
 
-- **Thinking:** choose Off, Low, Medium, High, or Max from the composer, or with `/thinking`. Only the levels the model supports are offered. DeepSeek, OpenAI GPT-5.6 models and ChatGPT models whose catalogue lists effort levels support them.
-- **While it works:** type a follow-up and press Enter to queue it for when the run finishes, or press Steer to add a note the model reads at its next request. A steering note shows in the chat with its state: waiting, added to the run, or not added because the run ended first. The terminal has the same with `/queue` and `/steer`. On a phone, Enter starts a new line and the send button sends.
+- **Thinking:** choose Off, Low, Medium, High, or Max beside the model, or with `/thinking`. Only the levels the model supports are offered. DeepSeek, OpenAI GPT-5.6 models and ChatGPT models whose catalogue lists effort levels support them.
+- **While it works:** press Enter to add what you wrote to the run, which reads it at its next step, or Ctrl+Enter to send it when the run is done. The terminal has the same with `/steer` and `/queue`. On a phone, Enter starts a new line and the send button sends.
 - **Secure keys:** API keys go in the operating system's credential store, and each is only sent to its provider's own address.
-- **Tested and Testing tabs:** Settings > Providers lists tested providers first, and the rest on a Testing tab, so you know which have not been run against Argentum. First run shows only tested providers until you choose Show all.
+- **A model for each task:** plans, summaries, chat names, helpers and the later requests of a run can each use a model of their own, also from another provider.
 
-![The Testing tab of provider settings](docs/screenshots/desktop-provider-tabs.png)
+![Models and what each one is used for](docs/screenshots/desktop-models.webp)
 
 ### Context and budget
 
-Change these in Settings > Providers, or with `argentum provider budget`:
-
-- **Budget:** total, input, output, and uncertainty limits for each model. Models with known limits work without setup.
-- **Context size:** pick the size for a local model in the app, under Context size.
-- **Context meter:** an optional module showing how full the session's context is and the tokens it has used. The terminal footer always shows it.
-- **Compaction:** when the next request would not fit, a run summarizes earlier work and continues. You can also run `argentum compact` yourself. The summary loses detail, and Argentum tells you when one is in use.
+- **Context ring:** shows how full the model is. The Context tab says what fills it and can leave single messages out. The terminal footer shows the same share.
+- **Summaries:** before a request gets too large, a run summarizes earlier work and continues, so one chat can go on for as long as you like. The chat keeps every message, and a line marks where a summary took over. You choose when it happens, or run `argentum compact` yourself.
+- **Recaps:** when you come back to a chat after some hours, a short recap says what was done and what comes next.
+- **Context size:** known for most models, and asked for once when it is not.
 
 A request that would not fit is refused before it is sent.
 
 ### Limits
 
-Settings > Limits sets how much one tool call or one run may do:
+Settings > Usage and limits shows what you used, what it cost, and what your provider still allows. It also sets where a run stops:
 
-- **Tool limits:** lines per read, bytes per write, and files per search. Empty means sized from the model's context window. They are saved in `tool-limits.json` in Argentum's data folder, and `argentum --tool-limit name=value` sets them for one start.
-- **Run budget:** the tokens and minutes one run may use, for each project.
+- **A run stops at:** the tokens and the time one run may use, for each project.
+- **Monthly limit:** the tokens a provider may get in a month.
+- **Tool limits:** lines per read, bytes per write, and files per search. Without a number they follow the size of the model. `argentum --tool-limit name=value` sets them for one start.
 
-Values outside their ranges are refused. A limit never grants a permission.
+A limit never grants a permission.
 
-![The Limits page in Settings](docs/screenshots/desktop-limits.png)
+![Usage and limits](docs/screenshots/desktop-usage.webp)
 
 ### Control and safety
 
-- **Permission profiles:** Observe, Guided, Automatic, Verification, Developer, and Full Access. Guided is the default.
-- **Clear approvals:** a prompt shows the exact action and target, and you can approve once or reject.
+- **Permissions:** Observe, Guided, Automatic and Full access, with three more for special cases. Guided is the default.
+- **Clear approvals:** a question shows the exact action and target. Allow it once, always allow exactly this one, or deny it. Everything you always allow is listed, and can be revoked with one click.
+- **Plan first:** a switch for work that should be read before it happens. The agent only reads and answers with a plan, until you press Start work.
 - **Guarded edits:** an edit must match the exact source the agent read. A stale or ambiguous edit is rejected.
-- **Review and restore:** look through the files a run changed, then restore them, checking first that they have not changed since.
+- **Review and undo:** look through the files a run changed and restore them. Commits, new branches, staged files and changed settings can be taken back too, and what came later is never lost.
+- **Worktrees:** a chat can work in a copy of the project on a branch of its own, so several work side by side and your files stay as they are.
 - **Verification:** fixed runners produce receipts tied to the source they checked.
 - **Recovery:** after a crash or a forced close, the app starts as usual. It first proves the previous copy is gone, records the interrupted work and replays nothing, and a run that may have changed something waits for your review. `argentum recovery inspect` shows what happened.
 
 ### Desktop app
 
-- **Modules:** turn on only what you want: Sessions, Context meter, Reasoning, Goal, Command palette, Status bar, Changes, Git diff, Usage, Activity, Trajectory, Voice input, Read replies aloud, and Learn from corrections. Browser and Plan are listed as coming soon.
-- **Argentum's own voice:** on Windows, Warden Titan can read replies aloud in English and Russian, on your computer. It is an optional 497 MB download.
-- **Sessions:** search, rename, pin, archive, and fork.
-- **Drafts:** each session keeps its unsent text, and text you clear without sending can be brought back from the Drafts chip. Drafts stay on this computer, and one holding a key-shaped string is never saved.
-- **Themes:** Argentum, Obsidian, Graphite, Ember, and Silver, plus density, text size, corners, colors, and fonts.
-- **Interface tools:** the agent can adjust the interface when you approve it, and can never touch permissions or the approval prompt.
+- **Marketplace:** modules, MCP servers, skills, local models and themes in one place, each with its source, license and what it can reach. Getting something never turns it on.
+- **Web and services:** web search through SearXNG, Tavily or Brave, pages read as text, GitHub and other MCP servers.
+- **Helpers:** the agent can hand out parts of a task to up to four helpers at a time.
+- **Code checks:** on Windows, the agent sees the errors and types your editor would show, from the language servers on your computer.
+- **Widgets:** ask for a card with test results, a build or a checklist, and put it in any of six places.
+- **Voice:** dictate, talk while it works, and have answers read aloud, all on your computer. On Windows, Argentum has a voice of its own, Warden Titan, in English and Russian, as an optional 497 MB download.
+- **Themes:** 23 of them, from Argentum's own to Liquid Glass and the colors of popular editors, plus your own colors, fonts, density, text size and corners.
+- **Search:** `Ctrl K` finds chats, also by what was said in them, settings, files, skills and actions.
+- **Chats:** rename, pin, archive, export, go on from any answer in a new chat, or ask something on the side.
+- **The agent can help:** it can adjust the interface when you approve it, and can never touch permissions or the questions that ask for them.
 - **Updates:** contacts GitHub only when you click, checks the SHA-256 sum, and rolls back if installing fails.
 
-![The command palette, with sample data](docs/screenshots/desktop-palette.png)
+![The Marketplace](docs/screenshots/desktop-marketplace.webp)
 
 ### Terminal and automation
 
@@ -316,7 +321,6 @@ CLI build leaves them out.
 ### Known limits
 
 - A run stops after 120 rounds, and earlier if the model repeats the same tool calls four rounds in a row.
-- The steps and diff list on each response last for the running session only.
 - Some Windows features have no equivalent on Linux yet, such as the local model add-on, desktop control and installing updates from the app; see [the support matrix](docs/SUPPORT_MATRIX.md#linux). For Android, see [Argentum on Android](docs/ANDROID_HOST.md).
 - On Android, selected text has no drag handles: hold and drag to choose it, or double- or triple-tap. Formatted paragraphs (bold, code or links) are selected there by double- or triple-tap, not by holding, and selection does not span paragraphs; Copy under a reply takes all of it.
 - Linux builds are tested in CI only so far, not yet on a real desktop.

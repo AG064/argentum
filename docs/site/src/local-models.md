@@ -1,81 +1,59 @@
 # Run a local model
 
-You can run a model on your own computer, with no API key and no requests leaving
-the machine. Small local models are fine for questions and small edits, and much
-weaker than hosted models for larger coding tasks.
+A model on your own computer needs no key, costs nothing, and sends nothing anywhere.
+Small models are good for questions and small edits, and weaker than hosted ones for large
+changes.
 
-## Option 1: the local model add-on (Windows)
+## On Windows, from the Marketplace
 
-The Windows app can install llama.cpp and models for you. They are separate,
-optional downloads, and nothing downloads until you review it and press the button.
+1. Open the **Marketplace** and look at **Models**. Each one says how it fits this
+   computer: in the memory of the graphics card, partly in main memory, or not at all.
+2. Open a model and choose its size. A larger file answers better and needs more memory.
+3. Press **Get**. The engine, llama.cpp, comes with the first one.
+4. Choose the model in the message box. Argentum shows what it will start and asks once.
 
-1. On first run, the provider screen offers **Run models on this computer**. You can
-   also open Settings > Providers: when llama.cpp is not installed, the offer is at the
-   top of the page. It shows the download size (38.9 MB), the build chosen for your
-   graphics card and why, and what it needs.
-2. Press **Install llama.cpp**, read the review (source, size, checks, folder), then
-   press **Download and install**. A percentage shows while it downloads, and
-   **Cancel download** stops it and removes the partial file.
-3. Under **Local models** in Settings > Providers, each model is listed with each
-   quantization on its own row, with its size and a badge for this computer: **Fits
-   on GPU**, **Needs offload**, **CPU only** or **Too large**. Pick one, press
-   **Download**, review it, and confirm. Models you do not pick are never downloaded.
-4. When the download is done, Argentum shows how the model will start: the program, the
-   model file and its checksum, the context size, and the memory it may use. Press
-   **Start model** to approve it. Downloaded models are listed under **On this computer**
-   with **Use** and **Stop**. A model stops when Argentum closes, so start it again the
-   next time.
+![A model for this computer](images/local-model.webp)
 
-Any other GGUF model comes from **Model marketplace**, on the same page: search Hugging
-Face, open a model, pick a file, review it and download it. It then starts the same way.
+The first start offers the same: it picks the first tested model that fits your graphics
+card. You can go on while it downloads.
 
-Argentum starts a model with the largest context, up to 64K tokens, that fits your
-graphics card, and with 32K if part of the model must run in system memory. An agent with
-tools needs that room: its instructions alone take about 6,000 tokens. Pick another
-size under **Context size**.
+**Search Hugging Face** finds other models. Any model in the GGUF format with tool calling
+can work, and Argentum downloads only what you choose.
 
-The badge is an estimate from the model file size and its context cache, against your GPU
-and system memory. Your memory and GPU are read locally and
-never sent. If a refresh or download fails, the message shows in place and Settings
-stays usable.
+## Look after it
 
-From a terminal, `argentum local status`, `argentum local install-runtime`,
-`argentum local models` and `argentum local download MODEL_ID` do the same.
-`argentum local search WORDS` searches Hugging Face, `argentum local download OWNER/NAME`
-lists a model's files, and adding a file or quantization downloads it. `argentum local use`
-lists the downloaded models, and with a file name selects one for the project; `argentum
-chat` then asks before it starts. `argentum doctor` says how to install the runtime when it is missing.
+**Settings > Models > Local models** starts and stops a model, measures its speed, and
+removes files you no longer need. A model runs until you stop it or close Argentum.
 
-**Remove runtime and listed models** stops the local model and deletes the runtime and
-the listed models. A graphics card with a current Vulkan driver makes local models
-faster.
+![Local models in the settings](images/local-models.webp)
 
-## Option 2: a server you already run
+**Fine tuning** on the same page is for those who know what they are looking for. The
+automatic values suit most computers.
 
-If you already use LM Studio, Ollama, vLLM or llama-server, pick its preset in
-Settings > Providers:
+## With a server you already run
 
-| Server | Default address |
+LM Studio, Ollama, vLLM and llama-server work too, on every system. Choose them under
+**Settings > Models > Add a provider**:
+
+| Server | Address |
 | --- | --- |
 | LM Studio | `http://127.0.0.1:1234/v1/` |
 | Ollama | `http://127.0.0.1:11434/v1/` |
 | vLLM | `http://127.0.0.1:8000/v1/` |
 
-For any other server, choose **OpenAI compatible** and give its address, model
-name and context size.
+Set the context size of the server to at least 32,768 tokens. The instructions and tools of
+an agent alone take several thousand.
 
-## Use a model on your computer from your phone
+## From your phone
 
-1. Start the server so it listens on your network, for example:
+Start the server on your computer so that your network can reach it:
 
-   ```sh
-   llama-server -m model.gguf --host 0.0.0.0 --port 8080 --ctx-size 32768
-   ```
+```sh
+llama-server -m model.gguf --host 0.0.0.0 --port 8080 --ctx-size 32768
+```
 
-2. On the phone, choose **OpenAI compatible** and enter
-   `http://<pc-address>:8080/v1`, the model name and the same context size.
-
-Use plain `http://` only on a network you trust.
+On the phone, choose **Your own server** and enter `http://ADDRESS-OF-THE-COMPUTER:8080/v1`.
+Do this only in a network you trust.
 
 More detail is in
 [Local model add-on](https://github.com/AG064/argentum/blob/development/docs/LOCAL_MODEL_ADDON.md).

@@ -1,102 +1,54 @@
-# Compaction and budgets
+# Long chats and limits
 
-Every model has a limit on how much text it can take in at once, its context.
-Long sessions fill it. Argentum gives you three tools to stay in control: the
-context meter, compaction, and token limits.
+A model can only take in so much text at once. Argentum keeps a chat inside that limit by
+itself, so one chat can go on for as long as you like.
 
-## Watch the context meter
+## How full it is
 
-Turn on the **Context meter** module in Settings > Modules. It is the ring next
-to the send button. It shows how full the context was on the latest turn, and the tokens the
-session used, when the provider reports them. Hover over it for
-the numbers. It turns amber, then red, as the context fills.
+The ring under the message box fills as the chat grows. Click it for the numbers. The
+**Context** tab of the side panel shows what fills it: messages, files, tool results.
 
-![The context meter when the context is getting full](images/context-meter.png)
+![What fills the context](images/context.webp)
 
-## Compact a session
+## Summaries
 
-Compaction replaces the older part of the conversation with a summary for the model,
-so one session can go on for as long as you like. The chat itself keeps every message
-and every tool call: scroll up to read back to the first one.
+When a request reaches 80 percent of what the model can hold, Argentum first shortens old
+tool results and then has the model write a summary of the older messages. The chat itself
+keeps every message. A line marks the place, and opens the summary.
 
-Argentum compacts by itself. When a request fills 80 percent of the model's context
-window, it first shortens old tool output, which needs no model call, and then writes
-a summary if the request is still that full. The next summary builds on the last one.
-Change the percentage, from 20 to 95, for each project:
+- **Settings > Models > Summarize older messages at** changes the share, from 20 to 95
+  percent. A lower number keeps requests small and quick. A higher one keeps more of the
+  chat word for word.
+- **Summarize now** in the Context tab does it at once.
+- The same tab lists the largest messages. The model no longer reads one that you leave
+  out, and it stays in the chat.
 
-- **In the app:** Settings > Limits, **Compact at, percent of the context window**.
-- **From the command line:** `argentum compact --at 70 --json`.
-- **In `argentum chat`:** `/compact at 70`.
+## Come back to a chat
 
-A lower number costs more summaries and keeps requests smaller and faster. A higher one
-keeps more of the conversation word for word. A run that fills the window by itself
-shortens its own oldest tool output and goes on. If you change to a model with a smaller
-window, the session is summarized in a few steps to fit it.
+When you come back to a chat after four hours, a short **Recap** stands above the message
+box: what was done, what is blocked, and what comes next. It takes one extra request. **Settings >
+Models > Recap after time away** changes the time or turns it off, and the menu of a chat
+writes one whenever you want.
 
-The size of a request is estimated before it is sent, and corrected with the token count
-the provider reported for the one before. The first request of a model has only the
-estimate.
+## Limits
 
-To compact at any moment:
+| Limit | Where |
+| --- | --- |
+| Tokens and time of one run | **Settings > Usage and limits > A run stops at** |
+| Tokens in a month, for each provider | **Settings > Models**, the page of the provider, **Monthly limit** |
+| A whole goal | In the [goal](goals.md) itself |
 
-- **In the app:** open Settings > Diagnostics, find **Context**, press
-  **Compact**, then **Confirm**. Turn on **Turn compaction off afterwards** if you
-  want the full history back for the next turn.
-- **In `argentum chat`:** type `/compact`. `/compact deactivate` turns the summary
-  off without calling a model.
+At a monthly limit no more requests go to that provider until you raise it or the month
+ends. **Usage and limits** shows the tokens of each day, the cost where a price is known,
+and what your provider still allows.
 
-Compaction uses the selected model, so it uses tokens too. A manual compaction does
-not count against a [goal](goals.md) unless you run
-`argentum compact --goal GOAL_ID --json`.
+![Usage and limits](images/usage.webp)
 
-## Set the model's token budget
+## If Argentum does not know the size of a model
 
-Each model needs a token budget before it can run. For models whose context limit
-Argentum knows, such as DeepSeek and MiniMax M2, it is set for you. A provider's model
-list reports a model's context size and there is no built-in limit, Argentum uses that
-size to set the budget. Your own setting always wins. For any other model, set the budget in
-Settings > Providers > **Budget and context**, or from the command line:
+It asks **How much can the model hold?** the first time you use it. The number is in your
+provider's documentation. You can change it later on the page of the provider, under
+**Context size**.
 
-```powershell
-argentum provider budget PROFILE_ID --limits TOTAL,INPUT,MAX_OUTPUT,REQUESTED_OUTPUT,UNCERTAINTY
-```
-
-The five values are the total context, the input limit, the maximum output, the
-requested output and a margin for counting error. Take them from your provider's
-documentation. A budget belongs to one profile, model and address, so set it
-again when you change the model.
-
-## Compaction and the request bounds
-
-A request also has bounds on its bytes and messages, which protect the local store and
-the provider. They grow with the model's window: 4 bytes of history for each token of it,
-at least 512 KiB and at most 4 MiB, and 512 to 4,096 messages. Compaction starts before one
-of them is reached, too. `argentum context --json` shows how close each bound is, in
-`limits`, and the closest one in `closest_limit`.
-
-## Output limit
-
-The maximum output is part of the budget. If the provider's model list gives an output
-limit, Argentum refuses a larger maximum before sending, and says what the limit is.
-A model's default output is 32,768 tokens, or more when its list allows more, up to
-65,536, because reasoning uses the output. When reasoning uses the whole output limit,
-the reply stops with `reasoning used the whole output limit`. Raise the output limit in
-the budget to let the reply follow the reasoning.
-
-## Set a monthly token limit
-
-The **Usage** module shows the tokens each provider reported this calendar month
-(UTC), and takes a monthly token limit per provider.
-
-![The Usage panel](images/usage.png)
-
-1. Turn on the Usage module and open it.
-2. Type a number in **Monthly token limit** next to the provider and press
-   **Save**.
-3. From 80% of the limit, the row warns. At the limit, new requests to that
-   provider stop with `spend_limit_reached` until next month, or until you raise
-   the limit or press **Clear**.
-
-The limit is in tokens, not money, and counts replies and compaction summaries.
-It is stored per project and provider. It cannot be set over JSONL or from a
-paired device.
+In a terminal, `argentum compact --at 70` sets the share and `argentum context --json`
+shows how close each limit is.

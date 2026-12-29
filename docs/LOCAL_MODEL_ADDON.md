@@ -1,44 +1,38 @@
 # Local model add-on
 
-Status: included in 0.1.0 for Windows desktop.
+Status: on Windows, in the app and in the terminal.
 
 The Windows downloads do not include llama.cpp or any model. Local inference is an
-optional add-on that you install from Settings > Providers, in the "Local model
-add-on" section at the bottom of the page. You can remove it again. Argentum works
+optional add-on that you get from the Marketplace. You can remove it again. Argentum works
 fully without it, and hosted providers and custom OpenAI-compatible servers do not
 depend on it.
 
 ## What you see
 
-1. The first-run provider screen offers "Run models on this computer: install
-   llama.cpp, 38.9 MB, optional". It opens a review of the download, and "Not now"
-   skips it. If Settings > Providers finds no runtime, the same offer is at the top
-   of that page, with its size and what it needs. Neither starts a download.
-2. The runtime and each model are separate downloads. Settings lists every model
-   with each quantization on its own row, with its size and a fit badge for this
-   computer: Fits on GPU, Needs offload, CPU only or Too large. A row marked Too
-   large has no Download button.
-3. "Review" lists every required file, its size, its host, how it is checked and
-   the folder it goes to. For a model it also says how it would run here. The
-   displayed transfer count and size are maximums: existing files are reused after
-   their pinned checks pass.
-4. Nothing is downloaded until you press "Download and install". That press
-   approves only the files shown. The download runs in the background and shows a
-   percentage. "Cancel download" stops the transfer and rolls it back, and a
-   failure shows in place with the list as it was.
-5. Once installed, "Remove runtime and listed models" stops the local model, then
-   deletes the runtime and the models from the list below. Other model files you
-   added stay.
+1. The first start offers a model on this computer: the first tested one that fits the
+   graphics memory, or the smallest that runs at all. The Marketplace has all of them
+   under Models. Neither starts a download by itself.
+2. The engine, llama.cpp, and each model are separate downloads. The page of a model
+   lists its sizes and says for each one how it fits this computer: in graphics memory,
+   partly in main memory, on the processor, or too large. One that is too large cannot
+   be downloaded there.
+3. The page also shows where the file comes from, its license, its version and the
+   SHA-256 it is checked against.
+4. Nothing is downloaded until you press "Get" and confirm. That approves only what was
+   shown. The download goes on while you work and shows how far it is. "Cancel" stops it
+   and rolls it back.
+5. "Remove" on the page of the engine or of a model deletes its files after asking. A
+   model that runs is stopped first.
 
 The same steps work from a terminal with `argentum local` (see
 `docs/CLI_GUIDE.md`), and `argentum doctor` prints how to install the runtime when
 it is missing.
 
-Installing does not start the model. The runtime starts only when you choose the
-local model and approve it.
+A download does not start the model. It starts only when you choose it and approve what
+will run.
 
-If llama.cpp is selected and the add-on is not installed, Argentum says "the local
-model add-on is not installed" and points you to Settings.
+If the chosen model or its engine is not there, the row above the message box says so and
+offers to get it.
 
 ## Which llama.cpp build
 
