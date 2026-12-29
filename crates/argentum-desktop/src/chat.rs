@@ -263,6 +263,8 @@ pub struct Chat {
     sums: bool,
     /// Files can be put back now.
     restores: bool,
+    /// An answer tells how it was reached.
+    steps: bool,
     stands: Stands,
     /// A picture shows what the pointer would.
     #[cfg(feature = "pictures")]
@@ -338,6 +340,7 @@ impl Chat {
             read: HashSet::new(),
             sums: false,
             restores: false,
+            steps: true,
             stands: Stands::default(),
             #[cfg(feature = "pictures")]
             shows_beside: false,
@@ -419,6 +422,15 @@ impl Chat {
         self.read = self.marks.iter().map(|mark| mark.id).collect();
         self.list.remeasure();
         cx.notify();
+    }
+
+    /// Whether an answer tells how it was reached.
+    pub fn set_steps(&mut self, steps: bool, cx: &mut Context<Self>) {
+        if self.steps != steps {
+            self.steps = steps;
+            self.list.remeasure();
+            cx.notify();
+        }
     }
 
     pub fn set_restores(&mut self, restores: bool, cx: &mut Context<Self>) {
@@ -637,10 +649,8 @@ impl Chat {
     }
 
     fn work_open(&self, ix: usize) -> bool {
-        self.folded
-            .get(&ix)
-            .copied()
-            .unwrap_or_else(|| self.turns[ix - self.first].is_live())
+        let by_hand = self.folded.get(&ix).copied();
+        self.steps && by_hand.unwrap_or_else(|| self.turns[ix - self.first].is_live())
     }
 
     /// Every text of the conversation with its address, in reading order. The screen
@@ -1086,7 +1096,9 @@ impl Chat {
             .iter()
             .enumerate()
             .any(|(number, _)| Some(number) != answer);
-        if has_work || turn.is_live() {
+        // Without its steps an answer only says that it is on its way, or how it went wrong.
+        let smooth = turn.phase == Phase::Ended(Outcome::Done);
+        if (has_work && (self.steps || !smooth)) || turn.is_live() {
             column = column.child(self.work(ix, &turn, answer, cx));
         }
         let text = answer.and_then(|number| match &turn.steps()[number].1 {
@@ -1417,10 +1429,7 @@ impl Chat {
         };
         let head = div()
             .id(("work", ix))
-            .role(Role::DisclosureTriangle)
             .named(title.clone())
-            .aria_expanded(open)
-            .tab_index(0)
             .flex()
             .items_center()
             .gap(px(9.))
@@ -1428,8 +1437,6 @@ impl Chat {
             .ml(px(-6.))
             .px(px(6.))
             .rounded(look.round(8.))
-            .cursor_pointer()
-            .hover(|style| style.bg(look.hover))
             .child(mark)
             .child(
                 div()
@@ -1437,23 +1444,32 @@ impl Chat {
                     .text_color(look.text_2)
                     .child(title),
             )
-            .child(counts(added, removed, cx))
-            .child(icon_at(
-                if open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                px(14.),
-                look.text_3,
-            ))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let open = this.work_open(ix);
-                this.folded.insert(ix, !open);
-                this.list.pause_following_tail();
-                this.remeasure(ix);
-                cx.notify();
-            }));
+            .child(counts(added, removed, cx));
+        let head = match self.steps {
+            false => head.role(Role::Status),
+            true => head
+                .role(Role::DisclosureTriangle)
+                .aria_expanded(open)
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(|style| style.bg(look.hover))
+                .child(icon_at(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    px(14.),
+                    look.text_3,
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let open = this.work_open(ix);
+                    this.folded.insert(ix, !open);
+                    this.list.pause_following_tail();
+                    this.remeasure(ix);
+                    cx.notify();
+                })),
+        };
         let mut body = div()
             .w_full()
             .flex()

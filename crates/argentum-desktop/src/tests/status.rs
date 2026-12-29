@@ -9,11 +9,7 @@ use super::*;
 
 impl Desk {
     fn turn(&mut self, setting: &'static str) {
-        self.shell(|shell, _, cx| {
-            let settings = shell.settings().clone();
-            settings.update(cx, |settings, cx| settings.turn_on(setting, cx));
-        });
-        self.draw();
+        self.set(setting, true);
     }
 
     /// The names of what is on screen that hold these words.
