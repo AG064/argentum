@@ -40,6 +40,7 @@ impl Desk {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the voice modules are there on Windows only")]
 fn one_button_talks_sends_or_stops() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| shell.show_home(cx));
@@ -80,6 +81,7 @@ fn one_button_talks_sends_or_stops() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the voice modules are there on Windows only")]
 fn a_late_press_neither_listens_nor_stops() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| {

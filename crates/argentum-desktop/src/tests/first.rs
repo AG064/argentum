@@ -141,6 +141,7 @@ fn escape_and_back_go_one_step_at_a_time() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "local models are there on Windows only")]
 fn a_model_of_this_computer_is_fetched_and_started() {
     let mut desk = Desk::never_used();
     desk.takes_the_new_folder();

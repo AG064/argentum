@@ -40,6 +40,13 @@ use super::*;
 /// The first program that a fresh computer starts can take a minute.
 const TIME: Duration = Duration::from_secs(180);
 
+/// A command that leaves a file behind.
+const PROVES: &str = if cfg!(windows) {
+    "Set-Content proof.txt ran"
+} else {
+    "echo ran > proof.txt"
+};
+
 /// Answers like a model: what it says depends on the last message.
 pub struct Model {
     endpoint: String,
@@ -147,7 +154,7 @@ fn reply(mut stream: TcpStream, seen: &Mutex<Vec<Value>>, go: &AtomicBool) -> st
     };
     if last["role"] != "tool" && words.contains("run it") {
         let arguments =
-            json!({"command": "Set-Content proof.txt ran; echo 'it ran'", "timeout_ms": 100_000});
+            json!({"command": format!("{PROVES}; echo 'it ran'"), "timeout_ms": 100_000});
         let call = json!({"tool_calls": [{"index": 0, "id": "call-1", "type": "function",
             "function": {"name": "execute_shell", "arguments": arguments.to_string()}}]});
         say(call, Some("tool_calls"))?;
@@ -479,7 +486,7 @@ fn a_command_runs_after_a_yes_and_only_then() {
     room.say("Please run it");
     room.until("the question", |desk| desk.ask().is_some());
     let ask = room.desk.ask().expect("a question").clone();
-    assert!(ask.what.contains("Set-Content proof.txt ran"), "{ask:?}");
+    assert!(ask.what.contains(PROVES), "{ask:?}");
     assert!(!proof.exists());
     room.desk.answer(ask.id, None);
     let turn = room.ended();
