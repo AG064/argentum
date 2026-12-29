@@ -14,6 +14,7 @@ use argentum_domain::hooks::HookPoint;
 use argentum_domain::process_job_contract::{
     MAX_POLL_CURSOR, MAX_PROCESS_JOB_ID_BYTES, POLL_WAIT_MS,
 };
+use argentum_domain::widgets::{WidgetAuthor, WidgetCall, WIDGETS_TOOL};
 use argentum_domain::{
     context_budget::ModelBudget, is_supported_hosted_credential_provider_id, now, ActiveRunState,
     AppCommand, AppEvent, ApprovalGrantRecord, ApprovalMode, ApprovalRequest, ApprovalScope,
@@ -118,6 +119,7 @@ mod search_keys;
 mod session_model;
 mod session_titles;
 mod session_work;
+mod widgets;
 pub use authority::RuntimeHostAuthority;
 #[cfg(feature = "extensions")]
 pub use extensions::extension_key_place;
@@ -224,6 +226,8 @@ pub enum RuntimeError {
     UiPreferences(String),
     #[error("{0}")]
     AppChangeRejected(String),
+    #[error("{0}")]
+    WidgetRejected(String),
     #[error(transparent)]
     ComposableHarness(#[from] ComposableHarnessError),
     #[error(transparent)]
@@ -857,6 +861,7 @@ fn tool_failure_reaches_model(error: &RuntimeError) -> bool {
         | RuntimeError::Harness(_)
         | RuntimeError::UiPreferences(_)
         | RuntimeError::AppChangeRejected(_)
+        | RuntimeError::WidgetRejected(_)
         | RuntimeError::Platform(_)
         | RuntimeError::Instructions(_)
         | RuntimeError::CapabilityDisabled(_)
@@ -2703,6 +2708,7 @@ impl RuntimeService {
                 | AppCommand::RemoveAgentHook { .. }
                 | AppCommand::ApproveWorkflow { .. }
                 | AppCommand::RollBackWorkflow
+                | AppCommand::AllowWidget { .. }
                 | AppCommand::SetOnboardingPermission { .. }
                 | AppCommand::ApproveTool { .. }
         ) || ticket.is_some();
@@ -3467,6 +3473,21 @@ impl RuntimeService {
             AppCommand::RefreshGitStatus => self.refresh_git_status().await,
             AppCommand::LoadGitFileDiff { path } => self.load_git_file_diff(path).await,
             AppCommand::BrowserNavigate { url } => self.browser_navigate(url).await,
+            AppCommand::ListWidgets => self.publish_widgets(None),
+            AppCommand::SaveWidget { kept } => self.save_widget(*kept, WidgetAuthor::Owner),
+            AppCommand::MoveWidget {
+                id,
+                place,
+                before,
+                at,
+            } => self.move_widget(&id, place, before.as_deref(), at),
+            AppCommand::ShowWidgetEverywhere { id, on } => self.show_widget_everywhere(&id, on),
+            AppCommand::RemoveWidget { id } => self.remove_widget(&id, WidgetAuthor::Owner),
+            AppCommand::RefreshWidget { id } => Box::pin(self.refresh_widget(&id)).await,
+            AppCommand::AllowWidget { id, source } => {
+                self.allow_widget(&id, &source, authority)?;
+                Box::pin(self.refresh_widget(&id)).await
+            }
             AppCommand::LoadTrajectory { session_id } => {
                 self.publish_trajectory_snapshot(session_id.unwrap_or_else(|| self.session_id()))?;
                 Ok(())
@@ -8219,6 +8240,13 @@ The reply stream broke. Retrying (attempt {} of {}).
         let mut input = match parse_model_tool_input(&call) {
             Ok(input) => input,
             Err(failure) => {
+                if let Some(why) = widgets::wrong_call(&call.name, &call.arguments) {
+                    return Ok(ModelToolStep::Ready(ModelToolResult {
+                        images: Default::default(),
+                        call_id: call.id,
+                        content: why,
+                    }));
+                }
                 return self.reject_model_input(
                     &invocation,
                     &call,
@@ -8313,6 +8341,21 @@ The reply stream broke. Retrying (attempt {} of {}).
                 }));
             }
         }
+        let widgets = match &request.input {
+            ToolInput::Module { tool, arguments } if tool == WIDGETS_TOOL => {
+                WidgetCall::read(arguments).ok()
+            }
+            _ => None,
+        };
+        if let Some(change) = &widgets {
+            if let Err(error_value) = self.check_widget_call(change) {
+                return Ok(ModelToolStep::Ready(ModelToolResult {
+                    images: Default::default(),
+                    call_id: call.id,
+                    content: format!("Rejected, nothing changed: {error_value}"),
+                }));
+            }
+        }
         let mut authorization =
             self.authorize_tool_request_with_policy(&request, &descriptor, &policy, true)?;
         // They carry no capability, so no grant can stand in for asking. What the
@@ -8323,6 +8366,9 @@ The reply stream broke. Retrying (attempt {} of {}).
             ToolInput::UpdateUi { .. }
             | ToolInput::UpdateApp { .. }
             | ToolInput::InspectApp { sessions: true } => !policy.runs_without_asking(),
+            ToolInput::Module { .. } => {
+                widgets.is_some_and(|call| call.changes()) && !policy.runs_without_asking()
+            }
             _ => false,
         };
         let prepared_patch = match self.tools.prepare_mutations(
@@ -9569,10 +9615,15 @@ The reply stream broke. Retrying (attempt {} of {}).
         if let ToolInput::Module { tool, arguments } = &request.input {
             let settings = self.store.load_module_settings(self.project_id)?;
             if let Some((_, detail)) = argentum_modules::approval_text(tool, arguments, &settings) {
-                reason = format!(
-                    "{reason} {}. A longer approval allows {target} only, for this tool.",
-                    truncate_utf8_bytes(detail, 2048)
-                );
+                let detail = truncate_utf8_bytes(detail, 2048);
+                // Without a permission there is nothing that a longer approval could keep.
+                reason = if descriptor.capabilities.is_empty() {
+                    format!("{reason} {detail}")
+                } else {
+                    format!(
+                        "{reason} {detail}. A longer approval allows {target} only, for this tool."
+                    )
+                };
             }
         }
         if descriptor
@@ -11250,6 +11301,10 @@ The reply stream broke. Retrying (attempt {} of {}).
                         evidence: Default::default(),
                     }),
                 }
+            }
+            ToolInput::Module { tool, arguments } if tool == WIDGETS_TOOL => {
+                let call = self.widget_tool(request.run_id, arguments, cancellation.clone());
+                Ok(Box::pin(call).await?)
             }
             ToolInput::UpdateUi { patch } => {
                 // The approval may have sat for a while, so this validates again
@@ -15229,6 +15284,8 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
         | AppEvent::BrowserPageLoaded(_)
+        | AppEvent::WidgetsLoaded { .. }
+        | AppEvent::WidgetRead(_)
         | AppEvent::SessionMetadataChanged { .. }
         | AppEvent::SessionListLoaded(_)
         | AppEvent::SessionRowUpdated(_)
@@ -15404,6 +15461,8 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::GitStatusLoaded(_)
         | AppEvent::GitDiffLoaded(_)
         | AppEvent::BrowserPageLoaded(_)
+        | AppEvent::WidgetsLoaded { .. }
+        | AppEvent::WidgetRead(_)
         | AppEvent::Error { .. } => None,
     }
 }
@@ -15431,6 +15490,7 @@ mod tests {
     mod steering_tests;
     mod text_tests;
     mod tool_feedback_tests;
+    mod widget_tests;
     use std::ops::Deref;
     use std::sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -19227,8 +19287,8 @@ mod tests {
         );
         assert_eq!(
             runtime.tool_count(),
-            // 28 built-in tools and the three Web module tools.
-            31 + usize::from(cfg!(feature = "extensions"))
+            // 28 built-in tools, the three Web module tools and the widgets.
+            32 + usize::from(cfg!(feature = "extensions"))
                 + 8 * usize::from(cfg!(feature = "desktop-control"))
         );
         assert!(runtime
@@ -20400,9 +20460,9 @@ mod tests {
             requests[0].tools.len(),
             runtime.tools.descriptors().len() + 3
                 - 1
-                // The three Web module tools are registered, but their modules
-                // are off by default, so they are not offered.
-                - 3
+                // The three Web module tools and the widgets are registered, but
+                // their modules are off by default, so they are not offered.
+                - 4
                 - usize::from(cfg!(feature = "extensions"))
                 - 8 * usize::from(cfg!(feature = "desktop-control"))
                 - hidden_by_workspace(

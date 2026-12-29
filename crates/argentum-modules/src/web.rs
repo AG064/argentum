@@ -22,7 +22,7 @@ use crate::{untrusted_header, ModuleTool};
 
 const MAX_QUERY_CHARS: usize = 400;
 
-fn options(settings: &BTreeMap<String, String>) -> AgentFetchOptions {
+pub(crate) fn options(settings: &BTreeMap<String, String>) -> AgentFetchOptions {
     AgentFetchOptions {
         allow_local_addresses: settings
             .get(SETTING_ALLOW_LOCAL_ADDRESSES)

@@ -353,6 +353,26 @@ pub const LEARNING: ModuleManifest = ModuleManifest {
     surfaces: &[],
 };
 
+/// Small parts of the window that the agent describes. See `crate::widgets`.
+pub const WIDGETS: ModuleManifest = ModuleManifest {
+    id: crate::widgets::WIDGETS_MODULE_ID,
+    capability_id: crate::widgets::WIDGETS_CAPABILITY,
+    existing_capability: false,
+    label: "Widgets",
+    summary: "The agent can add small cards, charts and buttons to the window. You move, change or remove each one. A button only fills the message box or opens something.",
+    access: Some("Files of the project. A command or a web page only after you allow it in the widget"),
+    permissions: &[],
+    tools: &[ModuleToolSpec {
+        name: crate::widgets::WIDGETS_TOOL,
+        title: "Change the widgets",
+        summary: "List, show, write or remove widgets: small cards, charts and buttons in the user's window that you describe as data and the app draws. A widget goes on showing fresh values from its source without you. Write one when the user asks for something to stay in view.",
+        risk: ToolRisk::Mutation,
+        requires_approval: true,
+    }],
+    settings: &[],
+    surfaces: &[],
+};
+
 /// How Argentum sounds, from the saved settings of this module.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VoiceChoice {
@@ -392,6 +412,7 @@ pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[
     MCP_AND_SKILLS,
     HOOKS,
     PAGE_READER,
+    WIDGETS,
 ];
 
 /// Whether a capability is the switch of a module on the Modules page. The rest

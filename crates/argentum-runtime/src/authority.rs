@@ -122,6 +122,9 @@ impl RuntimeService {
             AppCommand::ApproveWorkflow { .. } | AppCommand::RollBackWorkflow => {
                 Ok(crate::learning::authority_action(command))
             }
+            AppCommand::AllowWidget { id, source } => {
+                Ok(Some(crate::widgets::allow_action(id, source)))
+            }
             AppCommand::RemoveAgentHook { hook_id } => {
                 Ok(Some(crate::hooks::remove_hook_action(hook_id)))
             }

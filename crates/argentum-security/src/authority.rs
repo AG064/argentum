@@ -118,6 +118,11 @@ pub enum LocalAuthorityAction {
     ChangeWorkflow {
         digest: Sha256Digest,
     },
+    /// Let one widget run the command or read the page that it shows. `digest` is the
+    /// SHA-256 of the widget's name and its exact source.
+    AllowWidget {
+        digest: Sha256Digest,
+    },
 }
 
 impl LocalAuthorityAction {
@@ -134,6 +139,7 @@ impl LocalAuthorityAction {
             Self::ChangeModuleSetting { .. } => "change_module_setting",
             Self::ChangeAgentHook { .. } => "change_agent_hook",
             Self::ChangeWorkflow { .. } => "change_workflow",
+            Self::AllowWidget { .. } => "allow_widget",
         }
     }
 
@@ -167,9 +173,9 @@ impl LocalAuthorityAction {
             Self::ActivatePlatformTier { probe, .. } => validate_digest(probe),
             Self::ResolveGoalAccounting { binding } => validate_digest(binding),
             Self::ActivateExtension { binding } => validate_digest(binding),
-            Self::ChangeAgentHook { digest } | Self::ChangeWorkflow { digest } => {
-                validate_digest(digest)
-            }
+            Self::ChangeAgentHook { digest }
+            | Self::ChangeWorkflow { digest }
+            | Self::AllowWidget { digest } => validate_digest(digest),
             Self::ChangeModuleSetting {
                 module_id,
                 key,

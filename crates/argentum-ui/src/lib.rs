@@ -2421,8 +2421,10 @@ impl UiHandle {
                     if *passed { "success" } else { "error" },
                 );
             }
-            // Owner hooks are not shown in the interface yet.
-            AppEvent::AgentHooksSnapshot { .. } => {}
+            // Hooks and widgets are shown in the new window only.
+            AppEvent::AgentHooksSnapshot { .. }
+            | AppEvent::WidgetsLoaded { .. }
+            | AppEvent::WidgetRead(_) => {}
             AppEvent::ApprovalGrantsSnapshot { grants, coverage } => {
                 self.projection().grants = grants.clone();
                 self.window.set_approval_grants_loading(false);
