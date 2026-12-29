@@ -108,6 +108,20 @@ async fn the_list_names_every_language_and_starts_nothing() {
     assert!(fixture.owner.code_servers.is_idle());
 }
 
+/// They run only where one can be held to its limits.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn elsewhere_the_agent_hears_that_they_run_on_windows() {
+    let fixture = fixture().await;
+    fixture.switch(CODE_CAPABILITY).await;
+    fixture.mode("guided").await;
+    assert!(fixture.agent(check("a.go"), true).await.is_some());
+    let answer = fixture.answer();
+    assert!(answer.contains("run on Windows only so far"), "{answer}");
+    assert!(fixture.owner.code_servers.is_idle());
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn a_server_that_is_not_here_says_where_to_get_it() {
     let fixture = fixture().await;
