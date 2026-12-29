@@ -7,6 +7,7 @@ mod diagnostics;
 pub use artifact_render::*;
 mod executable;
 mod git;
+mod git_undo;
 mod jobs;
 mod private_file;
 mod private_path;
@@ -19,6 +20,7 @@ mod windows_job;
 
 pub use diagnostics::*;
 pub use git::*;
+pub use git_undo::*;
 pub use jobs::*;
 pub use private_file::*;
 pub use private_path::*;

@@ -46,6 +46,7 @@ mod standing;
 pub mod supplemental;
 pub mod text_contract;
 pub mod tool_limits;
+pub mod undo;
 pub mod usage_refresh;
 pub mod usage_settings;
 pub mod verification_inputs;
@@ -1911,6 +1912,9 @@ pub struct ConversationSnapshot {
     /// for the owner. The model does not read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap: Option<recap::Recap>,
+    /// What the agent did beyond files and can be taken back, or was. Oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub undos: Vec<undo::ActionUndo>,
     /// The session this one goes on from. Its messages come first here, with its id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues: Option<session_work::Continues>,
@@ -3045,6 +3049,11 @@ pub enum AppCommand {
     CloseRecap {
         session_id: SessionId,
     },
+    /// Takes back one action of the agent beyond its edits. Only the owner can.
+    UndoAction {
+        session_id: SessionId,
+        call_id: ToolCallId,
+    },
     SelectSession {
         session_id: SessionId,
     },
@@ -3712,6 +3721,11 @@ pub enum AppEvent {
         request_id: Uuid,
         timing: Box<LocalResponseTiming>,
     },
+    /// An action can be taken back now, or was.
+    ActionUndoChanged {
+        session_id: SessionId,
+        undo: undo::ActionUndo,
+    },
     SteeringChanged(SteeringStatus),
     PlatformAuthorityChanged(PlatformAuthoritySnapshot),
     WorkspaceStateLoaded(WorkspaceSnapshot),
@@ -4144,6 +4158,7 @@ impl AppEvent {
             Self::WorkspaceStateLoaded(_) => "workspace_state_loaded",
             Self::ConversationSnapshotLoaded(_) => "conversation_snapshot_loaded",
             Self::RecapChanged { .. } => "recap_changed",
+            Self::ActionUndoChanged { .. } => "action_undo_changed",
             Self::GoalSnapshotLoaded { .. } => "goal_snapshot_loaded",
             Self::GoalInvocationSnapshot { .. } => "goal_invocation_snapshot",
             Self::ToolCatalogSnapshot { .. } => "tool_catalog_snapshot",

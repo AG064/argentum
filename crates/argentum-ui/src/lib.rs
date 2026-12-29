@@ -809,8 +809,8 @@ impl UiHandle {
             AppEvent::SessionTitleKept { .. } => {}
             // The new window marks the place in the chat.
             AppEvent::SessionCompacted(_) => {}
-            // The new window shows it above the message box.
-            AppEvent::RecapChanged { .. } => {}
+            // The new window shows both.
+            AppEvent::RecapChanged { .. } | AppEvent::ActionUndoChanged { .. } => {}
             AppEvent::ModelTiersLoaded {
                 settings,
                 profiles,
@@ -9757,6 +9757,7 @@ mod tests {
                 plan: None,
                 taken_back: None,
                 recap: None,
+                undos: Vec::new(),
                 continues: None,
                 compactions: Vec::new(),
                 project_id,
@@ -10533,6 +10534,7 @@ mod tests {
                 plan: None,
                 taken_back: None,
                 recap: None,
+                undos: Vec::new(),
                 continues: None,
                 compactions: Vec::new(),
                 project_id,
@@ -10754,6 +10756,7 @@ mod tests {
                 plan: None,
                 taken_back: None,
                 recap: None,
+                undos: Vec::new(),
                 continues: None,
                 compactions: Vec::new(),
                 project_id,
@@ -11730,6 +11733,7 @@ mod tests {
             plan: None,
             taken_back: None,
             recap: None,
+            undos: Vec::new(),
             continues: None,
             compactions: Vec::new(),
             project_id,
@@ -13203,6 +13207,7 @@ Second grows
                 plan: None,
                 taken_back: None,
                 recap: None,
+                undos: Vec::new(),
                 continues: None,
                 compactions: Vec::new(),
                 project_id,

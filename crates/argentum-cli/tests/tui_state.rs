@@ -154,6 +154,7 @@ fn domain_events_render_session_stream_tools_and_approvals() {
         plan: None,
         taken_back: None,
         recap: None,
+        undos: Vec::new(),
         continues: None,
         compactions: Vec::new(),
         project_id,

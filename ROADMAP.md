@@ -350,7 +350,10 @@ What 0.1.5 started on model use and speed, and what is left of it.
   instead of copying the whole reply.
 - **Checks on the phone:** a way for the agent to run and verify its work on
   Android, as it can on Windows.
-- **Undo for tools:** step back an action the agent took, beyond restoring files.
+- **Undo for tools (built):** staging, commits, branches, worktrees and changes to Argentum
+  itself are taken back with a click at the end of the run, `/undo` or `argentum session
+  undo`. What Git wrote over is restored like any edited file. Commands, web requests and
+  actions in other programs cannot be taken back, so they are not offered.
 - **Interface redesign without Slint:** a new interface for desktop and phone that no
   longer uses Slint, including two-handle text selection on Android. The runtime,
   tools and CLI stay as they are. The replacement is not chosen yet.

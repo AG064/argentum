@@ -528,6 +528,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "session",
+        &["session", "undo"],
+        "List what the agent did beyond files, or take one action back",
+        Gate::None,
+        true,
+    ),
+    cmd(
+        "session",
         &["session", "plan"],
         "Choose whether a session plans before it works",
         Gate::None,

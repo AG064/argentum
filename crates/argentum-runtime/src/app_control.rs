@@ -13,10 +13,10 @@
 //! capabilities, the model or the provider is therefore kept in memory and made
 //! when no run is active any more.
 
-use argentum_domain::app_control::AppPatch;
+use argentum_domain::app_control::{AppPatch, AppSessionPatch};
 use argentum_domain::{
     AppEvent, HarnessAvailability, HarnessExecutionPolicy, RunId, SandboxScope,
-    SessionArchiveFilter, SessionId, Sha256Digest, TaskLifecycle,
+    SessionArchiveFilter, SessionId, Sha256Digest, TaskLifecycle, ToolCallId,
 };
 use argentum_security::execution_policy_digest;
 
@@ -31,6 +31,11 @@ const MAX_LISTED_MODELS: usize = 60;
 pub(super) struct PendingAppChange {
     run_id: RunId,
     session_id: SessionId,
+    /// The call that asked for it, with all that it asked for.
+    call_id: ToolCallId,
+    asked: AppPatch,
+    /// How the sessions were before the part that is done already.
+    sessions_before: Vec<AppSessionPatch>,
     patch: AppPatch,
     /// The policy the owner saw when approving.
     policy: Sha256Digest,
@@ -305,11 +310,11 @@ impl RuntimeService {
     /// Runs only for a request the owner approved.
     pub(super) fn apply_app_patch(
         &self,
-        run_id: RunId,
-        session_id: SessionId,
+        (session_id, run_id, call_id): (SessionId, RunId, ToolCallId),
         patch: &AppPatch,
     ) -> Result<String, RuntimeError> {
         self.validate_app_patch(patch, session_id)?;
+        let sessions_before = self.sessions_before(session_id, &patch.sessions)?;
         for change in &patch.sessions {
             self.organize_session(
                 change.id.unwrap_or(session_id),
@@ -319,6 +324,12 @@ impl RuntimeService {
             )?;
         }
         if !patch.waits_for_the_turn() {
+            let back = AppPatch {
+                sessions: sessions_before,
+                ..AppPatch::default()
+            };
+            let place = (session_id, run_id, call_id);
+            self.keep_app_undo(place, patch, Some(back));
             return Ok(format!("Done:\n{}", patch.describe()));
         }
         let policy = execution_policy_digest(&self.load_execution_policy()?);
@@ -328,6 +339,9 @@ impl RuntimeService {
             .push(PendingAppChange {
                 run_id,
                 session_id,
+                call_id,
+                asked: patch.clone(),
+                sessions_before,
                 patch: AppPatch {
                     sessions: Vec::new(),
                     ..patch.clone()
@@ -393,6 +407,7 @@ impl RuntimeService {
     fn make_app_change(&self, change: &PendingAppChange) -> Result<(), RuntimeError> {
         let patch = &change.patch;
         self.validate_app_patch(patch, change.session_id)?;
+        let back = self.app_patch_back(change)?;
         if !patch.capabilities.is_empty() {
             let (current, requested) = self.app_patch_policy(patch)?;
             // The owner approved a change to the policy shown then, not to another.
@@ -419,6 +434,117 @@ impl RuntimeService {
         }
         if patch.provider.is_some() || patch.model.is_some() {
             self.publish_harness_snapshot()?;
+        }
+        let place = (change.session_id, change.run_id, change.call_id);
+        self.keep_app_undo(place, &change.asked, back);
+        Ok(())
+    }
+
+    /// The patch that makes things as they are now, before `change` is made. Nothing
+    /// where that would take more than a patch, or give the agent more than it has
+    /// afterwards: a capability that it turned off is turned on in the settings.
+    fn app_patch_back(&self, change: &PendingAppChange) -> Result<Option<AppPatch>, RuntimeError> {
+        let patch = &change.patch;
+        let mut back = AppPatch {
+            sessions: change.sessions_before.clone(),
+            ..AppPatch::default()
+        };
+        if !patch.capabilities.is_empty() {
+            if patch.capabilities.values().any(|on| !on) {
+                return Ok(None);
+            }
+            let (current, requested) = self.app_patch_policy(patch)?;
+            back.capabilities = patch
+                .capabilities
+                .keys()
+                .map(|id| (id.clone(), false))
+                .collect();
+            let undone = self.with_harness(|harness| {
+                back.capabilities.keys().try_fold(requested, |policy, id| {
+                    harness.set_capability_enabled(&policy, id, false)
+                })
+            });
+            if undone.ok().as_ref() != Some(&current) {
+                return Ok(None);
+            }
+        }
+        let selected = self.store.selected_provider_profile(self.project_id)?;
+        if patch.provider.is_some() || patch.model.is_some() {
+            let Some(before) = &selected else {
+                return Ok(None);
+            };
+            back.provider = Some(before.id.clone());
+            back.model = Some(before.model.clone()).filter(|model| !model.is_empty());
+        }
+        if patch.session_model.is_some() {
+            let Some(profile) = &selected else {
+                return Ok(None);
+            };
+            let before = self.session_model(change.session_id, profile)?;
+            back.session_model = Some(before.unwrap_or_else(|| "default".into()));
+        }
+        Ok(Some(back))
+    }
+
+    /// Whether things still are as a change of the agent made them.
+    pub(super) fn app_patch_holds(
+        &self,
+        session_id: SessionId,
+        made: &AppPatch,
+    ) -> Result<bool, RuntimeError> {
+        let policy = self.load_execution_policy()?;
+        let kept = made.capabilities.iter().all(|(id, on)| {
+            self.with_harness(|harness| harness.capability_is_enabled(&policy, id)) == *on
+        });
+        if !kept || !self.sessions_before(session_id, &made.sessions)?.is_empty() {
+            return Ok(false);
+        }
+        let selected = self.store.selected_provider_profile(self.project_id)?;
+        let Some(profile) = selected else {
+            return Ok(made.provider.is_none()
+                && made.model.is_none()
+                && made.session_model.is_none());
+        };
+        let own = self.session_model(session_id, &profile)?;
+        let own = own.unwrap_or_else(|| profile.model.clone());
+        let same = |id: &String| *id == own || (id == "default" && own == profile.model);
+        Ok(made.provider.as_ref().is_none_or(|id| *id == profile.id)
+            && made.model.as_ref().is_none_or(|id| *id == profile.model)
+            && made.session_model.as_ref().is_none_or(same))
+    }
+
+    /// The owner takes a change of the agent back.
+    pub(super) fn take_app_patch_back(
+        &self,
+        session_id: SessionId,
+        patch: &AppPatch,
+    ) -> Result<(), RuntimeError> {
+        if !patch.capabilities.is_empty() {
+            let (current, requested) = self.app_patch_policy(patch)?;
+            if argentum_security::execution_policy_is_elevation(&current, &requested) {
+                return Err(rejected("this is changed in the permissions"));
+            }
+            self.save_and_publish_execution_policy(requested)?;
+        }
+        for change in &patch.sessions {
+            self.organize_session(
+                change.id.unwrap_or(session_id),
+                change.title.clone(),
+                change.pinned,
+                change.archived,
+            )?;
+        }
+        if let Some(provider) = &patch.provider {
+            self.select_provider_profile(provider.clone())?;
+            if let Some(model) = &patch.model {
+                self.select_provider_model(provider.clone(), model.clone())?;
+            }
+            self.clear_session_models()?;
+            self.publish_harness_snapshot()?;
+        }
+        if let Some(model) = &patch.session_model {
+            let model = Some(model.clone()).filter(|model| model != "default");
+            self.set_session_model(session_id, model)?;
         }
         Ok(())
     }

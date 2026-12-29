@@ -17,6 +17,7 @@ argentum-changes.workspace = true
 argentum-domain.workspace = true
 argentum-extensions = { workspace = true, optional = true }
 argentum-gitview.workspace = true
+argentum-execution.workspace = true
 argentum-harness.workspace = true
 argentum-import.workspace = true
 argentum-modules.workspace = true
@@ -43,7 +44,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 png = "=0.18.1"
-argentum-execution.workspace = true
 argentum-android-inference.workspace = true
 argentum-providers = { workspace = true, features = ["test-support"] }
 rusqlite.workspace = true

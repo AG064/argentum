@@ -66,6 +66,7 @@ mod presentation;
 pub mod review;
 mod tool_feedback;
 mod ui_control;
+mod undo;
 pub use presentation::AccessReview;
 use tool_feedback::{FeedbackIssue, PreflightCode};
 mod compaction;
@@ -172,6 +173,8 @@ pub enum RuntimeError {
     Aside(&'static str),
     #[error("{0}")]
     Recap(&'static str),
+    #[error("{0}")]
+    Undo(String),
     #[error(
         "context_budget_invalid: {0}; set model limits in Settings > Providers or with 'argentum provider budget'"
     )]
@@ -2724,6 +2727,7 @@ impl RuntimeService {
                 | AppCommand::ApproveWorkflow { .. }
                 | AppCommand::RollBackWorkflow
                 | AppCommand::AllowWidget { .. }
+                | AppCommand::UndoAction { .. }
                 | AppCommand::SetOnboardingPermission { .. }
                 | AppCommand::ApproveTool { .. }
         ) || ticket.is_some();
@@ -2799,6 +2803,10 @@ impl RuntimeService {
                 self.recap_command(session_id, asked).await
             }
             AppCommand::CloseRecap { session_id } => self.close_recap(session_id),
+            AppCommand::UndoAction {
+                session_id,
+                call_id,
+            } => self.undo_action(session_id, call_id).await,
             AppCommand::SelectSession { session_id } => {
                 let _organization_guard = self
                     .session_organization_admission
@@ -3419,7 +3427,8 @@ impl RuntimeService {
             }
             AppCommand::LoadUiPreferences => self.publish_ui_preferences(),
             AppCommand::UpdateUiPreferences { patch } => {
-                self.apply_ui_patch(&patch, argentum_domain::UiChangeSource::User)
+                self.apply_ui_patch(&patch, argentum_domain::UiChangeSource::User)?;
+                Ok(())
             }
             AppCommand::SetThinkingMode { mode } => {
                 let mut preferences = self.store.load_ui_preferences()?;
@@ -9827,6 +9836,50 @@ The reply stream broke. Retrying (attempt {} of {}).
             .collect()
     }
 
+    /// The record of one change to a file, before it is made.
+    fn change_operation(
+        &self,
+        session_id: SessionId,
+        run_id: RunId,
+        binding: &WriteApprovalBinding,
+    ) -> PreparedChangeOperation {
+        PreparedChangeOperation {
+            operation_id: Uuid::new_v4(),
+            workspace_key: self.workspace_key.clone(),
+            project_id: self.project_id,
+            session_id,
+            run_id,
+            relative_path: binding.relative_path.clone(),
+            kind: match (&binding.before, &binding.after) {
+                (None, Some(_)) => FileChangeKind::Added,
+                (Some(_), Some(_)) => FileChangeKind::Modified,
+                (Some(_), None) => FileChangeKind::Deleted,
+                (None, None) => FileChangeKind::Modified,
+            },
+            origin: binding.origin,
+            before: binding
+                .before
+                .as_ref()
+                .map(|snapshot| snapshot.reference.clone()),
+            after: binding
+                .after
+                .as_ref()
+                .map(|snapshot| snapshot.reference.clone()),
+            before_bytes: binding
+                .before
+                .as_ref()
+                .and_then(|snapshot| snapshot.bytes.clone()),
+            after_bytes: binding
+                .after
+                .as_ref()
+                .and_then(|snapshot| snapshot.bytes.clone()),
+            additions: binding.additions,
+            removals: binding.removals,
+            line_count_availability: binding.line_count_availability,
+            restored_from: binding.restored_from,
+        }
+    }
+
     fn prepare_restore_binding(
         &self,
         path: &str,
@@ -11178,41 +11231,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             .unwrap_or_else(|| self.session_id());
         let prepared_operations = bindings
             .iter()
-            .map(|binding| PreparedChangeOperation {
-                operation_id: Uuid::new_v4(),
-                workspace_key: self.workspace_key.clone(),
-                project_id: self.project_id,
-                session_id,
-                run_id: request.run_id,
-                relative_path: binding.relative_path.clone(),
-                kind: match (&binding.before, &binding.after) {
-                    (None, Some(_)) => FileChangeKind::Added,
-                    (Some(_), Some(_)) => FileChangeKind::Modified,
-                    (Some(_), None) => FileChangeKind::Deleted,
-                    (None, None) => FileChangeKind::Modified,
-                },
-                origin: binding.origin,
-                before: binding
-                    .before
-                    .as_ref()
-                    .map(|snapshot| snapshot.reference.clone()),
-                after: binding
-                    .after
-                    .as_ref()
-                    .map(|snapshot| snapshot.reference.clone()),
-                before_bytes: binding
-                    .before
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.bytes.clone()),
-                after_bytes: binding
-                    .after
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.bytes.clone()),
-                additions: binding.additions,
-                removals: binding.removals,
-                line_count_availability: binding.line_count_availability,
-                restored_from: binding.restored_from,
-            })
+            .map(|binding| self.change_operation(session_id, request.run_id, binding))
             .collect::<Vec<_>>();
         if let Some(check) = instruction_check {
             self.ensure_instruction_policy(&policy)?;
@@ -11329,7 +11348,8 @@ The reply stream broke. Retrying (attempt {} of {}).
                 let session_id = self
                     .session_for_run(request.run_id)
                     .unwrap_or_else(|| self.session_id());
-                match self.apply_app_patch(request.run_id, session_id, patch) {
+                let place = (session_id, request.run_id, request.call_id);
+                match self.apply_app_patch(place, patch) {
                     Ok(output) => Ok(ToolResult {
                         summary: "Changed Argentum".into(),
                         output,
@@ -11351,11 +11371,15 @@ The reply stream broke. Retrying (attempt {} of {}).
                 // against current state. A rejection is an answer for the model,
                 // not a failed run.
                 match self.apply_ui_patch(patch, argentum_domain::UiChangeSource::Agent) {
-                    Ok(()) => Ok(ToolResult {
-                        summary: "Changed interface".into(),
-                        output: format!("Done: {}.", patch.describe()),
-                        evidence: Default::default(),
-                    }),
+                    Ok(undo) => {
+                        let place = (session_id, request.run_id, request.call_id);
+                        self.keep_interface_undo(place, patch, undo);
+                        Ok(ToolResult {
+                            summary: "Changed interface".into(),
+                            output: format!("Done: {}.", patch.describe()),
+                            evidence: Default::default(),
+                        })
+                    }
                     Err(
                         error_value @ (RuntimeError::UiPreferences(_) | RuntimeError::Harness(_)),
                     ) => Ok(ToolResult {
@@ -11366,7 +11390,15 @@ The reply stream broke. Retrying (attempt {} of {}).
                     Err(error_value) => return Err(error_value),
                 }
             }
-            _ => self.tools.execute(request.clone(), context).await,
+            _ => {
+                let before = Box::pin(self.before_action(&request.input)).await;
+                let result = self.tools.execute(request.clone(), context).await;
+                if let Ok(result) = &result {
+                    let place = (session_id, request.run_id, request.call_id);
+                    Box::pin(self.after_action(place, &request.input, before, result)).await;
+                }
+                result
+            }
         };
         self.store.ensure_run_generation(request.run_id)?;
         #[cfg(feature = "extensions")]
@@ -12005,6 +12037,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             | AppCommand::KeepFromModel { session_id, .. }
             | AppCommand::SetPlanFirst { session_id, .. }
             | AppCommand::MakeRecap { session_id, .. }
+            | AppCommand::UndoAction { session_id, .. }
             | AppCommand::CloseRecap { session_id } => {
                 if !self
                     .store
@@ -15317,6 +15350,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
         | AppEvent::RecapChanged { .. }
+        | AppEvent::ActionUndoChanged { .. }
         | AppEvent::UsageSettingsLoaded { .. }
         | AppEvent::LimitsLoaded { .. }
         | AppEvent::SessionModelChanged { .. }
@@ -15495,6 +15529,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
         | AppEvent::RecapChanged { .. }
+        | AppEvent::ActionUndoChanged { .. }
         | AppEvent::UsageSettingsLoaded { .. }
         | AppEvent::LimitsLoaded { .. }
         | AppEvent::SessionModelChanged { .. }
@@ -15537,6 +15572,7 @@ mod tests {
     mod steering_tests;
     mod text_tests;
     mod tool_feedback_tests;
+    mod undo_tests;
     mod widget_tests;
     use std::ops::Deref;
     use std::sync::{
@@ -15997,13 +16033,17 @@ mod tests {
         let before = runtime.load_execution_policy().expect("policy");
 
         let cancelled = RunId::new_v4();
-        runtime.apply_app_patch(cancelled, session, &patch).unwrap();
+        runtime
+            .apply_app_patch((session, cancelled, Uuid::new_v4()), &patch)
+            .unwrap();
         runtime.settle_app_changes(cancelled, Some(TaskLifecycle::Cancelled));
         assert!(runtime.pending_app_changes.lock().unwrap().is_empty());
         assert_eq!(runtime.load_execution_policy().expect("policy"), before);
 
         let run = RunId::new_v4();
-        runtime.apply_app_patch(run, session, &patch).unwrap();
+        runtime
+            .apply_app_patch((session, run, Uuid::new_v4()), &patch)
+            .unwrap();
         let other = runtime.with_harness(|harness| {
             harness
                 .set_capability_enabled(&before, "tool.read-output", false)
