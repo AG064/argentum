@@ -6,8 +6,8 @@
 
 use argentum_view::{
     desk::{Back, Earlier},
-    domain::{ChangeRecoveryEntry, FileChangeKind, session_work::PutBack},
-    panel::Changed,
+    domain::{FileChangeKind, session_work::PutBack},
+    panel::{Changed, only_lines, status_word},
 };
 
 use super::{
@@ -24,25 +24,6 @@ use crate::{
 
 /// Lines of a difference that are shown in the panel. The rest opens over the window.
 const LINES: usize = 240;
-
-/// The changed lines without the names of the files, which stand above them already.
-fn only_lines(diff: &str) -> &str {
-    match diff.find("@@") {
-        Some(at) if at == 0 || diff[..at].ends_with('\n') => &diff[at..],
-        _ => diff,
-    }
-}
-
-/// What Git calls a change, in a word. The usual kind needs none.
-fn word_of(status: &str) -> Option<&'static str> {
-    match status {
-        "A" | "?" => Some(tr!("New")),
-        "D" => Some(tr!("Removed")),
-        "R" => Some(tr!("Renamed")),
-        "U" => Some(tr!("Conflict")),
-        _ => None,
-    }
-}
 
 impl Shell {
     /// Keeps the lines of the opened files ready to be drawn.
@@ -346,7 +327,7 @@ impl Shell {
         let can = self.desk.can_put_back();
         let rows = all.iter().enumerate().map(|(ix, one)| {
             let (id, name) = (one.operation_id, name_of(&one.relative_path).to_owned());
-            let earlier = earlier_than(one);
+            let earlier = Earlier::from(one);
             div()
                 .min_h(look.space(36.))
                 .flex()
@@ -440,7 +421,7 @@ impl Shell {
                 let opens = file.path.clone();
                 let id = SharedString::from(format!("git {}", file.path));
                 let line = self
-                    .file_line(id, &file.path, open, word_of(&file.status), look)
+                    .file_line(id, &file.path, open, status_word(&file.status), look)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.beside.git.remove(&opens) {
                             this.beside.git.insert(opens.clone());
@@ -588,27 +569,5 @@ impl Shell {
                         )),
                 ),
         )
-    }
-}
-
-fn earlier_than(one: &ChangeRecoveryEntry) -> Earlier {
-    Earlier {
-        path: one.relative_path.clone(),
-        what: PutBack::Interrupted(one.operation_id),
-        removes: one.pre_image_digest.is_none(),
-        later: false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::only_lines;
-
-    #[test]
-    fn a_difference_starts_at_its_first_lines() {
-        let diff = "--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-a\n+b @@\n";
-        assert_eq!(only_lines(diff), "@@ -1 +1 @@\n-a\n+b @@\n");
-        assert_eq!(only_lines("Binary files differ"), "Binary files differ");
-        assert_eq!(only_lines("+mail@@x\n"), "+mail@@x\n");
     }
 }

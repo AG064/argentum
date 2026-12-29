@@ -287,7 +287,7 @@ fn status(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
 /// A plan with allowances: its limits are in the bar and in the sidebar.
 fn allowances(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     status(shell, window, cx);
-    let AppEvent::UsageLoaded { report, .. } = crate::sample::left("opencode-go") else {
+    let AppEvent::UsageLoaded { report, .. } = argentum_sample::left("opencode-go") else {
         return;
     };
     let event = AppEvent::UsageLoaded {
@@ -322,7 +322,7 @@ fn page_gone(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
 fn show_widgets(shell: &mut Shell, ids: &[&str], allowed: &[&str], cx: &mut Context<Shell>) {
     use argentum_view::domain::AppCommand;
     shell.carry_for_picture(None, cx);
-    let kept = crate::sample::widgets::examples().into_iter();
+    let kept = argentum_sample::widgets::examples().into_iter();
     for kept in kept.filter(|kept| ids.contains(&kept.widget.id.as_str())) {
         let (id, source) = (kept.widget.id.clone(), kept.widget.source.clone());
         let kept = Box::new(kept);

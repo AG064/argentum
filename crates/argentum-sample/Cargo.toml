@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 AG064
+
+# Chats, settings and numbers of nobody: for pictures, tests and `--sample`.
+[package]
+name = "argentum-sample"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+argentum-harness = { workspace = true, features = ["extensions", "desktop-control"] }
+argentum-host.workspace = true
+argentum-providers.workspace = true
+argentum-update.workspace = true
+argentum-view.workspace = true
+serde_json.workspace = true
+time.workspace = true
+uuid.workspace = true

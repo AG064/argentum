@@ -2,16 +2,17 @@
 // Copyright (C) 2026 AG064
 
 //! A stand-in for the runtime, for pictures, tests and `--sample`. It takes the same
-//! orders and sends the same reports, so the window cannot tell the difference.
+//! orders and sends the same reports, so a window or a phone cannot tell the difference.
+
+#[macro_use]
+extern crate argentum_view;
 
 mod goal;
 mod help;
-#[cfg(any(test, feature = "pictures"))]
 pub use help::ASKED as ASKED_FOR_HELPERS;
 mod market;
 mod rewind;
 mod settings;
-#[cfg(feature = "pictures")]
 pub use settings::left;
 mod side;
 mod trees;
@@ -346,7 +347,6 @@ impl Stage {
     }
 
     /// A window that was never used, before and after its first folder is chosen.
-    #[cfg(any(test, feature = "pictures"))]
     pub fn never_used(look: UiPreferences) -> Self {
         let mut stage = Self::new(look);
         stage.chats.clear();
@@ -375,13 +375,11 @@ impl Stage {
         script
     }
 
-    #[cfg(any(test, feature = "pictures"))]
     pub fn chat(&self, ix: usize) -> SessionId {
         self.chats[ix].id
     }
 
     /// Takes the second run out of its chat, so that it can be played.
-    #[cfg(any(test, feature = "pictures"))]
     pub fn rewind(&mut self) {
         let chat = &mut self.chats[1];
         chat.messages.truncate(2);
@@ -725,7 +723,6 @@ impl Stage {
     }
 
     /// Gives a stored chat files, for its first message.
-    #[cfg(any(test, feature = "pictures"))]
     pub fn attach(&mut self, chat: usize, files: Vec<Arc<Loaded>>) {
         let chat = &mut self.chats[chat];
         let message = chat.messages[0].id;
@@ -736,7 +733,6 @@ impl Stage {
             .collect();
     }
 
-    #[cfg(test)]
     pub fn set_drafts(&mut self, drafts: ComposerDrafts) {
         self.drafts = drafts;
     }
@@ -886,13 +882,11 @@ impl Stage {
     }
 
     /// The next run stays where its helpers work.
-    #[cfg(any(test, feature = "pictures"))]
     pub fn hold_helpers(&mut self) {
         self.stops_at = 17;
     }
 
     /// Goes on with the command only, for a picture of a run that works.
-    #[cfg(any(test, feature = "pictures"))]
     pub fn hold_command(&mut self) {
         for held in &mut self.held {
             held.rest.truncate(WORKING_RUN.len());
@@ -1021,7 +1015,7 @@ impl Stage {
                 } else {
                     120
                 };
-                let read = crate::host::read(&raw);
+                let read = argentum_host::read(&raw);
                 return vec![(pause, News::Read { id, read })];
             }
             Order::File {

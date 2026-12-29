@@ -222,7 +222,10 @@ fn parts(page: &BrowserPage) -> Vec<Arc<Turn>> {
         before = Some(block.kind);
     }
     if page.truncated {
-        text.push_str("\n\n---\n\nThe page goes on. Open it in the browser to read the rest.");
+        text.push_str("\n\n---\n\n");
+        text.push_str(tr!(
+            "The page goes on. Open it in the browser to read the rest."
+        ));
     }
     if !text.is_empty() {
         parts.push(part(&text));

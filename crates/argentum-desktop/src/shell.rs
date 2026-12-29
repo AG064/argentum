@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use argentum_sample::Stage;
 use argentum_view::{
     access::Mode,
     desk::{Desk, EXPLAIN, Order},
@@ -35,7 +36,6 @@ use crate::{
     icons::{icon, icon_alone, logo},
     kit::{Named, button, dot, floating, icon_button, live_dot, main_button},
     market::{At, Market, MarketEvent},
-    sample::Stage,
     settings::{Settings, SettingsEvent},
     theme::{Theme, arrive, theme},
 };
@@ -1147,7 +1147,7 @@ impl Shell {
         self.desk.go_home();
         self.show_session(1, cx);
         self.rush = true;
-        self.desk.send(crate::sample::ASKED_SECOND, now_ms());
+        self.desk.send(argentum_sample::ASKED_SECOND, now_ms());
         self.settle(cx);
         self.rush = false;
         self.chat.update(cx, |chat, cx| chat.go_to_end(cx));
@@ -1180,7 +1180,7 @@ impl Shell {
             stage.hold_helpers();
         }
         self.rush = true;
-        self.desk.send(crate::sample::ASKED_FOR_HELPERS, now_ms());
+        self.desk.send(argentum_sample::ASKED_FOR_HELPERS, now_ms());
         self.settle(cx);
         self.rush = false;
         self.chat.update(cx, |chat, cx| chat.go_to_end(cx));

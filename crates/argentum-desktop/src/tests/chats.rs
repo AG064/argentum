@@ -4,6 +4,7 @@
 //! Chats, questions and choices: what a click hands to the runtime, and what stays on
 //! screen while reports come.
 
+use argentum_sample::Stage;
 use argentum_view::{
     access::Mode,
     desk::{News, Order},
@@ -13,7 +14,7 @@ use argentum_view::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::*;
-use crate::{sample::Stage, shell::Open};
+use crate::shell::Open;
 
 impl Desk {
     /// What was handed over since the last look, without the text that is only kept.

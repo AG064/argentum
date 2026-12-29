@@ -253,7 +253,6 @@ impl Stage {
     }
 
     /// Puts a goal with some work behind it into a chat, for tests and pictures.
-    #[cfg(any(test, feature = "pictures"))]
     pub fn give_goal(&mut self, chat: SessionId, aim: &Aim, minutes: u64) -> &mut Goal {
         let mut goal = self.written(chat, aim);
         if let Some(account) = goal.accounting.as_mut() {

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! The runtime behind the window, on threads of its own.
+//! The runtime behind a surface, on threads of its own.
 //!
-//! The window sends [`Order`]s and gets [`News`]. Nothing here waits for the window,
-//! and the window waits for nothing here.
+//! The desktop window and the phone send [`Order`]s and get [`News`]. Nothing here waits
+//! for the surface, and the surface waits for nothing here.
+
+// The texts: `tr!` and `count!`.
+#[macro_use]
+extern crate argentum_view;
 
 use std::{
     future::Future,
@@ -52,13 +56,17 @@ mod goal;
 mod jobs;
 mod market;
 mod side;
-mod voice;
-use self::market::Turn;
-use self::voice::{Computer, Speech};
-use jobs::Tools;
-
+#[cfg(any(test, feature = "stand-in"))]
+pub mod stand_in;
 #[cfg(test)]
-pub mod tests;
+mod tests;
+pub mod voice;
+
+use self::{
+    jobs::Tools,
+    market::Turn,
+    voice::{Computer, Speech},
+};
 
 /// Between two tries to add to a run that is busy.
 const AGAIN: Duration = Duration::from_millis(150);
@@ -66,16 +74,24 @@ const CLOSED: &str = "Argentum is closing";
 
 /// Where the data and the first project come from.
 pub enum Source {
-    /// The owner's own data, and the project that was open last.
+    /// The owner's own data on a computer, and the project that was open last.
     Own,
-    /// A test's own, with the first project and the folder for downloads.
-    #[cfg(test)]
-    Given(
-        Box<dyn Fn(&Path) -> HostConfig + Send>,
-        Option<PathBuf>,
-        Option<PathBuf>,
-        Arc<dyn Speech>,
-    ),
+    Given(Given),
+}
+
+/// How the runtime starts in a folder.
+pub type Starts = Box<dyn Fn(&Path) -> Result<HostConfig, String> + Send>;
+
+/// What a surface brings itself, such as a phone, where every app has its own folders.
+pub struct Given {
+    pub config: Starts,
+    /// The first project.
+    pub first: Option<PathBuf>,
+    /// The folder with the engine, the models and downloads.
+    pub data: Option<PathBuf>,
+    pub speech: Arc<dyn Speech>,
+    /// Takes the project that was opened, for the next start.
+    pub remember: Box<dyn Fn(&Path) + Send>,
 }
 
 impl Source {
@@ -89,16 +105,14 @@ impl Source {
                     .and_then(|paths| paths.load_workspace())
                     .map_err(|_| tr!("The last project could not be read.").to_owned())
             }
-            #[cfg(test)]
-            Self::Given(_, folder, ..) => Ok(folder.clone()),
+            Self::Given(given) => Ok(given.first.clone()),
         }
     }
 
     fn config(&self, folder: &Path) -> Result<HostConfig, String> {
         match self {
             Self::Own => HostConfig::discover(folder).map_err(|error| why_not(&error)),
-            #[cfg(test)]
-            Self::Given(config, ..) => Ok(config(folder)),
+            Self::Given(given) => (given.config)(folder),
         }
     }
 
@@ -106,24 +120,26 @@ impl Source {
     fn data(&self) -> Option<PathBuf> {
         match self {
             Self::Own => AppPaths::discover().ok().map(|paths| paths.data_dir),
-            #[cfg(test)]
-            Self::Given(_, _, data, _) => data.clone(),
+            Self::Given(given) => given.data.clone(),
         }
     }
 
     fn speech(&self) -> Arc<dyn Speech> {
         match self {
             Self::Own => Arc::new(Computer),
-            #[cfg(test)]
-            Self::Given(.., speech) => speech.clone(),
+            Self::Given(given) => given.speech.clone(),
         }
     }
 
     fn remember(&self, folder: &Path) {
-        if matches!(self, Self::Own)
-            && let Err(error) = AppPaths::discover().and_then(|paths| paths.save_workspace(folder))
-        {
-            eprintln!("The project is open, but it is not remembered: {error}");
+        match self {
+            Self::Own => {
+                let saved = AppPaths::discover().and_then(|paths| paths.save_workspace(folder));
+                if let Err(error) = saved {
+                    eprintln!("The project is open, but it is not remembered: {error}");
+                }
+            }
+            Self::Given(given) => (given.remember)(folder),
         }
     }
 }

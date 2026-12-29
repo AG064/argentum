@@ -15,7 +15,7 @@ use argentum_view::{
 };
 
 use super::*;
-use crate::sample::widgets::examples;
+use argentum_sample::widgets::examples;
 
 impl Desk {
     fn with_widgets(ids: &[&str]) -> Self {

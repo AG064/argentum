@@ -8,6 +8,8 @@ members = [
     "crates/argentum-app",
     "crates/argentum-browser",
     "crates/argentum-gitview",
+    "crates/argentum-host",
+    "crates/argentum-sample",
     "crates/argentum-update",
     "crates/argentum-changes",
     "crates/argentum-devices",
@@ -68,6 +70,8 @@ pokka-core = { path = "third-party/pokka-core", default-features = false, featur
 realfft = "3"
 argentum-browser = { path = "crates/argentum-browser" }
 argentum-gitview = { path = "crates/argentum-gitview" }
+argentum-host = { path = "crates/argentum-host" }
+argentum-sample = { path = "crates/argentum-sample" }
 argentum-update = { path = "crates/argentum-update" }
 argentum-view = { path = "crates/argentum-view" }
 argentum-runtime = { path = "crates/argentum-runtime" }

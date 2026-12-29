@@ -151,21 +151,6 @@ fn numbered(turn: &Turn, number: usize) -> Option<&(Key, Step)> {
     }
 }
 
-/// What a step that goes on is about, in a few words.
-fn at_work(step: &Step) -> String {
-    match step {
-        Step::Thought { .. } => tr!("Thinking").to_owned(),
-        Step::Said { .. } => tr!("Writing").to_owned(),
-        Step::Looked(all) => looked_line(all),
-        Step::Ran { command, .. } => command.lines().next().unwrap_or_default().to_owned(),
-        Step::Edited { path, .. } => path.clone(),
-        Step::Used {
-            code: true, name, ..
-        } => say::of_step(name),
-        Step::Used { name, .. } => name.clone(),
-        Step::Told(_) | Step::Helped(_) => String::new(),
-    }
-}
 /// The height of a line, and the size of the text in a card.
 const LINE: f32 = 1.62;
 const CARD_TEXT: f32 = 13.5;
@@ -1406,21 +1391,7 @@ impl Chat {
         let open = self.work_open(ix);
         let (added, removed) = turn.changed();
         let look = theme(cx).clone();
-        let title = match turn.phase {
-            Phase::Working => tr!("Working").to_owned(),
-            Phase::Waiting => tr!("Waiting for you").to_owned(),
-            Phase::Ended(outcome) => {
-                // Nobody asks how much less than a second it was.
-                match (outcome, turn.seconds) {
-                    (Outcome::Stopped, 0) => tr!("Stopped").to_owned(),
-                    (Outcome::Failed, 0) => tr!("Failed").to_owned(),
-                    (_, 0) => tr!("Done").to_owned(),
-                    (Outcome::Stopped, some) => tr!("Stopped after {time}", time = took(some)),
-                    (Outcome::Failed, some) => tr!("Failed after {time}", time = took(some)),
-                    (_, some) => tr!("Worked for {time}", time = took(some)),
-                }
-            }
-        };
+        let title = turn.title();
         let mark = match turn.phase {
             Phase::Working => live_dot(("live", ix), cx).into_any_element(),
             Phase::Waiting => dot(look.warn).into_any_element(),
@@ -1529,20 +1500,7 @@ impl Chat {
             Step::Used { code: true, .. } => "code",
             Step::Used { .. } => "boxes",
         };
-        let failed = matches!(step, Step::Helped(helper) if helper.phase == Phase::Ended(Outcome::Failed))
-            || matches!(
-                step,
-                Step::Ran {
-                    outcome: Outcome::Failed,
-                    ..
-                } | Step::Edited {
-                    outcome: Outcome::Failed,
-                    ..
-                } | Step::Used {
-                    outcome: Outcome::Failed,
-                    ..
-                }
-            );
+        let failed = step.has_failed();
         // One line runs from the mark of the run through every step.
         let line = || div().w(px(1.)).bg(look.line_strong);
         let rail = div()
@@ -1701,7 +1659,7 @@ impl Chat {
             .then(|| end_word(took(seconds), look.text_3, &look));
         let steps = helper.steps();
         let now = (outcome == Outcome::Running && !open)
-            .then(|| steps.last().map(|(_, step)| at_work(step)))
+            .then(|| steps.last().map(|(_, step)| step.at_work()))
             .flatten()
             .filter(|now| !now.is_empty());
         let title = helper.prompt.clone();
@@ -1748,11 +1706,7 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> Div {
         let look = theme(cx).clone();
-        let label = match seconds {
-            Some(0) => tr!("Thought").to_owned(),
-            Some(seconds) => tr!("Thought for {took}", took = took(seconds)),
-            None => tr!("Thinking").to_owned(),
-        };
+        let label = Step::thought_line(seconds);
         // While it thinks, the thought itself shows. Then it folds into one line.
         let open = seconds.is_none() || self.open.contains(&(ix, number));
         div()
@@ -2281,19 +2235,7 @@ impl Chat {
     /// What a run changed, after its answer: the files, and what else can be undone.
     fn changed(&self, row: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
         let look = theme(cx).clone();
-        // What was recorded counts each file once, and leaves out what was put back.
-        let left = turn.left.as_ref();
-        let files: Vec<_> = match left {
-            Some(left) => left
-                .iter()
-                .map(|file| (file.path.clone(), file.added, file.removed))
-                .collect(),
-            None => turn
-                .edits()
-                .into_iter()
-                .map(|(path, added, removed)| (path.to_owned(), added, removed))
-                .collect(),
-        };
+        let files = turn.files_changed();
         if files.is_empty() && turn.undos.is_empty() {
             return None;
         }
@@ -2301,7 +2243,7 @@ impl Chat {
         let (added, removed) = files.iter().fold((0u32, 0u32), |(added, removed), file| {
             (added.saturating_add(file.1), removed.saturating_add(file.2))
         });
-        let known = left.is_some();
+        let known = turn.left.is_some();
         let can = self.restores;
         let title = count!(files.len(), "{n} file changed", "{n} files changed");
         Some(
@@ -2352,7 +2294,7 @@ impl Chat {
                         .border_t_1()
                         .border_color(look.line)
                         .text_size(look.size(13.))
-                        .child(div().flex_1().min_w_0().child(file_name(&path, &look)))
+                        .child(div().flex_1().min_w_0().child(file_name(path, &look)))
                         .child(counts(added, removed, cx))
                 }))
                 .children(turn.undos.iter().enumerate().map(|(ix, undo)| {
@@ -2604,11 +2546,11 @@ fn end_word(word: String, color: gpui::Hsla, look: &Theme) -> Div {
 
 /// How a step ended, when it did not simply work.
 fn ending(outcome: Outcome, look: &Theme) -> Option<Div> {
-    let (word, color) = match outcome {
-        Outcome::Failed => (tr!("Failed"), look.danger),
-        Outcome::Stopped => (tr!("Stopped"), look.text_3),
-        Outcome::Skipped => (tr!("Not run"), look.text_3),
-        Outcome::Running | Outcome::Done => return None,
+    let word = outcome.word()?;
+    let color = if outcome == Outcome::Failed {
+        look.danger
+    } else {
+        look.text_3
     };
     Some(end_word(word.to_owned(), color, look))
 }

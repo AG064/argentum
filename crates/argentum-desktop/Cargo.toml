@@ -25,14 +25,9 @@ pictures = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 argentum-cli = { path = "../argentum-cli" }
-argentum-devices = { path = "../argentum-devices" }
-argentum-harness = { path = "../argentum-harness" }
+argentum-host = { path = "../argentum-host" }
 argentum-platform = { path = "../argentum-platform" }
-argentum-providers = { path = "../argentum-providers" }
-argentum-runtime = { path = "../argentum-runtime" }
-argentum-security = { path = "../argentum-security" }
-argentum-speech = { path = "../argentum-speech" }
-argentum-store = { path = "../argentum-store" }
+argentum-sample = { path = "../argentum-sample" }
 argentum-update = { path = "../argentum-update" }
 argentum-view = { path = "../argentum-view" }
 # The version GPUI uses, for describing text to screen readers.
@@ -42,12 +37,13 @@ gpui_platform = { version = "=0.3.0", default-features = false, features = ["fon
 raw-window-handle = "0.6"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
-tokio-util = "0.7"
 time = "0.3"
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+argentum-host = { path = "../argentum-host", features = ["stand-in"] }
+argentum-providers = { path = "../argentum-providers" }
 tempfile = "3"
 
 [target.'cfg(windows)'.build-dependencies]
@@ -70,12 +66,14 @@ argentum-execution = { opt-level = 0 }
 argentum-extensions = { opt-level = 0 }
 argentum-gitview = { opt-level = 0 }
 argentum-harness = { opt-level = 0 }
+argentum-host = { opt-level = 0 }
 argentum-import = { opt-level = 0 }
 argentum-lifecycle = { opt-level = 0 }
 argentum-modules = { opt-level = 0 }
 argentum-platform = { opt-level = 0 }
 argentum-providers = { opt-level = 0 }
 argentum-runtime = { opt-level = 0 }
+argentum-sample = { opt-level = 0 }
 argentum-security = { opt-level = 0 }
 argentum-store = { opt-level = 0 }
 argentum-tools = { opt-level = 0 }

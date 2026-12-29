@@ -3,9 +3,7 @@
 
 //! The files of the project: a tree, a search by name, and a look into a file.
 
-use std::collections::HashSet;
-
-use argentum_view::{compose::Raw, domain::WorkspaceEntry};
+use argentum_view::{compose::Raw, desk::Leaf};
 use gpui::{list, uniform_list};
 
 use super::{
@@ -15,76 +13,7 @@ use super::{
 };
 use crate::{chat::file_name, icons::icon_at, kit::input, theme::Theme};
 
-/// A line of the tree.
-#[derive(Clone)]
-struct Leaf {
-    depth: usize,
-    path: String,
-    name: String,
-    folder: bool,
-    open: bool,
-    changed: bool,
-    /// Says that a folder holds more than fits, instead of a file.
-    more: bool,
-}
-
 impl Shell {
-    /// The folders that are open, with what is in them.
-    fn leaves(&self) -> Vec<Leaf> {
-        let mut changed: HashSet<String> = self
-            .desk
-            .changed_files()
-            .into_iter()
-            .map(|file| file.path)
-            .collect();
-        if let Ok(files) = self.desk.git_files() {
-            changed.extend(files.iter().map(|file| file.path.clone()));
-        }
-        let mut leaves = Vec::new();
-        self.grow("", 0, &changed, &mut leaves);
-        leaves
-    }
-
-    fn grow(&self, folder: &str, depth: usize, changed: &HashSet<String>, out: &mut Vec<Leaf>) {
-        let side = self.desk.side();
-        let Some(here) = side.folder(folder) else {
-            return;
-        };
-        for entry in &here.entries {
-            let WorkspaceEntry {
-                path,
-                name,
-                directory,
-                ..
-            } = entry;
-            let open = *directory && side.is_unfolded(path);
-
-            out.push(Leaf {
-                depth,
-                path: path.clone(),
-                name: name.clone(),
-                folder: *directory,
-                open,
-                changed: changed.contains(path),
-                more: false,
-            });
-            if open {
-                self.grow(path, depth + 1, changed, out);
-            }
-        }
-        if here.more {
-            out.push(Leaf {
-                depth,
-                path: folder.to_owned(),
-                name: tr!("More files are not shown").to_owned(),
-                folder: false,
-                open: false,
-                changed: false,
-                more: true,
-            });
-        }
-    }
-
     pub(super) fn files_tab(&self, look: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if self.desk.side().file().is_some() {
             return self.look_at_file(look, cx);
@@ -121,7 +50,7 @@ impl Shell {
                 waits("reads files", cx).into_any_element()
             }
             None => {
-                let leaves = std::rc::Rc::new(self.leaves());
+                let leaves = std::rc::Rc::new(self.desk.leaves());
                 if leaves.is_empty() {
                     nothing(tr!("This folder is empty"), look).into_any_element()
                 } else {

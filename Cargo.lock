@@ -535,6 +535,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "argentum-host"
+version = "0.1.10"
+dependencies = [
+ "argentum-cli",
+ "argentum-devices",
+ "argentum-platform",
+ "argentum-providers",
+ "argentum-runtime",
+ "argentum-security",
+ "argentum-speech",
+ "argentum-store",
+ "argentum-update",
+ "argentum-view",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "argentum-import"
 version = "0.1.10"
 dependencies = [
@@ -681,6 +703,20 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "argentum-sample"
+version = "0.1.10"
+dependencies = [
+ "argentum-harness",
+ "argentum-host",
+ "argentum-providers",
+ "argentum-update",
+ "argentum-view",
+ "serde_json",
+ "time",
  "uuid",
 ]
 

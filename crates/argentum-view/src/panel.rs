@@ -541,6 +541,24 @@ pub fn time(ms: u64) -> String {
     }
 }
 
+/// What a summary says, under its headings.
+pub fn summary_parts(mark: &CompactionMark) -> Vec<(&'static str, Vec<String>)> {
+    let summary = &mark.summary;
+    let about = Some(summary.objective.clone()).filter(|about| !about.is_empty());
+    let parts = [
+        (
+            tr!(in "a recap", "About"),
+            about.into_iter().collect::<Vec<_>>(),
+        ),
+        (tr!("Decided"), summary.decisions.clone()),
+        (tr!("Done"), summary.done.clone()),
+        (tr!("Still open"), summary.open.clone()),
+    ];
+    let mut parts = Vec::from(parts);
+    parts.retain(|(_, lines)| !lines.is_empty());
+    parts
+}
+
 /// Where older messages were summed up, in one line.
 pub fn summed_up(mark: &CompactionMark) -> String {
     match (mark.before_tokens, mark.after_tokens) {
@@ -589,6 +607,25 @@ pub fn as_text(work: &SessionWork) -> String {
         text.push_str("Nothing recorded\n");
     }
     text
+}
+
+/// The changed lines without the names of the files, which stand above them already.
+pub fn only_lines(diff: &str) -> &str {
+    match diff.find("@@") {
+        Some(at) if at == 0 || diff[..at].ends_with('\n') => &diff[at..],
+        _ => diff,
+    }
+}
+
+/// What Git calls a change, in a word. The usual kind needs none.
+pub fn status_word(status: &str) -> Option<&'static str> {
+    match status {
+        "A" | "?" => Some(tr!("New")),
+        "D" => Some(tr!("Removed")),
+        "R" => Some(tr!("Renamed")),
+        "U" => Some(tr!("Conflict")),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

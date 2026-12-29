@@ -5,19 +5,18 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use argentum_sample::{Script, Stage};
 use argentum_view::{
     desk::{News, Order, problem},
     domain::{AppEvent, RunId},
     first::Folder,
     jobs::{Report, Update},
+    panel::{summary_parts, summed_up},
 };
-use gpui::{Context, SharedString};
+use gpui::Context;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::{
-    chat::{Mark, ModelName},
-    sample::{Script, Stage},
-};
+use crate::chat::{Mark, ModelName};
 
 use super::{Shell, Undo};
 
@@ -177,28 +176,11 @@ impl Shell {
         self.fill_diffs();
         self.tell_brought(cx);
         let chat = self.desk.open();
-        let folder = self.folder();
+        let folder = Folder::from(&self.desk);
         self.settings.update(cx, |settings, cx| {
             settings.set_chat(chat);
             settings.first_folder(folder, cx);
         });
-    }
-
-    /// How the choice of the folder stands.
-    fn folder(&self) -> Folder {
-        if let Some(project) = self.desk.project() {
-            let path = project.workspace_root.display().to_string();
-            Folder::Here {
-                name: project.name.clone(),
-                path: path.trim_start_matches(r"\\?\").to_owned(),
-            }
-        } else if let Some(why) = self.desk.not_started() {
-            Folder::Not(why.to_owned())
-        } else if self.desk.needs_project() {
-            Folder::Wanted
-        } else {
-            Folder::Opening
-        }
     }
 
     pub(super) fn pass(&mut self, order: Order, cx: &mut Context<Self>) {
@@ -302,27 +284,14 @@ impl Shell {
 
     /// Draws where older messages were summed up, and what can be put back.
     fn show_marks(&mut self, cx: &mut Context<Self>) {
-        let marks = self.desk.marks().into_iter().map(|(row, mark)| {
-            let words = |lines: &[String]| -> Vec<SharedString> {
-                lines.iter().map(|line| line.clone().into()).collect()
-            };
-            let summary = &mark.summary;
-            let about = Some(summary.objective.clone()).filter(|about| !about.is_empty());
-            let parts = [
-                (tr!(in "a recap", "About"), words(about.as_slice())),
-                (tr!("Decided"), words(&summary.decisions)),
-                (tr!("Done"), words(&summary.done)),
-                (tr!("Still open"), words(&summary.open)),
-            ];
-            Mark {
-                id: mark.id,
-                row,
-                line: argentum_view::panel::summed_up(mark).into(),
-                parts: parts
-                    .into_iter()
-                    .filter(|(_, lines)| !lines.is_empty())
-                    .collect(),
-            }
+        let marks = self.desk.marks().into_iter().map(|(row, mark)| Mark {
+            id: mark.id,
+            row,
+            line: summed_up(mark).into(),
+            parts: summary_parts(mark)
+                .into_iter()
+                .map(|(heading, lines)| (heading, lines.into_iter().map(Into::into).collect()))
+                .collect(),
         });
         let marks = marks.collect();
         let stands = self.stands();

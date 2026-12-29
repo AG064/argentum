@@ -3,12 +3,13 @@
 
 //! Usage and limits: what was used, what it cost, and where a run stops.
 
-use argentum_view::say;
+use argentum_view::say::{self, date, tokens};
 use argentum_view::{
     domain::{
         UsageWindow,
         usage_settings::{ModelPrice, price_text},
     },
+    forms::Form,
     jobs::Job,
     known::Day,
     settings::Place,
@@ -16,34 +17,14 @@ use argentum_view::{
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, Role, SharedString, div, prelude::*, px, relative,
 };
-use time::{Date, OffsetDateTime};
+use time::OffsetDateTime;
 
-use super::{Key, Settings, SettingsEvent, form::Form, rows::Stands};
+use super::{Key, Settings, SettingsEvent, rows::Stands};
 use crate::{
     icons::icon_at,
     kit::{Named, Segments, bar, name, panel, row, segments},
     theme::theme,
 };
-
-/// "3.9 million", "42 thousand" or "812".
-pub fn tokens(amount: u64) -> String {
-    match amount {
-        0..=999 => amount.to_string(),
-        1_000..=999_499 => tr!(
-            "{amount} thousand",
-            amount = say::decimal(amount as f64 / 1e3, 0)
-        ),
-        _ => tr!(
-            "{amount} million",
-            amount = say::decimal(amount as f64 / 1e6, 1)
-        ),
-    }
-}
-
-fn date(day: Date) -> String {
-    let (month, day) = (say::month_in_date(day.month()), day.day());
-    tr!("{month} {day}", month, day)
-}
 
 pub(super) fn now() -> u64 {
     u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).unwrap_or(0)
@@ -501,20 +482,5 @@ impl Settings {
             .collect();
         rows.extend(self.adding(Form::Source, tr!("Add an address"), cx));
         vec![self.section("", rows, cx)]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn amounts_and_days_read_well() {
-        assert_eq!(tokens(812), "812");
-        assert_eq!(tokens(41_600), "42 thousand");
-        assert_eq!(tokens(999_600), "1.0 million");
-        assert_eq!(tokens(3_940_000), "3.9 million");
-        let day = Date::from_calendar_date(2026, time::Month::December, 5).expect("date");
-        assert_eq!(date(day), "December 5");
     }
 }

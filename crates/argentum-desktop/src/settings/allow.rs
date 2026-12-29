@@ -15,7 +15,7 @@ use gpui::{
     relative,
 };
 
-use super::{Asked, Settings, SettingsEvent, mode_warning};
+use super::{Asked, Settings, SettingsEvent};
 use crate::{
     icons::icon_at,
     kit::{Named, Segments, icon_button, input, name, panel, row, segments, switch},
@@ -140,7 +140,7 @@ impl Settings {
                 },
                 command: None,
                 facts: Vec::new(),
-                text: mode_warning(mode).into(),
+                text: mode.warning().into(),
                 yes: tr!("Turn on"),
             },
             cx,
@@ -153,7 +153,7 @@ impl Settings {
         if self.known.mode() == Some(mode) {
             return;
         }
-        if !mode_warning(mode).is_empty() {
+        if !mode.warning().is_empty() {
             self.asked = Some(Asked::Mode(mode));
             cx.notify();
         } else {

@@ -12,6 +12,8 @@ use argentum_domain::UiColor;
 const READABLE: f64 = 4.5;
 /// What it asks of marks and borders of controls.
 const VISIBLE: f64 = 3.0;
+/// The least contrast of quiet text where fields of light lie over each other.
+const VISIBLE_IN_LIGHT: f64 = 3.6;
 
 const BLACK: UiColor = opaque(0, 0, 0);
 const WHITE: UiColor = opaque(255, 255, 255);
@@ -54,6 +56,78 @@ pub fn to_hsv(color: UiColor) -> (f32, f32, f32) {
     };
     let saturation = if max == 0. { 0. } else { range / max };
     (hue / 6., saturation, max)
+}
+
+/// Hue, saturation, lightness and opacity, each from 0 to 1.
+pub type Light = [f32; 4];
+
+pub fn to_hsl(color: UiColor) -> (f32, f32, f32) {
+    let (hue, saturation, value) = to_hsv(color);
+    let light = value * (1. - saturation / 2.);
+    let room = light.min(1. - light);
+    let strong = if room == 0. {
+        0.
+    } else {
+        (value - light) / room
+    };
+    (hue, strong, light)
+}
+
+fn from_hsl(hue: f32, saturation: f32, light: f32) -> UiColor {
+    let value = light + saturation * light.min(1. - light);
+    let strong = if value == 0. {
+        0.
+    } else {
+        2. * (1. - light / value)
+    };
+    from_hsv(hue, strong, value)
+}
+
+/// Four fields of light, as strong as text on them allows. A gray theme gets gray light
+/// with a touch of its accent, every other theme gets colors around its accent.
+pub fn fields(canvas: UiColor, accent: UiColor, quiet: UiColor) -> [Light; 4] {
+    let (_, colored, lightness) = to_hsl(canvas);
+    let light = lightness > 0.5;
+    let field = |[h, s, l]: [f32; 3], most: f32| {
+        let color = from_hsl(h, s, l);
+        // Two of them lie over each other in places.
+        let twice = |a: f32| 1. - (1. - a) * (1. - a);
+        let fits =
+            |a: &f32| quiet.contrast(mix(canvas, color, f64::from(twice(*a)))) >= VISIBLE_IN_LIGHT;
+        let mut steps = (0..=24_u8).map(|step| most * (1. - f32::from(step) / 24.));
+        [h, s, l, steps.find(fits).unwrap_or(0.)]
+    };
+    let (hue, strong, _) = to_hsl(accent);
+    if colored < 0.1 {
+        let lamp = if light {
+            [0., 0., 1.]
+        } else {
+            [0.62, 0.06, 0.6]
+        };
+        let shade = if light { [0.62, 0.1, 0.72] } else { lamp };
+        let touch = [hue, strong, if light { 0.72 } else { 0.4 }];
+        return [
+            field(lamp, if light { 0.9 } else { 0.16 }),
+            field(shade, if light { 0.34 } else { 0.1 }),
+            field(shade, if light { 0.3 } else { 0.08 }),
+            field(touch, if light { 0.16 } else { 0.2 }),
+        ];
+    }
+    let hue = if strong < 0.12 { 0.62 } else { hue };
+    let (s, l) = if light { (0.9, 0.72) } else { (0.78, 0.5) };
+    [0., 0.13, -0.1, 0.07].map(|turn| {
+        let color = [(hue + turn).rem_euclid(1.), s, l];
+        field(color, if light { 0.75 } else { 0.62 })
+    })
+}
+
+/// A field of light as a color.
+pub fn lit(field: Light) -> UiColor {
+    let [h, s, l, a] = field;
+    UiColor {
+        a: (a * 255.).round() as u8,
+        ..from_hsl(h, s, l)
+    }
 }
 
 fn mix(from: UiColor, to: UiColor, part: f64) -> UiColor {
@@ -232,6 +306,39 @@ pub fn readings(colors: &BTreeMap<&'static str, UiColor>) -> Vec<Reading> {
         contrast: get(over).contrast(get(under)),
     })
     .collect()
+}
+
+/// The three colors a theme is made of, and choices for each that go together.
+pub const THREE: [(&str, &str, [u32; 6]); 3] = [
+    (
+        "canvas",
+        said!("Background"),
+        [0x0B0B0D, 0x000000, 0x11151C, 0x15110E, 0xF6F6F7, 0xFBF6EE],
+    ),
+    (
+        "text",
+        said!("Text"),
+        [0xEDEDEF, 0xDCE4EC, 0xF1E6D6, 0xC9D3C5, 0x17171A, 0x2B2622],
+    ),
+    (
+        "accent",
+        said!("Accent"),
+        [0xD2202E, 0xC8C8CE, 0x2F8F7B, 0xC4762B, 0x4A78DB, 0x8B66CC],
+    ),
+];
+
+pub fn of(value: u32) -> UiColor {
+    let [_, r, g, b] = value.to_be_bytes();
+    UiColor { r, g, b, a: 255 }
+}
+
+/// Four colours for parts of a whole that can be told apart, also without red and green.
+pub const fn parts(light: bool) -> [u32; 4] {
+    if light {
+        [0x3B6FA8, 0x3E8556, 0x8455A8, 0xA8701A]
+    } else {
+        [0x4F86C6, 0x4E9A66, 0xA06CC4, 0xBD882B]
+    }
 }
 
 #[cfg(test)]

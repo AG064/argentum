@@ -54,7 +54,7 @@ pub use ask::{Ask, Kind, Offer};
 pub use goal::ToGoal;
 pub use reader::{Reader, Sheet, READER};
 pub use rewind::{Before, Rewind, Rewriting, Taken};
-pub use side::{Back, Earlier, Folder, Found, Preview, Returned, Side};
+pub use side::{Back, Earlier, Folder, Found, Leaf, Preview, Returned, Side};
 pub use trees::WorksIn;
 pub use trouble::problem;
 pub use widgets::{in_short, WIDGETS};
@@ -1090,6 +1090,20 @@ impl Desk {
     /// The skills that can be chosen, by name.
     pub fn skills(&self) -> &[Skill] {
         &self.skills
+    }
+
+    /// The skills that fit what is written after a slash. Nothing while no skill is asked
+    /// for: "/usr/bin" is a path, and "/" alone always says what it is for.
+    pub fn slashed(&self) -> Option<Vec<Skill>> {
+        let text = self.compose.text().strip_prefix('/')?;
+        if text.contains(char::is_whitespace) {
+            return None;
+        }
+        let text = text.to_lowercase();
+        let fits = |skill: &&Skill| skill.name.to_lowercase().contains(&text);
+        let mut fits: Vec<_> = self.skills().iter().filter(fits).cloned().collect();
+        fits.sort_by_key(|skill| !skill.name.to_lowercase().starts_with(&text));
+        (text.is_empty() || !fits.is_empty()).then_some(fits)
     }
 
     pub fn want_skills(&mut self) {

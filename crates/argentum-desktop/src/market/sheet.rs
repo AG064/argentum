@@ -5,9 +5,7 @@
 //! updated, the key it needs, an own server or skill, and what a removal deletes. Like
 //! every question about access it has its own colours, which a theme cannot change.
 
-use argentum_view::market::{
-    Area, By, ENGINE, Entry, Item, Kind, Need, PROGRAMS, Refused, Review, Shelf, Text, size,
-};
+use argentum_view::market::{Area, By, Entry, Kind, Need, PROGRAMS, Refused, Review, Shelf, Text};
 use argentum_view::say::{inside, listed};
 use gpui::{
     AnimationExt, AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement,
@@ -130,7 +128,7 @@ impl Market {
                 if let Some(need) = &review.need
                     && !need.accepts(&text)
                 {
-                    return self.refuse(0, missing(need, &text), window, cx);
+                    return self.refuse(0, need.missing(&text), window, cx);
                 }
                 let done = self.act(cx, |shelf| shelf.turn_on(&review, Some(&text), By::Owner));
                 if done.is_err() {
@@ -154,7 +152,7 @@ impl Market {
                 let (item, variant) = (item.clone(), variant.clone());
                 let text = self.written(0, cx);
                 if !need.accepts(&text) {
-                    let why = missing(need, &text);
+                    let why = need.missing(&text);
                     return self.refuse(0, why, window, cx);
                 }
                 let saved = self.act(cx, |shelf| {
@@ -486,29 +484,7 @@ fn loses(shelf: &Shelf, item: &Text, variant: &Text) -> Vec<AnyElement> {
     let Some(item) = shelf.find(item) else {
         return Vec::new();
     };
-    vec![notes_below(vec![gone_with(shelf, item, variant).into()])]
-}
-
-fn gone_with(shelf: &Shelf, item: &Item, variant: &str) -> String {
-    let bytes = item.variant(variant).and_then(|one| one.bytes);
-    match item.kind {
-        _ if item.id == ENGINE => {
-            tr!("Models that run on this computer stop. Their files stay.").to_owned()
-        }
-        Kind::Model => match bytes {
-            Some(bytes) => tr!(
-                "Frees {size}. Getting it back is a new download.",
-                size = size(bytes)
-            ),
-            None => tr!("Getting it back is a new download.").to_owned(),
-        },
-        Kind::Skill if item.own => {
-            tr!("Its copy in this project is deleted. The folder it came from stays.").to_owned()
-        }
-        Kind::Skill => tr!("Its files in this project are deleted.").to_owned(),
-        _ if shelf.is_answered(&item.id, variant) => tr!("Its key is deleted with it.").to_owned(),
-        _ => tr!("The agent can no longer use it in this project.").to_owned(),
-    }
+    vec![notes_below(vec![shelf.lost_with(item, variant).into()])]
 }
 
 fn line(label: &'static str, example: &'static str, cx: &mut App) -> Entity<Field> {
@@ -521,15 +497,6 @@ fn typed(need: &Need, cx: &mut App) -> Entity<Field> {
         let field = Field::new(need.name.clone(), need.example.clone(), 1, cx).asking();
         if need.secret { field.secret() } else { field }
     })
-}
-
-/// Why what was typed is not enough.
-fn missing(need: &Need, text: &str) -> String {
-    if text.is_empty() {
-        tr!("Enter the {name}", name = inside(&need.name))
-    } else {
-        tr!("This is not a valid address").to_owned()
-    }
 }
 
 fn asked(sheet: &Sheet, shelf: &Shelf) -> Asked {

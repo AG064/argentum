@@ -33,10 +33,11 @@ use argentum_view::{
     desk::{News, Order, Provider, problem},
     domain::{AppCommand, AppEvent, SessionId, UiPreferences},
     first::First,
+    forms::Form,
     jobs::{Job, Report, SignIn, Start},
     known::Known,
-    market::{ENGINE, Shelf},
-    settings::{Book, By, GIT, Hit, Place, Value, Width, search},
+    market::Shelf,
+    settings::{Book, By, Hit, Place, Value, Width, search},
 };
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -54,23 +55,10 @@ use crate::{
     shell::{HEAD, column, head, narrow},
     theme::{Theme, arrive, theme},
 };
-use form::{Filling, Form};
+use form::Filling;
 pub use look::small_window;
 
 actions!(settings, [Find]);
-
-/// What a mode lets happen without asking. Empty for the careful ones.
-pub fn mode_warning(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Developer => {
-            tr!("Commands, network and other apps run without asking. Files stay in the project.")
-        }
-        Mode::FullAccess => {
-            tr!("Commands, network and other apps run without asking, on the whole computer.")
-        }
-        _ => "",
-    }
-}
 
 pub fn bind(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("ctrl-f", Find, Some("Settings"))]);
@@ -104,7 +92,6 @@ pub enum SettingsEvent {
 
 #[cfg(test)]
 const SEARCH_ADDRESS: &str = "web.search-address";
-const SEARCH: &str = "module.web-search";
 
 /// How long the settings stay still before they are stored.
 const REST: Duration = Duration::from_millis(250);
@@ -328,28 +315,7 @@ impl Settings {
 
     /// What belongs to a module is there while the module is on.
     fn read_modules(&mut self) {
-        let modules = self.known.modules().into_iter();
-        let mut modules: Vec<String> = modules.map(str::to_owned).collect();
-        if modules.iter().any(|id| id == SEARCH) {
-            // A server of one's own has an address to set. The services have none.
-            modules.extend(
-                self.known
-                    .search_service()
-                    .map(|id| format!("{SEARCH}/{id}")),
-            );
-        }
-        if self.known.engine.version.is_some() {
-            modules.push(ENGINE.to_owned());
-        }
-        if self
-            .known
-            .worktrees
-            .as_ref()
-            .is_some_and(|all| all.available)
-        {
-            modules.push(GIT.to_owned());
-        }
-        self.book.set_modules(modules);
+        self.book.set_modules(self.known.places_there());
         if !self.book.has_place(self.place) {
             self.place = self.place.parent().unwrap_or(Place::General);
         }
@@ -802,7 +768,7 @@ impl Settings {
                 self.refused = None;
                 self.changed(cx);
             }
-            Err(refused) => self.refused = Some((key, rows::why(id, refused).into())),
+            Err(refused) => self.refused = Some((key, refused.why(id).into())),
         }
         if id.starts_with("look.") {
             self.draw_look(cx);

@@ -37,6 +37,18 @@ pub enum Outcome {
     Skipped,
 }
 
+impl Outcome {
+    /// How something ended, when it did not simply work.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Self::Failed => Some(tr!("Failed")),
+            Self::Stopped => Some(tr!("Stopped")),
+            Self::Skipped => Some(tr!("Not run")),
+            Self::Running | Self::Done => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Look {
     Read,
@@ -91,6 +103,43 @@ pub enum Step {
         detail: String,
         outcome: Outcome,
     },
+}
+
+impl Step {
+    /// What a step that goes on is about, in a few words.
+    pub fn at_work(&self) -> String {
+        match self {
+            Self::Thought { .. } => tr!("Thinking").to_owned(),
+            Self::Said { .. } => tr!("Writing").to_owned(),
+            Self::Looked(all) => looked_line(all),
+            Self::Ran { command, .. } => command.lines().next().unwrap_or_default().to_owned(),
+            Self::Edited { path, .. } => path.clone(),
+            Self::Used {
+                code: true, name, ..
+            } => crate::say::of_step(name),
+            Self::Used { name, .. } => name.clone(),
+            Self::Told(_) | Self::Helped(_) => String::new(),
+        }
+    }
+
+    pub fn has_failed(&self) -> bool {
+        match self {
+            Self::Helped(helper) => helper.phase == Phase::Ended(Outcome::Failed),
+            Self::Ran { outcome, .. }
+            | Self::Edited { outcome, .. }
+            | Self::Used { outcome, .. } => *outcome == Outcome::Failed,
+            Self::Thought { .. } | Self::Said { .. } | Self::Looked(_) | Self::Told(_) => false,
+        }
+    }
+
+    /// The first line of a thought.
+    pub fn thought_line(seconds: Option<u32>) -> String {
+        match seconds {
+            Some(0) => tr!("Thought").to_owned(),
+            Some(seconds) => tr!("Thought for {took}", took = took(seconds)),
+            None => tr!("Thinking").to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,6 +310,35 @@ impl Turn {
         self.steps.iter().rposition(
             |(_, step)| matches!(step, Step::Said { text, .. } if !text.trim().is_empty()),
         )
+    }
+
+    /// What the run does now, or how it went.
+    pub fn title(&self) -> String {
+        match self.phase {
+            Phase::Working => tr!("Working").to_owned(),
+            Phase::Waiting => tr!("Waiting for you").to_owned(),
+            // Nobody asks how much less than a second it was.
+            Phase::Ended(outcome) => match (outcome, self.seconds) {
+                (Outcome::Stopped, 0) => tr!("Stopped").to_owned(),
+                (Outcome::Failed, 0) => tr!("Failed").to_owned(),
+                (_, 0) => tr!("Done").to_owned(),
+                (Outcome::Stopped, some) => tr!("Stopped after {time}", time = took(some)),
+                (Outcome::Failed, some) => tr!("Failed after {time}", time = took(some)),
+                (_, some) => tr!("Worked for {time}", time = took(some)),
+            },
+        }
+    }
+
+    /// The files a run changed, with the lines added and removed. What was recorded counts
+    /// each file once, and leaves out what was put back.
+    pub fn files_changed(&self) -> Vec<(&str, u32, u32)> {
+        match &self.left {
+            Some(left) => left
+                .iter()
+                .map(|file| (file.path.as_str(), file.added, file.removed))
+                .collect(),
+            None => self.edits(),
+        }
     }
 
     /// Lines added and removed in all files.

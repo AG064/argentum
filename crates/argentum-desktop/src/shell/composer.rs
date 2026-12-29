@@ -18,7 +18,6 @@ use crate::{
     field,
     icons::{brand, icon_at},
     kit::{OnPane, Segments, chip, input, ring, segments, tip},
-    settings::mode_warning,
 };
 
 /// Longer lists get a field to find a model in.
@@ -664,7 +663,7 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if chosen {
                         this.dismiss(cx);
-                    } else if mode_warning(mode).is_empty() {
+                    } else if mode.warning().is_empty() {
                         this.choose_mode(mode, cx);
                     } else {
                         this.wanted = Some(mode);
