@@ -823,7 +823,10 @@ fn a_key_is_never_shown_and_only_saved_by_enter() {
 #[test]
 fn every_page_opens_and_the_keyboard_walks_through_it() {
     let mut desk = Desk::new();
-    for place in Place::PAGES.into_iter().chain(Place::INSIDE) {
+    // There is no voice on other systems yet.
+    let here = |place: &Place| cfg!(windows) || *place != Place::Voice;
+    let places = Place::PAGES.into_iter().chain(Place::INSIDE);
+    for place in places.filter(here) {
         desk.page(place);
         let title = desk.spot(place.label());
         assert!(

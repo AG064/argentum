@@ -40,6 +40,7 @@ impl Desk {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the voice modules are there on Windows only")]
 fn a_message_can_be_dictated() {
     let mut desk = Desk::new();
     desk.shell(|shell, window, cx| {
@@ -72,6 +73,7 @@ fn a_message_can_be_dictated() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the voice modules are there on Windows only")]
 fn live_talk_sends_each_sentence_and_can_be_seen() {
     let mut desk = Desk::new();
     desk.jobs();
@@ -113,6 +115,7 @@ fn live_talk_sends_each_sentence_and_can_be_seen() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the voice modules are there on Windows only")]
 fn an_answer_is_read_and_stopped() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| shell.show_session(1, cx));
@@ -149,6 +152,7 @@ fn an_answer_is_read_and_stopped() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the voice modules are there on Windows only")]
 fn a_module_that_is_off_shows_no_button() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| shell.show_session(1, cx));
@@ -173,6 +177,7 @@ fn a_module_that_is_off_shows_no_button() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the voice modules are there on Windows only")]
 fn a_voice_is_tried_removed_and_fetched_again() {
     let mut desk = Desk::new();
     desk.shell(|shell, window, cx| shell.show_settings(Some(Place::Voice), window, cx));

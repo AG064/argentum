@@ -5,7 +5,7 @@
 //! after a restart.
 
 use argentum_view::{
-    domain::SurfaceId,
+    domain::{HarnessAvailability, SurfaceId},
     jobs::{Job, Pairing, Secret, SignIn},
     settings::{By, Kind, SETTINGS, Setting, Value},
 };
@@ -102,13 +102,21 @@ fn every_setting_is_stored_and_there_after_a_restart() {
     let model = Model::start();
     let mut room = Room::with(&model);
     room.read_settings();
-    // What belongs to a module is only there while the module is on.
-    let modules: Vec<_> = SETTINGS
+    // What belongs to a module is only there while the module is on, and some modules are
+    // there on Windows only.
+    let module = |setting: &argentum_view::settings::Setting| {
+        let needs = setting.needs?.split('/').next()?;
+        needs.starts_with("module.").then_some(needs)
+    };
+    let harness = room.known.harness().expect("read");
+    let missing: Vec<String> = harness
+        .capabilities
         .iter()
-        .filter_map(|setting| setting.needs)
-        .filter_map(|needs| needs.split('/').next())
-        .filter(|needs| needs.starts_with("module."))
+        .filter(|one| one.availability != HarnessAvailability::Available)
+        .map(|one| one.id.clone())
         .collect();
+    let here = |module: &&str| !missing.iter().any(|one| one == module);
+    let modules: Vec<_> = SETTINGS.iter().filter_map(module).filter(here).collect();
     for module in &modules {
         room.order(Order::App(AppCommand::SetHarnessCapabilityEnabled {
             capability_id: (*module).to_owned(),
@@ -128,6 +136,9 @@ fn every_setting_is_stored_and_there_after_a_restart() {
 
     let mut changed = Vec::new();
     for setting in SETTINGS {
+        if module(setting).is_some_and(|module| !here(&module)) {
+            continue;
+        }
         let Some(value) = other(setting, &room.book.get(setting.id)) else {
             continue;
         };

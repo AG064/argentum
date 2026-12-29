@@ -101,6 +101,7 @@ fn it_opens_beside_the_chats_and_goes_back_step_by_step() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "computer use is there on Windows only")]
 fn nothing_is_on_before_its_access_was_read() {
     let mut desk = Desk::new();
     let id = "desktop.control";
@@ -356,6 +357,7 @@ fn without_what_runs_it_no_other_model_takes_its_place() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the voice modules are there on Windows only")]
 fn a_module_that_is_off_leaves_nothing_behind() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| shell.show_session(0, cx));
@@ -453,6 +455,7 @@ fn an_own_program_is_told_its_key_by_name() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the voice modules are there on Windows only")]
 fn settings_and_marketplace_lead_to_each_other() {
     let mut desk = Desk::new();
     desk.click("Marketplace");

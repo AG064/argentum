@@ -320,28 +320,26 @@ pub fn check_workspace_folder(path: impl AsRef<Path>) -> Result<PathBuf, Platfor
 }
 
 /// Where [`default_project_folder`] would be, without creating it: an
-/// `Argentum` folder in the owner's Documents folder.
+/// `Argentum` folder in the owner's Documents folder, or in the home folder
+/// of a system that names no Documents folder.
 pub fn default_project_folder_path() -> Option<PathBuf> {
-    Some(
-        directories::UserDirs::new()?
-            .document_dir()?
-            .join(DEFAULT_PROJECT_FOLDER),
-    )
+    let folders = directories::UserDirs::new()?;
+    let among = folders.document_dir().unwrap_or(folders.home_dir());
+    Some(among.join(DEFAULT_PROJECT_FOLDER))
 }
 
-/// The `Argentum` folder in the owner's Documents folder, created when it is
-/// missing. The desktop app offers it at the first start for an owner who has
-/// no project folder yet. Returns the resolved path.
+/// The folder of [`default_project_folder_path`], created when it is missing.
+/// The desktop app offers it at the first start for an owner who has no
+/// project folder yet. Returns the resolved path.
 pub fn default_project_folder() -> Option<PathBuf> {
-    project_folder_in(directories::UserDirs::new()?.document_dir()?)
+    make_project_folder(&default_project_folder_path()?)
 }
 
 const DEFAULT_PROJECT_FOLDER: &str = "Argentum";
 
-fn project_folder_in(documents: &Path) -> Option<PathBuf> {
-    let folder = documents.join(DEFAULT_PROJECT_FOLDER);
-    fs::create_dir_all(&folder).ok()?;
-    validate_workspace(&folder).ok()
+fn make_project_folder(folder: &Path) -> Option<PathBuf> {
+    fs::create_dir_all(folder).ok()?;
+    validate_workspace(folder).ok()
 }
 
 fn validate_workspace(path: &Path) -> Result<PathBuf, PlatformError> {
@@ -1098,19 +1096,26 @@ mod tests {
     #[test]
     fn the_default_project_folder_is_created_once_and_kept() {
         let documents = tempfile::tempdir().expect("documents");
-        let folder = project_folder_in(documents.path()).expect("created");
+        let folder =
+            make_project_folder(&documents.path().join(DEFAULT_PROJECT_FOLDER)).expect("created");
         assert_eq!(
             folder,
             std::fs::canonicalize(documents.path().join("Argentum")).expect("canonical")
         );
         std::fs::write(folder.join("notes.txt"), "kept").expect("file");
-        assert_eq!(project_folder_in(documents.path()), Some(folder.clone()));
+        assert_eq!(
+            make_project_folder(&documents.path().join(DEFAULT_PROJECT_FOLDER)),
+            Some(folder.clone())
+        );
         assert!(folder.join("notes.txt").is_file());
 
         // A file where the folder should be is not opened as a project.
         let blocked = tempfile::tempdir().expect("blocked");
         std::fs::write(blocked.path().join("Argentum"), "file").expect("file");
-        assert_eq!(project_folder_in(blocked.path()), None);
+        assert_eq!(
+            make_project_folder(&blocked.path().join(DEFAULT_PROJECT_FOLDER)),
+            None
+        );
 
         // The offer names the folder without creating it.
         if let Some(offered) = default_project_folder_path() {
