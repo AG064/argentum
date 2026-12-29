@@ -25,7 +25,7 @@ use argentum_platform::{PlatformError, SecretStore};
 use argentum_security::SecretValue;
 use argentum_view::{
     desk::{Desk, State},
-    domain::{ApprovalScope, ProviderKind, ProviderProfile, UiPatch},
+    domain::{ApprovalScope, ProviderKind, ProviderProfile, SteeringLifecycle, UiPatch},
     jobs::Report,
     known::Known,
     settings::Book,
@@ -297,6 +297,8 @@ struct Room {
     reports: Vec<Report>,
     /// The commands that were refused, and why.
     refused: Vec<String>,
+    /// How many messages a run took while it worked.
+    taken_in: usize,
     secrets: Arc<Secrets>,
     silent: Arc<voice::Silent>,
     root: TempDir,
@@ -328,6 +330,7 @@ impl Room {
             book: Book::default(),
             reports: Vec::new(),
             refused: Vec::new(),
+            taken_in: 0,
             secrets,
             silent,
             root,
@@ -348,6 +351,13 @@ impl Room {
                 News::Ready => self.desk.out.extend(Known::first()),
                 News::Report(report) => self.reports.push(report.clone()),
                 News::Failed { order, error } => self.refused.push(format!("{order:?}: {error}")),
+                News::Event(event) => {
+                    self.taken_in += usize::from(matches!(
+                        event.as_ref(),
+                        AppEvent::SteeringChanged(status)
+                            if status.lifecycle == SteeringLifecycle::Pending
+                    ));
+                }
                 _ => {}
             }
             self.desk.news(news, 0);
@@ -475,13 +485,21 @@ fn a_command_runs_after_a_yes_and_only_then() {
     assert!(!proof.exists(), "it was refused");
     assert_eq!(text(&turn), "All good.");
 
-    room.say("Please run it");
+    room.say("Please run it, slow");
     room.until("the question", |desk| desk.ask().is_some());
     let ask = room.desk.ask().expect("a question").id;
-    // What is added meanwhile is in the next request.
+    // The run takes what is added meanwhile after the command, and the model works long
+    // enough for that.
     assert!(room.desk.send("Keep it short", 0));
     room.pump();
     room.desk.answer(ask, Some(ApprovalScope::Action));
+    let began = Instant::now();
+    while room.taken_in == 0 {
+        assert!(began.elapsed() < TIME, "the run took no message");
+        room.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    model.go.store(true, Ordering::SeqCst);
     room.ended();
     assert!(proof.exists());
     // Where the window fell behind, the steps are read again after the end.
