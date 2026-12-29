@@ -51,6 +51,7 @@ mod speaking;
 mod style;
 mod transcript;
 mod widgets;
+mod worktree;
 pub use local_text::run_local_text_session;
 mod terminal_diagnostic;
 #[cfg(windows)]
@@ -314,6 +315,7 @@ pub struct TuiState {
     manual_cancellation: Option<tokio_util::sync::CancellationToken>,
     asides: aside::Asides,
     widgets: widgets::Widgets,
+    trees: worktree::Trees,
     pending_approval: Option<ApprovalRequest>,
     session_approvals: BTreeMap<argentum_domain::SessionId, ApprovalRequest>,
     followups: queue::FollowUps,
@@ -411,6 +413,7 @@ impl TuiState {
             manual_cancellation: None,
             asides: aside::Asides::default(),
             widgets: widgets::Widgets::default(),
+            trees: worktree::Trees::default(),
             pending_approval: None,
             session_approvals: BTreeMap::new(),
             followups: queue::FollowUps::default(),
@@ -1111,6 +1114,8 @@ impl TuiState {
                 recap,
                 problem,
             } => self.recap_changed(session_id, recap, problem),
+            AppEvent::WorktreesChanged(worktrees) => self.worktrees_changed(worktrees),
+            AppEvent::WorktreeBrought(changes) => self.changes_brought(&changes),
             AppEvent::ActionUndoChanged { session_id, undo } => {
                 self.undo_changed(session_id, undo);
             }
@@ -2097,7 +2102,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /recap [off|1|4|24] /undo [N] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /recap [off|1|4|24] /undo [N] /worktree [on|off|bring|take-back|remove|always|never] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -2122,6 +2127,7 @@ impl TuiState {
             "/plan" => self.plan_command(parts.next()),
             "/recap" => self.recap_command(parts.next()),
             "/undo" => self.undo_command(parts.next()),
+            "/worktree" => self.worktree_command(prompt),
             "/bring-back" => match self.active_session_id {
                 Some(session_id) if self.active_run_id.is_none() => {
                     self.jump_latest();
@@ -3300,7 +3306,11 @@ async fn run_tty_session(host: &mut CommandHost, options: TuiOptions) -> Result<
 
     let mut command_tasks = JoinSet::new();
     // The owner's refresh time for the limit windows.
-    for command in [AppCommand::LoadUsageSettings, AppCommand::ListWidgets] {
+    for command in [
+        AppCommand::LoadUsageSettings,
+        AppCommand::ListWidgets,
+        AppCommand::ListWorktrees,
+    ] {
         dispatch_tui_action(
             &mut state,
             &local,

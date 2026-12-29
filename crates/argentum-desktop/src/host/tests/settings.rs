@@ -54,7 +54,10 @@ impl Room {
     /// Everything that is stored was read.
     fn read_settings(&mut self) {
         let began = Instant::now();
-        while !(self.known.missing().is_empty() && self.known.harness().is_some()) {
+        let there = |known: &Known| {
+            known.missing().is_empty() && known.harness().is_some() && known.worktrees.is_some()
+        };
+        while !there(&self.known) {
             self.pump();
             assert!(began.elapsed() < TIME, "{:?}", self.known.missing());
             std::thread::sleep(Duration::from_millis(5));

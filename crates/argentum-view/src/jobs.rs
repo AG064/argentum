@@ -183,7 +183,9 @@ pub enum Job {
     PutBack {
         files: Vec<Earlier>,
     },
+    /// Files with these letters in their path, where the chat works.
     FindFiles {
+        chat: Option<SessionId>,
         text: String,
     },
     /// Sums up the older messages of a chat now.

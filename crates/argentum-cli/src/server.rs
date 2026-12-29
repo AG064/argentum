@@ -896,6 +896,14 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::AllowWidget { .. }
         // What the agent did is taken back at the computer it did it on.
         | AppCommand::UndoAction { .. }
+        // Where a chat works, and what comes from there into the owner's files, is chosen
+        // at the computer that has them.
+        | AppCommand::ListWorktrees
+        | AppCommand::SetChatWorktree { .. }
+        | AppCommand::SetWorktreesAlways { .. }
+        | AppCommand::BringWorktree { .. }
+        | AppCommand::TakeBackWorktree { .. }
+        | AppCommand::RemoveWorktree { .. }
         // Spend limits are the owner's setting, in the app or the local CLI.
         | AppCommand::SetProviderSpendLimit { .. }
         // The run budget is the owner's setting too: no prompt or client raises it.
@@ -960,6 +968,9 @@ fn protected_command_kind(command: &AppCommand) -> Option<&'static str> {
         AppCommand::MakeRecap { .. } => Some("make_recap"),
         AppCommand::CloseRecap { .. } => Some("close_recap"),
         AppCommand::UndoAction { .. } => Some("undo_action"),
+        AppCommand::BringWorktree { .. } => Some("bring_worktree"),
+        AppCommand::TakeBackWorktree { .. } => Some("take_back_worktree"),
+        AppCommand::RemoveWorktree { .. } => Some("remove_worktree"),
         AppCommand::SetGoal { .. } => Some("set_goal"),
         AppCommand::PauseGoal => Some("pause_goal"),
         AppCommand::ResumeGoal => Some("resume_goal"),

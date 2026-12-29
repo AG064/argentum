@@ -98,6 +98,15 @@ back. It shows the action and asks, so it needs a terminal and is refused with `
 `--non-interactive`. It is also refused while work is open, and when things are no longer as
 the action left them.
 
+`session worktree` says where new sessions work and lists the sessions with a worktree. With
+`--json` it gives `available`, `always` and `chats`, each with `session_id`, `title` and,
+once it is made, `made` with `folder`, `branch`, `away` and `can_take_back`. `session
+worktree ID` gives one of them, or `null` for a session that works in the project's folder.
+`on` and `off` count until the first message. `bring`, `take-back` and `remove` ask first, so
+they need a terminal and are refused with `--json` or `--non-interactive`. `run --worktree`
+begins a new session and cannot be combined with `--goal`, `--start-work` or
+`--final-result`.
+
 Provider budgets, usage and account quotas are three different numbers. A model without a
 budget cannot run. Usage that was never reported stays unknown. Argentum does not refund it
 or make up a number. Retries and summaries count against the allowance. Recovery after a

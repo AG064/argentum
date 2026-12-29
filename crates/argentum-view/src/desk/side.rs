@@ -84,6 +84,8 @@ pub enum Back {
 /// The names of files that have some letters in them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
+    /// The chat whose folder was searched.
+    pub chat: Option<SessionId>,
     pub text: String,
     pub files: Vec<String>,
     pub more: bool,
@@ -301,7 +303,7 @@ impl Desk {
         match self.side.tab {
             Tab::Work | Tab::Context => self.want_work(),
             Tab::Changes => {
-                self.out.push(Order::App(AppCommand::RefreshGitStatus));
+                self.look(AppCommand::RefreshGitStatus);
                 self.out.push(Order::App(AppCommand::LoadChangeRecovery));
             }
             Tab::Files => {
@@ -324,8 +326,7 @@ impl Desk {
     }
 
     fn want_folder(&mut self, path: String) {
-        self.out
-            .push(Order::App(AppCommand::ListWorkspaceDirectory { path }));
+        self.look(AppCommand::ListWorkspaceDirectory { path });
     }
 
     /// Something happened in this chat that the panel may show.
@@ -382,8 +383,7 @@ impl Desk {
 
     pub fn want_git(&mut self, path: &str) {
         let path = path.to_owned();
-        self.out
-            .push(Order::App(AppCommand::LoadGitFileDiff { path }));
+        self.look(AppCommand::LoadGitFileDiff { path });
     }
 
     /// Whether files can be put back now. The runtime takes nothing back under a run.
@@ -481,8 +481,7 @@ impl Desk {
         });
         if let Some(path) = path {
             let path = path.to_owned();
-            self.out
-                .push(Order::App(AppCommand::PreviewWorkspaceFile { path }));
+            self.look(AppCommand::PreviewWorkspaceFile { path });
         }
         self.dirty.head = true;
     }
@@ -496,8 +495,8 @@ impl Desk {
         if text.is_empty() {
             self.side.found = None;
         } else {
-            let text = text.to_owned();
-            self.out.push(Order::Job(Job::FindFiles { text }));
+            let (chat, text) = (self.open, text.to_owned());
+            self.out.push(Order::Job(Job::FindFiles { chat, text }));
         }
         self.dirty.head = true;
     }
@@ -589,14 +588,16 @@ impl Desk {
             Report::Change { first, last, lines } => {
                 self.side.lines.insert((*first, *last), lines.clone());
             }
-            Report::FoundFiles(found) if found.text == self.side.sought => {
+            Report::FoundFiles(found)
+                if found.text == self.side.sought && self.is_same_folder(found.chat) =>
+            {
                 self.side.found = Some(found.clone());
             }
             Report::Returned(returned) => {
                 self.side.back = None;
                 self.side.returned = Some(returned.clone());
                 self.notice = returned.stayed();
-                self.out.push(Order::App(AppCommand::RefreshGitStatus));
+                self.look(AppCommand::RefreshGitStatus);
                 self.out.push(Order::App(AppCommand::LoadChangeRecovery));
             }
             Report::WentBack { chat, files } => {
@@ -653,35 +654,6 @@ impl Desk {
                     self.side.summing.remove(session_id);
                 }
             }
-            AppEvent::WorkspaceDirectoryLoaded {
-                path,
-                entries,
-                truncated,
-            } => {
-                let folder = Folder {
-                    entries: entries.clone(),
-                    more: *truncated,
-                };
-                self.side.folders.insert(path.clone(), folder);
-            }
-            AppEvent::WorkspaceFilePreviewLoaded { path, text, reason } => {
-                let Some(file) = &mut self.side.file else {
-                    return;
-                };
-                if file.path == *path {
-                    file.text = Some(match text {
-                        Some(text) => Ok(text.as_str().into()),
-                        None => Err(trouble::plain(reason)),
-                    });
-                }
-            }
-            AppEvent::GitDiffLoaded(diff) => {
-                let lines = match diff.state {
-                    GitViewState::Ready => Ok(diff.diff.clone()),
-                    _ => Err(trouble::plain(&diff.message)),
-                };
-                self.side.git_lines.insert(diff.path.clone(), lines);
-            }
             AppEvent::ChangeRecoverySnapshotLoaded(snapshot) => {
                 self.side.cut_off = snapshot
                     .operations
@@ -693,6 +665,81 @@ impl Desk {
             _ => return,
         }
         self.dirty.head = true;
+    }
+
+    /// Asks for files or the state of Git, where the open chat works.
+    pub fn look(&mut self, what: AppCommand) {
+        let chat = self.open;
+        self.out.push(Order::Look { chat, what });
+    }
+
+    /// What was looked at. An answer from the folder of another chat came too late.
+    pub(super) fn seen_there(
+        &mut self,
+        chat: Option<SessionId>,
+        seen: Result<Box<AppEvent>, (Box<AppCommand>, String)>,
+    ) {
+        if !self.is_same_folder(chat) {
+            return;
+        }
+        match seen.map(|seen| *seen) {
+            Ok(AppEvent::GitStatusLoaded(status)) => self.git = Some(status),
+            Ok(AppEvent::WorkspaceDirectoryLoaded {
+                path,
+                entries,
+                truncated,
+            }) => {
+                let folder = Folder {
+                    entries,
+                    more: truncated,
+                };
+                self.side.folders.insert(path, folder);
+            }
+            Ok(AppEvent::WorkspaceFilePreviewLoaded { path, text, reason }) => {
+                let file = self.side.file.as_mut().filter(|file| file.path == path);
+                if let Some(file) = file {
+                    file.text = Some(match text {
+                        Some(text) => Ok(text.as_str().into()),
+                        None => Err(trouble::plain(&reason)),
+                    });
+                }
+            }
+            Ok(AppEvent::GitDiffLoaded(diff)) => {
+                let lines = match diff.state {
+                    GitViewState::Ready => Ok(diff.diff),
+                    _ => Err(trouble::plain(&diff.message)),
+                };
+                self.side.git_lines.insert(diff.path, lines);
+            }
+            Ok(_) => return,
+            Err((order, why)) => {
+                self.side_failed(&order, &why);
+            }
+        }
+        self.dirty.head = true;
+    }
+
+    /// The chat works in another folder now, so nothing that was read there holds.
+    pub(super) fn leave_folder(&mut self) {
+        self.git = None;
+        self.side.folders.clear();
+        self.side.git_lines.clear();
+        self.side.found = None;
+        self.dirty.folder = true;
+        self.dirty.head = true;
+        if !self.ready {
+            return;
+        }
+        self.look(AppCommand::RefreshGitStatus);
+        if !self.side.sought.is_empty() {
+            let (chat, text) = (self.open, self.side.sought.clone());
+            self.out.push(Order::Job(Job::FindFiles { chat, text }));
+        }
+        if let Some(file) = &mut self.side.file {
+            file.text = None;
+            let path = file.path.clone();
+            self.look(AppCommand::PreviewWorkspaceFile { path });
+        }
     }
 
     /// Whether the panel says itself why an order of it failed.

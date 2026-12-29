@@ -321,7 +321,7 @@ impl Desk {
             self.rewinding.gone.remove(&chat);
         } else {
             self.rewinding.gone.insert(chat, files.to_vec());
-            self.out.push(Order::App(AppCommand::RefreshGitStatus));
+            self.look(AppCommand::RefreshGitStatus);
         }
         self.dirty.head = true;
     }

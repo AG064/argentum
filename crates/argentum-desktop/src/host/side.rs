@@ -69,10 +69,15 @@ impl Desk {
                     trouble: written.await.err(),
                 }
             }
-            Job::FindFiles { text } => {
+            Job::FindFiles { chat, text } => {
                 let found = apart(move || {
-                    let (files, more) = local.find_files(&text).map_err(plain)?;
-                    Ok(Found { text, files, more })
+                    let (files, more) = local.find_files(chat, &text).map_err(plain)?;
+                    Ok(Found {
+                        chat,
+                        text,
+                        files,
+                        more,
+                    })
                 });
                 Report::FoundFiles(found.await?)
             }

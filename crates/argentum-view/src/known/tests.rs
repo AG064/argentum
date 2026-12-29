@@ -59,6 +59,7 @@ fn known() -> (Known, Book) {
         AppEvent::UsageSettingsLoaded {
             settings: UsageSettings::default(),
         },
+        AppEvent::WorktreesChanged(Worktrees::default()),
         AppEvent::LocalPresetsLoaded {
             presets: Vec::new(),
             chosen: None,

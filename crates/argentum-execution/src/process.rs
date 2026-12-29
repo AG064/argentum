@@ -282,6 +282,18 @@ impl ProcessSpec {
         Ok(self)
     }
 
+    /// Gives Git an index of its own, so the one of the repository stays as it is. Nothing
+    /// outside this crate can ask for it.
+    pub(crate) fn with_git_index(mut self, index: &Path) -> Result<Self, ProcessError> {
+        let index = index.to_str().ok_or(ProcessError::InvalidEnvironment)?;
+        if index.len() > MAX_ENVIRONMENT_VALUE_BYTES || index.contains('\0') {
+            return Err(ProcessError::InvalidEnvironment);
+        }
+        self.environment
+            .insert("GIT_INDEX_FILE".into(), index.to_owned());
+        Ok(self)
+    }
+
     /// Hands the program one key in the named environment variable. The name cannot be
     /// one that decides which code runs.
     pub fn with_secret(

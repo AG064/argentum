@@ -400,7 +400,14 @@ const LOCAL: &str = ENGINE;
 const BAR: &str = "shown.status-bar";
 const SW: Kind = Kind::Switch;
 
-use Place::{Agent, Appearance, Devices, LocalModels, Models, Shown, ToolLimits, Usage, Voice};
+/// The project is in a Git repository.
+pub const GIT: &str = "project.git";
+/// What the text says under the question whether a worktree goes.
+pub const REMOVES_FOLDER: &str = "The branch and its changes stay. Files that Git ignores, such as installed packages, are deleted.";
+
+use Place::{
+    Agent, Appearance, Devices, LocalModels, Models, Projects, Shown, ToolLimits, Usage, Voice,
+};
 
 pub const SETTINGS: &[Setting] = &[
     // Appearance
@@ -1043,6 +1050,18 @@ pub const SETTINGS: &[Setting] = &[
         ),
     )
     .owner(),
+    // Projects
+    setting(
+        "projects.new-chats",
+        Projects,
+        "Worktrees",
+        "New chats work in",
+        "git worktree branch copy folder parallel separate",
+        Kind::Choice(&[("project", "Project folder"), ("worktree", "New worktree")]),
+    )
+    .owner()
+    .project()
+    .needs(GIT),
     // Devices
     setting(
         "devices.remote",
@@ -1067,6 +1086,7 @@ impl Setting {
             "models.chat" => Value::is(""),
             "models.recaps" => Value::is("4"),
             "models.helpers-at-once" => Value::is("3"),
+            "projects.new-chats" => Value::is("project"),
             "models.compact" => amount(i64::from(DEFAULT_COMPACT_PERCENT)),
             "usage.run-tokens" => amount(DEFAULT_MAX_TOKENS as i64),
             "usage.run-minutes" => amount((DEFAULT_MAX_SECONDS / 60) as i64),
@@ -1859,7 +1879,10 @@ mod tests {
                 let is_module = catalog().iter().any(|item| {
                     item.id == id && (variant.is_empty() || item.variant(variant).is_some())
                 });
-                assert!(is_module || find(needs).is_some(), "{needs}");
+                assert!(
+                    is_module || needs == GIT || find(needs).is_some(),
+                    "{needs}"
+                );
             }
         }
         for place in Place::INSIDE {
@@ -1957,6 +1980,8 @@ mod tests {
                 "web.",
                 "models.plans",
                 "models.helpers",
+                // The folder a chat may write to.
+                "projects.",
             ]
             .iter()
             .any(|start| setting.id.starts_with(start));

@@ -814,6 +814,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             images,
             files,
             plan,
+            worktree,
             final_result,
             answer_schema,
             answer_schema_sha256,
@@ -874,6 +875,15 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                 let request_id = "run-1".to_owned();
                 let client = host.client();
                 let owner = host.local_handle();
+                if worktree {
+                    owner.dispatch(AppCommand::NewSession).await?;
+                    let session_id = host
+                        .workspace_snapshot()?
+                        .active_session_id
+                        .ok_or("This project has no session yet.")?;
+                    let command = AppCommand::SetChatWorktree { session_id, on: true };
+                    owner.dispatch(command).await?;
+                }
                 if let Some(plan) = plan {
                     let session = host
                         .workspace_snapshot()?
@@ -1742,6 +1752,22 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                         None => list_undos(host, session_id, json),
                     }
                 })
+            })
+            .await?;
+        }
+        Arguments::SessionWorktree {
+            options,
+            action,
+            json,
+        } => {
+            let at_terminal = direct_local_user_interaction(
+                options.non_interactive,
+                json,
+                io::stdin().is_terminal(),
+                io::stdout().is_terminal(),
+            );
+            with_one_shot_host(options.host_config()?, move |host| {
+                Box::pin(session_worktree(host, action, at_terminal, json))
             })
             .await?;
         }
@@ -7389,6 +7415,143 @@ async fn undo_action(
     Ok(())
 }
 
+/// What `argentum session worktree` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TreeAction {
+    List,
+    /// Where every new session works.
+    Always(bool),
+    Show(argentum_domain::SessionId),
+    /// Whether a session that has not begun gets one.
+    Choose(argentum_domain::SessionId, bool),
+    Bring(argentum_domain::SessionId),
+    TakeBack(argentum_domain::SessionId),
+    Remove(argentum_domain::SessionId),
+}
+
+impl TreeAction {
+    fn parse(words: &[String]) -> Result<Self, String> {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let session = |id: &str| {
+            id.parse()
+                .map_err(|_| "session worktree requires a valid session ID".to_owned())
+        };
+        Ok(match words[..] {
+            [] => Self::List,
+            ["always"] => Self::Always(true),
+            ["never"] => Self::Always(false),
+            [id] => Self::Show(session(id)?),
+            [id, "on"] => Self::Choose(session(id)?, true),
+            [id, "off"] => Self::Choose(session(id)?, false),
+            [id, "bring"] => Self::Bring(session(id)?),
+            [id, "take-back"] => Self::TakeBack(session(id)?),
+            [id, "remove"] => Self::Remove(session(id)?),
+            _ => {
+                return Err(
+                    "session worktree takes always or never, or SESSION_ID with on, off, bring, take-back or remove"
+                        .into(),
+                )
+            }
+        })
+    }
+
+    fn session(self) -> Option<argentum_domain::SessionId> {
+        match self {
+            Self::List | Self::Always(_) => None,
+            Self::Show(id)
+            | Self::Choose(id, _)
+            | Self::Bring(id)
+            | Self::TakeBack(id)
+            | Self::Remove(id) => Some(id),
+        }
+    }
+}
+
+/// Where sessions work, and what is done with the changes of a worktree. What writes to
+/// the project or deletes a folder needs the owner's yes.
+async fn session_worktree(
+    host: &CommandHost,
+    action: TreeAction,
+    at_terminal: bool,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use argentum_cli::worktrees;
+    let owner = host.local_handle();
+    if let Some(session_id) = action.session() {
+        host.inspect_session(session_id)
+            .map_err(|error| missing_record("session", session_id, error))?;
+    }
+    let branch = |session_id| -> Result<String, Box<dyn std::error::Error>> {
+        let all = owner.worktrees()?;
+        let made = all.of(session_id).and_then(|chat| chat.made.as_ref());
+        let made = made.ok_or("this session has no worktree")?;
+        Ok(for_terminal(&made.branch))
+    };
+    let (question, command) = match action {
+        TreeAction::List | TreeAction::Show(_) => (None, None),
+        TreeAction::Always(on) => (None, Some(AppCommand::SetWorktreesAlways { on })),
+        TreeAction::Choose(session_id, on) => {
+            (None, Some(AppCommand::SetChatWorktree { session_id, on }))
+        }
+        TreeAction::Bring(session_id) => (
+            Some(format!(
+                "Bring the changes of {} into {}?",
+                branch(session_id)?,
+                for_terminal(&display_workspace(host.workspace_root()))
+            )),
+            Some(AppCommand::BringWorktree { session_id }),
+        ),
+        TreeAction::TakeBack(session_id) => (
+            Some(format!(
+                "Take the last changes of {} out of the project?",
+                branch(session_id)?
+            )),
+            Some(AppCommand::TakeBackWorktree { session_id }),
+        ),
+        TreeAction::Remove(session_id) => (
+            Some(format!(
+                "{} Remove the folder of {}?",
+                worktrees::REMOVES,
+                branch(session_id)?
+            )),
+            Some(AppCommand::RemoveWorktree { session_id }),
+        ),
+    };
+    if let Some(question) = question {
+        if !at_terminal {
+            return Err(
+                "bringing changes, taking them back and removing a folder need a terminal".into(),
+            );
+        }
+        print!("{question} [y/N]: ");
+        std::io::Write::flush(&mut io::stdout())?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            println!("Nothing was changed.");
+            return Ok(());
+        }
+    }
+    let mut events = host.subscribe();
+    if let Some(command) = command {
+        owner.dispatch(command).await?;
+    }
+    while let Ok(event) = events.try_recv() {
+        if let AppEvent::WorktreeBrought(changes) = event {
+            println!("{}", for_terminal(&worktrees::brought(&changes)));
+            return Ok(());
+        }
+    }
+    let all = owner.worktrees()?;
+    match action.session() {
+        Some(session) if json => println!("{}", serde_json::to_string(&all.of(session))?),
+        Some(session) => println!("{}", for_terminal(&worktrees::of_session(&all, session))),
+        None if json => println!("{}", serde_json::to_string(&all)?),
+        None => print!("{}", for_terminal(&worktrees::list(&all))),
+    }
+    Ok(())
+}
+
 /// Prints where a session stands.
 async fn print_recap(
     host: &CommandHost,
@@ -7986,6 +8149,8 @@ enum Arguments {
         files: Vec<std::path::PathBuf>,
         /// It only plans, or carries out the plan that is there.
         plan: Option<PlanStep>,
+        /// It begins a session with a worktree of its own.
+        worktree: bool,
         final_result: bool,
         answer_schema: Option<String>,
         answer_schema_sha256: Option<argentum_domain::Sha256Digest>,
@@ -8142,6 +8307,11 @@ enum Arguments {
         options: CommonOptions,
         session_id: argentum_domain::SessionId,
         call_id: Option<argentum_domain::ToolCallId>,
+        json: bool,
+    },
+    SessionWorktree {
+        options: CommonOptions,
+        action: TreeAction,
         json: bool,
     },
     SessionRecap {
@@ -8993,6 +9163,8 @@ where
     let mut session_title = None;
     let mut session_run: Option<argentum_domain::RunId> = None;
     let mut session_call = None;
+    let mut session_tree = Vec::new();
+    let mut run_worktree = false;
     let mut session_query = String::new();
     let mut session_filter = SessionArchiveFilter::Active;
     let mut session_limit: u16 = 20;
@@ -9374,6 +9546,7 @@ where
                     PlanStep::Start
                 });
             }
+            "--worktree" if command == "run" => run_worktree = true,
             "--final-result" if command == "run" => {
                 if final_result {
                     return Err("--final-result may be supplied only once".into());
@@ -9499,6 +9672,9 @@ where
                         .parse()
                         .map_err(|_| "session select requires a valid session ID".to_owned())?,
                 )
+            }
+            value if command == "session" && session_action.as_deref() == Some("worktree") => {
+                session_tree.push(value.to_owned())
             }
             value
                 if command == "session"
@@ -9927,6 +10103,15 @@ where
         "run" if plan.is_some() && (final_result || associated_goal.is_some()) => {
             Err("--plan and --start-work cannot be combined with --final-result or --goal".into())
         }
+        "run"
+            if run_worktree
+                && (final_result || associated_goal.is_some() || plan == Some(PlanStep::Start)) =>
+        {
+            Err(
+                "--worktree begins a new session and cannot be combined with --final-result, --goal or --start-work"
+                    .into(),
+            )
+        }
         "run" if answer_schema.is_some() && !final_result => {
             Err("--answer-schema requires --final-result".into())
         }
@@ -9942,6 +10127,7 @@ where
                 })
                 .ok_or_else(|| "run requires a prompt".to_owned())?,
             json,
+            worktree: run_worktree,
             goal_id: associated_goal,
             skill,
             images,
@@ -10492,6 +10678,13 @@ where
             cursor: session_cursor,
             json,
         }),
+        "session" if session_action.as_deref() == Some("worktree") => {
+            Ok(Arguments::SessionWorktree {
+                options,
+                action: TreeAction::parse(&session_tree)?,
+                json,
+            })
+        }
         "session" if session_action.as_deref() != Some("select") => {
             let target = session_target
                 .ok_or_else(|| "session requires a session action and SESSION_ID".to_owned())?;
@@ -11843,6 +12036,7 @@ argentum serve [OPTIONS]\n  \
 argentum run [OPTIONS] [--goal GOAL_ID] --prompt TEXT [--skill NAME]\n  \
 argentum run --plan --prompt TEXT [OPTIONS]  (makes a plan and changes nothing)\n  \
 argentum run --start-work [--prompt TEXT] [OPTIONS]  (carries out the plan of the session)\n  \
+argentum run --worktree --prompt TEXT [OPTIONS]  (a new session in a Git worktree of its own)\n  \
 argentum run --final-result [--answer-schema RELATIVE_FILE] --prompt TEXT [OPTIONS]\n  \
 argentum result RUN_ID [OPTIONS]\n  \
 argentum diagnostics RUN_ID [--json] [OPTIONS]\n  \
@@ -11897,6 +12091,8 @@ argentum session leave-out|include SESSION_ID RUN_ID [OPTIONS]  (whether the mod
 argentum session plan SESSION_ID on|off [OPTIONS]  (whether its messages only plan)\n  \
 argentum session recap SESSION_ID [--json] [OPTIONS]  (sums up where it stands)\n  \
 argentum session undo SESSION_ID [CALL_ID] [--json] [OPTIONS]  (lists what the agent did beyond files, or takes one action back)\n  \
+argentum session worktree [always|never] [--json] [OPTIONS]  (lists them, or chooses where new sessions work)\n  \
+argentum session worktree SESSION_ID [on|off|bring|take-back|remove] [--json] [OPTIONS]  (where it works, and its changes)\n  \
 argentum session ask SESSION_ID QUESTION [--json] [OPTIONS]  (answers from the session, which stays as it is)\n  \
 argentum session export SESSION_ID [--database PATH] [--out FILE]\n  \
 argentum goal status [OPTIONS]\n  \
@@ -13415,6 +13611,30 @@ mod tests {
             }
         ));
         assert!(parse_args(["session", "undo", session_id, "last"]).is_err());
+        let tree = |words: &[&str]| {
+            let words = ["session", "worktree"].iter().chain(words);
+            match parse_args(words.copied()) {
+                Ok(Arguments::SessionWorktree { action, .. }) => Some(action),
+                _ => None,
+            }
+        };
+        let id: argentum_domain::SessionId = session_id.parse().expect("an ID");
+        assert_eq!(tree(&[]), Some(TreeAction::List));
+        assert_eq!(tree(&["always"]), Some(TreeAction::Always(true)));
+        assert_eq!(tree(&[session_id]), Some(TreeAction::Show(id)));
+        assert_eq!(
+            tree(&[session_id, "off"]),
+            Some(TreeAction::Choose(id, false))
+        );
+        assert_eq!(tree(&[session_id, "bring"]), Some(TreeAction::Bring(id)));
+        for wrong in [&["all"][..], &[session_id, "drop"], &["bring", session_id]] {
+            assert_eq!(tree(wrong), None);
+        }
+        assert!(matches!(
+            parse_args(["run", "--worktree", "--prompt", "Look"]).expect("a run"),
+            Arguments::Run { worktree: true, .. }
+        ));
+        assert!(parse_args(["run", "--worktree", "--start-work"]).is_err());
         assert!(parse_args(["session", "ask", session_id, " "]).is_err());
         assert!(parse_args(["version", "extra"]).is_err());
         assert!(parse_args(["session", "select", "invalid"]).is_err());

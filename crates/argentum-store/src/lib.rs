@@ -71,7 +71,9 @@ mod spend_limits;
 mod standing_approvals;
 mod usage_settings;
 mod widgets;
+mod worktrees;
 pub use spend_limits::{month_start, SPEND_WARNING_PERCENT};
+pub use worktrees::{StoredBrought, StoredPlace, StoredWorktree};
 mod review;
 mod run_diagnostics;
 mod run_outcomes;
@@ -4405,6 +4407,7 @@ impl Store {
         session_forks::migrate(&additive)?;
         local_runtime_settings::migrate(&additive)?;
         widgets::migrate(&additive)?;
+        worktrees::migrate(&additive)?;
         additive.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         ensure_column(&additive, "goal_invocations", "owner_generation", "INTEGER")?;
         // F09 development builds may already have created schema 18 before
@@ -6663,8 +6666,9 @@ mod tests {
         // are one table, listed model windows another, the owner's corrections one, and
         // the servers and skills the owner added one. The marks of summarized
         // messages are a table with an index by session, and so are the runs that were
-        // taken back or are kept from the model. The widgets are one table.
-        assert_eq!((tables, indexes), (60, 35));
+        // taken back or are kept from the model. The widgets are one table. The worktrees
+        // of chats are one, and where new chats work another.
+        assert_eq!((tables, indexes), (62, 35));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

@@ -8,6 +8,7 @@ mod export;
 mod market;
 mod rewind;
 mod settings;
+mod trees;
 mod voice;
 
 use std::{

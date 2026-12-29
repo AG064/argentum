@@ -203,6 +203,9 @@ impl RuntimeService {
                 text.push_str(argentum_domain::environment::execution_environment());
                 text.push('\n');
             }
+            if let Some((session, _)) = scope {
+                text.push_str(self.worktree_context(session)?.unwrap_or_default());
+            }
             if let Some(workflow) = self.workflow_context()? {
                 text.push_str(&workflow);
             }

@@ -34,6 +34,40 @@ pub enum GitError {
     InvalidLogCount,
     #[error("Git commit message is empty, invalid, or exceeds its bound")]
     InvalidCommitMessage,
+    #[error("Git refused: {0}")]
+    Refused(String),
+    #[error("Git 2.40 or newer is needed for this")]
+    TooOld,
+    #[error("a file could not be used: {0}")]
+    Files(String),
+    #[error("the project is not in a Git repository")]
+    NoRepository,
+    #[error("the repository has no commit yet, and a worktree starts from one")]
+    NoCommit,
+    #[error("there is no place for worktrees beside the project")]
+    NoRoomBeside,
+    #[error(
+        "the project has too many new files that Git does not know. Commit them, or list them in .gitignore"
+    )]
+    TooMuchNew,
+    #[error("the worktree is not there any more")]
+    NoWorktree,
+    #[error("a program works in the folder of the worktree. Close it and try again")]
+    FolderInUse,
+    #[error("another folder stands where the worktree was")]
+    FolderTaken,
+    #[error("the project has other changes in the same lines of {}", few(.0))]
+    Collides(Vec<String>),
+}
+
+/// The first names of a list, and how many more there are.
+fn few(names: &[String]) -> String {
+    match names {
+        [] => "some files".to_owned(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, rest @ ..] => format!("{one}, {two} and {} more", rest.len()),
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]

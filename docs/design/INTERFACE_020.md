@@ -103,6 +103,7 @@ three bars, and Argentum itself is the logo.
 | message-circle | A chat, in the search | eye, eye-off | The model reads a message, or not |
 | download | Save to a file | refresh | Load or try again |
 | layout-dashboard | Widgets | arrow-right-left | Web requests; move to another place |
+| git-merge | Bring changes into the project | | |
 
 `scripts/validate-icon-system.ps1` gets a check that every icon used in the
 interface is in the catalog, with one role each.
@@ -116,7 +117,7 @@ interface is in the catalog, with one role each.
 | Conversation | Messages, one folded line for finished work, changed files, a line where older messages were summarized |
 | Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent, recap, widgets |
 | Message box | What the next message needs: add, the model with its thinking level, dictate, and one button that talks, sends or stops |
-| Under the message box | One quiet line for what holds for the whole chat: permissions, Plan first while it is on, figures for who wants them, the context ring |
+| Under the message box | One quiet line for what holds for the whole chat: permissions, Plan first while it is on, where a chat works, figures for who wants them, the context ring |
 | Side panel | Work, Changes, Files, Context. Closed until asked for. Reader appears only while the Page reader is on, Widgets only while one stands there |
 | Phone | The same parts. The sidebar is a drawer, the panel fills the screen, controls are at least 48 dp |
 
@@ -144,6 +145,22 @@ A model carries the mark of who made it and a provider its own, in the color of 
 beside it. A provider gets its mark only at its own address, so another server cannot
 borrow a known name. Without a mark, a server stands beside a provider and a chip beside
 this computer.
+
+### Where a chat works
+
+In a project with a Git repository a new chat shows where it will work: "Project folder",
+or "New worktree", a copy on a branch of its own. The first message makes the copy, with
+the project as it is at that moment, and from then on the chip names the branch. A chat
+that works in the project's folder shows nothing, because that is what everybody expects.
+
+The menu of the chip has the four things that can be done: bring the changes into the
+project, take them back, open the folder, and remove it. Bringing says how many files
+came and offers Undo. Removing asks first, because files that Git ignores are deleted. The
+branch stays, and the next message makes the folder again.
+
+Chats with a worktree carry the branch mark in the sidebar. Files, Git and the search in
+the panel are always those of the open chat. Projects in the settings says where new chats
+work and lists the worktrees.
 
 ### What a run changed
 
@@ -225,8 +242,7 @@ taken back from the message that says so, and General has a list of recent chang
 who made each. A group that counts for one project shows the project's name.
 
 A setting appears only when it does something. These wait for their function:
-language, notifications, a worktree for each session, language server errors, update
-channel, hands-free voice, and a monthly limit in money. Today's monthly limits are in tokens for each provider, and the page shows them
+language, notifications, language server errors, update channel, hands-free voice, and a monthly limit in money. Today's monthly limits are in tokens for each provider, and the page shows them
 that way.
 
 Helpers are a module. Their page in the Marketplace says what they do and what they can

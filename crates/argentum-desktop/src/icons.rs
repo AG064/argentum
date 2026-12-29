@@ -70,6 +70,7 @@ icons![
     "gauge",
     "git-branch",
     "git-fork",
+    "git-merge",
     "globe",
     "graduation-cap",
     "image",

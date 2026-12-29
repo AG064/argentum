@@ -82,7 +82,7 @@ module adds a manifest and an implementation, not new branches in the runtime.
 | 4 | Skills marketplace | Planned for 0.1.5. See below |
 | 5 | `helpers` | Built. See below |
 | 6 | Hooks | Built. Owner-written commands before or after a tool, at run start and at run stop. See Hooks below |
-| 7 | Worktree per session | Planned for 0.1.5. Uses the existing `git worktree` operation, with the session bound to its own worktree root |
+| 7 | Worktree per session | Built, as a choice for each chat and not as a module. See [Chats in a worktree](CLI_GUIDE.md#sessions-in-a-worktree) |
 | 8 | Language server diagnostics | Planned for 0.1.5. A language server runs as an approved process and reports errors, types and symbols |
 | 9 | Scheduled tasks, approval reviewer, run timeline, fork and replay | Planned for a later release. The reviewer only suggests and never grants |
 

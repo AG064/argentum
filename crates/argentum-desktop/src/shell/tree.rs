@@ -113,6 +113,10 @@ impl Shell {
                 .size_full()
                 .into_any_element()
             }
+            None if self.desk.folder().is_none() && self.desk.project().is_some() => {
+                let gone = "The folder was removed. The next message makes it again";
+                nothing(gone, look).into_any_element()
+            }
             None if self.desk.side().folder("").is_none() => {
                 waits("reads files", cx).into_any_element()
             }
@@ -154,10 +158,7 @@ impl Shell {
             .as_ref()
             .filter(|(path, _)| *path == file.path)
             .map(|(_, page)| page);
-        let whole = self
-            .desk
-            .project()
-            .map(|project| project.workspace_root.join(&file.path));
+        let whole = self.desk.folder().map(|folder| folder.join(&file.path));
         let (adds, shows) = (whole.clone(), whole);
         let head = div()
             .flex_none()

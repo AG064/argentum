@@ -129,6 +129,9 @@ impl RuntimeService {
                 session_id,
                 call_id,
             } => Ok(Some(self.undo_authority(*session_id, *call_id)?)),
+            AppCommand::BringWorktree { .. }
+            | AppCommand::TakeBackWorktree { .. }
+            | AppCommand::RemoveWorktree { .. } => Ok(crate::worktrees::authority_action(command)),
             AppCommand::RemoveAgentHook { hook_id } => {
                 Ok(Some(crate::hooks::remove_hook_action(hook_id)))
             }
@@ -151,12 +154,13 @@ impl RuntimeService {
                 runner,
                 expected_binding,
             } => {
+                let there = self.near_folder_of(self.session_id());
                 let binding = self
                     .tools
-                    .verification_binding(&self.workspace, std::slice::from_ref(runner))?;
+                    .verification_binding(&there.workspace, std::slice::from_ref(runner))?;
                 let review = self
                     .tools
-                    .project_verification_review(&self.workspace, runner)?;
+                    .project_verification_review(&there.workspace, runner)?;
                 if expected_binding
                     .as_ref()
                     .is_some_and(|expected| expected != &binding)

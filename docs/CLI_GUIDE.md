@@ -163,7 +163,7 @@ approval or widen the policy.
 In chat:
 
 - `/help` lists the session commands: `/new`, `/fork`, `/back [N]`, `/bring-back`,
-  `/btw QUESTION`, `/plan`, `/recap`, `/undo`, `/widgets`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
+  `/btw QUESTION`, `/plan`, `/recap`, `/undo`, `/worktree`, `/widgets`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
 - `/back` takes your last message and everything after it back and puts its text in the
   composer, so you can change it and send it again. `/back 3` does the same with the third
   last message. Files stay as they are. `/bring-back` undoes it, also after you sent something
@@ -189,6 +189,10 @@ In chat:
   that would be lost, such as a later commit, a push, or files in a worktree that are in no
   commit. Commands, web requests and actions in
   other programs cannot be taken back.
+- `/worktree on` before the first message lets the session work in a Git worktree of its
+  own. `/worktree` says where it works, `/worktree bring` brings its changes into the
+  project, and `/worktree take-back` takes them out again. See
+  [Sessions in a worktree](#sessions-in-a-worktree).
 - `/widgets` lists the widgets that the agent or you made, and `/widgets ID` prints what one
   shows now. A command or a page that a widget wants to read is shown first and runs only
   after `/widgets allow ID`. `argentum widgets` does the same outside a chat, and
@@ -282,6 +286,33 @@ A run can start eight helpers. A helper that reads can make 16 requests and 40 t
 calls, one that works 32 and 80, and each can use 400,000 tokens. At a limit it answers
 with what it has and says what is missing. Every request counts for your usage and
 limits, and stopping the run stops its helpers. A helper cannot start helpers.
+
+### Sessions in a worktree
+
+In a Git repository a session can work in a worktree of its own: a copy of the project
+beside it, on a branch of its own. So two sessions never write to the same files, and your
+own files stay as they are until you bring the changes in.
+
+- `argentum run --worktree --prompt TEXT` begins such a session. In `argentum chat` it is
+  `/worktree on` before the first message, and `/worktree always` for every new session.
+  `/worktree never` ends that. In the window it is the choice under the message box, and
+  Settings has the same choice for new chats under Projects.
+- The first message makes the worktree in the folder `PROJECT.worktrees`. It starts with the
+  project as it is then, with changes that are in no commit and with new files. Files that
+  Git ignores, such as installed packages, are not copied.
+- `argentum session worktree SESSION_ID bring`, or `/worktree bring`, writes the changes into
+  the project, also when they are in no commit. Your branch, your commits and what you
+  staged stay as they are. Where you and the session changed the same lines, the files are
+  named and nothing is written.
+- `take-back` takes the changes out of the project again, unless you changed these files
+  since.
+- `remove` deletes the folder. The branch and its changes stay, and the next message makes
+  the folder again. Files that Git ignores are deleted.
+- `argentum session worktree` lists the sessions with a worktree and where they are.
+
+File tools, commands and Git work in the worktree. MCP servers, skills and widgets still work
+in the folder of the project. Bringing, taking back and removing are your actions: the agent
+cannot do them, and outside the chat they ask at a terminal.
 
 ## Inspect and recover
 
@@ -684,6 +715,7 @@ few suggest. Shell completion is not included.
 | `session ask` | session | Ask about a session without changing it |  |
 | `session recap` | session | Sum up in a few sentences where a session stands |  |
 | `session undo` | session | List what the agent did beyond files, or take one action back |  |
+| `session worktree` | session | Show where sessions work, and bring the changes of a worktree into the project |  |
 | `session plan` | session | Choose whether a session plans before it works, with `on` or `off` |  |
 | `session back` | session | Take a message and everything after it back, named by its run |  |
 | `session bring-back` | session | Undo the last `session back` |  |

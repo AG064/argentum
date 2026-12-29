@@ -305,15 +305,27 @@ fn summing_up_says_that_it_works_until_it_is_done() {
 fn folders_and_files_of_the_project_open_and_say_why_not() {
     let mut stage = Stage::new();
     stage.desk.show_side(Some(Tab::Files));
-    let list = |path: &str| Order::App(AppCommand::ListWorkspaceDirectory { path: path.into() });
+    let chat = Some(stage.chat());
+    let list = |path: &str| Order::Look {
+        chat,
+        what: AppCommand::ListWorkspaceDirectory { path: path.into() },
+    };
+    let seen = |stage: &mut Stage, event: AppEvent| {
+        let seen = Ok(Box::new(event));
+        stage.desk.news(News::Seen { chat, seen }, 0);
+    };
     assert!(stage.desk.out.contains(&list("")));
     stage.desk.unfold("src", true);
     assert!(stage.desk.out.contains(&list("src")));
-    stage.event(AppEvent::WorkspaceDirectoryLoaded {
+    let folder = AppEvent::WorkspaceDirectoryLoaded {
         path: "src".into(),
         entries: Vec::new(),
         truncated: true,
-    });
+    };
+    // One that somebody else asked for may be from another folder.
+    stage.event(folder.clone());
+    assert!(stage.desk.side().folder("src").is_none());
+    seen(&mut stage, folder);
     assert!(stage.desk.side().folder("src").unwrap().more);
 
     stage.desk.look_into(Some("src/a.rs"));
@@ -324,19 +336,22 @@ fn folders_and_files_of_the_project_open_and_say_why_not() {
         text: Some("fn main() {}".into()),
         reason: String::new(),
     };
-    stage.event(loaded("src/b.rs"));
+    seen(&mut stage, loaded("src/b.rs"));
     assert_eq!(stage.desk.side().file().unwrap().text, None);
-    stage.event(loaded("src/a.rs"));
+    seen(&mut stage, loaded("src/a.rs"));
     let text = stage.desk.side().file().unwrap().text.clone().unwrap();
     assert_eq!(&*text.unwrap(), "fn main() {}");
 
     stage.desk.look_into(Some("gone.rs"));
     stage.desk.news(
-        News::Failed {
-            order: Box::new(AppCommand::PreviewWorkspaceFile {
-                path: "gone.rs".into(),
-            }),
-            error: "the file does not exist".into(),
+        News::Seen {
+            chat,
+            seen: Err((
+                Box::new(AppCommand::PreviewWorkspaceFile {
+                    path: "gone.rs".into(),
+                }),
+                "the file does not exist".into(),
+            )),
         },
         0,
     );
@@ -347,6 +362,7 @@ fn folders_and_files_of_the_project_open_and_say_why_not() {
     stage.desk.find_files(" note ");
     let found = |text: &str| {
         Report::FoundFiles(Found {
+            chat,
             text: text.into(),
             files: vec!["note.txt".into()],
             more: false,

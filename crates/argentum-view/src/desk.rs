@@ -43,6 +43,7 @@ mod reader;
 mod recap;
 mod rewind;
 mod side;
+mod trees;
 mod trouble;
 mod undo;
 pub mod widgets;
@@ -53,6 +54,7 @@ pub use goal::ToGoal;
 pub use reader::{Reader, Sheet, READER};
 pub use rewind::{Before, Rewind, Rewriting, Taken};
 pub use side::{Back, Earlier, Folder, Found, Preview, Returned, Side};
+pub use trees::WorksIn;
 pub use trouble::problem;
 pub use widgets::{in_short, WIDGETS};
 
@@ -60,6 +62,11 @@ pub use widgets::{in_short, WIDGETS};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
     App(AppCommand),
+    /// Reads files or the state of Git, where this chat works or in the project.
+    Look {
+        chat: Option<SessionId>,
+        what: AppCommand,
+    },
     /// Starts a run. Without a chat a new one is made for it.
     Send {
         run: RunId,
@@ -72,6 +79,9 @@ pub enum Order {
         goal: Option<GoalId>,
         /// It asks for a plan only. Without one that is sure, it is not sent.
         plan: bool,
+        /// Whether the new chat gets a worktree of its own. Without an answer it stays as
+        /// it is.
+        worktree: Option<bool>,
         /// It takes the place of an earlier message.
         back: Option<Rewind>,
     },
@@ -126,6 +136,11 @@ pub enum News {
     /// The runtime could not start.
     NotStarted(String),
     Event(Box<AppEvent>),
+    /// What was looked at, or what could not be and why.
+    Seen {
+        chat: Option<SessionId>,
+        seen: Result<Box<AppEvent>, (Box<AppCommand>, String)>,
+    },
     /// What a provider called its models when it was asked last.
     Names {
         provider: String,
@@ -291,6 +306,8 @@ pub struct Dirty {
     pub older: usize,
     /// These changed in place, or are new at the end.
     pub changed: BTreeSet<usize>,
+    /// The chat works in another folder, so its files and their lines are others.
+    pub folder: bool,
 }
 
 /// How many messages can wait behind a run.
@@ -336,6 +353,7 @@ pub struct Desk {
     unsettled: HashSet<RunId>,
     rewinding: rewind::Rewinding,
     planning: planning::Planning,
+    trees: trees::Trees,
     recaps: recap::Recaps,
     undos: undo::Undos,
     goals: goal::Goals,
@@ -791,11 +809,15 @@ impl Desk {
         self.loading = false;
         self.dirty.head = true;
         self.dirty.list = true;
+        if self.follow_folder() {
+            self.want_side();
+        }
     }
 
     fn leave(&mut self) {
         self.leave_rewinding();
         self.leave_planning();
+        self.leave_trees();
         self.leave_recap();
         self.making = None;
         self.entries.clear();
@@ -824,6 +846,7 @@ impl Desk {
         self.dirty.list = true;
         self.out
             .push(Order::App(AppCommand::SelectSession { session_id: chat }));
+        self.follow_folder();
         self.want_side();
     }
 
@@ -989,7 +1012,7 @@ impl Desk {
         self.dirty.changed.insert(self.entries.len() - 1);
         self.dirty.head = true;
         self.dirty.list = true;
-        let plan = self.plans_anew();
+        let (plan, worktree) = (self.plans_anew(), self.gets_worktree());
         self.out.push(Order::Send {
             run,
             task,
@@ -999,6 +1022,7 @@ impl Desk {
             skill: message.skill,
             goal,
             plan,
+            worktree,
             back,
         });
         run
@@ -1258,11 +1282,12 @@ impl Desk {
                     AppCommand::LoadUiPreferences,
                     AppCommand::LoadDrafts,
                     AppCommand::LoadProviderUsage,
-                    AppCommand::RefreshGitStatus,
+                    AppCommand::ListWorktrees,
                     AppCommand::ListWidgets,
                 ] {
                     self.out.push(Order::App(command));
                 }
+                self.look(AppCommand::RefreshGitStatus);
                 self.want_side();
             }
             News::NoProject => {
@@ -1274,7 +1299,13 @@ impl Desk {
                 self.not_started = Some(why);
                 self.dirty.head = true;
             }
-            News::Event(event) => self.event(&event, now),
+            News::Event(event) => {
+                self.event(&event, now);
+                if self.follow_folder() {
+                    self.want_side();
+                }
+            }
+            News::Seen { chat, seen } => self.seen_there(chat, seen),
             News::Gap => {
                 self.holes.extend(self.live.keys().copied());
                 self.read_again();
@@ -1319,6 +1350,7 @@ impl Desk {
                 if self.side_failed(&order, &error)
                     || self.widget_failed(&order, &error)
                     || self.undo_failed(&order, &error)
+                    || self.trees_failed(&order, &error)
                 {
                     return;
                 }
@@ -1449,7 +1481,7 @@ impl Desk {
         self.ended = true;
         self.dirty.head = true;
         self.dirty.list = true;
-        self.out.push(Order::App(AppCommand::RefreshGitStatus));
+        self.look(AppCommand::RefreshGitStatus);
         self.out.push(Order::App(AppCommand::LoadProviderUsage));
         self.widgets_after_run();
         let Some(chat) = chat else { return };
@@ -1816,6 +1848,8 @@ impl Desk {
             AppEvent::ActionUndoChanged { session_id, undo } => {
                 self.undo_changed(*session_id, undo);
             }
+            AppEvent::WorktreesChanged(worktrees) => self.trees_changed(worktrees),
+            AppEvent::WorktreeBrought(brought) => self.changes_brought(brought),
             AppEvent::SessionForked(fork) => self.went_on(fork),
             AppEvent::SessionMetadataChanged {
                 session_id,
@@ -2110,10 +2144,6 @@ impl Desk {
                 self.dirty.head = true;
             }
             AppEvent::BrowserPageLoaded(page) => self.take_page(page),
-            AppEvent::GitStatusLoaded(status) => {
-                self.git = Some(status.clone());
-                self.dirty.head = true;
-            }
             AppEvent::Error { message, .. } => {
                 let mut notice = problem(message);
                 if self.failed.is_none() {

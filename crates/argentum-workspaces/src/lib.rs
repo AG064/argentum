@@ -262,6 +262,10 @@ impl WorkspaceManager {
         self.broker.root()
     }
 
+    pub fn policy(&self) -> &argentum_security::ApprovalPolicy {
+        self.broker.policy()
+    }
+
     pub fn requires_approval(&self, capability: Capability) -> Result<bool, WorkspaceError> {
         Ok(matches!(
             self.broker.authorize(capability)?,

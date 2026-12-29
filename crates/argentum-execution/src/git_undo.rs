@@ -190,7 +190,8 @@ pub fn validate_object(id: &str) -> Result<(), GitError> {
     }
 }
 
-fn spec(arguments: Vec<String>, repository: &Path) -> Result<ProcessSpec, GitError> {
+/// Git with these arguments. No hook of the repository runs.
+pub(crate) fn spec(arguments: Vec<String>, repository: &Path) -> Result<ProcessSpec, GitError> {
     let executable = resolve_fixed_executable("git", &[repository])
         .ok_or_else(|| ProcessError::FixedExecutableUnavailable("git".into()))?;
     let mut all: Vec<String> = ["core.fsmonitor=false", "core.hooksPath=/dev/null"]

@@ -1759,7 +1759,7 @@ impl super::RuntimeService {
             Arc::new(ExtensionOwner::new(
                 self.store.clone(),
                 self.project_id,
-                self.workspace.clone(),
+                self.home.clone(),
             ))
         }))
     }
@@ -1821,7 +1821,7 @@ impl super::RuntimeService {
             .find(|profile| profile.selected);
         let mut output = Vec::new();
         for record in self.extension_records()? {
-            let inspected = admit(&record.definition, self.workspace.root());
+            let inspected = admit(&record.definition, self.home.root());
             let issue = match &inspected {
                 Err(error) => Some(error.to_string()),
                 Ok(admitted) if !record.active || record.approval_binding.as_ref() != Some(&admitted.binding) => Some("extension_not_owner_activated_or_binding_changed".into()),
@@ -1842,7 +1842,7 @@ impl super::RuntimeService {
         definition: ExtensionDefinition,
     ) -> Result<ExtensionRecord, super::RuntimeError> {
         let _guard = self.authority_admission.lock().await;
-        admit(&definition, self.workspace.root())
+        admit(&definition, self.home.root())
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
         let previous = self
             .store
@@ -1871,7 +1871,7 @@ impl super::RuntimeService {
             .store
             .extension_record(self.project_id, namespace)?
             .ok_or_else(|| ToolError::InvalidInput("extension_not_configured".into()))?;
-        admit(&record.definition, self.workspace.root())
+        admit(&record.definition, self.home.root())
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
         let current = self.execution_policy()?;
         if current.sandbox_scope == argentum_domain::SandboxScope::ReadOnly
@@ -1908,7 +1908,7 @@ impl super::RuntimeService {
             .store
             .extension_record(self.project_id, namespace)?
             .ok_or_else(|| ToolError::InvalidInput("extension_not_configured".into()))?;
-        let binding = approval_binding(&record.definition, self.workspace.root())
+        let binding = approval_binding(&record.definition, self.home.root())
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
         let current = self.execution_policy()?;
         let requested = self.with_harness(|harness| {
