@@ -85,6 +85,11 @@ Its tokens are recorded and count against the monthly limit. With `--json` it gi
 `question`, `answer`, `model` and `tokens`. Characters that control a terminal are taken out
 of the printed answer.
 
+`session recap` sends the last messages of a session, cut to 24 KB and without tools, to the
+session's provider. It uses the model for summaries, or the session's own. The recap is kept
+until something new is said, and the model never reads it. With `--json` it gives `recap`,
+`after_run` and `model`.
+
 Provider budgets, usage and account quotas are three different numbers. A model without a
 budget cannot run. Usage that was never reported stays unknown. Argentum does not refund it
 or make up a number. Retries and summaries count against the allowance. Recovery after a

@@ -146,6 +146,8 @@ pub enum SideWork {
     Learning,
     /// It answered a question on the side.
     Aside,
+    /// It wrote a recap.
+    Recap,
 }
 
 /// One model request that reported what it used.

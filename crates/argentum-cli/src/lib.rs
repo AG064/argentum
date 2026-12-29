@@ -2916,6 +2916,17 @@ impl LocalCommandHandle {
             .ask_aside(session, earlier, question, cancellation, tell)
             .await?)
     }
+    /// A new recap of a session. The session stays as it is.
+    pub async fn make_recap(
+        &self,
+        session: argentum_domain::SessionId,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<argentum_domain::recap::Recap, HostError> {
+        let recap = self.runtime.make_recap(session, true, cancellation).await?;
+        Ok(recap.ok_or(argentum_runtime::RuntimeError::Recap(
+            "the model wrote no recap",
+        ))?)
+    }
     /// What a session did and when, from what was recorded.
     pub fn session_work(
         &self,

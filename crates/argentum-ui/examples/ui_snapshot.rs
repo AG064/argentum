@@ -610,6 +610,7 @@ fn session_usage(ui: &UiHandle) {
             left_out: Vec::new(),
             plan: None,
             taken_back: None,
+            recap: None,
             continues: None,
             compactions: Vec::new(),
             project_id,
@@ -1456,6 +1457,7 @@ fn sent_with_files(ui: &UiHandle) {
             left_out: Vec::new(),
             plan: None,
             taken_back: None,
+            recap: None,
             continues: None,
             compactions: Vec::new(),
             project_id,
@@ -2010,6 +2012,7 @@ fn tiers_reply(ui: &UiHandle) {
         profiles: vec![("lm-studio".into(), "LM Studio".into())],
         selected_profile_id: Some("lm-studio".into()),
         plan_model: None,
+        recap_after: Default::default(),
         notice: None,
         refused: false,
     });

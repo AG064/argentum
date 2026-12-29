@@ -391,7 +391,9 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 - **Context control:** compact with a note on what to keep, summarize from or up
   to a chosen message, and set where compaction starts for each model.
 - **Recaps:** a short summary of a session without compacting it, and one when
-  you come back to a session after time away. You can turn them off.
+  you come back to a session after time away. You can turn them off. Done: "Recap" in
+  the chat's menu, `/recap` in `argentum chat` and `argentum session recap`. One comes by
+  itself after 4 hours, or after the time you choose.
 - **Side questions:** ask something quick that does not stay in the session.
 
 ## Planned for future builds

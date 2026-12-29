@@ -46,6 +46,7 @@ fn known() -> (Known, Book) {
             profiles: Vec::new(),
             selected_profile_id: None,
             plan_model: None,
+            recap_after: Default::default(),
             notice: None,
             refused: false,
         },
@@ -226,6 +227,7 @@ fn a_model_for_a_task_leaves_the_others_alone() {
         profiles: Vec::new(),
         selected_profile_id: None,
         plan_model: None,
+        recap_after: Default::default(),
         notice: None,
         refused: false,
     });

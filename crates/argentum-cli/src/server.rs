@@ -784,6 +784,8 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::BringBack { .. }
         | AppCommand::KeepFromModel { .. }
         | AppCommand::SetPlanFirst { .. }
+        | AppCommand::MakeRecap { .. }
+        | AppCommand::CloseRecap { .. }
         | AppCommand::SetGoal { .. }
         | AppCommand::PauseGoal
         | AppCommand::ResumeGoal
@@ -914,6 +916,7 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::LoadModelTiers
         | AppCommand::SaveModelTiers { .. }
         | AppCommand::SetPlanModel { .. }
+        | AppCommand::SetRecapAfter { .. }
         // A balance is read with the owner's key, only when the owner asks in the app.
         | AppCommand::LoadProviderBalance { .. }
         | AppCommand::LoadUsage { .. }
@@ -952,6 +955,8 @@ fn protected_command_kind(command: &AppCommand) -> Option<&'static str> {
         AppCommand::BringBack { .. } => Some("bring_back"),
         AppCommand::KeepFromModel { .. } => Some("keep_from_model"),
         AppCommand::SetPlanFirst { .. } => Some("set_plan_first"),
+        AppCommand::MakeRecap { .. } => Some("make_recap"),
+        AppCommand::CloseRecap { .. } => Some("close_recap"),
         AppCommand::SetGoal { .. } => Some("set_goal"),
         AppCommand::PauseGoal => Some("pause_goal"),
         AppCommand::ResumeGoal => Some("resume_goal"),

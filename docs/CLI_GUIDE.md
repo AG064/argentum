@@ -163,7 +163,7 @@ approval or widen the policy.
 In chat:
 
 - `/help` lists the session commands: `/new`, `/fork`, `/back [N]`, `/bring-back`,
-  `/btw QUESTION`, `/plan`, `/widgets`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
+  `/btw QUESTION`, `/plan`, `/recap`, `/widgets`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
 - `/back` takes your last message and everything after it back and puts its text in the
   composer, so you can change it and send it again. `/back 3` does the same with the third
   last message. Files stay as they are. `/bring-back` undoes it, also after you sent something
@@ -177,6 +177,11 @@ In chat:
   messages to change the plan. `/plan go` ends the planning and carries the plan out with your
   usual permissions, and `/plan off` ends it without doing anything. The footer says `plan
   first` while it is on.
+- `/recap` writes in a few sentences where the session stands. The model reads the last
+  messages for it. The recap does not become part of the session, and its tokens count like
+  any other request. One also comes by itself when you return to a session after 4 hours, if
+  the provider that wrote the last reply is still the selected one. `/recap 1`, `/recap 4`
+  and `/recap 24` set that time in hours, and `/recap off` turns it off.
 - `/widgets` lists the widgets that the agent or you made, and `/widgets ID` prints what one
   shows now. A command or a page that a widget wants to read is shown first and runs only
   after `/widgets allow ID`. `argentum widgets` does the same outside a chat, and
@@ -660,6 +665,7 @@ few suggest. Shell completion is not included.
 | `session title` | session | Set a session title |  |
 | `session fork` | session | Fork a session, or only its messages up to one run with `--through RUN_ID`. It asks to confirm in a terminal; without one, add `--json` |  |
 | `session ask` | session | Ask about a session without changing it |  |
+| `session recap` | session | Sum up in a few sentences where a session stands |  |
 | `session plan` | session | Choose whether a session plans before it works, with `on` or `off` |  |
 | `session back` | session | Take a message and everything after it back, named by its run |  |
 | `session bring-back` | session | Undo the last `session back` |  |

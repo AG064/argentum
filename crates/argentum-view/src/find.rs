@@ -27,6 +27,8 @@ pub enum Deed {
     /// A part of the panel beside the chat.
     Panel(Tab),
     SumUp,
+    /// Tells where the chat stands.
+    Recap,
     /// Goes on in a new chat, and leaves this one as it is.
     GoOn,
     /// Asks something that does not become a part of the chat.
@@ -41,7 +43,7 @@ pub enum Deed {
 }
 
 impl Deed {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::NewChat,
         Self::Attach,
         Self::Model,
@@ -55,6 +57,7 @@ impl Deed {
         Self::Panel(Tab::Context),
         Self::Panel(Tab::Reader),
         Self::Panel(Tab::Widgets),
+        Self::Recap,
         Self::SumUp,
         Self::GoOn,
         Self::Aside,
@@ -86,6 +89,7 @@ impl Deed {
             Self::Goal => "Goal",
             Self::Plan => "Plan first",
             Self::Panel(tab) => tab.label(),
+            Self::Recap => "Recap",
             Self::SumUp => "Summarize earlier messages",
             Self::GoOn => "Continue in a new chat",
             Self::Aside => "Side question",
@@ -114,6 +118,7 @@ impl Deed {
             Self::Panel(Tab::Context) => "side panel tokens usage window requests",
             Self::Panel(Tab::Reader) => "side panel web page browser url address site open",
             Self::Panel(Tab::Widgets) => "side panel dashboard",
+            Self::Recap => "where it stands catch up summary status",
             Self::SumUp => "compact context shorten tokens summary",
             Self::GoOn => "fork branch copy duplicate session",
             Self::Export => "save file json download backup session",
@@ -142,6 +147,7 @@ impl Deed {
             Self::Panel(Tab::Context) => "gauge",
             Self::Panel(Tab::Reader) => "globe",
             Self::Panel(Tab::Widgets) => "layout-dashboard",
+            Self::Recap => "align-left",
             Self::SumUp => "archive",
             Self::GoOn => "git-fork",
             Self::Aside => "message-circle-question",
@@ -230,6 +236,7 @@ impl Around<'_> {
             Deed::Panel(tab) => {
                 self.desk.ready() && tab.shown_by().iter().any(|id| self.book.get(id).on())
             }
+            Deed::Recap => self.desk.can_recap(),
             Deed::SumUp => {
                 self.desk.open().is_some() && !self.desk.is_busy() && !self.desk.is_summing()
             }
