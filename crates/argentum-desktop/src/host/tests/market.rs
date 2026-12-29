@@ -101,7 +101,11 @@ impl Shop {
             shelf: Shelf::new(offered()),
             said: Vec::new(),
         };
-        shop.until("the modules", |shop| shop.room.known.harness().is_some());
+        // Only with their settings does the list leave out what this system does not offer.
+        shop.until("the modules", |shop| {
+            let known = &shop.room.known;
+            known.harness().is_some() && known.search_service().is_some()
+        });
         shop
     }
 

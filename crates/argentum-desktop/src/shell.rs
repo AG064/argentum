@@ -1155,7 +1155,7 @@ impl Shell {
         cx.notify();
     }
 
-    #[cfg(feature = "pictures")]
+    #[cfg(all(feature = "pictures", windows))]
     pub fn has_sidebar(&self) -> bool {
         self.sidebar
     }
