@@ -532,8 +532,8 @@ checked the German and Russian texts yet, so corrections are welcome.
 
 ## Steps
 
-Each step ends with something that can be tried. Slint stays the shipped interface
-until step 6, so `development` can always be released.
+Each step ends with something that can be tried. Steps 1 to 6 are built, and the new
+window is the desktop app. Slint stays in the Android app until step 7.
 
 | Step | Result | Done when |
 | --- | --- | --- |
@@ -570,7 +570,7 @@ State on 2026-12-25, on one Windows computer:
 | Screen reader | The tree Windows gets holds messages, steps, buttons and the whole question. On every page of the settings and the Marketplace each control has a name, a kind and its value. The page behind a question is still read, because the toolkit cannot mark a question as modal. Not listened to with Narrator |
 | Tests | Passed. Pictures come from a window that is never shown, clicks and keys from tests with their own clipboard |
 | Speed | Optimized build, three runs: 10,000 messages open in 25 to 33 ms, a frame while scrolling takes 1.8 to 1.9 ms to prepare and 4.9 ms at most, 96 to 99 MB. The first frame comes 34 to 134 ms after the window is asked for. Not yet compared with 0.1.10 on the same computer |
-| Build | Licences, sources and advisories pass. The newer Rust is used only in `crates/argentum-desktop`; the workspace stays on 1.98.0 until step 6 |
+| Build | Licences, sources and advisories pass. The newer Rust is used only in `crates/argentum-desktop`, which stays a workspace of its own until Slint is gone from the Android app |
 | Graphics | Not checked without a dedicated card |
 
 The checks that run online cover the window as well: format, lint and its tests on
@@ -581,8 +581,8 @@ second choice is Xilem, and the shared crate is unaffected.
 
 ### State of step 3
 
-The window works with the runtime. `argentum-desktop` opens the project that was open
-last; `argentum-desktop --sample` shows samples and needs no data. The runtime has
+The window works with the runtime. It opens the project that was open last. Started with
+`--sample` it shows samples and needs no data. The runtime has
 threads of its own, so the window never waits for it.
 
 | Part | State |
@@ -612,17 +612,27 @@ threads of its own, so the window never waits for it.
 | Limits | The foot of the sidebar shows a plan's allowances, this month and the balance, where the provider says them |
 | Widgets | Made by the agent, carried to any of six places, listed under Appearance. A command or page asks first |
 
-Only one Argentum can use the data at a time, the current app or the new window. Without
+Only one Argentum can use the data at a time. Without
 a window, such as with a graphics driver that refuses it, a box of the system says so.
 
-Not carried over: the current app takes the MiniMax key out of the `secrets.env` of the
-versions before 0.1.0 when it starts for the first time after one of them. The new
-window's first start asks for the folder and the provider instead.
+Not carried over: versions 0.1.0 to 0.1.10 took the MiniMax key out of the `secrets.env`
+of the versions before 0.1.0 when they started for the first time after one of them. The
+new window's first start asks for the folder and the provider instead.
 
 Checked with a stand-in model on this computer: messages, commands with an approval,
 stop, two chats at once, another project, a restart, and closing in the middle of a run.
 One test goes through the whole window: a click sends the message, another allows the
 command. Not yet checked: a day of work, a real provider, and Linux.
+
+### State of step 6
+
+The release builds the window as the desktop program for Windows and Linux. It keeps the
+file name `argentum-harness`, which updates from the app look for, so 0.1.10 updates to it
+like to any other version. The settings, chats and approvals it had stay.
+
+The old desktop program is gone. `crates/argentum-app`, `crates/argentum-ui` and `ui/`
+stay for Android. When its new screens are there, they go too, and the window joins the
+root workspace.
 
 ## Where every 0.2.0 item goes
 
