@@ -45,8 +45,6 @@ struct Meter {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Side<'a> {
     project: &'a str,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    branch: String,
     lines: Vec<Line>,
     /// How many chats are put away. Nothing when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -130,14 +128,6 @@ fn meter(used: u64, most: Option<u64>) -> Meter {
     }
 }
 
-/// A branch the app made, without the beginning they all share.
-pub fn short_branch(branch: &str) -> &str {
-    let own = branch
-        .strip_prefix("argentum/")
-        .or_else(|| branch.strip_prefix("argentum-"));
-    own.filter(|name| !name.is_empty()).unwrap_or(branch)
-}
-
 const fn state_name(state: State) -> &'static str {
     match state {
         State::Quiet => "quiet",
@@ -206,21 +196,8 @@ impl Phone {
         if self.archived {
             lines.extend(archived.iter().map(|row| self.line(row, now)));
         }
-        let git = self.desk.git().map(|(branch, changed)| {
-            let branch = short_branch(branch);
-            match changed {
-                0 => branch.to_owned(),
-                changed => count!(
-                    changed,
-                    "{branch}, {n} changed",
-                    "{branch}, {n} changed",
-                    branch
-                ),
-            }
-        });
         Side {
             project: self.desk.project().map_or("", |project| &project.name),
-            branch: git.unwrap_or_default(),
             lines,
             archived: (!archived.is_empty()).then_some(archived.len()),
             unfolded: self.archived,

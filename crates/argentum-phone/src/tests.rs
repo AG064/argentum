@@ -15,6 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use super::*;
 
 mod crawl;
+mod look;
 mod talk;
 
 /// The screen, as Kotlin has it: the last state of each part.
