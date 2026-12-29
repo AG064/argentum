@@ -61,6 +61,152 @@
       "selected": "Apache-2.0",
       "vcs": "8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4",
       "grant_source": "https://github.com/gfx-rs/rspirv/blob/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4/spirv/Cargo.toml"
+    },
+    {
+      "name": "accesskit",
+      "version": "0.24.1",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+      "grant_source": "https://github.com/AccessKit/accesskit/blob/a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969/common/Cargo.toml"
+    },
+    {
+      "name": "accesskit_atspi_common",
+      "version": "0.19.1",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "c88605b96d04431f9c3c792464a0f2f253480e94",
+      "grant_source": "https://github.com/AccessKit/accesskit/blob/c88605b96d04431f9c3c792464a0f2f253480e94/platforms/atspi-common/Cargo.toml"
+    },
+    {
+      "name": "accesskit_consumer",
+      "version": "0.38.0",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "c88605b96d04431f9c3c792464a0f2f253480e94",
+      "grant_source": "https://github.com/AccessKit/accesskit/blob/c88605b96d04431f9c3c792464a0f2f253480e94/consumer/Cargo.toml"
+    },
+    {
+      "name": "accesskit_unix",
+      "version": "0.22.1",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "c88605b96d04431f9c3c792464a0f2f253480e94",
+      "grant_source": "https://github.com/AccessKit/accesskit/blob/c88605b96d04431f9c3c792464a0f2f253480e94/platforms/unix/Cargo.toml"
+    },
+    {
+      "name": "accesskit_windows",
+      "version": "0.34.0",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "c88605b96d04431f9c3c792464a0f2f253480e94",
+      "grant_source": "https://github.com/AccessKit/accesskit/blob/c88605b96d04431f9c3c792464a0f2f253480e94/platforms/windows/Cargo.toml"
+    },
+    {
+      "name": "harfrust",
+      "version": "0.5.2",
+      "declared": "MIT",
+      "selected": "MIT",
+      "vcs": "efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca",
+      "grant_source": "https://github.com/harfbuzz/harfrust/blob/efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca/LICENSE",
+      "text": "licenses/harfrust-0.5.2-LICENSE.txt",
+      "text_sha256": "3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2"
+    },
+    {
+      "name": "linux-keyutils",
+      "version": "0.2.5",
+      "declared": "Apache-2.0 OR MIT",
+      "selected": "Apache-2.0",
+      "vcs": "7b508d396669fd046136e9928283b2eca4bd7bf6",
+      "grant_source": "https://github.com/landhb/linux-keyutils/blob/7b508d396669fd046136e9928283b2eca4bd7bf6/Cargo.toml"
+    },
+    {
+      "name": "lyon_geom",
+      "version": "1.0.20",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "db98d26a1a90076a7a894262dcb51117eef643c8",
+      "grant_source": "https://github.com/nical/lyon/blob/db98d26a1a90076a7a894262dcb51117eef643c8/crates/geom/Cargo.toml"
+    },
+    {
+      "name": "lyon_path",
+      "version": "1.0.19",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "56219c95c658d4f39de7b190d98e57d5773ba241",
+      "grant_source": "https://github.com/nical/lyon/blob/56219c95c658d4f39de7b190d98e57d5773ba241/crates/path/Cargo.toml"
+    },
+    {
+      "name": "pathfinder_geometry",
+      "version": "0.5.1",
+      "declared": "MIT/Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "a5e98fac00f433fe2ff4b2135383d82491b8bfc5",
+      "grant_source": "https://github.com/servo/pathfinder/blob/a5e98fac00f433fe2ff4b2135383d82491b8bfc5/geometry/Cargo.toml"
+    },
+    {
+      "name": "pathfinder_simd",
+      "version": "0.5.7",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "c1baff34ca00e0fa77d9f5ca015dbbdc0b5268c0",
+      "grant_source": "https://github.com/servo/pathfinder/blob/c1baff34ca00e0fa77d9f5ca015dbbdc0b5268c0/simd/Cargo.toml"
+    },
+    {
+      "name": "profiling-procmacros",
+      "version": "1.0.18",
+      "declared": "MIT OR Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "grant_source": "https://github.com/aclysma/profiling/blob/8271551172eb6fa4cba47369aedd93790c623df9/profiling-procmacros/Cargo.toml"
+    },
+    {
+      "name": "seahash",
+      "version": "4.1.0",
+      "declared": "MIT",
+      "selected": "MIT",
+      "vcs": "94b632aeac099031c373599313d5b5f0acbbaec0",
+      "grant_source": "https://gitlab.redox-os.org/redox-os/seahash/-/blob/94b632aeac099031c373599313d5b5f0acbbaec0/Cargo.toml",
+      "text": "licenses/seahash-4.1.0-LICENSE.txt",
+      "text_sha256": "5e2f8d8fa13e841d26aa3c1fcc0f4422e84c471403c00acee084ef26e21e033f"
+    },
+    {
+      "name": "svg_fmt",
+      "version": "0.4.5",
+      "declared": "MIT/Apache-2.0",
+      "selected": "Apache-2.0",
+      "vcs": "93f414cd572b5c2781df93dbdc068ed13443d05a",
+      "grant_source": "https://github.com/nical/rust_debug/blob/93f414cd572b5c2781df93dbdc068ed13443d05a/svg_fmt/Cargo.toml"
+    },
+    {
+      "name": "taffy",
+      "version": "0.16.1",
+      "declared": "MIT",
+      "selected": "MIT",
+      "vcs": "d0ab9cf7344d702d2d24774d31e5237bde989c14",
+      "grant_source": "https://github.com/DioxusLabs/taffy/blob/d0ab9cf7344d702d2d24774d31e5237bde989c14/LICENSE",
+      "text": "licenses/taffy-0.16.1-LICENSE.txt",
+      "text_sha256": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a"
+    },
+    {
+      "name": "zed-xim-ctext",
+      "version": "0.3.0",
+      "declared": "MIT",
+      "selected": "MIT",
+      "vcs": "79288e8e39c58620da46eb2be632b304e81b05bb",
+      "grant_source": "https://github.com/Riey/xim-rs/blob/79288e8e39c58620da46eb2be632b304e81b05bb/LICENSE",
+      "text": "licenses/xim-rs-0.3.0-LICENSE.txt",
+      "text_sha256": "efa1224931b98468f5005f77285457f8d2eab0a77a15941aa10abbab1ae9a74e"
+    },
+    {
+      "name": "zed-xim-parser",
+      "version": "0.3.0",
+      "declared": "MIT",
+      "selected": "MIT",
+      "vcs": "79288e8e39c58620da46eb2be632b304e81b05bb",
+      "grant_source": "https://github.com/Riey/xim-rs/blob/79288e8e39c58620da46eb2be632b304e81b05bb/LICENSE",
+      "text": "licenses/xim-rs-0.3.0-LICENSE.txt",
+      "text_sha256": "efa1224931b98468f5005f77285457f8d2eab0a77a15941aa10abbab1ae9a74e"
     }
   ]
 }
