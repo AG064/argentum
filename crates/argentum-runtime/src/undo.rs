@@ -69,6 +69,7 @@ enum Steps {
     },
     /// The branch is there when it was made for the worktree.
     WorktreeMade {
+        /// The whole path, as Git says it.
         path: String,
         branch: Option<(String, String)>,
     },
@@ -279,7 +280,7 @@ impl RuntimeService {
                     None
                 };
                 let steps = Steps::WorktreeMade {
-                    path: path.clone(),
+                    path: self.git(GitLook::Worktree(path)).await?,
                     branch: made,
                 };
                 (format!("Created a worktree in {path}"), steps)
@@ -556,6 +557,15 @@ impl RuntimeService {
             Steps::WorktreeMade { path, branch } => {
                 if let Some((name, at)) = branch {
                     self.ensure_branch_is_as_made(name, at).await?;
+                }
+                if self.git(GitLook::Worktree(path)).await.as_ref() != Some(path) {
+                    return Err(refused("the worktree is gone"));
+                }
+                let root = self.workspace.root();
+                let look = GitLook::Uncommitted(path);
+                let left = look_at_git(&look, root, CancellationToken::new()).await;
+                if !matches!(left, Ok(Some(files)) if files.is_empty()) {
+                    return Err(refused("the worktree has files that are in no commit"));
                 }
                 self.carry_out(GitTakeBack::RemoveWorktree(path)).await?;
                 match branch {

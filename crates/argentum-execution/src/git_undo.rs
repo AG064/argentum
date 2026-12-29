@@ -38,6 +38,10 @@ pub enum GitLook<'a> {
     OnServer(&'a str),
     /// What is staged under these paths and is not in this tree.
     StagedSince(&'a str, &'a [String]),
+    /// The whole path of the worktree in a folder.
+    Worktree(&'a str),
+    /// What is in a worktree and in no commit, ignored files too.
+    Uncommitted(&'a str),
     /// The files that a restore would write, apart by NUL.
     Restored {
         path: &'a str,
@@ -55,7 +59,8 @@ pub enum GitTakeBack<'a> {
     DropBranch(&'a str),
     SwitchTo(&'a str),
     CheckOut(&'a str),
-    /// Git refuses to remove one with changes in it.
+    /// By its whole path. Git takes the end of one for any worktree that ends in it. It
+    /// refuses one with changes in it, but says nothing about ignored files.
     RemoveWorktree(&'a str),
 }
 
@@ -93,6 +98,14 @@ impl GitLook<'_> {
                     words(&["diff-index", "--cached", "--name-only", "-z", tree, "--"]);
                 all.extend(paths.iter().cloned());
                 all
+            }
+            Self::Worktree(path) => {
+                validate_worktree_path(path)?;
+                words(&["-C", path, "rev-parse", "--show-toplevel"])
+            }
+            Self::Uncommitted(path) => {
+                validate_worktree_path(path)?;
+                words(&["-C", path, "status", "--porcelain", "--ignored"])
             }
             Self::Restored { path, source } => {
                 validate_git_path(path)?;

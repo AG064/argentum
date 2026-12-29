@@ -216,6 +216,7 @@ pub(crate) fn validate_git_path(path: &str) -> Result<(), GitError> {
 
 pub(crate) fn validate_worktree_path(path: &str) -> Result<(), GitError> {
     if path.is_empty()
+        || path.starts_with('-')
         || path.len() > MAX_GIT_PATH_BYTES
         || path.chars().any(char::is_control)
         || Path::new(path)

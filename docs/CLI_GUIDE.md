@@ -186,7 +186,8 @@ In chat:
   `/undo N` takes one of these back: staging, a commit, a new branch or worktree, a switch to
   another branch, a change to the interface, to sessions, or to models and what the agent may
   use. Files keep their content. It is refused, with the reason, when something came after it
-  that would be lost, such as a later commit or a push. Commands, web requests and actions in
+  that would be lost, such as a later commit, a push, or files in a worktree that are in no
+  commit. Commands, web requests and actions in
   other programs cannot be taken back.
 - `/widgets` lists the widgets that the agent or you made, and `/widgets ID` prints what one
   shows now. A command or a page that a widget wants to read is shown first and runs only
