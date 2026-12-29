@@ -447,10 +447,7 @@ impl Settings {
             .map(|one| {
                 self.fact(
                     one.label,
-                    tr!(
-                        "{number} to 1",
-                        number = say::decimal(one.contrast.into(), 1)
-                    ),
+                    tr!("{number} to 1", number = say::decimal(one.contrast, 1)),
                     cx,
                 )
             })
