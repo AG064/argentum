@@ -81,6 +81,9 @@ fn main() {
             cx.spawn(async move |cx| {
                 if let Err(error) = opened.await {
                     eprintln!("The window cannot open: {error:#}");
+                    say_without_a_window(
+                        "Argentum cannot open its window. Update the driver of your graphics card and restart the computer.",
+                    );
                     cx.update(|cx| cx.quit());
                 }
             })
@@ -98,6 +101,38 @@ fn main() {
         start_newer();
     }
 }
+
+/// Says why there is no window, in a box of the system.
+#[cfg(windows)]
+fn say_without_a_window(text: &str) {
+    const MB_ICONERROR: u32 = 0x10;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(
+            window: *mut core::ffi::c_void,
+            text: *const u16,
+            title: *const u16,
+            kind: u32,
+        ) -> i32;
+    }
+
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide("Argentum"));
+    // SAFETY: both texts end with a zero and live until the box is closed.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_ICONERROR,
+        );
+    }
+}
+
+/// A program on other systems is started from a terminal or leaves its words in a log.
+#[cfg(not(windows))]
+fn say_without_a_window(_text: &str) {}
 
 /// Starts the version that was just put in place. If it cannot start, this one comes back.
 fn start_newer() {

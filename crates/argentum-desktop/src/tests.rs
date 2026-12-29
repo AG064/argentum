@@ -34,6 +34,7 @@ mod chats;
 mod first;
 mod goal;
 mod market;
+mod moved;
 mod panel;
 mod reader;
 mod rewind;
@@ -41,6 +42,7 @@ mod search;
 mod status;
 mod voice;
 mod whole;
+mod widgets;
 
 struct Desk {
     cx: HeadlessAppContext,
@@ -646,6 +648,84 @@ fn what_is_removed_comes_back() {
     desk.types("Speak plainly");
     desk.keys("enter");
     assert!(desk.spot("Forget: Speak plainly").is_some());
+}
+
+#[test]
+fn an_own_command_is_added_for_a_tool_and_comes_back_when_removed() {
+    use argentum_view::domain::{
+        AppCommand,
+        hooks::{AgentHook, HookPoint},
+    };
+    let mut desk = Desk::new();
+    desk.page(Place::Agent);
+    desk.click("Hooks");
+    for there in ["When a run starts", "Before a tool", "After a tool"] {
+        assert!(desk.spot(there).is_some(), "{there}");
+    }
+    // Nothing runs there, so nothing is said about it.
+    assert!(desk.spot("When a run ends").is_none());
+
+    desk.click("Add a command");
+    desk.types("cargo test \"my case\"");
+    desk.click("For which tool");
+    desk.types("shell");
+    desk.click("Shell commands");
+    desk.keys("tab");
+    desk.types("soon");
+    desk.click("Add");
+    assert!(desk.sees("From 1 second to 5 minutes"));
+    desk.keys("ctrl-a");
+    desk.types("2 minutes");
+    desk.keys("enter");
+    let name = "Remove cargo test \"my case\"";
+    assert!(desk.spot(name).is_some());
+    let added = |desk: &mut Desk| {
+        let commands = desk.commands().into_iter().rev();
+        let mut hooks = commands.filter_map(|command| match command {
+            AppCommand::AddAgentHook { hook } => Some(hook),
+            _ => None,
+        });
+        hooks.next().expect("a hook")
+    };
+    let hook = AgentHook {
+        id: "cargo-2".into(),
+        point: HookPoint::AfterTool,
+        tool: Some("execute_shell".into()),
+        program: "cargo".into(),
+        args: vec!["test".into(), "my case".into()],
+        timeout_ms: 120_000,
+    };
+    assert_eq!(added(&mut desk), hook);
+
+    desk.click(name);
+    assert!(desk.spot(name).is_none());
+    desk.click("Undo");
+    assert!(desk.spot(name).is_some());
+    assert_eq!(added(&mut desk), hook);
+
+    // At the end of a run there is no tool to choose.
+    desk.click("Add a command");
+    desk.types("notify done");
+    desk.click("When it runs");
+    desk.click("When a run ends");
+    assert!(desk.spot("For which tool").is_none());
+    desk.click("Add");
+    assert_eq!(added(&mut desk).point, HookPoint::RunStop);
+    assert!(desk.spot("Remove notify done").is_some());
+}
+
+#[test]
+fn hooks_have_a_page_only_while_their_module_is_on() {
+    let mut desk = Desk::new();
+    desk.does(
+        argentum_view::domain::AppCommand::SetHarnessCapabilityEnabled {
+            capability_id: argentum_view::hooks::HOOKS.into(),
+            enabled: false,
+        },
+    );
+    desk.page(Place::Agent);
+    assert!(desk.spot("Corrections").is_some());
+    assert!(desk.spot("Hooks").is_none());
 }
 
 #[test]

@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 
 use argentum_view::{
-    domain::{UI_COLOR_TOKENS, UI_PRESETS, UiColor, UiPreferences},
+    domain::{
+        AppCommand, UI_COLOR_TOKENS, UI_PRESETS, UiColor, UiPreferences, widgets::WidgetPlace,
+    },
     palette::{from_hsv, hex, readings, theme as made_of, to_hsv},
     settings::{By, Place, SETTINGS, Value},
 };
@@ -16,9 +18,9 @@ use gpui::{
     relative,
 };
 
-use super::{Drag, Key, Settings};
+use super::{Drag, Key, Settings, SettingsEvent, rows::Choice};
 use crate::{
-    icons::{icon_alone, icon_at},
+    icons::{icon, icon_alone, icon_at},
     kit::{Named, Segments, below, floating, input, name, panel, remember, row, segments},
     theme::{Theme, theme},
 };
@@ -179,7 +181,17 @@ impl Settings {
                 cx,
             )
         });
-        let shown = shown.into_iter().collect();
+        let widgets = self.book.has_place(Place::Widgets).then(|| {
+            let count = self.known.widgets.len();
+            self.go(
+                None,
+                "Widgets",
+                (count > 0).then(|| count.to_string().into()),
+                Place::Widgets,
+                cx,
+            )
+        });
+        let shown = shown.into_iter().chain(widgets).collect();
         sections.extend(self.group(Place::Appearance, "Layout", shown, cx));
         sections
     }
@@ -776,6 +788,83 @@ impl Settings {
                 this.moved = None;
             }),
         )
+    }
+
+    /// Every widget of the open project, also where nothing of it can be seen now.
+    pub(super) fn widgets(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let look = theme(cx).clone();
+        let mut rows = vec![
+            self.pressable("Ask for a widget".into(), cx, |_, _, cx| {
+                cx.emit(SettingsEvent::Ask("Make a widget that shows "));
+            })
+            .text_color(look.text_2)
+            .child(icon("plus", look.text_2))
+            .child("Ask for a widget")
+            .into_any_element(),
+        ];
+        let places = || WidgetPlace::ALL.into_iter();
+        rows.extend(self.known.widgets.iter().map(|kept| {
+            let (title, here) = (&kept.widget.title, kept.widget.place);
+            let list = places().map(|place| Choice {
+                label: place.label().into(),
+                ..Choice::new(place.id(), "")
+            });
+            let moved = kept.widget.id.clone();
+            let gone = kept.clone();
+            let place = self.pick(
+                Key::Widget(kept.widget.id.clone().into()),
+                format!("Place of {title}"),
+                here.label(),
+                (false, here.id().into()),
+                list.collect(),
+                cx,
+                move |this, place, cx| {
+                    let place = WidgetPlace::ALL.into_iter().find(|one| one.id() == place);
+                    if let Some(place) = place.filter(|place| *place != here) {
+                        this.command(
+                            AppCommand::MoveWidget {
+                                id: moved.clone(),
+                                place,
+                                before: None,
+                                at: None,
+                            },
+                            cx,
+                        );
+                    }
+                },
+            );
+            self.line(title.clone().into(), cx)
+                .when(kept.project.is_none(), |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .pr(px(10.))
+                            .text_size(look.size(12.5))
+                            .text_color(look.text_3)
+                            .child("Every project"),
+                    )
+                })
+                .child(div().pr(px(4.)).child(place))
+                .child(self.bin(
+                    format!("widget {}", kept.widget.id),
+                    format!("Remove {title}"),
+                    cx,
+                    move |this, _, cx| {
+                        this.remove(
+                            format!("{} removed", gone.widget.title),
+                            AppCommand::RemoveWidget {
+                                id: gone.widget.id.clone(),
+                            },
+                            AppCommand::SaveWidget {
+                                kept: Box::new(gone.clone()),
+                            },
+                            cx,
+                        );
+                    },
+                ))
+                .into_any_element()
+        }));
+        vec![self.section("", rows, cx)]
     }
 
     pub(super) fn shown(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

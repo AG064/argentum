@@ -60,6 +60,9 @@ impl Settings {
             Place::Checks,
             cx,
         ));
+        if self.book.has_place(Place::Hooks) {
+            rows.push(self.go(None, "Hooks", count(known.hooks.len()), Place::Hooks, cx));
+        }
         if self.book.has_place(Place::Voice) {
             let voice = self.book.get("voice.name").word().to_owned();
             rows.push(self.go(

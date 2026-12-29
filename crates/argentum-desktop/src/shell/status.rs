@@ -9,7 +9,7 @@ use argentum_view::{
     panel::{Tab, short, total},
 };
 
-use gpui::Stateful;
+use gpui::{ElementId, Stateful};
 
 use super::*;
 use crate::kit::tip;
@@ -36,9 +36,9 @@ impl Shell {
         self.desk.out.extend(reads);
     }
 
-    fn number(
+    pub(super) fn number(
         &self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         words: String,
         about: impl Into<SharedString>,
         cx: &App,
@@ -70,7 +70,8 @@ impl Shell {
         let items = ["context_left", "cost", "limits", "cache_hits"];
         let on = |item: &str| self.in_bar(&format!("bar.{item}"), cx);
         let [context, cost, limits, cached] = items.map(on);
-        if !(context || cost || limits || cached) {
+        let widgets = self.widget_numbers(&look, cx);
+        if !(context || cost || limits || cached) && widgets.is_empty() {
             return None;
         }
         let known = self.settings.read(cx).known();
@@ -141,6 +142,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        row.extend(widgets);
         Some(
             div()
                 .w_full()

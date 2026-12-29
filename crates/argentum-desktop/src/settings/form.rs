@@ -6,7 +6,12 @@
 
 use argentum_view::{
     desk::Order,
-    domain::{AppCommand, usage_settings::validate_source_url},
+    domain::{
+        AppCommand,
+        hooks::{AgentHook, HookPoint},
+        usage_settings::validate_source_url,
+    },
+    hooks::{TOOLS, time_limit, tool, when},
     jobs::{Job, Pairing, Secret, SignIn, Start},
     known::{own_server, room},
     settings::Unit,
@@ -16,7 +21,10 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 
-use super::{Settings, SettingsEvent, rows::notice};
+use super::{
+    Key, Settings, SettingsEvent,
+    rows::{Choice, notice},
+};
 use crate::{
     field::{Field, FieldEvent},
     kit::{input, main_button, name, row},
@@ -30,6 +38,8 @@ pub enum Form {
     Server,
     Memory,
     Correction,
+    /// A command that runs around the agent's work.
+    Hook,
     Source,
     Pair,
 }
@@ -55,6 +65,10 @@ impl Form {
                 ),
                 Blank("The right command", "cargo test -p store", false),
             ],
+            Self::Hook => &[
+                Blank("Command", "cargo fmt", false),
+                Blank("Time limit", "30 seconds", false),
+            ],
             Self::Source => &[
                 Blank("Address", "https://limits.example.com/you", false),
                 Blank("Key, if it needs one", "Paste the key", true),
@@ -75,6 +89,7 @@ impl Form {
             (self, order),
             (Self::Memory, AppCommand::AddMemoryNote { .. })
                 | (Self::Correction, AppCommand::AddCorrection { .. })
+                | (Self::Hook, AppCommand::AddAgentHook { .. })
                 | (Self::Server, AppCommand::SaveProviderProfile { .. })
                 | (Self::Server, AppCommand::SaveProviderBudget { .. })
         )
@@ -96,6 +111,8 @@ pub struct Filling {
     fields: Vec<Entity<Field>>,
     /// Which field was not taken, and why.
     pub refused: Option<(usize, SharedString)>,
+    /// When a command runs, and for which tool. Without one it is for every tool.
+    pub hook: (HookPoint, Option<SharedString>),
     _watch: Vec<Subscription>,
 }
 
@@ -136,9 +153,24 @@ impl Settings {
             form,
             fields,
             refused: None,
+            hook: (HookPoint::AfterTool, None),
             _watch: watch,
         });
         cx.notify();
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn add_hook_for_picture(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_form(Form::Hook, window, cx);
+        if let Some(open) = &self.form {
+            let field = open.fields[0].clone();
+            field.update(cx, |field, cx| field.write(text, window, cx));
+        }
     }
 
     pub fn is_filling(&self, form: &Form) -> bool {
@@ -240,6 +272,18 @@ impl Settings {
                 correction: needed(0, "Type something first")?,
                 expected: vec![needed(1, "Type the command first")?],
             })],
+            Form::Hook => {
+                let line = needed(0, "Type a command first")?;
+                let time = time_limit(texts.get(1).map_or("", String::as_str))
+                    .ok_or((1, "From 1 second to 5 minutes"))?;
+                let open = self.form.as_ref();
+                let (point, tool) =
+                    open.map_or((HookPoint::AfterTool, None), |open| open.hook.clone());
+                let taken = |id: &str| self.known.hooks.iter().any(|hook| hook.id == id);
+                let hook = AgentHook::typed(&line, point, tool.as_deref(), time, taken)
+                    .map_err(|_| (0, "This is too long, or there are too many already"))?;
+                vec![Order::App(AppCommand::AddAgentHook { hook })]
+            }
             Form::Source => {
                 let address = needed(0, "Type an address first")?;
                 validate_source_url(&address).map_err(|_| (0, "Starts with https://"))?;
@@ -264,8 +308,10 @@ impl Settings {
             open.fields.iter().zip(open.form.blanks()).enumerate()
         {
             let refused = open.refused.as_ref().filter(|(at, _)| *at == ix);
+            // Said here, since nobody is asked when it runs.
+            let note = (open.form == Form::Hook && ix == 0).then(|| "Runs without asking".into());
             let line = row(
-                name(*label, None, cx),
+                name(*label, note, cx),
                 input(&look).w(px(320.)).max_w_full().child(field.clone()),
                 cx,
             );
@@ -274,6 +320,9 @@ impl Settings {
                 line.children(refused.map(|(_, why)| notice(why.clone(), cx)))
                     .into_any_element(),
             );
+            if open.form == Form::Hook && ix == 0 {
+                rows.extend(self.hook_choices(open.hook.clone(), cx));
+            }
         }
         let act = main_button("send-form", open.form.act(), cx)
             .on_click(cx.listener(|this, _, window, cx| this.send_form(window, cx)));
@@ -292,6 +341,60 @@ impl Settings {
                 .child(act)
                 .into_any_element(),
         );
+        rows
+    }
+
+    /// When a command runs, and for which tool where there is one.
+    fn hook_choices(
+        &self,
+        (point, chosen): (HookPoint, Option<SharedString>),
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let labeled = |value: &str, label: &str| Choice {
+            label: label.to_owned().into(),
+            ..Choice::new(value, "")
+        };
+        let points = HookPoint::ALL.map(|point| labeled(point.as_str(), when(point)));
+        let points = self.pick(
+            Key::HookPoint,
+            "When it runs",
+            when(point),
+            (false, point.as_str().into()),
+            Vec::from(points),
+            cx,
+            |this, point, cx| {
+                if let (Some(open), Some(point)) = (&mut this.form, HookPoint::parse(&point)) {
+                    open.hook.0 = point;
+                }
+                cx.notify();
+            },
+        );
+        let mut rows = vec![row(name("When", None, cx), points, cx).into_any_element()];
+        if point.is_tool_point() {
+            let chosen = chosen.unwrap_or_default();
+            let every = "Every tool";
+            let mut list = vec![labeled("", every)];
+            list.extend(TOOLS.map(|(id, label)| labeled(id, label)));
+            let shown = match chosen.as_ref() {
+                "" => every.into(),
+                id => SharedString::from(tool(id).to_owned()),
+            };
+            let tools = self.pick(
+                Key::HookTool,
+                "For which tool",
+                shown,
+                (false, chosen),
+                list,
+                cx,
+                |this, tool, cx| {
+                    if let Some(open) = &mut this.form {
+                        open.hook.1 = (!tool.is_empty()).then(|| tool.into());
+                    }
+                    cx.notify();
+                },
+            );
+            rows.push(row(name("For", None, cx), tools, cx).into_any_element());
+        }
         rows
     }
 

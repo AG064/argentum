@@ -47,7 +47,7 @@ pub struct Choice {
 }
 
 impl Choice {
-    fn new(value: &str, detail: &str) -> Self {
+    pub fn new(value: &str, detail: &str) -> Self {
         Self {
             value: value.to_owned().into(),
             label: value.to_owned().into(),
@@ -548,6 +548,8 @@ impl Settings {
                     .map_or_else(String::new, |price| price.to_string()),
             ),
             Key::Steps => plain("Steps", "1. Look at the changed files", self.steps()),
+            // Chosen from a list.
+            Key::Widget(_) | Key::HookPoint | Key::HookTool => plain("", "", String::new()),
         }
     }
 
@@ -638,6 +640,7 @@ impl Settings {
                 }
                 Ok(())
             }
+            Key::Widget(_) | Key::HookPoint | Key::HookTool => Ok(()),
         }
     }
 
@@ -744,13 +747,14 @@ impl Settings {
     pub fn pick(
         &self,
         key: Key,
-        label: &'static str,
+        label: impl Into<SharedString>,
         shown: impl Into<SharedString>,
         (fonts, chosen): (bool, SharedString),
         list: Vec<Choice>,
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, String, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        let label = label.into();
         let open = self.open.as_ref() == Some(&key);
         let id = match &key {
             Key::Setting(id) => SharedString::from(*id),
@@ -759,7 +763,7 @@ impl Settings {
         div()
             .relative()
             .min_w_0()
-            .child(select(id.clone(), label, shown, open, cx).on_click(
+            .child(select(id.clone(), label.clone(), shown, open, cx).on_click(
                 cx.listener(move |this, _, window, cx| this.toggle(key.clone(), window, cx)),
             ))
             .when(open, |slot| {
@@ -772,7 +776,7 @@ impl Settings {
     fn list(
         &self,
         id: SharedString,
-        label: &'static str,
+        label: SharedString,
         (fonts, chosen): (bool, SharedString),
         list: Vec<Choice>,
         cx: &mut Context<Self>,
@@ -898,7 +902,7 @@ impl Settings {
         floating(SharedString::from(format!("list {id}")), body, cx)
     }
 
-    // Rows that are not settings    // Rows that are not settings
+    // Rows that are not settings
 
     /// A row that opens a page.
     pub fn go(

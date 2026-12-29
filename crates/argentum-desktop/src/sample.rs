@@ -11,6 +11,7 @@ mod settings;
 #[cfg(feature = "pictures")]
 pub use settings::left;
 mod side;
+pub mod widgets;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -199,6 +200,7 @@ pub struct Stage {
     held: Vec<Held>,
     drafts: ComposerDrafts,
     goals: goal::Goals,
+    widgets: widgets::Shown,
     /// The chat that was opened last.
     selected: Option<SessionId>,
 }
@@ -283,6 +285,7 @@ impl Stage {
             held: Vec::new(),
             drafts: ComposerDrafts::default(),
             goals: goal::Goals::default(),
+            widgets: widgets::Shown::default(),
             selected: None,
         };
         for chat in 0..stage.chats.len() {
@@ -822,6 +825,7 @@ impl Stage {
                 | Order::Job(
                     Job::LeaveItem { .. }
                         | Job::LeaveModel
+                        | Job::LeaveSpeed
                         | Job::LeaveVoice
                         | Job::StopListening
                         | Job::StopReading
@@ -941,6 +945,10 @@ impl Stage {
             return script;
         }
         if let Some(events) = self.chat_command(&command) {
+            return events.into_iter().map(at_once).collect();
+        }
+        self.widgets.on = self.kept.is_on(argentum_view::desk::WIDGETS);
+        if let Some(events) = self.widget_command(&command) {
             return events.into_iter().map(at_once).collect();
         }
         if let Some(events) = self.side_command(&command) {

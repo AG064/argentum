@@ -42,7 +42,8 @@ use argentum_view::{
         usage_settings::MAX_SOURCE_LABEL_CHARS,
     },
     jobs::{
-        Device, Devices, Engine, Job, LocalModel, Pairing, Report, Secret, SignIn, Start, Update,
+        Device, Devices, Engine, Job, LocalModel, Pairing, Report, Secret, SignIn, Speed,
+        SpeedReport, Start, Update,
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -83,6 +84,7 @@ pub(super) struct State {
     /// The provider and model that were chosen before that question.
     before: Option<(String, String)>,
     starting: Option<CancellationToken>,
+    measuring: Option<CancellationToken>,
     signing: Option<CancellationToken>,
     attempt: Option<Arc<Attempt>>,
     /// The device whose number the owner compares.
@@ -342,7 +344,13 @@ impl Desk {
                 self.leave_model().await;
                 Ok(())
             }
+            Job::MeasureSpeed => self.measure_speed().await,
+            Job::LeaveSpeed => {
+                self.leave_speed();
+                Ok(())
+            }
             Job::StopModel => {
+                self.leave_speed();
                 self.report(Report::Start(Start::Stopping));
                 let stopped = self.local.unload_local_model().await;
                 self.report(Report::Start(match stopped {
@@ -789,9 +797,63 @@ impl Desk {
         self.report(Report::Start(Start::Idle));
     }
 
+    /// Times the model that runs. Nothing of it leaves this computer.
+    async fn measure_speed(self: &Arc<Self>) -> Result<(), String> {
+        let cancel = CancellationToken::new();
+        {
+            let mut state = self.tools.state();
+            if state.measuring.is_some() {
+                return Ok(());
+            }
+            state.measuring = Some(cancel.clone());
+        }
+        self.report(Report::Speed(Speed::Measuring));
+        let measured = self.local.measure_local_speed(cancel.clone()).await;
+        self.tools.state().measuring = None;
+        if cancel.is_cancelled() {
+            self.report(Report::Speed(Speed::Unknown));
+            return Ok(());
+        }
+        let measured = match measured {
+            Ok(measured) => measured,
+            Err(error) => {
+                self.report(Report::Speed(Speed::Unknown));
+                return Err(plain(error));
+            }
+        };
+        let tenths = (measured.tokens_per_second * 10.).round() as u64;
+        let layout = self.tools.layout();
+        let report = apart(move || {
+            let hardware = argentum_platform::detect_hardware();
+            let report = layout.and_then(|layout| {
+                argentum_cli::speed::report_for(&measured, &layout.models_dir, &hardware).ok()
+            });
+            Ok(report)
+        });
+        let report = report.await?.map(|report| SpeedReport {
+            facts: vec![
+                ("Model", report.repo.clone()),
+                ("Size", report.quant.clone()),
+                ("Graphics card", report.gpu.clone()),
+                ("Memory", format!("{} GB", report.ram_gb)),
+                ("Speed", format!("{:.1} tokens/s", report.tokens_per_second)),
+            ],
+            address: report.issue_url(),
+        });
+        self.report(Report::Speed(Speed::Is { tenths, report }));
+        Ok(())
+    }
+
+    fn leave_speed(&self) {
+        if let Some(cancel) = &self.tools.state().measuring {
+            cancel.cancel();
+        }
+    }
+
     async fn delete_model(self: &Arc<Self>, name: String) -> Result<(), String> {
         let layout = self.tools.layout().ok_or("There is no engine here.")?;
         if self.running().await.as_deref() == Some(name.as_str()) {
+            self.leave_speed();
             self.local.unload_local_model().await.map_err(plain)?;
         }
         apart(move || delete_model_files(&layout.models_dir, &name).map_err(plain)).await

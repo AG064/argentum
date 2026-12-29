@@ -547,6 +547,12 @@ fn in_order(order: &Order) -> bool {
                     | AppCommand::AddMemoryNote { .. }
                     | AppCommand::UpdateMemoryNote { .. }
                     | AppCommand::DeleteMemoryNote { .. }
+                    | AppCommand::AddAgentHook { .. }
+                    | AppCommand::RemoveAgentHook { .. }
+                    | AppCommand::SaveWidget { .. }
+                    | AppCommand::MoveWidget { .. }
+                    | AppCommand::ShowWidgetEverywhere { .. }
+                    | AppCommand::RemoveWidget { .. }
                     | AppCommand::SetSessionTitle { .. }
                     | AppCommand::SetSessionPinned { .. }
                     | AppCommand::SetSessionArchived { .. }

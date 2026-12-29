@@ -23,7 +23,7 @@ impl Desk {
         sent
     }
 
-    fn commands(&mut self) -> Vec<AppCommand> {
+    pub(super) fn commands(&mut self) -> Vec<AppCommand> {
         let sent = self.sent().into_iter();
         sent.filter_map(|order| match order {
             Order::App(command) => Some(command),

@@ -322,6 +322,9 @@ impl Settings {
                     )
                     .children(command.map(|command| {
                         div()
+                            .id("asks-command")
+                            .role(Role::Label)
+                            .named(command.clone())
                             .mt(px(12.))
                             .px(px(13.))
                             .py(px(11.))
@@ -335,7 +338,11 @@ impl Settings {
                     .children((!facts.is_empty()).then(|| {
                         div().pt(px(10.)).flex().flex_col().gap(px(5.)).children(
                             facts.into_iter().map(|(what, value)| {
+                                let said = SharedString::from(format!("{what}: {value}"));
                                 div()
+                                    .id(said.clone())
+                                    .role(Role::Label)
+                                    .named(said)
                                     .flex()
                                     .gap(px(12.))
                                     .child(

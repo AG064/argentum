@@ -11,7 +11,7 @@ use std::{
 
 use argentum_view::{
     desk::{Back, Earlier},
-    domain::usage_settings::cost_text,
+    domain::{usage_settings::cost_text, widgets::WidgetPlace},
     panel::{Bar, Filled, Pace, Part, Piece, Sort, Tab, bars, pace, short, time, total},
     settings::Width,
     turn::{Outcome, Problem},
@@ -211,6 +211,7 @@ impl Shell {
             .filter(|tab| !(home && of_chat(tab)))
             .filter(|tab| match tab {
                 Tab::Reader => self.has_reader(cx),
+                Tab::Widgets => self.has_widgets_at(WidgetPlace::SidePanel, cx),
                 _ => tab.shown_by().iter().any(|part| self.is_shown(part, cx)),
             })
             .collect()
@@ -365,6 +366,7 @@ impl Shell {
             Tab::Files => self.files_tab(&look, cx),
             Tab::Context => self.context_tab(&look, cx),
             Tab::Reader => self.reader_tab(&look, cx),
+            Tab::Widgets => self.widgets_tab(&look, cx),
         };
         // These bring a list of their own.
         let body = if matches!(tab, Tab::Files | Tab::Reader) {

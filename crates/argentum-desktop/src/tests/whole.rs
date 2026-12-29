@@ -6,7 +6,13 @@
 
 use std::time::Instant;
 
-use argentum_view::{compose::Raw, goal::Own, turn::Step};
+use argentum_view::{
+    compose::Raw,
+    desk::{Order, WIDGETS, widgets::in_short},
+    domain::AppCommand,
+    goal::Own,
+    turn::Step,
+};
 
 use super::*;
 use crate::host::{
@@ -276,5 +282,58 @@ fn a_goal_is_worked_on_until_its_check_passes() {
     let account = goal.and_then(|goal| goal.accounting).expect("an account");
     assert_eq!(account.counters.iterations, 1);
     assert_eq!(account.counters.observed_tokens, 1234);
+    host.close();
+}
+
+/// The agent makes a widget that runs a command. Both are asked for, each on its own.
+#[test]
+fn the_agent_makes_a_widget_and_its_command_waits_for_a_yes() {
+    let model = Model::start();
+    let root = tempfile::tempdir().expect("a folder");
+    let (host, news) = Host::start(source(&root));
+    let mut desk = Desk::with(Source::Host(host.orders(), news));
+    begin(&mut desk, &host, &model);
+    desk.shell(|shell, _, cx| {
+        let command = AppCommand::SetHarnessCapabilityEnabled {
+            capability_id: WIDGETS.into(),
+            enabled: true,
+        };
+        shell.desk().out.push(Order::App(command));
+        shell.hear(Vec::new(), cx);
+    });
+    until(&mut desk, "the module", |desk| {
+        desk.shell(|shell, _, cx| shell.settings().read(cx).book().has_module(WIDGETS))
+    });
+
+    desk.types("Show the branch");
+    desk.click("Send");
+    until(&mut desk, "the question", |desk| desk.sees("Allow once"));
+    assert!(!desk.sees("Branch"));
+    desk.shell(|shell, _, _| shell.wait_to_answer());
+    desk.click("Allow once");
+    until(&mut desk, "the widget", |desk| {
+        desk.sees("Branch: always allow")
+    });
+    let shows = |desk: &mut Desk| {
+        desk.shell(|shell, _, _| {
+            let reading = shell.desk().widget_shows("branch");
+            reading.map(|reading| in_short(&reading.parts))
+        })
+    };
+    assert_eq!(shows(&mut desk).as_deref(), Some(""));
+    desk.shell(|shell, _, _| shell.widgets_wait_to_answer());
+    desk.click("Branch: always allow");
+    until(&mut desk, "the value", |desk| {
+        shows(desk).as_deref() == Some("Now on main")
+    });
+    assert!(!desk.sees("Branch: always allow"));
+    host.close();
+
+    // The widget and the yes are kept.
+    let (host, news) = Host::start(source(&root));
+    let mut desk = Desk::with(Source::Host(host.orders(), news));
+    until(&mut desk, "the value again", |desk| {
+        shows(desk).as_deref() == Some("Now on main")
+    });
     host.close();
 }

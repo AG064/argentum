@@ -153,6 +153,7 @@ impl Shell {
         let goals = self.is_shown("shown.goal", cx);
         self.desk.count_goals(goals);
         self.follow_numbers(cx);
+        self.follow_widgets(cx);
         loop {
             self.follow_voice(cx);
             self.show_changes(cx);

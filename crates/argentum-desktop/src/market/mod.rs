@@ -10,7 +10,8 @@ mod pages;
 mod sheet;
 
 use argentum_view::{
-    desk::Order,
+    desk::{Order, widgets::WIDGETS},
+    hooks::HOOKS,
     market::{By, ENGINE, Item, Kind, Need, Refused, Review, Shelf, Text, Variant},
     settings::Place,
 };
@@ -116,6 +117,8 @@ fn settings_of(item: &str) -> Option<Place> {
         "module.web-search" | "module.web-fetch" => Some(Place::Agent),
         "module.read-aloud" => Some(Place::Voice),
         "module.learn-corrections" => Some(Place::Corrections),
+        WIDGETS => Some(Place::Widgets),
+        HOOKS => Some(Place::Hooks),
         ENGINE => Some(Place::LocalModels),
         _ => None,
     }

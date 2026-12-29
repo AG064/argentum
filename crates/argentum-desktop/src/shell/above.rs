@@ -22,7 +22,7 @@ enum Lack {
 impl Shell {
     pub(super) fn above(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
-        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut rows = self.widget_rows(&look, cx);
         rows.extend(self.notice(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.no_model(&look, cx).map(IntoElement::into_any_element));
         rows.extend(

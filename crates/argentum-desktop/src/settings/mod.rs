@@ -12,6 +12,7 @@ mod first;
 mod form;
 mod general;
 mod glimpse;
+mod hooks;
 mod look;
 mod models;
 mod rows;
@@ -91,6 +92,8 @@ pub enum SettingsEvent {
     NewFolder,
     /// The first start is to be shown in place of everything else.
     First,
+    /// The beginning of a message, for the owner to finish.
+    Ask(&'static str),
 }
 
 #[cfg(test)]
@@ -114,6 +117,11 @@ pub enum Key {
     Room(SharedString),
     HuggingFace,
     Memory(i64),
+    /// Where a widget stands.
+    Widget(SharedString),
+    /// When a command of the owner runs, and for which tool, while it is added.
+    HookPoint,
+    HookTool,
     /// A model and one of its three prices.
     Price(SharedString, usize),
     /// The steps the agent follows.
@@ -145,6 +153,8 @@ pub enum Asked {
     RemoveProvider(SharedString),
     /// A model file of this computer.
     RemoveModel(SharedString),
+    /// The speed of the model that runs.
+    ShareSpeed,
     /// Argentum's own voice.
     GetVoice,
     RemoveVoice,
@@ -397,6 +407,7 @@ impl Settings {
                 // What was typed is in the list now, or the page says why not.
                 AppEvent::MemorySnapshot { .. }
                 | AppEvent::LearningSnapshot { .. }
+                | AppEvent::AgentHooksSnapshot { .. }
                 | AppEvent::ProviderBudgetSnapshot { .. } => self.sent = None,
                 _ => {}
             },
@@ -620,6 +631,25 @@ impl Settings {
     }
 
     #[cfg(feature = "pictures")]
+    pub fn speed_for_picture(&mut self, cx: &mut Context<Self>) {
+        self.known.speed = argentum_view::jobs::Speed::Is {
+            tenths: 114,
+            report: Some(argentum_view::jobs::SpeedReport {
+                facts: vec![
+                    ("Model", "unsloth/Qwen3-Coder-Next-GGUF".into()),
+                    ("Size", "UD-Q2_K_XL".into()),
+                    ("Graphics card", "NVIDIA GeForce RTX 2070".into()),
+                    ("Memory", "48 GB".into()),
+                    ("Speed", "11.4 tokens/s".into()),
+                ],
+                address: String::new(),
+            }),
+        };
+        self.asked = Some(Asked::ShareSpeed);
+        cx.notify();
+    }
+
+    #[cfg(feature = "pictures")]
     pub fn type_for_picture(
         &mut self,
         id: &'static str,
@@ -819,9 +849,12 @@ impl Settings {
         self.refused = None;
         self.from = window.focused(cx);
         self.open = Some(key.clone());
-        if let Key::Setting(id) = key
-            && self.is_long(id, window)
-        {
+        let long = match key {
+            Key::Setting(id) => self.is_long(id, window),
+            Key::HookTool => true,
+            _ => false,
+        };
+        if long {
             // Typing finds an entry at once.
             window.focus(&self.narrow.focus_handle(cx), cx);
         }
@@ -1092,6 +1125,7 @@ impl Settings {
             Place::Appearance => self.appearance(narrow(window), cx),
             Place::YourTheme => self.your_theme(cx),
             Place::Shown => self.shown(cx),
+            Place::Widgets => self.widgets(cx),
             Place::Models => self.models(cx),
             Place::Provider => self.provider(cx),
             Place::AddProvider => self.add_provider(cx),
@@ -1101,6 +1135,7 @@ impl Settings {
             Place::Memory => self.memory(cx),
             Place::Corrections => self.corrections(cx),
             Place::Checks => self.checks(cx),
+            Place::Hooks => self.hooks(cx),
             Place::Voice => self.voice(cx),
             Place::ToolLimits => self.groups(self.place, cx),
             Place::Permissions => self.permissions(window, cx),
