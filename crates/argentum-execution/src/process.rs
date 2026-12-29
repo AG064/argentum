@@ -2336,6 +2336,11 @@ pub fn secret_variable(name: &str) -> bool {
             "HTTP_PROXY",
             "HTTPS_PROXY",
             "ALL_PROXY",
+            // Of Windows, and refused everywhere, so a name means the same on each system.
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
         ]
         .contains(&name)
         && !inherited_environment_names()
