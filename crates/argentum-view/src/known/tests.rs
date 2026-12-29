@@ -464,3 +464,31 @@ fn models_are_offered_with_the_provider_they_belong_to() {
     assert_eq!(known.name_of("vendor/gamma"), "Gamma");
     assert_eq!(known.model_name("one", "local.gguf"), "local");
 }
+
+/// "Use defaults" stands on a page only when something was changed there, and brings back
+/// what a new project starts with.
+#[test]
+fn a_new_project_has_nothing_to_take_back() {
+    let (known, book) = known();
+    let registry = HarnessRegistry::built_in().unwrap();
+    let standard = registry
+        .apply_profile(
+            &LayoutProfile::default(),
+            argentum_harness::DEFAULT_PROFILE_ID,
+        )
+        .unwrap();
+    let facts = HarnessFacts::default();
+    let standard = registry.snapshot(&standard, &HarnessExecutionPolicy::default(), &facts);
+    for setting in SETTINGS {
+        let Some(surface) = surface(setting.id) else {
+            continue;
+        };
+        let first = standard.surfaces.iter().find(|state| state.id == surface);
+        let first = Value::On(first.expect("a part of the window").visible);
+        assert_eq!(setting.default(), first, "{}", setting.id);
+        assert_eq!(known.value(setting.id), Some(first), "{}", setting.id);
+    }
+    for page in Place::PAGES {
+        assert!(!book.is_changed(page), "{page:?}");
+    }
+}

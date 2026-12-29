@@ -7,6 +7,7 @@
 use argentum_view::{
     access::Mode,
     desk::News,
+    domain::model_names::model_maker,
     first::{First, Folder, Step, for_this_computer},
     jobs::{Job, Start},
     known::Known,
@@ -271,10 +272,18 @@ impl Settings {
         }
     }
 
-    fn chosen_model(&self) -> Option<SharedString> {
+    fn chosen_model(&self) -> Option<(&'static str, SharedString)> {
         let profile = self.known.selected().filter(|_| self.known.can_answer())?;
         let model = &profile.model;
-        (!model.is_empty()).then(|| self.known.model_name(&profile.id, model).into())
+        if model.is_empty() {
+            return None;
+        }
+        let name = self.known.model_name(&profile.id, model);
+        let maker = model_maker(model).or_else(|| model_maker(&name));
+        let mark = maker.and_then(|maker| brand(maker.mark()));
+        let mark = mark.unwrap_or(provider_icon(&profile.endpoint, profile.kind));
+        let name = self.known.short_model_name(&profile.id, model);
+        Some((mark, name.into()))
     }
 
     fn first_foot(&self, first: &First, cx: &mut Context<Self>) -> impl IntoElement {

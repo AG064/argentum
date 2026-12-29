@@ -20,7 +20,8 @@ use crate::{
 pub struct Glimpse {
     pub look: Theme,
     pub folder: Option<SharedString>,
-    pub model: Option<SharedString>,
+    /// The mark of who made it, and its name.
+    pub model: Option<(&'static str, SharedString)>,
     pub mode: Option<Mode>,
     /// The list of chats, and the ring that shows how full the context is.
     pub chats: bool,
@@ -52,7 +53,7 @@ impl Glimpse {
         let look = &self.look;
         div()
             .w_full()
-            .h(px(452.))
+            .h(px(468.))
             .flex()
             .overflow_hidden()
             .rounded(look.round(14.))
@@ -145,6 +146,7 @@ impl Glimpse {
                     }),
             )
             .child(entry("square-pen", tr!("New chat")))
+            .child(entry("search", tr!("Search")))
             .child(entry("boxes", tr!("Marketplace")))
             .when(self.chats, |side| {
                 side.child(
@@ -297,6 +299,7 @@ impl Glimpse {
             )
     }
 
+    /// The box, and under it what the next message is sent with.
     fn message_box(&self, cx: &gpui::App) -> impl IntoElement {
         let look = &self.look;
         let part = |icon: &'static str, chosen: Option<SharedString>, width: f32| {
@@ -317,8 +320,7 @@ impl Glimpse {
                     None => blank(width, look).into_any_element(),
                 })
         };
-        div()
-            .flex_none()
+        let writes = div()
             .px(px(13.))
             .py(px(11.))
             .flex()
@@ -333,15 +335,13 @@ impl Glimpse {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(14.))
-                    .child(part("server", self.model.clone(), 74.))
-                    .child(part(
-                        "shield-check",
-                        self.mode.map(|mode| mode.label().into()),
-                        46.,
-                    ))
+                    .gap(px(12.))
+                    .child(icon_at("plus", px(13.), look.text_2))
                     .child(div().flex_1())
-                    .when(self.ring, |bar| bar.child(ring(0.24, px(13.), cx)))
+                    .child(match &self.model {
+                        Some((mark, name)) => part(mark, Some(name.clone()), 0.),
+                        None => part("server", None, 74.),
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -350,9 +350,26 @@ impl Glimpse {
                             .items_center()
                             .justify_center()
                             .rounded(look.round(7.))
-                            .bg(look.accent)
-                            .child(icon_at("arrow-up", px(13.), look.accent_text)),
+                            .bg(look.text)
+                            .child(icon_at("send", px(13.), look.canvas)),
                     ),
+            );
+        let mode = self.mode.map(|mode| mode.label().into());
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .child(writes)
+            .child(
+                div()
+                    .h(px(15.))
+                    .px(px(13.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(part("shield-check", mode, 46.))
+                    .when(self.ring, |under| under.child(ring(0.24, px(13.), cx))),
             )
     }
 }

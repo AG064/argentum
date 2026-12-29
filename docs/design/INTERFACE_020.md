@@ -253,7 +253,8 @@ is one line with its task, its time and its result. Opened, it shows its own ste
 answer, so the steps of helpers that work side by side never mix.
 
 "What is shown" has three sets, Minimal, Standard and Everything, and each part can
-still be switched on its own.
+still be switched on its own. Standard is what a new project starts with: everything but
+the status bar.
 
 **Permissions.** The eight modes and their meaning do not change. The page shows the
 four that form a scale: Observe, Guided, Automatic, Full access. Supervised,
