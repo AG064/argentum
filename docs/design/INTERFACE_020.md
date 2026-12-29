@@ -33,7 +33,7 @@ Read with: `ROADMAP.md` (0.2.0 list), `docs/design/MODULE_CATEGORIES.md`
 ## What stays
 
 The look: near black, silver and one red. The message box, the context ring and
-the calm motion. The five themes. The runtime, tools, policy, store and CLI.
+the calm motion. The themes. The runtime, tools, policy, store and CLI.
 
 ## Rules
 
@@ -234,10 +234,37 @@ window with sample data. The runtime does not have the wider form yet.
 
 ## Themes
 
-The owner picks a background, text and accent colour, a font, corners and
-density. The remaining colours are worked out from those, and text is kept at WCAG
-2.1 AA contrast. A theme is a small file with values only. It cannot contain code,
-addresses or pictures, and it cannot change approval colours.
+There are 23, all in the program, so choosing one downloads nothing. Argentum, Silver,
+Obsidian, Graphite and Ember are ours. Liquid Glass and Mica come in dark and light.
+The others are the colors people already know from their editor: Catppuccin, Tokyo
+Night, Dracula, Nord, One Dark, Gruvbox, Rosé Pine, Everforest, Kanagawa, Solarized and
+GitHub Light. Their makers are named on the page of each theme in the Marketplace and in
+`third-party/README.md`.
+
+A theme is colors and three choices, and the owner can change each of them alone:
+
+| Choice | Values |
+| --- | --- |
+| Panels | Solid, Frosted (what is behind is blurred), Glass (it is also bent at the edge) |
+| Background | Plain, Colors (soft light around the accent), Desktop (Windows 11 mixes in the wallpaper) |
+| Sidebar and side panel | Separate cards, or edge to edge |
+
+Rules:
+
+- Glass is for what lies over something else: the sidebar, the side panel, the message
+  box, menus, dialogs. What is read stays on the page: messages, code, tables, rows of
+  settings. Glass never stands on glass, except a menu that is open for a moment.
+- The pane holds back what is too bright or too dark behind it. A test tries every theme
+  with white, black and the strongest colors behind every kind of pane: text keeps
+  4.5 to 1, quiet text 3 to 1. Without anything behind it, text is at WCAG 2.1 AA.
+- The chat runs under the title and the message box and dissolves there.
+- Blur and the desktop need our renderer, which is for Windows. Elsewhere the same themes
+  have solid panels, and the choices that would do nothing are not shown.
+- An approval keeps its own fixed colors and is never glass.
+
+The owner can also pick a background, text and accent color, a font, corners and
+density. The remaining colors are worked out from those three. A theme is values only.
+It cannot contain code, addresses or pictures, and it cannot change approval colors.
 
 ## Marketplace
 

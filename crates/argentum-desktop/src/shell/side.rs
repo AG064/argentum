@@ -11,7 +11,10 @@ use argentum_view::{
 use gpui::{MouseButton, Stateful, list};
 
 use super::*;
-use crate::kit::{bar, below, input, tip};
+use crate::{
+    kit::{OnPane, below, input, ring, tip},
+    theme::Theme,
+};
 
 /// One line of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +58,52 @@ fn shown_folder(folder: &str) -> SharedString {
         .into()
 }
 
+/// How far panels stand from the edge of the window and from each other.
+pub const APART: f32 = 8.;
+
+/// A panel that stands apart, as a card.
+pub fn apart(panel: Stateful<Div>, look: &Theme) -> Stateful<Div> {
+    panel
+        .stands_on(look.pane(), look.round(14.))
+        .border_1()
+        .border_color(if look.is_glass() {
+            look.rim()
+        } else {
+            look.line
+        })
+        .shadow(look.standing())
+}
+
+/// The column at the left, of the chat and of the settings. In a drawer it lies over the
+/// page, so nothing may show through.
+pub fn column(width: Pixels, drawer: bool, look: &Theme) -> Stateful<Div> {
+    let column = div()
+        .id("column")
+        .relative()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .w(width);
+    match (drawer, look.apart()) {
+        (true, _) => column.h_full().bg(look.sidebar),
+        (false, true) => apart(column, look).my(px(APART)).ml(px(APART)),
+        (false, false) => column
+            .h_full()
+            .bg(look.pane().square())
+            .border_r_1()
+            .border_color(look.line),
+    }
+}
+
+/// The height of its first row, so that its middle is that of the window's own buttons.
+pub fn head(look: &Theme, drawer: bool) -> Pixels {
+    if look.apart() && !drawer {
+        px(HEAD - 2. * APART)
+    } else {
+        px(HEAD)
+    }
+}
+
 impl Shell {
     /// Puts the chats in order, and keeps the place in the list.
     pub(super) fn sort_chats(&mut self) {
@@ -91,19 +140,10 @@ impl Shell {
             self.list.clone(),
             cx.processor(|this, ix: usize, _, cx| this.line(ix, cx)),
         );
-        div()
-            .relative()
-            .flex_none()
-            .w(look.sidebar_width)
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(look.sidebar)
-            .border_r_1()
-            .border_color(look.line)
+        column(look.sidebar_width, self.drawer, &look)
             .child(
                 div()
-                    .h(px(48.))
+                    .h(head(&look, self.drawer))
                     .pl(px(16.))
                     .pr(px(9.))
                     .flex()
@@ -168,15 +208,18 @@ impl Shell {
                 div()
                     .px(px(8.))
                     .py(look.space(8.))
-                    .border_t_1()
-                    .border_color(look.line)
-                    .children(self.budget(cx))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
                     .child(
-                        self.entry("settings", "settings", "Settings", Some("Ctrl ,"), cx)
+                        self.entry("settings", "settings", "Settings", None, cx)
+                            .flex_1()
+                            .min_w_0()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_settings(None, window, cx);
                             })),
-                    ),
+                    )
+                    .children(self.budget(cx)),
             )
             .when(!self.drawer, |side| {
                 side.child(self.edge(argentum_view::settings::Width::Sidebar, true, cx))
@@ -410,7 +453,7 @@ impl Shell {
                     })),
                 ),
         };
-        floating("chat-menu", div().child(body), cx)
+        floating("chat-menu", body, cx)
     }
 
     /// One line of a small menu.
@@ -636,7 +679,7 @@ impl Shell {
                     }),
             )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(cx)));
-        floating("projects-open", div().child(body), cx)
+        floating("projects-open", body, cx)
     }
 
     fn entry(
@@ -711,7 +754,15 @@ impl Shell {
                 short(used),
                 limit.map_or_else(String::new, |limit| format!("of {}", short(limit))),
                 limit.map(|limit| (used as f32 / limit.max(1) as f32, used >= limit)),
-                format!("Tokens with {}", profile.label),
+                match limit {
+                    Some(limit) => format!(
+                        "This month: {} of {} tokens with {}",
+                        short(used),
+                        short(limit),
+                        profile.label
+                    ),
+                    None => format!("This month: {} tokens with {}", short(used), profile.label),
+                },
             ));
         }
         if let Some(balance) = left.balance.filter(|one| !one.short.is_empty()) {
@@ -724,12 +775,21 @@ impl Shell {
                 balance.short,
                 String::new(),
                 None,
-                format!("{}: {more}", profile.label),
+                format!("Balance with {}: {more}", profile.label),
             ));
         }
         if lines.is_empty() {
             return None;
         }
+        // The limit that is nearest, and what is left to pay with.
+        let parts = lines
+            .iter()
+            .filter_map(|(.., full, _)| full.map(|(part, _)| part));
+        let fullest = parts.reduce(f32::max);
+        let mut shown: Vec<String> = Vec::new();
+        shown.extend(fullest.map(|part| format!("{:.0}%", part.min(1.) * 100.)));
+        let last = lines.last().filter(|(.., full, _)| full.is_none());
+        shown.extend(last.map(|(_, much, ..)| much.clone()));
         let says = lines
             .iter()
             .map(|(what, much, of, ..)| format!("{what} {much} {of}").trim_end().to_owned());
@@ -742,35 +802,18 @@ impl Shell {
                 .id("budget")
                 .role(Role::Button)
                 .named(says)
+                .flex_none()
+                .h(look.space(34.))
                 .px(px(9.))
-                .py(look.space(8.))
                 .flex()
-                .flex_col()
-                .gap(look.space(8.))
+                .items_center()
+                .gap(px(7.))
                 .rounded(look.round(8.))
+                .text_size(look.size(12.))
+                .text_color(look.text_2)
                 .tooltip(tip(about.join("\n")))
-                .children(lines.into_iter().map(|(what, much, of, full, _)| {
-                    div()
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(8.))
-                                .text_size(look.size(12.))
-                                .text_color(look.text_3)
-                                .child(div().flex_1().min_w_0().truncate().child(what))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(4.))
-                                        .child(div().text_color(look.text_2).child(much))
-                                        .when(!of.is_empty(), |row| row.child(of)),
-                                ),
-                        )
-                        .children(full.map(|(part, over)| {
-                            let color = if over { look.danger } else { look.silver };
-                            div().pt(px(6.)).child(bar(part, color, look.line_strong))
-                        }))
-                }))
+                .children(fullest.map(|part| ring(part, px(15.), cx)))
+                .children(shown)
                 .tab_index(0)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))

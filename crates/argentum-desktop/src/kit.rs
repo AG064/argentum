@@ -13,7 +13,7 @@ use gpui::{
 
 use crate::{
     icons::{icon_alone, icon_at},
-    theme::{Theme, arrive, theme, trust},
+    theme::{Paper, Theme, arrive, theme, trust},
 };
 
 /// A button that is only an icon. Its name is always there: for screen readers and,
@@ -256,10 +256,9 @@ impl Render for Tip {
         div()
             .px(px(9.))
             .py(px(5.))
-            .rounded(theme.round(7.))
-            .bg(theme.overlay)
+            .stands_on(theme.float(), theme.round(7.))
             .border_1()
-            .border_color(theme.line_strong)
+            .border_color(theme.rim())
             .shadow(theme.floating())
             .font_family(theme.ui.clone())
             .text_size(theme.size(12.))
@@ -392,14 +391,32 @@ pub fn counts(added: u32, removed: u32, cx: &App) -> Div {
         })
 }
 
+/// Elements that stand on a panel of their own.
+pub trait OnPane: ParentElement + Styled {
+    /// Has to come before the children, and the element has a border of one pixel.
+    fn stands_on(self, paper: Paper, round: Pixels) -> Self {
+        self.rounded(round).child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| paper.draw(bounds, round, window),
+            )
+            .absolute()
+            .inset(px(-1.)),
+        )
+    }
+}
+
+impl<T: ParentElement + Styled> OnPane for T {}
+
 /// A panel that floats over the window.
-pub fn floating(id: impl Into<ElementId>, body: Div, cx: &App) -> impl IntoElement {
+pub fn floating(id: impl Into<ElementId>, body: impl IntoElement, cx: &App) -> impl IntoElement {
     let theme = theme(cx);
-    body.occlude()
-        .rounded(theme.round(12.))
-        .bg(theme.overlay)
+    div()
+        .occlude()
+        .stands_on(theme.float(), theme.round(12.))
+        .child(body)
         .border_1()
-        .border_color(theme.line_strong)
+        .border_color(theme.rim())
         .shadow(theme.floating())
         .with_animation(id, arrive(), |panel, time| {
             panel.opacity(time).mt(px(6. * (1. - time)))

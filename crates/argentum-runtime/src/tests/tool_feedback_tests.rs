@@ -2240,10 +2240,10 @@ fn the_builtin_tool_catalog_stays_small() {
     eprintln!("builtin catalog in a plain folder: {plain_count} tools, {plain_bytes} bytes");
     // The read_output tool is always offered, and execute_shell gained the
     // background flag. Together they add 129 bytes over the half-size guard,
-    // rounded up to 192.
-    const READ_OUTPUT_ALLOWANCE_BYTES: usize = 192;
+    // rounded up to 192. Panels, background and panes of the window add 177 more.
+    const ALLOWANCE_BYTES: usize = 192 + 128;
     assert!(
-        plain_bytes <= CATALOG_BYTES_BEFORE / 2 + READ_OUTPUT_ALLOWANCE_BYTES,
+        plain_bytes <= CATALOG_BYTES_BEFORE / 2 + ALLOWANCE_BYTES,
         "{plain_bytes}"
     );
 }

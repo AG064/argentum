@@ -412,7 +412,7 @@ impl Shell {
         };
         floating(
             SharedString::from(format!("add-{:?}", self.adding)),
-            div().child(body),
+            body,
             cx,
         )
     }
@@ -579,7 +579,7 @@ impl Shell {
             .text_size(look.size(13.5))
             .child(self.skills(&skills, Some(at), cx))
             .when(skills.is_empty(), |body| body.child(self.more_skills(cx)));
-        Some(self.over(floating("slash-open", div().child(body), cx)))
+        Some(self.over(floating("slash-open", body, cx)))
     }
 
     /// The text changed, so the first skill that fits is the one to take.

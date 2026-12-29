@@ -20,18 +20,18 @@ use argentum_view::{
     turn::{Act, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
 };
 use gpui::{
-    Anchor, AnimationExt, AnyElement, ClipboardItem, Context, Div, EventEmitter, FocusHandle,
-    Focusable, FollowMode, FontWeight, Hsla, IntoElement, KeyBinding, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    Role, ScrollHandle, SharedString, Stateful, Task, Window, actions, anchored, deferred, div,
-    linear_color_stop, linear_gradient, list, point, prelude::*, px, relative,
+    Anchor, AnimationExt, AnyElement, Bounds, ClipboardItem, Context, Div, EventEmitter,
+    FocusHandle, Focusable, FollowMode, FontWeight, Hsla, IntoElement, KeyBinding, ListAlignment,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, Role, ScrollHandle, SharedString, Stateful, Task, Window, actions, anchored,
+    deferred, div, list, point, prelude::*, px, relative,
 };
 use uuid::Uuid;
 
 use crate::{
     files::{photo, tile},
     icons::{icon, icon_alone, icon_at},
-    kit::{Named, button, chip, counts, dot, floating, icon_button, live_dot, quiet},
+    kit::{Named, OnPane, button, chip, counts, dot, floating, icon_button, live_dot, quiet},
     theme::{Theme, arrive, theme},
     words::{At, Look, Shared, Spot, Words, range_in},
 };
@@ -201,6 +201,8 @@ pub struct Chat {
     picks: Option<(Point<Pixels>, bool)>,
     /// Questions on the side can be asked.
     asks: bool,
+    /// How much of the list lies under the title above and the message box below.
+    under: (Pixels, Pixels),
 }
 
 impl EventEmitter<ChatEvent> for Chat {}
@@ -267,7 +269,24 @@ impl Chat {
             page: false,
             picks: None,
             asks: false,
+            under: (px(0.), px(0.)),
         }
+    }
+
+    pub fn set_under(&mut self, top: Pixels, bottom: Pixels, cx: &mut Context<Self>) {
+        if self.under != (top, bottom) {
+            self.under = (top, bottom);
+            cx.notify();
+        }
+    }
+
+    /// The part of the list that nothing lies over.
+    fn clear(&self) -> Bounds<Pixels> {
+        let (top, bottom) = self.under;
+        let mut view = self.list.viewport_bounds();
+        view.origin.y += top;
+        view.size.height = (view.size.height - top - bottom).max(px(0.));
+        view
     }
 
     /// A long text in the panel, such as a web page.
@@ -701,7 +720,7 @@ impl Chat {
         if self.card.is_some() {
             return;
         }
-        let view = self.list.viewport_bounds();
+        let view = self.clear();
         let past = (event.position.y - view.bottom()).max(px(0.))
             - (view.top() - event.position.y).max(px(0.));
         self.pull = (self.selection.borrow().dragging && past != px(0.)).then(|| {
@@ -828,7 +847,7 @@ impl Chat {
                     .anchor(anchor)
                     .offset(point(px(0.), px(away)))
                     .snap_to_window_with_margin(px(8.))
-                    .child(floating("picks come", div().child(body), cx)),
+                    .child(floating("picks come", body, cx)),
             )
             .with_priority(3),
         )
@@ -836,7 +855,7 @@ impl Chat {
 
     /// The top and height of the scrollbar's handle, when there is more than fits.
     fn handle(&self) -> Option<(Pixels, Pixels)> {
-        let view = self.list.viewport_bounds().size.height;
+        let view = self.clear().size.height;
         let more = self.list.max_offset_for_scrollbar().y;
         if more <= px(1.) || view <= px(0.) {
             return None;
@@ -850,7 +869,7 @@ impl Chat {
         let Some((_, height)) = self.handle() else {
             return;
         };
-        let view = self.list.viewport_bounds();
+        let view = self.clear();
         let room = view.size.height - height;
         let part = ((top - view.top()) / room).clamp(0., 1.);
         let more = self.list.max_offset_for_scrollbar().y;
@@ -865,7 +884,7 @@ impl Chat {
         Some(
             div()
                 .absolute()
-                .top(top)
+                .top(self.under.0 + top)
                 .right(px(2.))
                 .w(px(12.))
                 .h(height)
@@ -877,7 +896,7 @@ impl Chat {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        let view = this.list.viewport_bounds();
+                        let view = this.clear();
                         this.grab = Some(event.position.y - view.top() - top);
                         this.list.scrollbar_drag_started();
                         cx.stop_propagation();
@@ -904,25 +923,28 @@ impl Chat {
         Some(
             div()
                 .absolute()
-                .bottom(px(10.))
+                .bottom(self.under.1 + px(10.))
                 .left_0()
                 .right_0()
                 .flex()
                 .justify_center()
                 .child(
-                    icon_button("latest", "arrow-down", "Go to the latest message", cx)
-                        .size(px(34.))
-                        .rounded_full()
-                        .bg(look.overlay)
+                    div()
+                        .stands_on(look.drop_of(), px(17.))
                         .border_1()
-                        .border_color(look.line_strong)
+                        .border_color(look.rim())
                         .shadow(look.floating())
                         .occlude()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.list.set_follow_mode(FollowMode::Tail);
-                            this.list.scroll_to_end();
-                            cx.notify();
-                        })),
+                        .child(
+                            icon_button("latest", "arrow-down", "Go to the latest message", cx)
+                                .size(px(32.))
+                                .rounded_full()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.list.set_follow_mode(FollowMode::Tail);
+                                    this.list.scroll_to_end();
+                                    cx.notify();
+                                })),
+                        ),
                 ),
         )
     }
@@ -2367,10 +2389,19 @@ impl Render for Chat {
         let small = card.is_some() || self.page;
         let size = look.size(if small { CARD_TEXT } else { 14. });
         let (text, color) = (look.ui.clone(), look.text);
-        let (canvas, space) = if self.page {
-            (look.sidebar, px(0.))
+        let space = if self.page { px(0.) } else { look.space(26.) };
+        let (above, below) = self.under;
+        let edges = if self.page {
+            look.page_fades()
         } else {
-            (look.canvas, look.space(26.))
+            // The lower one begins behind the message box, so its edge still bends the
+            // text under it.
+            let below = (below - px(28.)).max(px(22.));
+            let edge = || div().absolute().left_0().right_0();
+            vec![
+                edge().top_0().h(above + px(22.)).bg(look.melt(true)),
+                edge().bottom_0().h(below).bg(look.melt(false)),
+            ]
         };
         if std::mem::take(&mut self.fresh) {
             // Without anything to scroll there is no way to ask for what stood before.
@@ -2451,27 +2482,13 @@ impl Render for Chat {
                             .size_full()
                             // Not at the first run, which moves down when older ones
                             // arrive.
-                            .pt(space),
+                            .pt(self.under.0 + space)
+                            .pb(self.under.1),
                     )
                     // Messages fade at the edges instead of being cut.
-                    .child(fade(canvas, true))
-                    .child(fade(canvas, false))
+                    .children(edges)
                     .children(self.scrollbar(cx))
                     .children((!self.page).then(|| self.latest(cx)).flatten()),
             })
     }
-}
-
-fn fade(canvas: gpui::Hsla, top: bool) -> Div {
-    let edge = div().absolute().left_0().right_0().h(px(22.));
-    let (edge, angle) = if top {
-        (edge.top_0(), 180.)
-    } else {
-        (edge.bottom_0(), 0.)
-    };
-    edge.bg(linear_gradient(
-        angle,
-        linear_color_stop(canvas, 0.),
-        linear_color_stop(canvas.opacity(0.), 1.),
-    ))
 }

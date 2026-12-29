@@ -7,7 +7,11 @@
 use argentum_view::desk::{Redraw, quoted};
 
 use super::*;
-use crate::{chat::Pick, kit::tip, theme::Theme};
+use crate::{
+    chat::Pick,
+    kit::{OnPane, tip},
+    theme::Theme,
+};
 
 /// The room the card takes at most, and what it leaves free around it.
 const WIDTH: f32 = 440.;
@@ -255,10 +259,9 @@ impl Shell {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(look.round(14.))
-            .bg(look.overlay)
+            .stands_on(look.float(), look.round(14.))
             .border_1()
-            .border_color(look.line_strong)
+            .border_color(look.rim())
             .shadow(look.floating())
             .occlude()
             .text_size(look.size(13.5))

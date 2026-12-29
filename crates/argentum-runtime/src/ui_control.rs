@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 
 use argentum_domain::{
     AppEvent, BrowserPage, BrowserPageState, GitDiffSnapshot, GitStatusSnapshot, GitViewState,
-    SurfaceId, UiChangeSource, UiPanelSide, UiPatch, UiPreferences, UI_CHAT_WIDTH_RANGE,
-    UI_COLOR_TOKENS, UI_FONT_PERCENT_RANGE, UI_PANEL_WIDTH_RANGE, UI_PRESETS,
-    UI_RADIUS_PERCENT_RANGE, UI_SIDEBAR_WIDTH_RANGE,
+    SurfaceId, UiBackdrop, UiChangeSource, UiMaterial, UiPanelSide, UiPanes, UiPatch,
+    UiPreferences, UI_CHAT_WIDTH_RANGE, UI_COLOR_TOKENS, UI_FONT_PERCENT_RANGE,
+    UI_PANEL_WIDTH_RANGE, UI_PRESETS, UI_RADIUS_PERCENT_RANGE, UI_SIDEBAR_WIDTH_RANGE,
 };
 
 use super::{RuntimeError, RuntimeService};
@@ -29,17 +29,14 @@ const BROWSER_BLOCKED_MESSAGE: &str = "Turn on the Page reader module to open we
 /// JSON schema for `ui_update`. Enumerations come from the same tables validation
 /// uses, so the model is told exactly what will be accepted.
 pub(super) fn ui_update_schema() -> serde_json::Value {
-    let presets = UI_PRESETS
-        .iter()
-        .map(|preset| preset.id)
-        .collect::<Vec<_>>();
     serde_json::json!({
         "type": "object",
         "properties": {
-            "preset": { "type": "string", "enum": presets },
+            // Every request carries this text, so the long list of themes is not in it.
+            "preset": { "type": "string", "description": "An id from ui_inspect." },
             "colors": {
                 "type": "object",
-                "description": "Token overrides as #RRGGBB or #RRGGBBAA, or null to remove one. See ui_inspect for tokens.",
+                "description": "Tokens from ui_inspect to #RRGGBB or #RRGGBBAA, or null to remove one.",
                 "additionalProperties": { "type": ["string", "null"] }
             },
             "font_percent": { "type": "integer", "minimum": UI_FONT_PERCENT_RANGE.0, "maximum": UI_FONT_PERCENT_RANGE.1 },
@@ -53,6 +50,9 @@ pub(super) fn ui_update_schema() -> serde_json::Value {
             "panel_side": { "type": "string", "enum": ["left", "right"] },
             "user_bubbles": { "type": "boolean" },
             "reduced_motion": { "type": "boolean" },
+            "material": { "type": "string", "enum": words(UiMaterial::ALL, UiMaterial::id) },
+            "backdrop": { "type": "string", "enum": words(UiBackdrop::ALL, UiBackdrop::id) },
+            "panes": { "type": "string", "enum": words(UiPanes::ALL, UiPanes::id) },
             "modules": {
                 "type": "object",
                 "description": "Module IDs from ui_inspect mapped to on or off.",
@@ -63,6 +63,10 @@ pub(super) fn ui_update_schema() -> serde_json::Value {
         },
         "additionalProperties": false
     })
+}
+
+fn words<T: Copy>(all: &[T], id: fn(T) -> &'static str) -> Vec<&'static str> {
+    all.iter().copied().map(id).collect()
 }
 
 fn module_region(surface: SurfaceId) -> &'static str {
@@ -124,6 +128,9 @@ fn inverse_patch(previous: &UiPreferences, next: &UiPreferences) -> UiPatch {
         panel_side: changed(&previous.panel_side, &next.panel_side),
         user_bubbles: changed(&previous.user_bubbles, &next.user_bubbles),
         reduced_motion: changed(&previous.reduced_motion, &next.reduced_motion),
+        material: changed(&previous.style().material, &next.style().material),
+        backdrop: changed(&previous.style().backdrop, &next.style().backdrop),
+        panes: changed(&previous.style().panes, &next.style().panes),
         ..UiPatch::default()
     }
 }
@@ -301,6 +308,9 @@ impl RuntimeService {
                 "font_mono": preferences.font_mono,
                 "user_bubbles": preferences.user_bubbles,
                 "reduced_motion": preferences.reduced_motion,
+                "material": preferences.style().material.id(),
+                "backdrop": preferences.style().backdrop.id(),
+                "panes": preferences.style().panes.id(),
                 "tokens": tokens,
             },
             "rules": [
