@@ -166,6 +166,7 @@ fn conversation_with_tools(
             summary: (*line).into(),
             result: argentum_domain::ToolResultState::Succeeded,
             duration_ms: None,
+            within: None,
         })
         .collect::<Vec<_>>();
     let window = ui.window();

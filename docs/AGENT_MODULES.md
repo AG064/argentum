@@ -80,7 +80,7 @@ module adds a manifest and an implementation, not new branches in the runtime.
 | 2 | `images` | Built. See below |
 | 3 | `mcp-and-skills` | Built. The existing extension host is in the standard build, and its switch is the existing `extension.external` capability (`existing_capability: true` in the manifest). `argentum extensions import-draft` turns an imported server into a reviewed definition |
 | 4 | Skills marketplace | Planned for 0.1.5. See below |
-| 5 | Helpers (subagents) | Planned for 0.1.5. See below |
+| 5 | `helpers` | Built. See below |
 | 6 | Hooks | Built. Owner-written commands before or after a tool, at run start and at run stop. See Hooks below |
 | 7 | Worktree per session | Planned for 0.1.5. Uses the existing `git worktree` operation, with the session bound to its own worktree root |
 | 8 | Language server diagnostics | Planned for 0.1.5. A language server runs as an approved process and reports errors, types and symbols |
@@ -88,15 +88,29 @@ module adds a manifest and an implementation, not new branches in the runtime.
 
 ## Tools that need the runtime
 
-Web fetch needs only the network. Helpers, scheduled tasks and the reviewer need
-the runtime itself: a model request, a child run, a session. They use the same
-manifest and the same `ToolInput::Module`, and their `run` gets a narrow host
-interface from `ToolContext` (planned as `module_host`) instead of the whole
-runtime. The host offers only what the module declares, for example "start a
-child run with this brief, this tool list and this budget, and return its final
-answer". A helper's tools are the parent's tools as the policy allows them, never
-more, and every approval in a helper goes to the owner as it does in the parent.
-The existing `delegate_readonly` tool becomes the first user of that interface.
+Web fetch needs only the network. Helpers need the runtime itself: a model
+request and the tools of the run. So `helpers` (`module.helpers`) is a manifest
+with settings and no tools of its own, and the runtime offers the tool `helper`
+while the module is on. Scheduled tasks and the reviewer need the runtime too.
+
+What holds for a helper:
+
+- It belongs to the run that started it. It uses the saved policy, and every call
+  goes through the check that the calls of the run go through. So it can never do
+  more than the run, and each approval goes to the owner, one at a time.
+- Without `work` it only reads: a call that would change something is refused
+  before any approval. With `work` it is one of the calls that run alone.
+- It gets the brief and no part of the conversation. The brief comes from the
+  model and grants nothing. The agent gets the answer, a state and a list of what
+  was read, marked as unverified.
+- Its calls are stored with the call that started it (`ToolTrace.within`), and its
+  requests count as usage of the session. Its reasoning is not kept.
+- Limits: 8 helpers a run, 4 at once, 16 requests and 40 calls when it reads, 32
+  and 80 when it works, 400,000 tokens, 16 KiB for a brief and for an answer. A
+  helper gets no helpers.
+- With a model of its own (`model`, as `provider/model`), that provider reads the
+  brief and what the helper reads. Settings say so beside the choice. If the
+  provider is gone, or a goal runs, the helper uses the model of the chat.
 
 ## MCP servers and skills: configuration
 
@@ -289,7 +303,7 @@ by default. Turning it on needs local owner authority, as for any module.
   16 KiB.
 - A run-stop hook cannot change how the run ended.
 - Tool hooks run for every tool call the runtime executes, including the calls
-  of a delegated read-only child run. Run-start and run-stop hooks run for each
+  of helpers. Run-start and run-stop hooks run for each
   run that starts through the normal task path.
 
 In the window they are under Settings > Agent > Hooks, in the order they run. The CLI

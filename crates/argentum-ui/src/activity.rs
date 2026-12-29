@@ -329,6 +329,7 @@ mod tests {
             summary: "audit text".into(),
             result,
             duration_ms: None,
+            within: None,
         }
     }
 

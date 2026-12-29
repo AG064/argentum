@@ -170,7 +170,7 @@ fn phase4_cli_lists_tools_profiles_grants_and_verification_evidence() {
         .any(|tool| tool["id"] == "execute_argv" && tool["enabled"] == true));
     assert!(tools
         .iter()
-        .any(|tool| tool["id"] == "delegate_readonly" && tool["enabled"] == false));
+        .any(|tool| tool["id"] == "helper" && tool["enabled"] == false));
     assert!(tools
         .iter()
         .any(|tool| tool["id"] == "check_rust" && tool["enabled"] == false));

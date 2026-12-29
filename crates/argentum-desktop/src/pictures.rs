@@ -94,6 +94,27 @@ fn middle(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     });
 }
 
+/// A run that three helpers worked for.
+fn helpers(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(4, cx);
+    shell.chat().update(cx, |chat, cx| chat.open_work(1, cx));
+}
+
+fn helpers_open(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(4, cx);
+    shell.chat().update(cx, |chat, cx| {
+        chat.open_all(1, cx);
+        chat.list().scroll_to(gpui::ListOffset {
+            item_ix: 1,
+            offset_in_item: px(0.),
+        });
+    });
+}
+
+fn helpers_live(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_helpers(cx);
+}
+
 fn question(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_question(cx);
 }
@@ -1145,6 +1166,14 @@ fn view_code(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
 }
 
 const SCENES: &[Scene] = &[
+    scene("helpers", "argentum", 1., WIDE, helpers),
+    scene("helpers-light", "silver", 1., WIDE, helpers),
+    scene("helpers-open", "argentum", 1., TALL, helpers_open),
+    scene("helpers-open-light", "silver", 1., TALL, helpers_open),
+    scene("helpers-live", "argentum", 1., WIDE, helpers_live),
+    scene("helpers-live-light", "silver", 1.25, WIDE, helpers_live),
+    scene("helpers-large", "argentum", 2., (940., 500.), helpers_live),
+    scene("helpers-small", "argentum", 1.5, (520., 760.), helpers),
     scene("add-menu", "argentum", 1., WIDE, add_menu),
     scene("add-skill", "argentum", 1., WIDE, add_skill),
     scene("add-skill-light", "silver", 1., WIDE, add_skill),

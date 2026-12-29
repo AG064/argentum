@@ -102,6 +102,7 @@ fn a_closed_panel_asks_for_nothing_and_an_open_one_never_piles_up() {
         summary: "a.rs".into(),
         result: ToolResultState::Succeeded,
         duration_ms: Some(3),
+        within: None,
     };
     stage.event(AppEvent::ToolFinished(trace.clone()));
     assert!(jobs(&mut stage).is_empty());

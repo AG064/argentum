@@ -59,7 +59,7 @@ const NOT_A_TOOL: [&str; 5] = [
 ];
 /// What the Verification profile can take on and stay the narrow set it is:
 /// reading, targeted edits and the fixed checks.
-const STAYS_VERIFICATION: [&str; 12] = [
+const STAYS_VERIFICATION: [&str; 11] = [
     "tool.list-directory",
     "tool.file-metadata",
     "tool.read-text",
@@ -70,7 +70,6 @@ const STAYS_VERIFICATION: [&str; 12] = [
     "tool.ui-inspect",
     "tool.app-inspect",
     "tool.edit-text",
-    "model.delegate-readonly",
     "verification.runner",
 ];
 const FULL_ACCESS_PROFILE_ID: &str = "full-access";
@@ -1020,13 +1019,6 @@ fn built_in_capabilities() -> Vec<CapabilityRegistration> {
             HarnessCapabilityKind::Provider,
             "The selected exact provider profile streams through CommandHost.",
             vec!["provider.profiles"],
-        ),
-        disabled_configurable_capability(
-            "model.delegate-readonly",
-            "Read-only delegated investigation",
-            HarnessCapabilityKind::Agent,
-            "Lets the agent hand one investigation to a subagent that can only read and search files, and gets a short report back. Works with OpenAI-compatible providers.",
-            vec!["model.streaming", "tool.read-text"],
         ),
         available_capability(
             "model.usage",
@@ -2365,11 +2357,6 @@ mod tests {
                 argv_enabled,
                 "{profile_id}"
             );
-            assert_eq!(
-                registry.capability_is_enabled(&policy, "model.delegate-readonly"),
-                FULL_SETS.contains(&profile_id),
-                "{profile_id}"
-            );
         }
     }
 
@@ -2578,6 +2565,22 @@ mod tests {
                     && !capability.enabled
             }));
         }
+    }
+
+    /// Before 0.2.0 a tool that only read did a part of this, and Full access had it on.
+    #[test]
+    fn helpers_stay_off_for_a_project_that_had_the_reading_helper() {
+        let registry = HarnessRegistry::built_in().unwrap();
+        let mut saved = registry
+            .apply_execution_profile(&HarnessExecutionPolicy::default(), "full-access")
+            .unwrap();
+        let old = "model.delegate-readonly";
+        saved.capability_enabled.insert(old.into(), true);
+        saved.capability_enabled.remove("module.helpers");
+        let policy = registry.reconcile_execution_policy(&saved);
+        assert_eq!(policy.profile_id, "full-access");
+        assert!(!policy.capability_enabled.contains_key(old));
+        assert!(!registry.capability_is_enabled(&policy, "module.helpers"));
     }
 
     #[test]

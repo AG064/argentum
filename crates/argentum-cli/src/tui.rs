@@ -267,7 +267,7 @@ pub struct TuiState {
     /// The profile runs use now, for `/tier add` without a profile.
     tier_profile: Option<String>,
     /// The model that makes plans, if it is not the session's own.
-    plan_model: Option<argentum_domain::model_tiers::PlanModel>,
+    plan_model: Option<argentum_domain::model_tiers::ChosenModel>,
     recaps: recap::Recaps,
     /// What the agent did beyond files, oldest first.
     undos: Vec<argentum_domain::undo::ActionUndo>,
@@ -2025,7 +2025,7 @@ impl TuiState {
                 };
                 self.tiers_listing = true;
                 return TuiAction::Dispatch(AppCommand::SetPlanModel {
-                    model: Some(argentum_domain::model_tiers::PlanModel {
+                    model: Some(argentum_domain::model_tiers::ChosenModel {
                         profile_id,
                         model: (*model).to_owned(),
                     }),
@@ -2525,6 +2525,20 @@ impl TuiState {
 
     /// `Ran: cargo test`, so the verb reads as the tool's name on screen.
     fn tool_text(&self, trace: &argentum_domain::ToolTrace) -> String {
+        let text = self.call_text(trace);
+        // Helpers work side by side, so each of their calls says whose it is.
+        let helper = trace.within.and_then(|helper| {
+            let mut all = self.timeline.iter().rev();
+            let entry = all.find(|entry| entry.tool_call_id == Some(helper))?;
+            entry.text.lines().next()?.strip_prefix("helper: ")
+        });
+        match helper {
+            Some(title) => format!("[{title}] {text}"),
+            None => text,
+        }
+    }
+
+    fn call_text(&self, trace: &argentum_domain::ToolTrace) -> String {
         match self.tool_activity.get(&trace.id) {
             Some(text) => match text.split_once(' ') {
                 Some((verb, rest)) => format!("{verb}: {rest}"),
@@ -4234,7 +4248,7 @@ fn memory_listing(notes: &[argentum_domain::memory::MemoryNote]) -> String {
 /// The tiers as `/tiers` shows them.
 fn tiers_listing(
     settings: &argentum_domain::model_tiers::ModelTierSettings,
-    plans: Option<&argentum_domain::model_tiers::PlanModel>,
+    plans: Option<&argentum_domain::model_tiers::ChosenModel>,
     recaps: argentum_domain::recap::RecapAfter,
 ) -> String {
     use argentum_domain::model_tiers::ModelStep;

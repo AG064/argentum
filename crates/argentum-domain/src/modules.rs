@@ -33,6 +33,8 @@ pub enum ModuleSettingKind {
     ModelList,
     /// The name of an installed voice, or empty for the one Windows uses.
     Voice,
+    /// A model of a connected provider as `provider/model`, or empty for the one of the chat.
+    Model,
     /// A whole number from -10 to 10.
     Step,
     /// One of these. The first stands for no choice made yet.
@@ -373,6 +375,33 @@ pub const WIDGETS: ModuleManifest = ModuleManifest {
     surfaces: &[],
 };
 
+/// Parts of a task that the agent hands to a second context. See `crate::helpers`.
+pub const HELPERS: ModuleManifest = ModuleManifest {
+    id: "helpers",
+    capability_id: crate::helpers::HELPERS_CAPABILITY,
+    existing_capability: false,
+    label: "Helpers",
+    summary: "The agent can hand parts of a task to helpers. Each has a context of its own and gives back one answer, so the chat stays short. They have the permissions of the agent, and each one makes its own requests to the model.",
+    access: Some("The brief and what a helper reads go to the model chosen for helpers"),
+    permissions: &[],
+    tools: &[],
+    settings: &[
+        ModuleSettingSpec {
+            key: crate::helpers::SETTING_AT_ONCE,
+            label: "At the same time",
+            detail: "How many helpers work at once, 1 to 4. A model on this computer always works on one after another.",
+            kind: ModuleSettingKind::Choice(&["3", "1", "2", "4"]),
+        },
+        ModuleSettingSpec {
+            key: crate::helpers::SETTING_MODEL,
+            label: "Model for helpers",
+            detail: "As provider/model. Empty uses the model of the chat. A model of another provider reads what the helpers read.",
+            kind: ModuleSettingKind::Model,
+        },
+    ],
+    surfaces: &[],
+};
+
 /// How Argentum sounds, from the saved settings of this module.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VoiceChoice {
@@ -413,6 +442,7 @@ pub const FIRST_PARTY_MODULES: &[ModuleManifest] = &[
     HOOKS,
     PAGE_READER,
     WIDGETS,
+    HELPERS,
 ];
 
 /// Whether a capability is the switch of a module on the Modules page. The rest
@@ -472,6 +502,10 @@ pub fn validate_setting(module_id: &str, key: &str, value: &str) -> Result<Strin
             Err("use the name of an installed voice".into())
         }
         ModuleSettingKind::Voice => Ok(value.into()),
+        ModuleSettingKind::Model if value.is_empty() => Ok(String::new()),
+        ModuleSettingKind::Model => crate::model_tiers::ChosenModel::read(value)
+            .map(|model| model.to_string())
+            .ok_or_else(|| "write the model as provider/model".into()),
         ModuleSettingKind::Step => match value.parse::<i32>() {
             Ok(0) => Ok(String::new()),
             Ok(step @ -10..=10) => Ok(step.to_string()),

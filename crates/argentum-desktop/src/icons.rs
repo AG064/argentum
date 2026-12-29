@@ -113,6 +113,7 @@ icons![
     "trash",
     "triangle-alert",
     "undo",
+    "users",
     "volume",
     "webhook",
     "workflow",

@@ -8,6 +8,8 @@
 use argentum_domain::{UiMaterial, UiPreferences};
 
 use super::{Area, Entry, Fits, Item, Kind, Need, Run, Sign, Text, Variant};
+use argentum_domain::helpers::HELPERS_CAPABILITY;
+
 use crate::desk::widgets::WIDGETS;
 
 /// Whether a program of this computer can be a server. Only Windows can hold one to its
@@ -310,6 +312,19 @@ fn modules() -> Vec<Item> {
             asks(Programs, "A command that a widget runs"),
             asks(Sites, "A page that a widget reads"),
             asks(Tools, "Change the widgets"),
+        ]),
+        item(
+            Module,
+            HELPERS_CAPABILITY,
+            "users",
+            "Helpers",
+            "Lets the agent hand out parts of a task",
+            "Each helper works on its part in a context of its own and gives back one answer, so the chat stays short. Several can work at the same time.",
+        )
+        .words("subagents agents parallel delegate team context")
+        .reaches(vec![
+            does(Tools, "Start helpers, which can do what the agent can"),
+            does(Sends, "What a helper reads to your model, in requests of its own"),
         ]),
         item(
             Module,

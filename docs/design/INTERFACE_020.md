@@ -225,10 +225,16 @@ taken back from the message that says so, and General has a list of recent chang
 who made each. A group that counts for one project shows the project's name.
 
 A setting appears only when it does something. These wait for their function:
-language, notifications, helpers at the same time, a worktree for each session,
-language server errors, update channel, hands-free voice, and a monthly limit in
-money. Today's monthly limits are in tokens for each provider, and the page shows them
+language, notifications, a worktree for each session, language server errors, update
+channel, hands-free voice, and a monthly limit in money. Today's monthly limits are in tokens for each provider, and the page shows them
 that way.
+
+Helpers are a module. Their page in the Marketplace says what they do and what they can
+reach, and their two settings are in Models, under "For each task": the model they use and
+how many work at the same time. The settings show only while the module is on. A model of
+another provider reads what the helpers read, and the row says so. In the chat, a helper
+is one line with its task, its time and its result. Opened, it shows its own steps and its
+answer, so the steps of helpers that work side by side never mix.
 
 "What is shown" has three sets, Minimal, Standard and Everything, and each part can
 still be switched on its own.

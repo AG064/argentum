@@ -252,26 +252,36 @@ multi-crate workspaces, custom build scripts or arbitrary dependencies. A tempor
 or Cargo's offline mode is not a sandbox, so do not use this tool to run shell commands.
 To turn it on, run `harness capability verification.supplemental-rust enable`.
 
-### Read-only subagent
+### Helpers
 
-The agent can hand one investigation to a read-only subagent, for example "read these
-files and summarize each one". The subagent starts with a fresh context, can only read
-and search files in the project, and returns a short report. It cannot write files, run
-commands or reach the network. Its result is a lead for the main agent, not a verified
-answer.
+The agent can hand parts of a task to helpers, for example "read these three crates and
+say how each one stores its settings". A helper gets a brief instead of the conversation,
+works on it with a context of its own and gives back one answer, so the chat stays short.
+Its answer is a lead for the agent and no proof.
 
-It is off by default. To turn it on, open Settings > Permissions in the app and switch on
-"Read-only delegated investigation" under Agent tools. In the terminal, open
-`argentum chat`, go to `/tools`, select it and confirm, or run
-`argentum harness capability model.delegate-readonly enable` yourself in an interactive
-terminal. Turning a tool on raises what the agent may do, so Argentum accepts it only from
-you at a terminal, never from `--json`, `--non-interactive` or a script.
+A helper can do no more than the agent itself. It has the same permissions, and it asks
+you where the agent would ask. It only reads, unless the agent starts it to change
+something. Helpers that read work side by side, up to three at once. Helpers that change
+something work one at a time, and so do helpers with a model on this computer.
 
-Limits for each delegation: 4 model requests, 8 tool calls, 32,000 tokens, 1,024 output
-tokens and 2 minutes. A run can delegate once. It works with providers that use the
-OpenAI-compatible interface, such as DeepSeek and most hosted presets, Ollama, and
-`llama-server` added as a custom server. It is not available with Anthropic, ChatGPT plan,
-LM Studio or the built-in llama.cpp profile, or inside a goal.
+Helpers are a module and off at first. Full access does not turn them on.
+
+```powershell
+argentum harness module helpers enable
+argentum harness module-setting helpers at-once=2
+argentum harness module-setting helpers model=openrouter/z-ai/glm-5
+```
+
+`at-once` is a number from 1 to 4. `model` is a saved provider and one of its models.
+Without it, helpers use the model of the chat. A model of another provider reads the
+brief and everything its helpers read. In `argentum chat` the module is under `/tools`.
+Only you can turn it on, at a terminal, never from `--json`, `--non-interactive` or a
+script.
+
+A run can start eight helpers. A helper that reads can make 16 requests and 40 tool
+calls, one that works 32 and 80, and each can use 400,000 tokens. At a limit it answers
+with what it has and says what is missing. Every request counts for your usage and
+limits, and stopping the run stops its helpers. A helper cannot start helpers.
 
 ## Inspect and recover
 

@@ -358,7 +358,7 @@ struct ToolAccumulator {
 
 fn safe_purpose(value: &str) -> String {
     match value {
-        "main_generation" | "compaction_tools_disabled" => value.into(),
+        "main_generation" | "compaction_tools_disabled" | "helper_generation" => value.into(),
         _ => "other".into(),
     }
 }
@@ -1606,6 +1606,7 @@ mod tests {
                 summary: canaries[4].into(),
                 result: ToolResultState::Running,
                 duration_ms: None,
+                within: None,
             }),
         );
         append(
@@ -1619,6 +1620,7 @@ mod tests {
                 summary: canaries[5].into(),
                 result: ToolResultState::Failed,
                 duration_ms: Some(9),
+                within: None,
             }),
         );
         let approval = Uuid::new_v4();
@@ -1888,6 +1890,7 @@ mod tests {
                 summary: "PRIVATE_READ_PATH_CANARY".into(),
                 result: ToolResultState::Running,
                 duration_ms: None,
+                within: None,
             }),
         );
         append(
@@ -1901,6 +1904,7 @@ mod tests {
                 summary: "PRIVATE_READ_OUTPUT_CANARY".into(),
                 result: ToolResultState::Succeeded,
                 duration_ms: Some(2),
+                within: None,
             }),
         );
         append(

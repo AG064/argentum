@@ -258,6 +258,7 @@ fn a_message_shows_at_once_and_the_stored_chat_moves_nothing() {
         summary: "src/import.rs".into(),
         result,
         duration_ms: Some(3),
+        within: None,
     };
     let mark = format!("{}{}", thought_mark(1200), tool_mark(0, &call.to_string()));
     stage.event(think(run, "Read it".into()));

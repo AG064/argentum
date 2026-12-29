@@ -249,6 +249,7 @@ impl RuntimeService {
                     ToolResultState::Failed
                 },
                 duration_ms: Some(0),
+                within: None,
             }),
         ] {
             if let Err(error) = self.emit_for_run(event, request.run_id) {

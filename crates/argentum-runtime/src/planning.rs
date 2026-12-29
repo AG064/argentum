@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use argentum_domain::context_budget::ModelBudget;
-use argentum_domain::model_tiers::{ModelStep, PlanModel, StepModelChoice};
+use argentum_domain::model_tiers::{ChosenModel, ModelStep, StepModelChoice};
 use argentum_domain::session_work::ChatPlan;
 use argentum_domain::{ProviderProfile, RunId, SessionId, ToolDescriptor, ToolRisk};
 use argentum_providers::{ModelToolCall, ModelToolDefinition, ModelToolResult};
@@ -26,7 +26,7 @@ pub(super) const GUIDANCE: &str = "\nThe owner wants a plan before any work. Thi
 
 /// The runs that only plan now, with the model that was chosen for plans if it is not
 /// the session's own.
-pub(super) type Planning = Arc<Mutex<BTreeMap<RunId, Option<PlanModel>>>>;
+pub(super) type Planning = Arc<Mutex<BTreeMap<RunId, Option<ChosenModel>>>>;
 
 /// Ends the planning of a run however the run ends.
 pub(super) struct PlanGuard {
@@ -43,7 +43,7 @@ impl Drop for PlanGuard {
 }
 
 /// What a run that plans can use: what only reads, and nothing it does not know.
-fn only_reads(descriptor: &ToolDescriptor) -> bool {
+pub(super) fn only_reads(descriptor: &ToolDescriptor) -> bool {
     matches!(descriptor.risk, ToolRisk::ReadOnly | ToolRisk::GitRead)
 }
 
@@ -71,9 +71,9 @@ impl RuntimeService {
         Ok(true)
     }
 
-    pub(super) fn set_plan_model(&self, model: Option<PlanModel>) -> Result<(), RuntimeError> {
+    pub(super) fn set_plan_model(&self, model: Option<ChosenModel>) -> Result<(), RuntimeError> {
         let notice = match &model {
-            Some(model) if self.plan_profile(model)?.is_none() => (
+            Some(model) if self.chosen_profile(model)?.is_none() => (
                 "The model for plans is on a provider that is not set up.".to_owned(),
                 true,
             ),
@@ -86,8 +86,11 @@ impl RuntimeService {
         self.publish_model_tiers(Some(notice))
     }
 
-    /// The profile that a model for plans is on, with that model.
-    fn plan_profile(&self, model: &PlanModel) -> Result<Option<ProviderProfile>, RuntimeError> {
+    /// The profile that a chosen model is on, with that model.
+    pub(super) fn chosen_profile(
+        &self,
+        model: &ChosenModel,
+    ) -> Result<Option<ProviderProfile>, RuntimeError> {
         Ok(self
             .store
             .provider_profiles(self.project_id)?
@@ -100,9 +103,12 @@ impl RuntimeService {
             }))
     }
 
-    /// Limits for a model that makes plans. The profile's own stored limits belong to
+    /// Limits for a chosen model. The profile's own stored limits belong to
     /// its default model and stay as they are.
-    fn plan_budget(&self, profile: &ProviderProfile) -> Result<ModelBudget, RuntimeError> {
+    pub(super) fn chosen_budget(
+        &self,
+        profile: &ProviderProfile,
+    ) -> Result<ModelBudget, RuntimeError> {
         if let Ok(Some(stored)) = self.store.model_budget(self.project_id, profile) {
             if self.validate_model_budget(profile, &stored).is_ok() {
                 return Ok(stored);
@@ -111,7 +117,7 @@ impl RuntimeService {
         let mut budget =
             self.automatic_model_budget(profile)?
                 .ok_or(RuntimeError::ContextBudget(
-                    "the context size of the model for plans is not known",
+                    "the context size of the chosen model is not known",
                 ))?;
         // The same model has the same limits, so a later check finds them unchanged.
         budget.revision = uuid::Uuid::from_u128(1);
@@ -156,7 +162,7 @@ impl RuntimeService {
     }
 
     /// The model for plans, in a run that plans with it.
-    pub(super) fn plans_with(&self, run_id: RunId) -> Result<Option<PlanModel>, RuntimeError> {
+    pub(super) fn plans_with(&self, run_id: RunId) -> Result<Option<ChosenModel>, RuntimeError> {
         Ok(self
             .planning
             .lock()
@@ -174,7 +180,7 @@ impl RuntimeService {
         let profile = self
             .profile_for_run(Some(run_id))?
             .ok_or(RuntimeError::PlanModelMissing)?;
-        let budget = self.plan_budget(&profile)?;
+        let budget = self.chosen_budget(&profile)?;
         Ok((profile, budget))
     }
 
@@ -188,7 +194,7 @@ impl RuntimeService {
             .transpose()?
             .flatten()
         {
-            Some(model) => self.plan_profile(&model),
+            Some(model) => self.chosen_profile(&model),
             None => Ok(self.store.selected_provider_profile(self.project_id)?),
         }
     }
@@ -204,7 +210,7 @@ impl RuntimeService {
             .transpose()?
             .flatten()
         {
-            Some(_) => self.plan_budget(profile).map(Some),
+            Some(_) => self.chosen_budget(profile).map(Some),
             None => Ok(self.store.model_budget(self.project_id, profile)?),
         }
     }
@@ -252,7 +258,7 @@ impl RuntimeService {
         if self.plans(run_id)? {
             let known = self.tools.descriptors();
             tools.retain(|tool| match tool.name.as_str() {
-                plan::ASK_TOOL_ID | super::delegation::TOOL_ID => true,
+                plan::ASK_TOOL_ID | argentum_domain::helpers::HELPER_TOOL => true,
                 // Skills are read through it. Everything else it does is refused.
                 "extension" => true,
                 name => known

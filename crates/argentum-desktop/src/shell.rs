@@ -1135,6 +1135,21 @@ impl Shell {
         self.rush = false;
     }
 
+    /// Runs a sample up to where three helpers work.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn show_helpers(&mut self, cx: &mut Context<Self>) {
+        self.show_session(4, cx);
+        if let Link::Stage(stage) = &mut self.link {
+            stage.hold_helpers();
+        }
+        self.rush = true;
+        self.desk.send(crate::sample::ASKED_FOR_HELPERS, now_ms());
+        self.settle(cx);
+        self.rush = false;
+        self.chat.update(cx, |chat, cx| chat.go_to_end(cx));
+        cx.notify();
+    }
+
     /// As if the question had been there for a while.
     #[cfg(any(test, feature = "pictures"))]
     pub fn wait_to_answer(&mut self) {

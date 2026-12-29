@@ -306,6 +306,11 @@ fn a_module_says_what_its_manifest_says() {
                 .iter()
                 .map(|tool| (tool.title, tool.requires_approval))
                 .collect();
+            if module.id == argentum_domain::modules::HELPERS.id {
+                // The run itself offers its tool, so the manifest has none.
+                assert!(theirs.is_empty() && matches!(tools[..], [(_, false)]));
+                continue;
+            }
             assert_eq!(tools, theirs, "{}", module.id);
         }
     }

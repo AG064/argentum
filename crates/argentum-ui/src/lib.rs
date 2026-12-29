@@ -10699,6 +10699,7 @@ mod tests {
                 summary: format!("part{step}.rs"),
                 result: ToolResultState::Running,
                 duration_ms: None,
+                within: None,
             };
             ui.apply_event(&AppEvent::ToolStarted(started.clone()));
             check("tool started");
@@ -11905,6 +11906,7 @@ Second grows
                 summary: "file".into(),
                 result: ToolResultState::Succeeded,
                 duration_ms: None,
+                within: None,
             };
             activity.finish(&trace, "Read file");
             ids.push(trace.id.to_string());

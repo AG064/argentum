@@ -11,6 +11,7 @@ mod sheet;
 
 use argentum_view::{
     desk::{Order, widgets::WIDGETS},
+    domain::helpers::HELPERS_CAPABILITY,
     hooks::HOOKS,
     market::{By, ENGINE, Item, Kind, Need, Refused, Review, Shelf, Text, Variant},
     settings::Place,
@@ -119,6 +120,7 @@ fn settings_of(item: &str) -> Option<Place> {
         "module.read-aloud" => Some(Place::Voice),
         "module.learn-corrections" => Some(Place::Corrections),
         WIDGETS => Some(Place::Widgets),
+        HELPERS_CAPABILITY => Some(Place::Models),
         HOOKS => Some(Place::Hooks),
         ENGINE => Some(Place::LocalModels),
         _ => None,

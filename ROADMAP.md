@@ -374,7 +374,9 @@ What 0.1.5 started on model use and speed, and what is left of it.
 Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 
 - **Helpers:** the agent can hand part of a task to a helper with its own
-  context window and budget, and gets back only the result.
+  context window and budget, and gets back only the result. Done: the Helpers module,
+  off until you turn it on. Helpers that read work side by side, and one that writes or
+  runs commands works alone and asks like the agent does.
 - **Rewind:** from any message, go back with its files and conversation, the
   conversation only, or the files only, then edit that prompt and send it again.
   Changes made by shell commands cannot be restored, and the menu says so.

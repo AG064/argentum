@@ -4453,12 +4453,12 @@ mod tests {
         assert!(builtin_descriptors
             .iter()
             .all(|descriptor| host_descriptors.contains(descriptor)));
-        // Beyond the built-ins, the host adds only the delegation tool and the
+        // Beyond the built-ins, the host adds only the helpers and the
         // agent module tools, and every module tool asks before it changes
         // something or reaches the network.
         assert!(host_descriptors.iter().all(|descriptor| {
             builtin_descriptors.contains(descriptor)
-                || descriptor.id == "delegate_readonly"
+                || descriptor.id == argentum_domain::helpers::HELPER_TOOL
                 || argentum_domain::modules::module_for_tool(&descriptor.id).is_some()
         }));
         for descriptor in host_descriptors.iter().filter(|descriptor| {

@@ -1729,7 +1729,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn readonly_delegation_is_visible_and_requires_physical_owner_confirmation() {
+    async fn helpers_are_visible_and_require_physical_owner_confirmation() {
         let root = tempfile::tempdir().unwrap();
         let mut host = CommandHost::start_composed(crate::HostConfig::in_memory(root.path()))
             .await
@@ -1743,18 +1743,10 @@ mod tests {
 
         open(&mut t, &local, menu::View::Tools).unwrap();
         assert!(state(&t).unwrap().entries.iter().any(|entry| {
-            entry.label == "Read-only delegated investigation [agent, disabled]"
-                && matches!(
-                    &entry.action,
-                    Action::Capability(id) if id == "model.delegate-readonly"
-                )
+            entry.label == "helper [disabled]"
+                && matches!(&entry.action, Action::Tool(id) if id == "helper")
         }));
-        dispatch(
-            &mut t,
-            &local,
-            &mut tasks,
-            Action::Capability("model.delegate-readonly".into()),
-        );
+        dispatch(&mut t, &local, &mut tasks, Action::Tool("helper".into()));
         let action = t.apply_input(InputEvent::Enter);
         dispatch_tui_action(&mut t, &local, &mut tasks, action);
         assert!(state(&t).unwrap().confirm.is_some());
@@ -1762,12 +1754,12 @@ mod tests {
             t.apply_input(InputEvent::ConfirmAccess(false)),
             TuiAction::Redraw
         );
-        assert!(!host.execution_policy().unwrap().capability_enabled["model.delegate-readonly"]);
+        assert!(!host.execution_policy().unwrap().capability_enabled["module.helpers"]);
 
         let action = t.apply_input(InputEvent::ConfirmAccess(true));
         dispatch_tui_action(&mut t, &local, &mut tasks, action);
         settle(&mut t, &local, &mut tasks).await;
-        assert!(host.execution_policy().unwrap().capability_enabled["model.delegate-readonly"]);
+        assert!(host.execution_policy().unwrap().capability_enabled["module.helpers"]);
         host.shutdown().await.unwrap();
     }
 }

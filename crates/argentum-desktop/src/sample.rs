@@ -5,6 +5,9 @@
 //! orders and sends the same reports, so the window cannot tell the difference.
 
 mod goal;
+mod help;
+#[cfg(any(test, feature = "pictures"))]
+pub use help::ASKED as ASKED_FOR_HELPERS;
 mod market;
 mod rewind;
 mod settings;
@@ -65,6 +68,8 @@ enum Beat {
     Edit(&'static [Edit]),
     /// The command, what it writes, and how long it works.
     Run(&'static str, &'static str, u64),
+    /// Helpers that work side by side.
+    Help(&'static [help::Part]),
     /// The next request to the model.
     Next,
 }
@@ -228,6 +233,8 @@ pub struct Stage {
     widgets: widgets::Shown,
     /// The chat that was opened last.
     selected: Option<SessionId>,
+    /// Runs end after so many events, for a picture of helpers that work.
+    stops_at: usize,
 }
 
 /// What comes back, each after a pause in milliseconds.
@@ -313,11 +320,13 @@ impl Stage {
             goals: goal::Goals::default(),
             widgets: widgets::Shown::default(),
             selected: None,
+            stops_at: 0,
         };
         for chat in 0..stage.chats.len() {
             stage.store(chat, ASKED_FIRST, FIRST_RUN, 125);
         }
         stage.store(1, ASKED_SECOND, SECOND_RUN, 72);
+        stage.store(4, help::ASKED, help::RUN, 58);
         stage.did(1, ActionKind::Staging, "Staged import.rs and 2 more");
         stage.did(
             1,
@@ -520,6 +529,10 @@ impl Stage {
                     }
                     continue;
                 }
+                Beat::Help(parts) => {
+                    self.help(chat, run, parts, (&mut out, &mut reasoning), text.len());
+                    continue;
+                }
                 Beat::Read(path) => ("read_text", path.to_owned(), 120, 12),
                 Beat::Search(what) => ("search_text", what.to_owned(), 180, 30),
                 Beat::Edit(edits) => {
@@ -545,6 +558,7 @@ impl Stage {
                 summary,
                 result: ToolResultState::Running,
                 duration_ms: None,
+                within: None,
             };
             if let (Beat::Run(command, ..), true) = (beat, ask) {
                 let id = Uuid::new_v4();
@@ -816,10 +830,17 @@ impl Stage {
         }
         let beats = if self.chats[chat].plan.is_some() {
             PLAN_RUN
+        } else if prompt == help::ASKED {
+            help::RUN
         } else {
             SECOND_RUN
         };
-        let (events, held) = self.play(chat, run, beats, true);
+        let (mut events, held) = self.play(chat, run, beats, true);
+        if self.stops_at > 0 {
+            events.truncate(self.stops_at);
+            script.extend(later(events));
+            return script;
+        }
         script.extend(later(events));
         if let Some(plan) = &mut self.chats[chat].plan {
             plan.ready = Some(run);
@@ -839,6 +860,12 @@ impl Stage {
         script.push(at_once(self.workspace(Some(id))));
         self.selected = Some(id);
         id
+    }
+
+    /// The next run stays where its helpers work.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn hold_helpers(&mut self) {
+        self.stops_at = 17;
     }
 
     /// Goes on with the command only, for a picture of a run that works.
