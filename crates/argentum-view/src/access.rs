@@ -139,7 +139,7 @@ impl Mode {
 }
 
 /// Tools the Verification mode can take on and stay what it is.
-const VERIFIES: [&str; 12] = [
+const VERIFIES: [&str; 11] = [
     "tool.list-directory",
     "tool.file-metadata",
     "tool.read-text",
@@ -150,7 +150,6 @@ const VERIFIES: [&str; 12] = [
     "tool.ui-inspect",
     "tool.app-inspect",
     "tool.edit-text",
-    "model.delegate-readonly",
     "verification.runner",
 ];
 
@@ -276,12 +275,6 @@ pub const TOOLS: &[Tool] = &[
         "Change the interface",
         ITSELF,
         Area::Change,
-    ),
-    tool(
-        "model.delegate-readonly",
-        "Send out a reading helper",
-        ITSELF,
-        Area::Read,
     ),
     module(
         "desktop.control",
@@ -423,6 +416,7 @@ mod tests {
             "module.read-aloud",
             "module.learn-corrections",
             "module.widgets",
+            "module.helpers",
         ];
         for known in snapshot.capabilities.iter().filter(|c| c.configurable) {
             assert!(

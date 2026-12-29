@@ -188,6 +188,7 @@ fn domain_events_render_session_stream_tools_and_approvals() {
         summary: "Read notes".into(),
         result: argentum_domain::ToolResultState::Running,
         duration_ms: None,
+        within: None,
     }));
     state.apply_event(AppEvent::ApprovalRequested(
         argentum_domain::ApprovalRequest {

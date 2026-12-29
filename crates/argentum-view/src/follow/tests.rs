@@ -15,6 +15,7 @@ fn trace(id: Uuid, tool: &str, summary: &str, result: ToolResultState) -> ToolTr
         summary: summary.into(),
         duration_ms: (result != ToolResultState::Running).then_some(1400),
         result,
+        within: None,
     }
 }
 
@@ -367,4 +368,117 @@ fn an_old_reply_keeps_its_calls_and_its_answer() {
         ]
     ));
     assert_eq!(turn.answer(), Some(2));
+}
+
+/// Two helpers work side by side. Each holds its own calls, watched or opened later.
+#[test]
+fn helpers_hold_what_they_did_and_what_they_answered() {
+    use ToolResultState::{Failed, Running, Succeeded};
+    let mut run = Run::default();
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let (read, write, shell) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    run.think("Two parts.");
+    for helper in [first, second] {
+        run.think(&tool_mark(0, &helper.to_string()));
+    }
+    let of = |helper, id, tool: &str, summary: &str, result| ToolTrace {
+        within: Some(helper),
+        ..trace(id, tool, summary, result)
+    };
+    let command = "cargo test\ncwd workspace root; timeout 1000 ms; environment none";
+    let edit = "Modified \"src/a.rs\"";
+    let events = [
+        trace(first, HELPER_TOOL, "Fix the import", Running),
+        trace(second, HELPER_TOOL, "Run the tests", Running),
+        of(first, read, "read_text", "src/a.rs", Running),
+        of(second, shell, "execute_shell", command, Running),
+        of(first, read, "read_text", "src/a.rs", Succeeded),
+        of(first, write, "edit_text", edit, Running),
+        of(second, shell, "execute_shell", command, Succeeded),
+        of(first, write, "edit_text", edit, Succeeded),
+        trace(
+            second,
+            HELPER_TOOL,
+            "Run the tests\n\nNo answer came.",
+            Failed,
+        ),
+        trace(
+            first,
+            HELPER_TOOL,
+            "Fix the import\n\nIt is **fixed**.",
+            Succeeded,
+        ),
+    ];
+    for event in events {
+        if event.result == Running {
+            run.follow.started(&mut run.turn, &event);
+        } else {
+            run.follow.finished(&mut run.turn, &event);
+            // Said twice, it still shows once.
+            run.follow.finished(&mut run.turn, &event);
+            run.traces.push(event);
+        }
+        run.check();
+    }
+    run.say("Done.");
+    let mut turn = run.compare();
+
+    let kinds = |turn: &Turn| -> Vec<&'static str> {
+        let kind = |(_, step): &(Key, Step)| match step {
+            Step::Thought { .. } => "thought",
+            Step::Said { .. } => "said",
+            Step::Looked(_) => "looked",
+            Step::Ran { .. } => "ran",
+            Step::Edited { .. } => "edited",
+            Step::Helped(_) => "helped",
+            Step::Told(_) | Step::Used { .. } => "other",
+        };
+        turn.steps().iter().map(kind).collect()
+    };
+    assert_eq!(kinds(&turn), ["thought", "helped", "helped", "said"]);
+    assert_eq!(turn.answer(), Some(3));
+    let key = |id: Uuid| Key(id.to_string());
+    let helper = turn.helper(&key(first)).unwrap();
+    assert_eq!(helper.prompt, "Fix the import");
+    assert_eq!(kinds(helper), ["looked", "edited", "said"]);
+    assert_eq!(helper.phase, crate::turn::Phase::Ended(Outcome::Done));
+    let helper = turn.helper(&key(second)).unwrap();
+    assert_eq!(kinds(helper), ["ran", "said"]);
+    assert_eq!(helper.phase, crate::turn::Phase::Ended(Outcome::Failed));
+
+    // What belongs to a call finds it, wherever it is.
+    assert!(turn.has(&key(shell)) && !turn.has(&key(Uuid::new_v4())));
+    turn.apply(Change::Output(key(shell), "ok".into()));
+    let ran = &turn.helper(&key(second)).unwrap().steps()[0].1;
+    assert!(matches!(ran, Step::Ran { output, .. } if output == "ok"));
+    assert!(turn.record("change", "src/a.rs", 5, 2) && turn.has_record("change"));
+    assert!(turn.lines("change", "+a"));
+    assert_eq!(turn.changed(), (5, 2));
+    assert_eq!(turn.edits(), [("src/a.rs", 5, 2)]);
+}
+
+/// A run that stops takes its helpers with it.
+#[test]
+fn a_helper_that_was_cut_off_does_not_go_on() {
+    let mut turn = Turn::new("Go");
+    let mut follow = Follow::default();
+    let helper = Uuid::new_v4();
+    let start = trace(helper, HELPER_TOOL, "Look around", ToolResultState::Running);
+    follow.started(&mut turn, &start);
+    let read = ToolTrace {
+        within: Some(helper),
+        ..trace(
+            Uuid::new_v4(),
+            "read_text",
+            "a.rs",
+            ToolResultState::Running,
+        )
+    };
+    follow.started(&mut turn, &read);
+    turn.apply(Change::Ended(Outcome::Stopped, 4));
+    let helper = turn.helper(&Key(helper.to_string())).unwrap();
+    assert_eq!(helper.phase, crate::turn::Phase::Ended(Outcome::Stopped));
+    assert!(
+        matches!(&helper.steps()[0].1, Step::Looked(all) if all[0].outcome == Outcome::Stopped)
+    );
 }

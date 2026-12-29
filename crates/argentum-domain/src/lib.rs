@@ -28,6 +28,7 @@ pub use reply_steps::{REASONING_STEP_BREAK, REASONING_STEP_MARK};
 pub use standing::{StandingApproval, StandingKind};
 pub mod drafts;
 pub mod goal_supervision;
+pub mod helpers;
 pub mod hooks;
 pub mod imports;
 pub mod learning;
@@ -2031,6 +2032,9 @@ pub struct ToolTrace {
     pub summary: String,
     pub result: ToolResultState,
     pub duration_ms: Option<u64>,
+    /// The helper that made this call. Without one the run made it itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<ToolCallId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3498,7 +3502,7 @@ pub enum AppCommand {
     /// The model that makes plans in this project, or the chat's own. Unlike a tier it
     /// can be on another provider, which then reads the chat.
     SetPlanModel {
-        model: Option<model_tiers::PlanModel>,
+        model: Option<model_tiers::ChosenModel>,
     },
     /// After how long the owner gets a recap on coming back to a session.
     SetRecapAfter {
@@ -4096,7 +4100,7 @@ pub enum AppEvent {
         #[serde(default)]
         selected_profile_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        plan_model: Option<model_tiers::PlanModel>,
+        plan_model: Option<model_tiers::ChosenModel>,
         #[serde(default)]
         recap_after: recap::RecapAfter,
         #[serde(default, skip_serializing_if = "Option::is_none")]

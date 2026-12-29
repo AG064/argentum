@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use argentum_view::{
     desk::Choice,
-    domain::{ThinkingMode, model_tiers::PlanModel},
+    domain::{ThinkingMode, model_tiers::ChosenModel},
     panel::Tab,
 };
 use gpui::{MouseButton, Stateful, uniform_list};
@@ -168,7 +168,7 @@ impl Shell {
     }
 
     /// Another model than the chat's makes the plan that is asked for next.
-    pub(super) fn planner<'a>(&self, cx: &'a App) -> Option<&'a PlanModel> {
+    pub(super) fn planner<'a>(&self, cx: &'a App) -> Option<&'a ChosenModel> {
         let planner = self.settings.read(cx).known().planner();
         planner.filter(|_| self.desk.plans_first())
     }
@@ -341,7 +341,7 @@ impl Shell {
     /// Another model makes the plans.
     #[cfg(feature = "pictures")]
     pub fn plan_with_for_picture(&mut self, cx: &mut Context<Self>) {
-        let model = argentum_view::domain::model_tiers::PlanModel {
+        let model = argentum_view::domain::model_tiers::ChosenModel {
             profile_id: "anthropic".into(),
             model: "claude-sonnet".into(),
         };

@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use argentum_domain::{UI_PANEL_WIDTH_RANGE, UI_SIDEBAR_WIDTH_RANGE};
+use argentum_domain::{helpers::HELPERS_CAPABILITY, UI_PANEL_WIDTH_RANGE, UI_SIDEBAR_WIDTH_RANGE};
 
 use crate::{
     market::ENGINE,
@@ -689,6 +689,28 @@ pub const SETTINGS: &[Setting] = &[
     .owner()
     .project(),
     setting(
+        "models.helpers",
+        Models,
+        "For each task",
+        "Helpers",
+        "subagents model delegate",
+        SAME,
+    )
+    .owner()
+    .project()
+    .needs(HELPERS_CAPABILITY),
+    setting(
+        "models.helpers-at-once",
+        Models,
+        "For each task",
+        "Helpers at the same time",
+        "subagents parallel side by side",
+        Kind::Choice(&[("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")]),
+    )
+    .owner()
+    .project()
+    .needs(HELPERS_CAPABILITY),
+    setting(
         "models.planning",
         Models,
         "For each task",
@@ -1044,6 +1066,7 @@ impl Setting {
             "models.thinking" => Value::is("high"),
             "models.chat" => Value::is(""),
             "models.recaps" => Value::is("4"),
+            "models.helpers-at-once" => Value::is("3"),
             "models.compact" => amount(i64::from(DEFAULT_COMPACT_PERCENT)),
             "usage.run-tokens" => amount(DEFAULT_MAX_TOKENS as i64),
             "usage.run-minutes" => amount((DEFAULT_MAX_SECONDS / 60) as i64),
@@ -1926,10 +1949,17 @@ mod tests {
         let mut book = Book::default();
         for setting in SETTINGS {
             let owner = setting.who == Who::Owner;
-            // Another provider would read the chat with the last of them.
-            let guarded = ["usage.run-", "tools.", "devices.", "web.", "models.plans"]
-                .iter()
-                .any(|start| setting.id.starts_with(start));
+            // Another provider would read the chat with one for plans or for helpers.
+            let guarded = [
+                "usage.run-",
+                "tools.",
+                "devices.",
+                "web.",
+                "models.plans",
+                "models.helpers",
+            ]
+            .iter()
+            .any(|start| setting.id.starts_with(start));
             assert_eq!(owner, guarded, "{}", setting.id);
             let refused = book.set(setting.id, setting.default(), By::Agent);
             assert_eq!(refused == Err(Refused::Owner), owner, "{}", setting.id);

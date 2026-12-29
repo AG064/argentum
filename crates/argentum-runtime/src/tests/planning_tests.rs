@@ -4,7 +4,7 @@
 //! A plan first, by one model, and then the work, by another one of another provider.
 
 use super::*;
-use argentum_domain::model_tiers::PlanModel;
+use argentum_domain::model_tiers::ChosenModel;
 use argentum_domain::session_work::ChatPlan;
 use serde_json::json;
 
@@ -134,7 +134,7 @@ impl Stage {
     async fn plan_with(&self, profile: &str, model: &str) {
         self.runtime
             .dispatch(AppCommand::SetPlanModel {
-                model: Some(PlanModel {
+                model: Some(ChosenModel {
                     profile_id: profile.into(),
                     model: model.into(),
                 }),

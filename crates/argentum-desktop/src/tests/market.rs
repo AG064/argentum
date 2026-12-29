@@ -10,7 +10,7 @@ use argentum_view::{market::PROGRAMS, settings::Place};
 use super::Desk;
 
 impl Desk {
-    fn on(&mut self, id: &'static str) -> bool {
+    pub(super) fn on(&mut self, id: &'static str) -> bool {
         self.shell(|shell, _, cx| shell.shelf().read(cx).is_on(id))
     }
 

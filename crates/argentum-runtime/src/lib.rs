@@ -70,10 +70,10 @@ mod undo;
 pub use presentation::AccessReview;
 use tool_feedback::{FeedbackIssue, PreflightCode};
 mod compaction;
-mod delegation;
 mod goal_accounting;
 mod goal_report;
 mod goal_supervision;
+mod helpers;
 pub mod instructions;
 mod plan;
 mod planning;
@@ -319,28 +319,6 @@ pub enum RuntimeError {
     ToolLoopLimit,
     #[error("the model asked for the same tool calls four rounds in a row, so the run stopped")]
     RepeatedToolCalls,
-    #[error(
-        "delegated_readonly_allowance_exhausted: no further child or parent inference was dispatched"
-    )]
-    DelegationAllowanceExhausted,
-    #[error(
-        "delegated_readonly_usage_unresolved: dispatched child usage is unavailable or conflicting; no further inference was dispatched"
-    )]
-    DelegationUsageUnresolved,
-    #[error(
-        "delegated_readonly_timed_out: cancellation was initiated and the owned child request was drained"
-    )]
-    DelegationTimedOut,
-    #[error("delegated_readonly_result_too_large: the parent-facing result exceeded 16 KiB")]
-    DelegationResultTooLarge,
-    #[error(
-        "delegated_readonly_source_unavailable: a contributing source is no longer eligible for disclosure"
-    )]
-    DelegationSourceUnavailable,
-    #[error(
-        "delegated_readonly_ownership_unsettled: the parent cannot settle while its child is active"
-    )]
-    DelegationOwnershipUnsettled,
     #[error(
         "repeated_tool_rejection: three consecutive calls failed for the same operation and target ({0}); the run stopped without retrying that failure further"
     )]
@@ -595,7 +573,7 @@ const MAX_TRACKED_RUN_TOOL_LIMITS: usize = 64;
 const MAX_MODEL_TOOL_RESULT_BYTES: usize = argentum_domain::text_contract::MAX_TEXT_RESULT_BYTES;
 const MAX_MODEL_CONTEXT_CACHE_ENTRIES: usize = 16_384;
 const MAX_SKILL_SYSTEM_BYTES: usize = 128 * 1024;
-/// The whole request of a delegated worker, which keeps the base bounds. A
+/// The whole request of a helper, which keeps the base bounds. A
 /// session's own requests use `HistoryBounds::request_bytes`.
 const MAX_MODEL_CONTEXT_PROJECTION_BYTES: usize = 768 * 1024;
 const MAX_CACHED_PROVIDER_CATALOGS: usize = 256;
@@ -678,7 +656,7 @@ pub struct RuntimeService {
     module_run_leases: Arc<Mutex<BTreeMap<RunId, argentum_harness::ServiceRunLease>>>,
     trajectory_enabled: Arc<AtomicBool>,
     steering: Arc<Mutex<steering::SteeringControl>>,
-    delegation: Arc<Mutex<delegation::DelegationControl>>,
+    helpers: Arc<Mutex<helpers::HelperControl>>,
 }
 
 struct RuntimeHarnessLifecycle {
@@ -784,6 +762,14 @@ enum ModelToolStep {
     /// A read-only call that passed every check and is ready to run. The
     /// round runs it with the other consecutive reads, then settles it.
     Read(Box<PlannedRead>),
+    /// A helper that was accepted. The round lets it work beside the others.
+    Helper(Box<helpers::PlannedHelper>),
+}
+
+/// What waits for its round, to run beside others.
+enum Planned {
+    Read(Box<PlannedRead>),
+    Helper(Box<helpers::PlannedHelper>),
 }
 
 /// Most read-only tool calls one model round runs at the same time.
@@ -799,11 +785,11 @@ struct PlannedRead {
     enforce_execution_snapshot: bool,
 }
 
-/// A queued read and the call it answers, kept until its round settles it.
+/// A queued read or helper and the call it answers, kept until its round settles it.
 struct QueuedToolCall {
     call: ModelToolCall,
     runtime_call_id: Uuid,
-    plan: PlannedRead,
+    plan: Planned,
 }
 
 /// What one model round has recorded so far, in call order.
@@ -828,6 +814,7 @@ fn parallel_read_tool_name(name: &str) -> bool {
             | "read_output"
             | argentum_domain::modules::WEB_FETCH_TOOL
             | argentum_domain::modules::WEB_SEARCH_TOOL
+            | argentum_domain::helpers::HELPER_TOOL
     )
 }
 
@@ -858,7 +845,7 @@ async fn run_in_order<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output>
 }
 
 /// Tool failures the model can act on. They answer the call and the run goes
-/// on. Everything else, such as cancellation, an exhausted goal or delegation
+/// on. Everything else, such as cancellation, an exhausted goal
 /// budget, a storage or integrity failure, shutdown, or an approval with
 /// nobody to answer it, still ends the run.
 fn tool_failure_reaches_model(error: &RuntimeError) -> bool {
@@ -882,9 +869,6 @@ fn tool_failure_reaches_model(error: &RuntimeError) -> bool {
         | RuntimeError::ToolBindingUnavailable
         | RuntimeError::RestoreBusy
         | RuntimeError::RestoreSnapshotUnavailable
-        | RuntimeError::DelegationTimedOut
-        | RuntimeError::DelegationResultTooLarge
-        | RuntimeError::DelegationSourceUnavailable
         | RuntimeError::UnknownModule
         | RuntimeError::ModuleNotInstalled
         | RuntimeError::ModuleBusy
@@ -1180,7 +1164,7 @@ impl RuntimeService {
             module_run_leases: Arc::new(Mutex::new(BTreeMap::new())),
             trajectory_enabled: Arc::new(AtomicBool::new(true)),
             steering: Arc::new(Mutex::new(steering::SteeringControl::default())),
-            delegation: Arc::new(Mutex::new(delegation::DelegationControl::default())),
+            helpers: Arc::default(),
             #[cfg(feature = "extensions")]
             extension_owner: Arc::default(),
         };
@@ -1259,7 +1243,7 @@ impl RuntimeService {
             module_run_leases: Arc::new(Mutex::new(BTreeMap::new())),
             trajectory_enabled: Arc::new(AtomicBool::new(true)),
             steering: Arc::new(Mutex::new(steering::SteeringControl::default())),
-            delegation: Arc::new(Mutex::new(delegation::DelegationControl::default())),
+            helpers: Arc::default(),
             #[cfg(feature = "extensions")]
             extension_owner: Arc::default(),
         })
@@ -5829,10 +5813,7 @@ impl RuntimeService {
         } else {
             result
         };
-        let result = match self.settle_delegation(run_id) {
-            Ok(()) => result,
-            Err(error) => Err(error),
-        };
+        self.forget_helpers(run_id);
         self.tools
             .process_jobs()
             .settle_run(run_id)
@@ -6007,7 +5988,8 @@ impl RuntimeService {
                 let tokens_used = stream
                     .turn_total
                     .input_tokens
-                    .saturating_add(stream.turn_total.output_tokens);
+                    .saturating_add(stream.turn_total.output_tokens)
+                    .saturating_add(self.helper_tokens(context.run_id));
                 let elapsed_seconds = run_started.elapsed().as_secs();
                 match argentum_domain::run_budget::exhausted(&run_budget, tokens_used, elapsed_seconds) {
                     Some(argentum_domain::run_budget::BudgetKind::Tokens) => {
@@ -7223,6 +7205,7 @@ impl RuntimeService {
                                     .into(),
                                 result: ToolResultState::NotExecuted,
                                 duration_ms: Some(0),
+                                within: None,
                             }),
                             context.run_id,
                         )?;
@@ -7255,13 +7238,11 @@ impl RuntimeService {
                             context
                                 .enforce_execution_snapshot
                                 .then_some(&context.catalog_policy),
-                            Some(provider.clone()),
                             Some((
                                 &context.profile,
                                 &context.capability_identity,
                                 context.runtime_capability_evidence.as_deref(),
                             )),
-                            true,
                         ),
                     )
                     .await;
@@ -7272,8 +7253,38 @@ impl RuntimeService {
                         Ok(ModelToolStep::Read(planned)) => queued.push(QueuedToolCall {
                             call: call.clone(),
                             runtime_call_id,
-                            plan: *planned,
+                            plan: Planned::Read(planned),
                         }),
+                        Ok(ModelToolStep::Helper(planned)) => {
+                            // One that changes something works after everything
+                            // that was called before it, and alone.
+                            let alone = planned.work;
+                            if alone {
+                                self.run_queued_reads(
+                                    &context,
+                                    &mut queued,
+                                    &mut round,
+                                    &mut rejected_streak,
+                                    &mut last_rejection,
+                                )
+                                .await?;
+                            }
+                            queued.push(QueuedToolCall {
+                                call: call.clone(),
+                                runtime_call_id,
+                                plan: Planned::Helper(planned),
+                            });
+                            if alone {
+                                self.run_queued_reads(
+                                    &context,
+                                    &mut queued,
+                                    &mut round,
+                                    &mut rejected_streak,
+                                    &mut last_rejection,
+                                )
+                                .await?;
+                            }
+                        }
                         outcome => {
                             self.run_queued_reads(
                                 &context,
@@ -7365,7 +7376,7 @@ impl RuntimeService {
         })
     }
 
-    /// Runs the queued reads of a round at the same time, at most
+    /// Runs the queued reads and helpers of a round at the same time, at most
     /// `MAX_PARALLEL_READS` at once, then settles each one in call order.
     async fn run_queued_reads(
         &self,
@@ -7381,11 +7392,22 @@ impl RuntimeService {
         let batch = std::mem::take(queued);
         let mut calls = Vec::with_capacity(batch.len());
         let mut executions = Vec::with_capacity(batch.len());
+        let helpers = batch
+            .iter()
+            .any(|item| matches!(item.plan, Planned::Helper(_)));
         for item in batch {
             calls.push((item.call, item.runtime_call_id));
-            executions.push(self.run_planned_read(item.plan, &context.cancellation));
+            executions.push(self.run_planned(item.plan, &context.cancellation));
         }
+        let request = if helpers {
+            Some(self.begin_helpers(context.run_id)?)
+        } else {
+            None
+        };
         let steps = run_in_order(executions).await;
+        if let Some(request) = request {
+            self.end_helpers(context.run_id, request)?;
+        }
         for ((call, runtime_call_id), step) in calls.iter().zip(steps) {
             self.settle_tool_step(
                 context,
@@ -7398,6 +7420,17 @@ impl RuntimeService {
             )?;
         }
         Ok(())
+    }
+
+    async fn run_planned(
+        &self,
+        plan: Planned,
+        cancellation: &CancellationToken,
+    ) -> Result<ModelToolStep, RuntimeError> {
+        match plan {
+            Planned::Read(plan) => self.run_planned_read(*plan, cancellation).await,
+            Planned::Helper(plan) => self.run_helper(*plan, cancellation).await,
+        }
     }
 
     /// Runs one checked read-only call. Its checks ran before it was queued;
@@ -7540,8 +7573,8 @@ impl RuntimeService {
                 );
                 round.settlement = Some(Err(error_value));
             }
-            Ok(ModelToolStep::Read(_)) => {
-                unreachable!("a read is run by its round before it is settled")
+            Ok(ModelToolStep::Read(_) | ModelToolStep::Helper(_)) => {
+                unreachable!("a read or a helper is run by its round before it is settled")
             }
         }
         Ok(())
@@ -7693,7 +7726,9 @@ The reply stream broke. Retrying (attempt {} of {}).
                     }
                     return match provider_result {
                         Ok(()) if round.completed => {
-                            self.publish_local_timing(context, request_id, provider, started, &mut round);
+                            if purpose != helpers::PURPOSE {
+                                self.publish_local_timing(context, request_id, provider, started, &mut round);
+                            }
                             Ok(ModelRound::Completed {
                             text: round.text,
                             reasoning: round.reasoning,
@@ -7795,7 +7830,8 @@ The reply stream broke. Retrying (attempt {} of {}).
         publish_deltas: bool,
     ) -> Result<(), RuntimeError> {
         stream.attempt_had_response_events = true;
-        if !round.completed {
+        // Helpers share one record, because several of them ask at the same time.
+        if !round.completed && purpose != helpers::PURPOSE {
             self.store.mark_run_request(
                 context.run_id,
                 request_id,
@@ -7956,6 +7992,10 @@ The reply stream broke. Retrying (attempt {} of {}).
                     .into());
                 }
                 round.usage_seen = true;
+                if purpose == helpers::PURPOSE {
+                    // It says nothing about how full the chat is.
+                    return self.record_helper_usage(context, stream);
+                }
                 let usage = DomainModelUsage {
                     input_tokens: usage.input_tokens,
                     output_tokens: usage.output_tokens,
@@ -8116,10 +8156,11 @@ The reply stream broke. Retrying (attempt {} of {}).
                     definition
                 })
                 .collect::<Vec<_>>();
-            if profile.is_some_and(|profile| profile.kind == ProviderKind::OpenAiCompatible)
-                && harness.capability_is_enabled(policy, delegation::CAPABILITY_ID)
+            if !definitions.is_empty()
+                && harness
+                    .capability_is_enabled(policy, argentum_domain::helpers::HELPERS_CAPABILITY)
             {
-                definitions.push(delegation::tool_definition());
+                definitions.push(helpers::tool_definition());
             }
             // The plan and question tools only inform the owner, so every run
             // that has tools gets them, and the context preview counts them.
@@ -8172,13 +8213,11 @@ The reply stream broke. Retrying (attempt {} of {}).
         cancellation: &CancellationToken,
         instruction_run: &mut instructions::InstructionRun,
         expected_policy: Option<&HarnessExecutionPolicy>,
-        provider: Option<Arc<dyn argentum_providers::ModelProvider>>,
         expected_provider: Option<(
             &ProviderProfile,
             &argentum_providers::ProviderCapabilityIdentity,
             Option<&str>,
         )>,
-        defer_reads: bool,
     ) -> Result<ModelToolStep, RuntimeError> {
         let _activity = self
             .context_activity
@@ -8250,41 +8289,8 @@ The reply stream broke. Retrying (attempt {} of {}).
                 self.record_agent_plan(invocation.run_id, &call)?,
             ));
         }
-        if call.name == delegation::TOOL_ID {
-            let enabled = self.with_harness(|harness| {
-                harness.capability_is_enabled(&policy, delegation::CAPABILITY_ID)
-            });
-            if !enabled {
-                return Ok(ModelToolStep::Ready(delegation::unavailable_result(
-                    call.id,
-                    "delegation is disabled by the selected execution policy",
-                )));
-            }
-            let Some((profile, identity, runtime_evidence)) = expected_provider else {
-                return Ok(ModelToolStep::Ready(delegation::unavailable_result(
-                    call.id,
-                    "delegation requires an active parent provider binding",
-                )));
-            };
-            let Some(provider) = provider else {
-                return Ok(ModelToolStep::Ready(delegation::unavailable_result(
-                    call.id,
-                    "delegation requires the active parent provider client",
-                )));
-            };
-            self.steering_tool_execution_started(invocation.run_id, true)?;
-            return self
-                .execute_delegate_readonly(
-                    invocation,
-                    call,
-                    provider,
-                    cancellation,
-                    &policy,
-                    profile,
-                    identity,
-                    runtime_evidence,
-                )
-                .await;
+        if call.name == argentum_domain::helpers::HELPER_TOOL {
+            return self.plan_helper(invocation, call, expected_provider, &policy);
         }
         let mut input = match parse_model_tool_input(&call) {
             Ok(input) => input,
@@ -8338,6 +8344,10 @@ The reply stream broke. Retrying (attempt {} of {}).
         // A run that plans changes nothing, whatever the permissions are.
         if self.tool_waits(invocation.run_id, &descriptor)? {
             return Ok(ModelToolStep::Ready(Self::waits_for_work(&call)));
+        }
+        // Nor does a helper that was started only to read.
+        if self.helper_waits(invocation.call_id, &descriptor)? {
+            return Ok(ModelToolStep::Ready(Self::helper_only_reads(&call)));
         }
         match self.ensure_tool_enabled_for_policy(&descriptor, &policy) {
             Ok(()) => {}
@@ -8449,7 +8459,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         if !authorization.prompt && !authorization.try_without_grant {
             // A read-only call with no approval waits for its round, which runs
             // the consecutive reads at the same time. Its checks have all run.
-            if defer_reads && parallel_read_input(&request.input) {
+            if parallel_read_input(&request.input) {
                 return Ok(ModelToolStep::Read(Box::new(PlannedRead {
                     request,
                     provider_call_id: call.id,
@@ -8946,6 +8956,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                     summary: approval.target,
                     result: ToolResultState::Cancelled,
                     duration_ms: Some(0),
+                    within: None,
                 }),
             ] {
                 if let Err(error_value) = self.emit_for_run(event, run_id) {
@@ -9113,6 +9124,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         session_id: Option<SessionId>,
         run_id: Option<RunId>,
     ) -> Result<(), RuntimeError> {
+        let event = self.with_its_helper(event);
         if self.diagnostics.enabled()
             && !matches!(
                 &event,
@@ -9205,7 +9217,7 @@ The reply stream broke. Retrying (attempt {} of {}).
 
     pub fn tool_descriptors(&self) -> Vec<ToolDescriptor> {
         let mut descriptors = self.tools.descriptors();
-        descriptors.push(delegation::tool_descriptor());
+        descriptors.push(helpers::tool_descriptor());
         descriptors
     }
 
@@ -9598,6 +9610,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                 ToolResultState::Failed
             },
             duration_ms: Some(0),
+            within: None,
         }))?;
         Ok(ModelToolStep::Ready(ModelToolResult {
             images: Default::default(),
@@ -10746,6 +10759,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                     summary: approval.target,
                     result: ToolResultState::Cancelled,
                     duration_ms: Some(0),
+                    within: None,
                 }),
                 request.run_id,
             )?;
@@ -10772,6 +10786,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                     summary: approval.target,
                     result: ToolResultState::Cancelled,
                     duration_ms: Some(0),
+                    within: None,
                 }),
                 request.run_id,
             )?;
@@ -10816,6 +10831,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                         summary: approval.target,
                         result: ToolResultState::Cancelled,
                         duration_ms: Some(0),
+                        within: None,
                     }),
                     request.run_id,
                 )?;
@@ -10955,6 +10971,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             summary: approval.target,
             result: ToolResultState::Failed,
             duration_ms: Some(0),
+            within: None,
         }))?;
         match continuation {
             PendingToolContinuation::Manual => {
@@ -11260,6 +11277,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                 summary: mutation_summary(&bindings, false).unwrap_or_else(|| target.clone()),
                 result: ToolResultState::Running,
                 duration_ms: None,
+                within: None,
             };
             self.publish_transient(AppEvent::ToolActivity {
                 run_id: request.run_id,
@@ -11531,6 +11549,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             summary,
             result: trace_state,
             duration_ms: Some(duration_ms),
+            within: None,
         }))?;
 
         let audit = ExecutionAuditRecord {
@@ -15552,11 +15571,11 @@ mod tests {
     mod approval_tests;
     mod aside_tests;
     mod compaction_accounting_tests;
-    mod delegation_tests;
     mod endless_session_tests;
     mod goal_composer_tests;
     mod goal_freshness_tests;
     mod grant_lookup_tests;
+    mod helper_tests;
     mod hook_tests;
     mod learning_tests;
     mod local_contained_tests;
@@ -17417,8 +17436,6 @@ mod tests {
                 &mut instruction_run,
                 Some(&expected),
                 None,
-                None,
-                false,
             )
             .await;
 

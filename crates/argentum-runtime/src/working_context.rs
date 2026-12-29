@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
+use argentum_domain::helpers::HELPER_TOOL;
 use argentum_domain::working_context::{
     ContextGroup, GroupBody, HistoryBounds, Observation, ObservationState, Retention,
     MAX_GROUP_BYTES, MAX_HISTORY_BYTES, MAX_RECORD_BYTES, MAX_RESULT_BYTES, PROJECTION_VERSION,
@@ -1102,7 +1103,7 @@ impl RuntimeService {
             "apply_patch",
             "execute_shell",
             "execute_argv",
-            super::delegation::TOOL_ID,
+            HELPER_TOOL,
         ];
         let allowed = TEXT_TOOLS
             .into_iter()
@@ -1654,8 +1655,9 @@ impl RuntimeService {
 
     pub(super) fn context_tool_allowed(&self, tool: &str, policy: &HarnessExecutionPolicy) -> bool {
         self.with_harness(|harness| {
-            (tool == super::delegation::TOOL_ID
-                && harness.capability_is_enabled(policy, super::delegation::CAPABILITY_ID))
+            (tool == HELPER_TOOL
+                && harness
+                    .capability_is_enabled(policy, argentum_domain::helpers::HELPERS_CAPABILITY))
                 || self.tools.descriptors().iter().any(|descriptor| {
                     descriptor.id == tool
                         && harness.capability_is_enabled(policy, &descriptor.capability_id)
@@ -1729,33 +1731,18 @@ impl RuntimeService {
         if observation.result.is_none() && observation.arguments == "{}" {
             return self.context_tool_allowed("read_text", policy);
         }
-        if observation.tool == super::delegation::TOOL_ID {
-            if !self
-                .store
-                .selected_provider_profile(self.project_id)
-                .ok()
-                .flatten()
-                .is_some_and(|profile| {
-                    profile.kind == argentum_domain::ProviderKind::OpenAiCompatible
-                })
-            {
-                return false;
-            }
-            let Some(result) = observation.result.as_deref() else {
-                return false;
-            };
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(result) else {
-                return false;
-            };
-            return value
-                .get("references")
-                .and_then(|references| references.as_array())
-                .is_some_and(|references| {
-                    references.iter().all(|reference| {
-                        reference
-                            .get("path")
-                            .and_then(|path| path.as_str())
-                            .is_some_and(|path| self.context_path_allowed(path, policy))
+        // Its answer is made of what it read, so it is kept as long as all of that is.
+        if observation.tool == HELPER_TOOL {
+            return observation
+                .result
+                .as_deref()
+                .and_then(super::helpers::sources)
+                .is_some_and(|sources| {
+                    sources.iter().all(|(tool, path)| {
+                        self.context_tool_allowed(tool, policy)
+                            && path
+                                .as_deref()
+                                .is_none_or(|path| self.context_path_allowed(path, policy))
                     })
                 });
         }
@@ -1893,13 +1880,16 @@ impl RuntimeService {
         let Some(result) = result else {
             return Ok(observation);
         };
-        if let Some((arguments, retained)) =
-            super::delegation::retained_parent_observation(call, result)
-        {
-            observation.state = ObservationState::ResultAvailable;
-            observation.arguments = arguments;
-            observation.retention = Retention::Redacted;
-            observation.result = Some(retained);
+        if call.name == HELPER_TOOL {
+            match super::helpers::retained(call, result) {
+                Some((arguments, retained)) => {
+                    observation.state = ObservationState::ResultAvailable;
+                    observation.arguments = arguments;
+                    observation.retention = Retention::Redacted;
+                    observation.result = Some(retained);
+                }
+                None => observation.retention = Retention::OmittedPolicy,
+            }
             return Ok(observation);
         }
         if observation
@@ -2162,37 +2152,6 @@ impl RuntimeService {
                 != Some(change)
             {
                 return Ok(false);
-            }
-        }
-        if observation.tool == super::delegation::TOOL_ID {
-            let Some(body) = observation.result.as_deref() else {
-                return Ok(false);
-            };
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
-                return Ok(false);
-            };
-            let Some(references) = value.get("references").and_then(|value| value.as_array())
-            else {
-                return Ok(false);
-            };
-            for reference in references {
-                let Some(tool) = reference.get("tool").and_then(|value| value.as_str()) else {
-                    return Ok(false);
-                };
-                let Some(call_id) = reference
-                    .get("runtime_call_id")
-                    .and_then(|value| value.as_str())
-                    .and_then(|value| value.parse().ok())
-                else {
-                    return Ok(false);
-                };
-                if self
-                    .store
-                    .context_execution_receipt(self.project_id, session_id, run_id, call_id, tool)?
-                    .is_none_or(|receipt| receipt.outcome != ExecutionOutcome::Succeeded)
-                {
-                    return Ok(false);
-                }
             }
         }
         if observation.tool == "verify" {
@@ -2796,7 +2755,7 @@ fn valid_stored_observation(observation: &Observation) -> bool {
     let Some(arguments) = arguments.as_object() else {
         return false;
     };
-    if observation.tool == super::delegation::TOOL_ID {
+    if observation.tool == HELPER_TOOL {
         return arguments.len() == 2
             && arguments
                 .keys()
@@ -2808,11 +2767,11 @@ fn valid_stored_observation(observation: &Observation) -> bool {
             && arguments
                 .get("brief_bytes")
                 .and_then(|value| value.as_u64())
-                .is_some_and(|bytes| bytes <= 8 * 1024)
+                .is_some_and(|bytes| bytes <= 16 * 1024)
             && observation
                 .result
                 .as_deref()
-                .is_some_and(super::delegation::valid_retained_result);
+                .is_some_and(super::helpers::valid_result);
     }
     let allowed: &[&str] = match observation.tool.as_str() {
         "read_text" => &[

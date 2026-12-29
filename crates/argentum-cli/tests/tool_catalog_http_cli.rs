@@ -508,8 +508,10 @@ fn assert_catalog(request: &Value) {
         assert!(names.contains(&status_tool), "{status_tool} offered");
     }
     names.retain(|name| !matches!(*name, "ask_user" | "remember" | "update_plan"));
-    // Full Access and Developer also have the read-only helper and the isolated check.
-    names.retain(|name| !matches!(*name, "delegate_readonly" | "check_rust"));
+    // Helpers are a module, so they are there only once the owner turned them on.
+    assert!(!names.contains(&"helper"));
+    // Full Access and Developer also have the isolated check.
+    names.retain(|name| *name != "check_rust");
     // Git tools need a Git repository and the Rust job tools a Cargo project,
     // so each group is offered whole or not at all, as the workspace allows.
     let mut expected = EXPECTED_TOOLS.to_vec();

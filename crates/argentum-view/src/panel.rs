@@ -144,6 +144,7 @@ fn named(call: &Call) -> (Sort, &'static str, String) {
             command.lines().next().unwrap_or_default().trim().to_owned(),
         ),
         Call::Edit(path) => (Sort::Editing, "Edit", path.clone()),
+        Call::Help(title) => (Sort::Other, "Helper:", title.clone()),
         Call::Other(name, detail) if detail.is_empty() => (Sort::Other, "", name.clone()),
         Call::Other(name, detail) => (Sort::Other, "", format!("{name}, {detail}")),
     }
@@ -466,6 +467,7 @@ impl Bar {
             Some(SideWork::Learning) => "Learning",
             Some(SideWork::Aside) => "Side question",
             Some(SideWork::Recap) => "Recap",
+            Some(SideWork::Helper) => "Helper",
         })
     }
 }

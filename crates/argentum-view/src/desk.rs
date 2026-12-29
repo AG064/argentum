@@ -1289,10 +1289,7 @@ impl Desk {
                 let key = crate::turn::Key(call.to_string());
                 for ix in 0..self.entries.len() {
                     let run = self.entries[ix].run;
-                    let has = self
-                        .turns
-                        .get(&run)
-                        .is_some_and(|turn| turn.steps().iter().any(|(known, _)| *known == key));
+                    let has = self.turns.get(&run).is_some_and(|turn| turn.has(&key));
                     if has {
                         self.change(run, Change::Output(key, text));
                         break;
@@ -1936,10 +1933,7 @@ impl Desk {
                 };
                 for ix in 0..self.entries.len() {
                     if let Some(turn) = self.turns.get_mut(&self.entries[ix].run) {
-                        let has = turn.steps().iter().any(|(_, step)| {
-                            matches!(step, crate::turn::Step::Edited { record, .. } if *record == id)
-                        });
-                        if has {
+                        if turn.has_record(&id) {
                             Arc::make_mut(turn).lines(&id, &text);
                             self.dirty.changed.insert(ix);
                         }

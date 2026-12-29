@@ -18,6 +18,7 @@ fn tool(run_id: RunId, tool_id: &str, summary: &str, result: ToolResultState) ->
         summary: summary.into(),
         result,
         duration_ms: Some(1_000),
+        within: None,
     })
 }
 

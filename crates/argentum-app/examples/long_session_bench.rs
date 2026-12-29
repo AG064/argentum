@@ -151,6 +151,7 @@ fn seed(database: &Path, turns: usize, project: uuid::Uuid, session: uuid::Uuid,
                         summary: output.repeat(30),
                         result: ToolResultState::Succeeded,
                         duration_ms: Some(12),
+                        within: None,
                     }),
                 )
                 .expect("tool event");

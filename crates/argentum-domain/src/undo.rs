@@ -87,13 +87,18 @@ pub(crate) const fn turns_direction(letter: char) -> bool {
 /// One line that says what was done, no longer than there is room for.
 #[must_use]
 pub fn action_words(text: &str) -> String {
+    one_line(text, MAX_ACTION_CHARS)
+}
+
+/// A text as one line of at most `most` characters, without what a reader cannot see.
+pub(crate) fn one_line(text: &str, most: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let harmless = |one: &char| !one.is_control() && !turns_direction(*one);
     let line: String = line.chars().filter(harmless).collect();
-    if line.chars().count() <= MAX_ACTION_CHARS {
+    if line.chars().count() <= most {
         return line;
     }
-    let mut short: String = line.chars().take(MAX_ACTION_CHARS - 1).collect();
+    let mut short: String = line.chars().take(most - 1).collect();
     short.truncate(short.trim_end().len());
     short.push('\u{2026}');
     short

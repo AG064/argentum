@@ -4,7 +4,7 @@
 //! Which sessions plan first, whose plan is ready, and the model that makes plans.
 
 use argentum_domain::{
-    model_tiers::PlanModel, session_work::ChatPlan, ProjectId, RunId, SessionId,
+    model_tiers::ChosenModel, session_work::ChatPlan, ProjectId, RunId, SessionId,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -111,14 +111,14 @@ impl Store {
     }
 
     /// The model that makes plans. One that cannot be read counts as not chosen.
-    pub fn plan_model(&self, project: ProjectId) -> Result<Option<PlanModel>, StoreError> {
+    pub fn plan_model(&self, project: ProjectId) -> Result<Option<ChosenModel>, StoreError> {
         let stored = self
             .reader()?
             .query_row(
                 "SELECT profile_id, model FROM plan_models WHERE project_id = ?1",
                 [project.to_string()],
                 |row| {
-                    Ok(PlanModel {
+                    Ok(ChosenModel {
                         profile_id: row.get(0)?,
                         model: row.get(1)?,
                     })
@@ -131,7 +131,7 @@ impl Store {
     pub fn save_plan_model(
         &self,
         project: ProjectId,
-        model: Option<&PlanModel>,
+        model: Option<&ChosenModel>,
     ) -> Result<(), StoreError> {
         if let Some(model) = model {
             model
@@ -225,7 +225,7 @@ mod tests {
             .snapshot
             .project
             .id;
-        let model = |profile: &str, model: &str| PlanModel {
+        let model = |profile: &str, model: &str| ChosenModel {
             profile_id: profile.into(),
             model: model.into(),
         };

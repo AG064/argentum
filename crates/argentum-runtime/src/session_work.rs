@@ -262,6 +262,7 @@ mod tests {
             summary: "cargo test".into(),
             result: ToolResultState::Succeeded,
             duration_ms: Some(2_500),
+            within: None,
         };
         let usage = AppEvent::ModelUsageUpdated {
             session_id: session,

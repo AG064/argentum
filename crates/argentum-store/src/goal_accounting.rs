@@ -394,7 +394,10 @@ impl Store {
     ) -> Result<RequestCharge, StoreError> {
         if !estimate.fits
             || request_id.is_nil()
-            || !matches!(purpose, "main_generation" | "compaction_tools_disabled")
+            || !matches!(
+                purpose,
+                "main_generation" | "compaction_tools_disabled" | "helper_generation"
+            )
         {
             return Err(rejected("invalid_request_reservation"));
         }

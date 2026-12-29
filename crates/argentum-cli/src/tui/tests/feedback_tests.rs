@@ -71,6 +71,7 @@ fn trace(
         summary: summary.into(),
         result,
         duration_ms: None,
+        within: None,
     }
 }
 

@@ -329,6 +329,7 @@ fn seed(database: &Path, turns: usize, project: uuid::Uuid, session: uuid::Uuid,
                     summary: "src/store.rs: insert_session(&connection, row)?;\n".repeat(30),
                     result: ToolResultState::Succeeded,
                     duration_ms: Some(12),
+                    within: None,
                 }),
             )
             .expect("tool event");

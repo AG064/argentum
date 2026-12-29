@@ -424,6 +424,21 @@ impl RuntimeService {
         }
     }
 
+    /// Helpers can work for minutes. What the owner writes meanwhile is accepted, and
+    /// makes them finish early.
+    pub(super) fn steering_while_helpers_work(&self, run_id: RunId) -> Result<(), RuntimeError> {
+        let mut control = self
+            .steering
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)?;
+        let run = control
+            .runs
+            .get_mut(&run_id)
+            .ok_or(RuntimeError::NoActiveSteeringRun)?;
+        run.tool_gate = Some(ToolGate::OrdinaryExecuting);
+        Ok(())
+    }
+
     pub(super) fn finish_steering_tool(&self, run_id: RunId) -> Result<(), RuntimeError> {
         let mut control = self
             .steering

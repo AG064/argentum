@@ -148,6 +148,8 @@ pub enum SideWork {
     Aside,
     /// It wrote a recap.
     Recap,
+    /// A helper sent it.
+    Helper,
 }
 
 /// One model request that reported what it used.

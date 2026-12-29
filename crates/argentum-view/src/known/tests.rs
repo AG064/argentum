@@ -265,6 +265,34 @@ fn a_model_for_a_task_leaves_the_others_alone() {
 }
 
 #[test]
+fn helpers_have_a_model_and_a_number_of_their_own() {
+    let (mut known, mut book) = known();
+    assert_eq!(book.get("models.helpers-at-once"), Value::is("3"));
+    assert!(known.store(&book).is_empty());
+    let mut set = |id: &str, value: &str| {
+        book.set(id, Value::is(value), By::Owner).unwrap();
+        let orders = known.store(&book).into_iter().map(|order| match order {
+            Order::App(AppCommand::SetModuleSetting {
+                module_id,
+                key,
+                value,
+            }) => format!("{module_id} {key} {value}"),
+            other => panic!("{other:?}"),
+        });
+        (orders.collect::<Vec<_>>(), known.told("models.helpers"))
+    };
+    let (orders, told) = set("models.helpers", "two/big");
+    assert_eq!(orders, ["helpers model two/big"]);
+    assert_eq!(told.as_deref(), Some("Sends what helpers read to TWO"));
+    // The provider of the chats reads it anyway.
+    let (orders, told) = set("models.helpers", "one/small");
+    assert_eq!((orders.len(), told), (1, None));
+    assert_eq!(set("models.helpers-at-once", "2").0, ["helpers at-once 2"]);
+    assert_eq!(set("models.helpers-at-once", "3").0, ["helpers at-once 3"]);
+    assert!(set("models.helpers-at-once", "3").0.is_empty());
+}
+
+#[test]
 fn a_model_for_plans_says_who_else_reads_the_chat() {
     let (mut known, mut book) = known();
     let choice = |known: &Known| {

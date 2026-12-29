@@ -80,6 +80,9 @@ pub enum Step {
     },
     /// What the person added while the run worked.
     Told(String),
+    /// A helper of the agent. Its prompt is what it does, in a few words, and its last
+    /// text is what it answered.
+    Helped(Box<Turn>),
     /// Any other tool.
     Used {
         name: String,
@@ -93,6 +96,7 @@ pub enum Call {
     Look(Look, String),
     Run(String),
     Edit(String),
+    Help(String),
     Other(String, String),
 }
 
@@ -124,6 +128,8 @@ pub enum Change {
         removed: u32,
         diff: String,
     },
+    /// What a helper answered, or why it could not.
+    Answered(Key, String),
     Waiting(bool),
     Ended(Outcome, u32),
 }
@@ -257,16 +263,68 @@ impl Turn {
     pub fn changed(&self) -> (u32, u32) {
         self.steps.iter().fold((0, 0), |sum, (_, step)| match step {
             Step::Edited { added, removed, .. } => (sum.0 + added, sum.1 + removed),
+            Step::Helped(turn) => {
+                let (added, removed) = turn.changed();
+                (sum.0 + added, sum.1 + removed)
+            }
             _ => sum,
         })
     }
 
+    /// Every edit that was made, those of helpers too: the file, and its lines added and
+    /// removed.
+    pub fn edits(&self) -> Vec<(&str, u32, u32)> {
+        let mut all = Vec::new();
+        for (_, step) in &self.steps {
+            match step {
+                Step::Edited {
+                    path,
+                    added,
+                    removed,
+                    outcome: Outcome::Done,
+                    ..
+                } => all.push((path.as_str(), *added, *removed)),
+                Step::Helped(turn) => all.extend(turn.edits()),
+                _ => {}
+            }
+        }
+        all
+    }
+
+    /// Whether this call is a step here or in a helper.
+    pub fn has(&self, key: &Key) -> bool {
+        self.steps.iter().any(|(found, step)| {
+            found == key || matches!(step, Step::Helped(turn) if turn.has(key))
+        })
+    }
+
+    /// Whether this recorded change belongs to an edit here or in a helper.
+    pub fn has_record(&self, id: &str) -> bool {
+        self.steps.iter().any(|(_, step)| match step {
+            Step::Edited { record, .. } => record == id,
+            Step::Helped(turn) => turn.has_record(id),
+            _ => false,
+        })
+    }
+
+    /// What a helper does, to add its steps to it.
+    pub fn helper(&mut self, key: &Key) -> Option<&mut Self> {
+        match self.find(key) {
+            Some(Step::Helped(turn)) => Some(turn),
+            _ => None,
+        }
+    }
+
     fn find(&mut self, key: &Key) -> Option<&mut Step> {
-        self.steps
-            .iter_mut()
-            .rev()
-            .find(|(found, _)| found == key)
-            .map(|(_, step)| step)
+        self.steps.iter_mut().rev().find_map(|(found, step)| {
+            if found == key {
+                return Some(step);
+            }
+            match step {
+                Step::Helped(turn) => turn.find(key),
+                _ => None,
+            }
+        })
     }
 
     fn step(&mut self, key: &Key, new: impl FnOnce() -> Step) -> &mut Step {
@@ -348,6 +406,14 @@ impl Turn {
                 removed,
                 diff,
             } => self.edited(key, path, added, removed, diff),
+            Change::Answered(key, answer) => {
+                // It answers once, however often that is reported.
+                if let Some(turn) = self.helper(&key).filter(|turn| turn.is_live()) {
+                    let says = Key::new("answer");
+                    turn.apply(Change::Say(says.clone(), answer));
+                    turn.apply(Change::SayEnded(says));
+                }
+            }
             Change::Waiting(waiting) if self.is_live() => {
                 self.phase = if waiting {
                     Phase::Waiting
@@ -406,6 +472,10 @@ impl Turn {
                 record: String::new(),
                 outcome: Outcome::Running,
             },
+            Call::Help(title) => Step::Helped(Box::new(Self {
+                prompt: title,
+                ..Self::default()
+            })),
             Call::Other(name, detail) => Step::Used {
                 name,
                 detail,
@@ -456,6 +526,11 @@ impl Turn {
                     return true;
                 }
             }
+            if let Step::Helped(turn) = step {
+                if turn.record(id, name, plus, minus) {
+                    return true;
+                }
+            }
         }
         false
     }
@@ -467,6 +542,7 @@ impl Turn {
                 text.clone_into(diff);
                 true
             }
+            Step::Helped(turn) => turn.lines(id, text),
             _ => false,
         })
     }
@@ -479,6 +555,10 @@ impl Turn {
                         one.outcome = result;
                     }
                 }
+                Step::Helped(turn) if found == key => {
+                    turn.apply(Change::Ended(result, took.unwrap_or(0)));
+                }
+                Step::Helped(turn) => turn.end(key, result, took),
                 Step::Ran { seconds, .. } if found == key => {
                     *seconds = took;
                     settle(step, result);
@@ -545,6 +625,12 @@ fn settle(step: &mut Step, result: Outcome) {
         }
         Step::Said { finished, .. } => {
             *finished = true;
+            Vec::new()
+        }
+        Step::Helped(turn) => {
+            if turn.is_live() {
+                turn.apply(Change::Ended(result, turn.seconds));
+            }
             Vec::new()
         }
         Step::Told(_) => Vec::new(),

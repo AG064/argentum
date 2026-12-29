@@ -34,6 +34,7 @@ mod chats;
 mod composer;
 mod first;
 mod goal;
+mod help;
 mod market;
 mod moved;
 mod panel;
@@ -265,7 +266,7 @@ impl Desk {
         });
         self.shell(|shell, _, cx| {
             let answer = shell.chat().read(cx).turns()[0].answer();
-            answer.expect("an answer") as u32 + 1
+            crate::chat::top(answer.expect("an answer")) as u32 + 1
         })
     }
 }

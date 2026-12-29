@@ -7,6 +7,7 @@
 //! here, so a chat looks the same in both. Tests compare the two.
 
 use argentum_domain::{
+    helpers::HELPER_TOOL,
     modules::{WEB_FETCH_TOOL, WEB_REQUEST_TOOL, WEB_SEARCH_TOOL},
     reply_steps::{reply_steps, REASONING_STEP_ANCHOR, REASONING_STEP_MARK},
     secret_mask, FileChangeRecord, SteeringNote, ToolCallId, ToolResultState, ToolTrace,
@@ -159,7 +160,8 @@ impl Follow {
             self.end_thinking(turn);
         }
         if self.started.insert(trace.id) {
-            start(turn, trace, self.described.remove(&trace.id).as_deref());
+            let described = self.described.remove(&trace.id);
+            start(place(turn, trace), trace, described.as_deref());
         }
     }
 
@@ -168,11 +170,20 @@ impl Follow {
             return self.started(turn, trace);
         }
         self.started(turn, trace);
-        finish(turn, trace);
+        finish(place(turn, trace), trace);
     }
 
     pub fn told(&mut self, turn: &mut Turn, id: &str, text: &str) {
         turn.apply(Change::Told(told_key(id), text.to_owned()));
+    }
+}
+
+/// Where a call belongs: in the helper that made it, or in the run itself.
+fn place<'a>(turn: &'a mut Turn, trace: &ToolTrace) -> &'a mut Turn {
+    let helper = trace.within.map(|helper| Key(helper.to_string()));
+    match helper.filter(|helper| turn.helper(helper).is_some()) {
+        Some(helper) => turn.helper(&helper).expect("it was there"),
+        None => turn,
     }
 }
 
@@ -268,6 +279,24 @@ impl Stored<'_> {
         let mut turn = Turn::new(self.prompt);
         let mut follow = Follow::default();
         let steps = reply_steps(self.reasoning, self.text);
+        // What helpers called shows in them, not beside them.
+        let helpers: HashSet<ToolCallId> = self
+            .traces
+            .iter()
+            .filter(|trace| trace.tool_id == HELPER_TOOL)
+            .map(|trace| trace.id)
+            .collect();
+        let in_helper =
+            |trace: &ToolTrace| trace.within.is_some_and(|helper| helpers.contains(&helper));
+        let play = |follow: &mut Follow, turn: &mut Turn, trace: &ToolTrace| {
+            follow.started(turn, trace);
+            for inner in self.traces {
+                if inner.within == Some(trace.id) {
+                    follow.finished(turn, inner);
+                }
+            }
+            follow.finished(turn, trace);
+        };
         let placed: HashSet<&str> = steps
             .iter()
             .flat_map(|step| &step.tools)
@@ -279,6 +308,7 @@ impl Stored<'_> {
         let mut early = Some(
             self.traces
                 .iter()
+                .filter(|trace| !in_helper(trace))
                 .filter(|trace| !placed.contains(trace.id.to_string().as_str())),
         );
         for (number, step) in steps.iter().enumerate() {
@@ -290,7 +320,7 @@ impl Stored<'_> {
             follow.end_thinking(&mut turn);
             if number == last {
                 for trace in early.take().into_iter().flatten() {
-                    follow.finished(&mut turn, trace);
+                    play(&mut follow, &mut turn, trace);
                 }
                 for note in self.told {
                     follow.told(&mut turn, &note.entry_id, &note.text);
@@ -307,7 +337,7 @@ impl Stored<'_> {
                     .iter()
                     .find(|trace| trace.id.to_string() == tool.call_id)
                 {
-                    follow.finished(&mut turn, trace);
+                    play(&mut follow, &mut turn, trace);
                 }
             }
             follow.text(&mut turn, &step.answer[from..]);
@@ -424,6 +454,7 @@ fn call(trace: &ToolTrace, described: Option<&str>) -> Call {
                 .to_owned(),
         ),
         "execute_shell" | "execute_argv" => Call::Run(command(&trace.summary)),
+        HELPER_TOOL => Call::Help(target.to_owned()),
         tool if EDITS.contains(&tool) => {
             let first = files(&trace.summary).into_iter().next();
             Call::Edit(first.unwrap_or_else(|| target.to_owned()))
@@ -538,7 +569,12 @@ pub(crate) fn outcome(trace: &ToolTrace) -> Outcome {
 fn finish(turn: &mut Turn, trace: &ToolTrace) {
     let key = Key(trace.id.to_string());
     let outcome = outcome(trace);
-    if outcome == Outcome::Failed {
+    if trace.tool_id == HELPER_TOOL {
+        // What it does stands first, and then what came of it.
+        if let Some((_, answer)) = trace.summary.split_once("\n\n") {
+            turn.apply(Change::Answered(key.clone(), answer.trim().to_owned()));
+        }
+    } else if outcome == Outcome::Failed {
         if let Some(why) = why(trace) {
             turn.apply(Change::CallNote(key.clone(), why));
         }

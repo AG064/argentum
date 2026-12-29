@@ -123,20 +123,36 @@ impl ModelTierSettings {
     }
 }
 
-/// The model that makes plans, on any of the owner's provider profiles.
+/// A model that the owner chose for one kind of work, on any of their provider profiles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanModel {
+pub struct ChosenModel {
     pub profile_id: String,
     pub model: String,
 }
 
-impl PlanModel {
+impl std::fmt::Display for ChosenModel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}/{}", self.profile_id, self.model)
+    }
+}
+
+impl ChosenModel {
+    /// Reads `provider/model`. A model name can hold more of these strokes.
+    pub fn read(text: &str) -> Option<Self> {
+        let (profile, model) = text.trim().split_once('/')?;
+        let chosen = Self {
+            profile_id: profile.to_owned(),
+            model: model.to_owned(),
+        };
+        chosen.validate().is_ok().then_some(chosen)
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.profile_id.is_empty() || self.profile_id.len() > 64 {
-            return Err("a model for plans needs a provider profile");
+            return Err("a chosen model needs a provider profile");
         }
         if !valid_model(&self.model) {
-            return Err("a model for plans needs a model name without spaces");
+            return Err("a chosen model needs a name without spaces");
         }
         Ok(())
     }

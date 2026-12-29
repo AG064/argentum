@@ -21,7 +21,7 @@ use argentum_view::{
         undo::{ActionKind, ActionUndo},
     },
     markdown::{Align, Block, Rich, blocks},
-    turn::{Act, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
+    turn::{Act, Key, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
 };
 use gpui::{
     Anchor, AnimationExt, AnyElement, Bounds, ClipboardItem, Context, Div, EventEmitter,
@@ -125,6 +125,43 @@ pub fn code_color(kind: code::Kind, look: &Theme) -> Hsla {
 
 /// Address of the prompt. Steps follow it.
 const PROMPT: u32 = 0;
+
+/// The number of a step in its run. There is room behind it for the steps of a helper,
+/// so numbers stay in reading order.
+pub const fn top(step: usize) -> usize {
+    step * ROOM
+}
+
+/// The number of a step of the helper that has this number itself.
+const fn within(helper: usize, step: usize) -> usize {
+    helper + if step + 1 < ROOM { step + 1 } else { ROOM - 1 }
+}
+
+/// More than the steps of a helper, which can only make so many calls.
+const ROOM: usize = 1024;
+
+/// The step with this number.
+fn numbered(turn: &Turn, number: usize) -> Option<&(Key, Step)> {
+    let step = turn.steps().get(number / ROOM)?;
+    match (&step.1, number % ROOM) {
+        (_, 0) => Some(step),
+        (Step::Helped(helper), inner) => helper.steps().get(inner - 1),
+        _ => None,
+    }
+}
+
+/// What a step that goes on is about, in a few words.
+fn at_work(step: &Step) -> String {
+    match step {
+        Step::Thought { .. } => "Thinking".to_owned(),
+        Step::Said { .. } => "Writing".to_owned(),
+        Step::Looked(all) => looked_line(all),
+        Step::Ran { command, .. } => command.lines().next().unwrap_or_default().to_owned(),
+        Step::Edited { path, .. } => path.clone(),
+        Step::Used { name, .. } => name.clone(),
+        Step::Told(_) | Step::Helped(_) => String::new(),
+    }
+}
 /// The height of a line, and the size of the text in a card.
 const LINE: f32 = 1.62;
 const CARD_TEXT: f32 = 13.5;
@@ -482,7 +519,8 @@ impl Chat {
         for row in rows {
             let steps = self.turns[row].steps().len();
             let address = self.first + row;
-            self.drawn.extend((0..steps).map(|step| (address, step)));
+            self.drawn
+                .extend((0..steps).map(|step| (address, top(step))));
         }
     }
 
@@ -549,12 +587,27 @@ impl Chat {
         }
     }
 
+    /// Opens the work of one message, with its steps as they are.
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn open_work(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.folded.insert(self.first + row, true);
+        self.list.remeasure_items(row..row + 1);
+        cx.notify();
+    }
+
     /// Opens the work of one message with every step in it.
     #[cfg(any(test, feature = "pictures"))]
     pub fn open_all(&mut self, row: usize, cx: &mut Context<Self>) {
         let ix = self.first + row;
         self.folded.insert(ix, true);
-        for step in 0..self.turns[row].steps().len() {
+        let mut all = Vec::new();
+        for (step, (_, what)) in self.turns[row].steps().iter().enumerate() {
+            all.push(top(step));
+            if let Step::Helped(helper) = what {
+                all.extend((0..helper.steps().len()).map(|inner| within(top(step), inner)));
+            }
+        }
+        for step in all {
             if !self.open.contains(&(ix, step)) {
                 self.toggle(ix, step, cx);
             }
@@ -599,33 +652,47 @@ impl Chat {
             let answer = turn.answer();
             let open = self.work_open(ix);
             for (number, (_, step)) in turn.steps().iter().enumerate() {
-                if !open && answer != Some(number) {
-                    continue;
-                }
-                let at = |block: u32, cell: u32| [ix as u32, number as u32 + 1, block, cell];
-                let expanded = self.open.contains(&(ix, number));
-                match step {
-                    Step::Said { text, .. } => {
-                        for (block, one) in blocks(turn.read(text)).iter().enumerate() {
-                            for (cell, text) in one.texts().into_iter().enumerate() {
-                                each(at(block as u32, cell as u32), text, one.columns());
-                            }
-                        }
-                    }
-                    Step::Thought { text, .. } if expanded => each(at(0, 0), text, 1),
-                    Step::Ran {
-                        command, output, ..
-                    } => {
-                        each(at(0, 0), command, 1);
-                        if expanded {
-                            each(at(1, 0), output.trim_end(), 1);
-                        }
-                    }
-                    Step::Edited { diff, .. } if expanded => each(at(1, 0), diff, 1),
-                    Step::Told(text) => each(at(0, 0), text, 1),
-                    _ => {}
+                if open || answer == Some(number) {
+                    self.texts_of((ix, top(number)), turn, step, &mut each);
                 }
             }
+        }
+    }
+
+    fn texts_of(
+        &self,
+        (ix, number): (usize, usize),
+        turn: &Turn,
+        step: &Step,
+        each: &mut dyn FnMut(At, &str, usize),
+    ) {
+        let at = |block: u32, cell: u32| [ix as u32, number as u32 + 1, block, cell];
+        let expanded = self.open.contains(&(ix, number));
+        match step {
+            Step::Said { text, .. } => {
+                for (block, one) in blocks(turn.read(text)).iter().enumerate() {
+                    for (cell, text) in one.texts().into_iter().enumerate() {
+                        each(at(block as u32, cell as u32), text, one.columns());
+                    }
+                }
+            }
+            Step::Thought { text, .. } if expanded => each(at(0, 0), text, 1),
+            Step::Ran {
+                command, output, ..
+            } => {
+                each(at(0, 0), command, 1);
+                if expanded {
+                    each(at(1, 0), output.trim_end(), 1);
+                }
+            }
+            Step::Edited { diff, .. } if expanded => each(at(1, 0), diff, 1),
+            Step::Told(text) => each(at(0, 0), text, 1),
+            Step::Helped(helper) if expanded => {
+                for (inner, (_, step)) in helper.steps().iter().enumerate() {
+                    self.texts_of((ix, within(number, inner)), helper, step, each);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -711,7 +778,7 @@ impl Chat {
 
     /// Asks for what an opened step shows, when it is not here yet.
     fn want(&mut self, turn: usize, step: usize, cx: &mut Context<Self>) {
-        match self.turns[turn - self.first].steps().get(step) {
+        match numbered(&self.turns[turn - self.first], step) {
             Some((_, Step::Edited { diff, record, .. }))
                 if diff.is_empty() && !record.is_empty() =>
             {
@@ -1017,7 +1084,7 @@ impl Chat {
         });
         let text = text.filter(|(_, text)| !text.is_empty());
         if let Some((number, text)) = text {
-            column = column.child(self.prose(ix, number, text, cx));
+            column = column.child(self.prose(ix, top(number), text, cx));
         }
         if !turn.is_live() {
             let last = row + 1 == self.turns.len();
@@ -1073,7 +1140,7 @@ impl Chat {
             .px(px(16.))
             .pt(gap)
             .pb(end)
-            .children(text.map(|(number, text)| self.prose(ix, number, text, cx)))
+            .children(text.map(|(number, text)| self.prose(ix, top(number), text, cx)))
             .into_any_element()
     }
 
@@ -1389,7 +1456,9 @@ impl Chat {
                 if Some(number) == answer || is_report {
                     continue;
                 }
-                let row = self.step(ix, number, step, number == last && !turn.is_live(), cx);
+                let at_end = number == last && !turn.is_live();
+                let number = top(number);
+                let row = self.step(ix, number, step, at_end, cx);
                 // A step arrives once. Drawing it again must not play it again.
                 let new = turn.is_live() && !self.drawn.contains(&(ix, number));
                 body = body.child(if new {
@@ -1430,21 +1499,23 @@ impl Chat {
             Step::Looked(_) => "search",
             Step::Ran { .. } => "terminal",
             Step::Edited { .. } => "file-diff",
+            Step::Helped(_) => "users",
             Step::Used { .. } => "boxes",
         };
-        let failed = matches!(
-            step,
-            Step::Ran {
-                outcome: Outcome::Failed,
-                ..
-            } | Step::Edited {
-                outcome: Outcome::Failed,
-                ..
-            } | Step::Used {
-                outcome: Outcome::Failed,
-                ..
-            }
-        );
+        let failed = matches!(step, Step::Helped(helper) if helper.phase == Phase::Ended(Outcome::Failed))
+            || matches!(
+                step,
+                Step::Ran {
+                    outcome: Outcome::Failed,
+                    ..
+                } | Step::Edited {
+                    outcome: Outcome::Failed,
+                    ..
+                } | Step::Used {
+                    outcome: Outcome::Failed,
+                    ..
+                }
+            );
         // One line runs from the mark of the run through every step.
         let line = || div().w(px(1.)).bg(look.line_strong);
         let rail = div()
@@ -1487,6 +1558,7 @@ impl Chat {
                 outcome,
                 ..
             } => self.edited(ix, number, path, (*added, *removed), (diff, *outcome), cx),
+            Step::Helped(helper) => self.helped(ix, number, helper, cx),
             Step::Told(text) => div()
                 .py(look.space(3.))
                 .text_color(look.text)
@@ -1566,6 +1638,57 @@ impl Chat {
             px(13.),
             look.text_3,
         )
+    }
+
+    /// A helper of the agent. Closed it says what it is about, and opened it holds its
+    /// own steps and what it answered.
+    fn helped(&mut self, ix: usize, number: usize, helper: &Turn, cx: &mut Context<Self>) -> Div {
+        let look = theme(cx).clone();
+        let open = self.open.contains(&(ix, number));
+        let (outcome, seconds) = match helper.phase {
+            Phase::Ended(outcome) => (outcome, helper.seconds),
+            _ => (Outcome::Running, 0),
+        };
+        let time = (seconds > 0 && outcome == Outcome::Done)
+            .then(|| end_word(took(seconds), look.text_3, &look));
+        let steps = helper.steps();
+        let now = (outcome == Outcome::Running && !open)
+            .then(|| steps.last().map(|(_, step)| at_work(step)))
+            .flatten()
+            .filter(|now| !now.is_empty());
+        let title = helper.prompt.clone();
+        let mut body = div()
+            .child(
+                div().flex().child(
+                    self.opener(ix, number, format!("Helper: {title}"), cx)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(look.text)
+                                .child(title),
+                        )
+                        .children(ending(outcome, &look))
+                        .children(time)
+                        .child(self.arrow(ix, number, &look)),
+                ),
+            )
+            .children(now.map(|now| {
+                div()
+                    .pb(look.space(4.))
+                    .text_size(look.size(12.5))
+                    .text_color(look.text_3)
+                    .truncate()
+                    .child(now)
+            }));
+        if open {
+            let last = steps.len().saturating_sub(1);
+            for (inner, (_, step)) in steps.iter().enumerate() {
+                let at_end = inner == last && outcome != Outcome::Running;
+                body = body.child(self.step(ix, within(number, inner), step, at_end, cx));
+            }
+        }
+        body
     }
 
     fn thought(
@@ -2108,16 +2231,6 @@ impl Chat {
     /// What a run changed, after its answer: the files, and what else can be undone.
     fn changed(&self, row: usize, turn: &Turn, cx: &mut Context<Self>) -> Option<Div> {
         let look = theme(cx).clone();
-        let edits = turn.steps().iter().filter_map(|(_, step)| match step {
-            Step::Edited {
-                path,
-                added,
-                removed,
-                outcome: Outcome::Done,
-                ..
-            } => Some((path.clone(), *added, *removed)),
-            _ => None,
-        });
         // What was recorded counts each file once, and leaves out what was put back.
         let left = turn.left.as_ref();
         let files: Vec<_> = match left {
@@ -2125,7 +2238,11 @@ impl Chat {
                 .iter()
                 .map(|file| (file.path.clone(), file.added, file.removed))
                 .collect(),
-            None => edits.collect(),
+            None => turn
+                .edits()
+                .into_iter()
+                .map(|(path, added, removed)| (path.to_owned(), added, removed))
+                .collect(),
         };
         if files.is_empty() && turn.undos.is_empty() {
             return None;

@@ -12,16 +12,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use argentum_domain::{
     context_budget::ModelBudget,
+    helpers::{SETTING_AT_ONCE, SETTING_MODEL},
     hooks::AgentHook,
     imports::{ImportItemView, ImportResultView},
     is_supported_hosted_credential_provider_id,
     learning::LearningState,
     memory::MemoryNote,
     model_names::short_model_name_among,
-    model_tiers::{ModelStep, ModelTier, ModelTierSettings, PlanModel},
+    model_tiers::{ChosenModel, ModelStep, ModelTier, ModelTierSettings},
     modules::ModuleSettings,
     modules::{
-        is_module_capability, SearchService, VoiceChoice, IMAGES, READ_ALOUD,
+        is_module_capability, SearchService, VoiceChoice, HELPERS, IMAGES, READ_ALOUD,
         SETTING_ALLOW_LOCAL_ADDRESSES, SETTING_EVERY_REPLY, SETTING_IMAGE_MODELS,
         SETTING_SEARCH_ADDRESS, SETTING_VOICE, SETTING_VOICE_PITCH, SETTING_VOICE_SPEED, WEB_FETCH,
         WEB_REQUEST, WEB_SEARCH,
@@ -108,7 +109,7 @@ pub struct Known {
     modules: Option<ModuleSettings>,
     tiers: Option<ModelTierSettings>,
     /// The model that makes plans, once it is known.
-    planner: Option<Option<PlanModel>>,
+    planner: Option<Option<ChosenModel>>,
     recap_after: Option<RecapAfter>,
     limits: Option<Limits>,
     usage: Option<UsageSettings>,
@@ -191,7 +192,9 @@ const STEPS: [(&str, ModelStep); 4] = [
 ];
 
 /// Settings of modules: the setting, and where it is kept.
-const MODULES: [(&str, &str, &str); 6] = [
+const MODULES: [(&str, &str, &str); 8] = [
+    ("models.helpers", HELPERS.id, SETTING_MODEL),
+    ("models.helpers-at-once", HELPERS.id, SETTING_AT_ONCE),
     ("models.images", IMAGES.id, SETTING_IMAGE_MODELS),
     ("web.search-address", WEB_SEARCH.id, SETTING_SEARCH_ADDRESS),
     ("voice.name", READ_ALOUD.id, SETTING_VOICE),
@@ -199,6 +202,15 @@ const MODULES: [(&str, &str, &str); 6] = [
     ("voice.pitch", READ_ALOUD.id, SETTING_VOICE_PITCH),
     ("voice.every-reply", READ_ALOUD.id, SETTING_EVERY_REPLY),
 ];
+
+/// What a setting of a module is while nothing was chosen.
+fn usual(key: &str) -> &'static str {
+    match key {
+        SETTING_AT_ONCE => "3",
+        _ => "",
+    }
+}
+
 const REMOTE: &str = "devices.remote";
 const LOCAL_ADDRESSES: &str = "web.local-addresses";
 /// One switch for all that open web addresses.
@@ -806,6 +818,7 @@ impl Known {
                 SETTING_VOICE_SPEED | SETTING_VOICE_PITCH => {
                     Value::Amount(Some(stored.parse().unwrap_or(0)))
                 }
+                _ if stored.is_empty() => Value::is(usual(key)),
                 _ => Value::is(stored),
             });
         }
@@ -987,7 +1000,7 @@ impl Known {
         }
         if let Some(stored) = &mut self.planner {
             let wanted = book.get("models.plans");
-            let wanted = chosen(wanted.word()).map(|(provider, model)| PlanModel {
+            let wanted = chosen(wanted.word()).map(|(provider, model)| ChosenModel {
                 profile_id: provider.to_owned(),
                 model: model.to_owned(),
             });
@@ -1064,7 +1077,8 @@ impl Known {
         };
         let mut set = |module: &str, key: &str, value: String| {
             let values = stored.entry(module.to_owned()).or_default();
-            let is = values.get(key).map_or("", String::as_str);
+            let is = values.get(key).filter(|value| !value.is_empty());
+            let is = is.map_or(usual(key), String::as_str);
             // What is not set counts as off and as normal.
             let same = |one: &str| matches!(one, "" | "false" | "0");
             if is == value || (same(is) && same(&value)) {
@@ -1252,7 +1266,7 @@ impl Known {
     }
 
     /// The model that makes plans, if one is set for them.
-    pub fn planner(&self) -> Option<&PlanModel> {
+    pub fn planner(&self) -> Option<&ChosenModel> {
         self.planner.as_ref()?.as_ref()
     }
 
@@ -1268,13 +1282,19 @@ impl Known {
     }
 
     fn sends(&self, id: &str) -> Option<String> {
-        let planner = self.planner.as_ref()?.as_ref()?;
-        let other = self
-            .profiles
-            .iter()
-            .find(|one| one.id == planner.profile_id)?;
-        (id == "models.plans" && !other.selected)
-            .then(|| format!("Sends the chat to {}", other.label))
+        let (profile, what) = match id {
+            "models.plans" => {
+                let planner = self.planner.as_ref()?.as_ref()?;
+                (planner.profile_id.as_str(), "the chat")
+            }
+            "models.helpers" => {
+                let model = self.module_setting(HELPERS.id, SETTING_MODEL)?;
+                (chosen(model)?.0, "what helpers read")
+            }
+            _ => return None,
+        };
+        let other = self.profiles.iter().find(|one| one.id == profile)?;
+        (!other.selected).then(|| format!("Sends {what} to {}", other.label))
     }
 
     /// The name people know a model by.

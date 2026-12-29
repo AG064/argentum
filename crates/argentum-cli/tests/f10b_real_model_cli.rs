@@ -2070,8 +2070,9 @@ fn f19a_delegation_response(index: usize, request: &Value) -> String {
     let frame = match index {
         0 => verifier_tool_call_frame(
             "f19a-delegate",
-            "delegate_readonly",
+            "helper",
             json!({
+                "title": "Find the investigation note",
                 "brief": "Find the small investigation note and report its relevant file. Do not modify anything or run verification."
             }),
         ),
@@ -2100,10 +2101,9 @@ fn f19a_delegation_response(index: usize, request: &Value) -> String {
         }
         3 => {
             let delegated = tool_reply(request, "f19a-delegate");
-            assert_eq!(delegated["disposition"], "completed");
-            assert_eq!(delegated["verification"], "not_verification");
-            assert_eq!(delegated["child_requests"], 2);
-            assert_eq!(delegated["child_tool_admissions"], 1);
+            assert_eq!(delegated["state"], "done");
+            assert_eq!(delegated["requests"], 2);
+            assert_eq!(delegated["tool_calls"], 1);
             assert!(!delegated.to_string().contains("F19A_CONTEXT_BEFORE"));
             verifier_tool_call_frame(
                 "f19a-parent-read",
@@ -2459,7 +2459,7 @@ impl Fixture {
                 for capability_id in [
                     "tool.search-text",
                     "tool.search-filenames",
-                    "model.delegate-readonly",
+                    "module.helpers",
                 ] {
                     owner
                         .dispatch(AppCommand::SetHarnessCapabilityEnabled {
@@ -2483,7 +2483,7 @@ impl Fixture {
                     "tool.search-text",
                     "tool.search-filenames",
                     "verification.runner",
-                    "model.delegate-readonly",
+                    "module.helpers",
                 ] {
                     assert_eq!(
                         policy.capability_enabled.get(capability_id),
@@ -3662,7 +3662,7 @@ fn f18b_invalid_schema_stops_before_inference_and_invalid_answer_retains_effects
 }
 
 #[test]
-fn f19a_child_cli_delegates_readonly_then_parent_edits_and_verifies() {
+fn f19a_child_cli_starts_a_helper_then_parent_edits_and_verifies() {
     let server = DelegationVerifierServer::start();
     let fixture =
         Fixture::with_endpoint_and_credential(&server.endpoint, SYNTHETIC_CREDENTIAL_CANARY);
@@ -3734,52 +3734,32 @@ fn f19a_child_cli_delegates_readonly_then_parent_edits_and_verifies() {
     let child = requests
         .iter()
         .filter(|request| {
-            request["tools"].as_array().is_some_and(|tools| {
-                tools.len() == 3
-                    && tools.iter().all(|tool| {
-                        matches!(
-                            tool["function"]["name"].as_str(),
-                            Some("read_text" | "search_text" | "search_filenames")
-                        )
-                    })
-            })
+            request["messages"]
+                .to_string()
+                .contains("You are a helper:")
         })
         .collect::<Vec<_>>();
     assert_eq!(child.len(), 2, "F19A child request count");
     for request in &child {
         assert_eq!(request["model"], MODEL);
-        assert_eq!(request["max_tokens"], 1_024);
         assert!(!request["messages"]
             .to_string()
             .contains("PARENT_ONLY_F19A_CONTEXT"));
-        assert!(request["tools"].as_array().is_some_and(|tools| {
-            !tools.is_empty()
-                && tools.iter().all(|tool| {
-                    matches!(
-                        tool["function"]["name"].as_str(),
-                        Some("read_text" | "search_text" | "search_filenames")
-                    )
-                })
-        }));
+        let tools = request["tools"].as_array().expect("F19A child tools");
+        let has = |name: &str| tools.iter().any(|tool| tool["function"]["name"] == name);
+        assert!(has("read_text") && has("search_text") && has("search_filenames"));
+        assert!(!has("edit_text") && !has("verify") && !has("helper"));
     }
     let parent_after_delegate = &requests[3];
     let delegated = tool_reply(parent_after_delegate, "f19a-delegate");
-    assert_eq!(delegated["disposition"], "completed");
-    assert_eq!(delegated["child_requests"], 2);
-    assert_eq!(delegated["child_tool_admissions"], 1);
-    assert!(
-        delegated["references"]
-            .as_array()
-            .is_some_and(|references| references.iter().any(|reference| {
-                reference["tool"] == "search_text"
-                    && reference["path"] == "investigation.txt"
-                    && reference["complete"] == true
-            })),
-        "F19A delegated references: {}",
-        delegated["references"]
+    assert_eq!(delegated["state"], "done");
+    assert_eq!(delegated["requests"], 2);
+    assert_eq!(
+        delegated["sources"],
+        json!([{"tool": "search_text", "path": "investigation.txt"}])
     );
     println!(
-        "F19A child CLI: one read-only delegation with real search/read references, then parent read, SHA-bound edit, cargo-test-locked Passed evidence, and independent verification"
+        "F19A child CLI: one helper that reads, then parent read, SHA-bound edit, cargo-test-locked Passed evidence, and independent verification"
     );
 }
 
