@@ -273,6 +273,60 @@ fn page_gone(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     shell.open_link("https://nowhere.example/", cx);
 }
 
+/// Puts sample widgets where they belong. `allowed` may run or read what they want.
+fn show_widgets(shell: &mut Shell, ids: &[&str], allowed: &[&str], cx: &mut Context<Shell>) {
+    use argentum_view::domain::AppCommand;
+    shell.carry_for_picture(None, cx);
+    let kept = crate::sample::widgets::examples().into_iter();
+    for kept in kept.filter(|kept| ids.contains(&kept.widget.id.as_str())) {
+        let (id, source) = (kept.widget.id.clone(), kept.widget.source.clone());
+        let kept = Box::new(kept);
+        shell.pass_for_picture(Order::App(AppCommand::SaveWidget { kept }), cx);
+        if let Some(source) = source.filter(|_| allowed.contains(&id.as_str())) {
+            shell.pass_for_picture(Order::App(AppCommand::AllowWidget { id, source }), cx);
+        }
+    }
+}
+
+const AROUND: [&str; 7] = [
+    "tests", "release", "import", "size", "review", "branch", "build",
+];
+
+fn widgets(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    show_widgets(shell, &AROUND[..6], &["branch"], cx);
+    shell.show_session(1, cx);
+    shell.show_panel(Some(Tab::Widgets), cx);
+    shell.open_row("review", cx);
+}
+
+fn widgets_home(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    show_widgets(shell, &["tests", "week", "issues"], &["issues"], cx);
+}
+
+fn widgets_ask(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    show_widgets(shell, &["week", "issues", "branch", "build"], &[], cx);
+    shell.peek_at("branch", cx);
+}
+
+fn widgets_menu(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    show_widgets(shell, &["tests", "release", "build"], &[], cx);
+    shell.show_session(1, cx);
+    shell.show_widget_menu("build", false, cx);
+}
+
+fn widgets_places(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    show_widgets(shell, &["tests", "release", "build"], &[], cx);
+    shell.show_session(1, cx);
+    shell.show_widget_menu("tests", true, cx);
+}
+
+/// One is carried, so the places show where it can go.
+fn widgets_carried(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    show_widgets(shell, &["tests", "release", "review"], &[], cx);
+    shell.show_session(1, cx);
+    shell.carry_for_picture(Some("tests"), cx);
+}
+
 fn provider_left(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     shell.show_settings(Some(Place::Models), window, cx);
     let settings = shell.settings().clone();
@@ -653,14 +707,26 @@ page!(about, About);
 page!(appearance, Appearance);
 page!(your_theme, YourTheme);
 page!(shown, Shown);
+
+fn widget_list(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    show_widgets(shell, &[&AROUND[..], &["week", "issues"]].concat(), &[], cx);
+    shell.show_settings(Some(Place::Widgets), window, cx);
+}
 page!(models_page, Models);
 page!(add_provider, AddProvider);
 page!(local_models, LocalModels);
+page!(model_speed, LocalModels, settings, _window, cx, {
+    settings.speed_for_picture(cx)
+});
 page!(agent, Agent);
 page!(instructions, Instructions);
 page!(memory, Memory);
 page!(corrections, Corrections);
 page!(checks, Checks);
+page!(hooks, Hooks);
+page!(hooks_form, Hooks, settings, window, cx, {
+    settings.add_hook_for_picture("cargo clippy --quiet", window, cx)
+});
 page!(voice, Voice);
 
 fn dictates(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
@@ -1018,6 +1084,23 @@ const SCENES: &[Scene] = &[
     scene("add-sent-light", "silver", 1., WIDE, sent_files),
     scene("add-small", "argentum", 1., (520., 760.), chips),
     scene("find-start", "argentum", 1., WIDE, search_start),
+    scene("widgets", "argentum", 1., WIDE, widgets),
+    scene("widgets-light", "silver", 1., WIDE, widgets),
+    scene("widgets-large", "argentum", 2., (1280., 800.), widgets),
+    scene("widgets-home", "argentum", 1., WIDE, widgets_home),
+    scene("widgets-home-light", "silver", 1., WIDE, widgets_home),
+    scene("widgets-ask", "argentum", 1., WIDE, widgets_ask),
+    scene("widgets-ask-light", "silver", 1., WIDE, widgets_ask),
+    scene("widgets-menu", "argentum", 1.5, (1100., 660.), widgets_menu),
+    scene(
+        "widgets-places",
+        "silver",
+        1.5,
+        (1100., 660.),
+        widgets_places,
+    ),
+    scene("widgets-carried", "argentum", 1., WIDE, widgets_carried),
+    scene("widgets-small", "argentum", 1., (520., 760.), widgets_menu),
     scene("find-word", "argentum", 1., WIDE, search_word),
     scene("find-word-light", "silver", 1., WIDE, search_word),
     scene("find-talk", "argentum", 1.5, (1100., 660.), search_talk),
@@ -1074,16 +1157,22 @@ const SCENES: &[Scene] = &[
     scene("set-picker-light", "silver", 1., WIDE, picker),
     scene("set-shown", "argentum", 1., TALL, shown),
     scene("set-shown-light", "silver", 1., TALL, shown),
+    scene("set-widgets", "argentum", 1., WIDE, widget_list),
+    scene("set-widgets-light", "silver", 1.25, WIDE, widget_list),
     scene("set-models", "argentum", 1., TALL, models_page),
     scene("set-model-list", "argentum", 1., WIDE, model_list),
     scene("set-provider", "argentum", 1., WIDE, provider),
     scene("set-add", "argentum", 1., WIDE, add_provider),
     scene("set-local", "argentum", 1., TALL, local_models),
+    scene("set-speed", "argentum", 1., TALL, model_speed),
     scene("set-agent", "argentum", 1., WIDE, agent),
     scene("set-instructions", "argentum", 1., WIDE, instructions),
     scene("set-memory", "argentum", 1., WIDE, memory),
     scene("set-corrections", "argentum", 1., WIDE, corrections),
     scene("set-checks", "argentum", 1., WIDE, checks),
+    scene("set-hooks", "argentum", 1., WIDE, hooks),
+    scene("set-hooks-light", "silver", 1.25, WIDE, hooks),
+    scene("set-hooks-form", "argentum", 1., WIDE, hooks_form),
     scene("set-voice", "argentum", 1., WIDE, voice),
     scene("set-voice-light", "silver", 1., WIDE, voice),
     scene("set-voice-comes", "argentum", 1., WIDE, voice_comes),

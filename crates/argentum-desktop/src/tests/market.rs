@@ -475,6 +475,40 @@ fn settings_and_marketplace_lead_to_each_other() {
 }
 
 #[test]
+fn the_speed_of_a_model_is_measured_here_and_shared_only_after_it_was_shown() {
+    let mut desk = Desk::new();
+    desk.page(Place::LocalModels);
+    assert!(!desk.sees("Share"));
+    desk.click("Measure speed");
+    assert!(desk.sees("Measuring") && desk.sees("Stop"));
+    desk.click("Cancel");
+    desk.wait(3_000);
+    assert!(desk.sees("Running") && desk.sees("Measure speed"));
+
+    desk.click("Measure speed");
+    desk.wait(3_000);
+    assert!(desk.sees("11.4 tokens/s"));
+    desk.click("Share");
+    // All that the form would hold.
+    for said in [
+        "Share this speed?",
+        "Model: unsloth/Qwen3-Coder-Next-GGUF",
+        "Size: UD-Q2_K_XL",
+        "Graphics card: NVIDIA GeForce RTX 2070",
+        "Memory: 48 GB",
+        "Speed: 11.4 tokens/s",
+    ] {
+        assert!(desk.sees(said), "{said}");
+    }
+    desk.click("Open GitHub");
+    assert!(!desk.sees("Share this speed?"));
+
+    // Another start says nothing about the speed.
+    desk.click("Stop");
+    assert!(!desk.sees("11.4 tokens/s") && !desk.sees("Measure speed"));
+}
+
+#[test]
 fn a_module_takes_what_needs_it_along_and_brings_it_back() {
     let mut desk = Desk::new();
     let all = [

@@ -5,7 +5,7 @@
 
 use argentum_view::{
     domain::{AppCommand, DEFAULT_PROVIDER_ID, ProviderPresetSummary, ProviderProfile},
-    jobs::{Job, LocalModel, SignIn, Start},
+    jobs::{Job, LocalModel, SignIn, Speed, Start},
     market::{ENGINE, Kind as MarketKind, size},
     settings::{Place, Unit},
 };
@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     icons::{icon, icon_at},
-    kit::{bar, button_for, icon_button, input, live_dot, name, row},
+    kit::{Named, bar, button_for, icon_button, input, live_dot, name, row},
     market::At,
     theme::theme,
 };
@@ -615,6 +615,7 @@ impl Settings {
             ));
         }
         sections.extend(self.start_asks(cx));
+        sections.extend(self.speed_asks(cx));
         let mut models: Vec<AnyElement> = self
             .known
             .engine
@@ -684,6 +685,69 @@ impl Settings {
         ))
     }
 
+    /// All that would be shared, before the form opens.
+    fn speed_asks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Speed::Is {
+            report: Some(report),
+            ..
+        } = &self.known.speed
+        else {
+            return None;
+        };
+        if self.asked != Some(Asked::ShareSpeed) {
+            return None;
+        }
+        let facts = report.facts.iter();
+        let address = report.address.clone();
+        Some(
+            self.asks(
+                Question {
+                    title: "Share this speed?".into(),
+                    command: None,
+                    facts: facts
+                        .map(|(what, value)| ((*what).into(), value.clone().into()))
+                        .collect(),
+                    text: "Opens a form with these lines on GitHub. You send it there.".into(),
+                    yes: "Open GitHub",
+                },
+                cx,
+                move |this, cx| {
+                    this.asked = None;
+                    cx.open_url(&address);
+                    cx.notify();
+                },
+            ),
+        )
+    }
+
+    /// What can be done about the speed of the model that runs.
+    fn speed_acts(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let measure = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            this.asked = None;
+            this.job(Job::MeasureSpeed, cx);
+        };
+        match &self.known.speed {
+            Speed::Unknown => vec![self.quiet("measure", "Measure speed", cx, measure)],
+            Speed::Measuring => vec![self.quiet("leave-speed", "Cancel", cx, |this, _, cx| {
+                this.job(Job::LeaveSpeed, cx);
+            })],
+            Speed::Is { report, .. } => {
+                let again = icon_button("measure", "refresh", "Measure again", cx)
+                    .on_click(cx.listener(move |this, _, window, cx| measure(this, window, cx)));
+                let share = report.is_some().then(|| {
+                    self.quiet("share-speed", "Share", cx, |this, _, cx| {
+                        this.asked = Some(Asked::ShareSpeed);
+                        cx.notify();
+                    })
+                });
+                [Some(again.into_any_element()), share]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+        }
+    }
+
     fn local_model(&self, model: &LocalModel, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
         let called = file_name(&model.name);
@@ -691,10 +755,14 @@ impl Settings {
         let known = &self.known;
         let running = known.engine.running.as_deref() == Some(model.name.as_str());
         let state = match &known.start {
-            Start::Checking(name) if *name == model.name => Some("Checking"),
-            Start::Starting(name) if *name == model.name => Some("Starting"),
-            Start::Stopping if running => Some("Stopping"),
-            _ if running => Some("Running"),
+            Start::Checking(name) if *name == model.name => Some("Checking".to_owned()),
+            Start::Starting(name) if *name == model.name => Some("Starting".to_owned()),
+            Start::Stopping if running => Some("Stopping".to_owned()),
+            _ if running => Some(match known.speed {
+                Speed::Unknown => "Running".to_owned(),
+                Speed::Measuring => "Measuring".to_owned(),
+                Speed::Is { tenths, .. } => format!("{}.{} tokens/s", tenths / 10, tenths % 10),
+            }),
             _ => None,
         };
         let busy = matches!(
@@ -711,11 +779,15 @@ impl Settings {
                 .gap(px(6.))
                 .children(state.map(|state| {
                     div()
+                        .id(SharedString::from(format!("state {called}")))
+                        .role(Role::Label)
+                        .named(state.clone())
                         .pr(px(6.))
                         .text_size(look.size(12.5))
                         .text_color(look.text_3)
                         .child(state)
                 }))
+                .when(!busy && running, |end| end.children(self.speed_acts(cx)))
                 .when(!busy, |end| {
                     let act = if running { "Stop" } else { "Start" };
                     end.child(

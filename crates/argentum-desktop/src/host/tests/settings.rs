@@ -327,6 +327,12 @@ fn without_an_engine_no_model_can_start() {
     let failed =
         |report: &Report| matches!(report, Report::Start(argentum_view::jobs::Start::Failed(_)));
     assert!(checked.iter().any(failed), "{checked:?}");
+    // Nor can one that does not run be measured.
+    let measured = room.job(Job::MeasureSpeed);
+    let unknown = Report::Speed(argentum_view::jobs::Speed::Unknown);
+    assert!(measured.contains(&unknown), "{measured:?}");
+    let failed_job = matches!(measured.last(), Some(Report::Failed { .. }));
+    assert!(failed_job, "{measured:?}");
     let facts = room.job(Job::LoadFacts);
     let named = |report: &Report| matches!(report, Report::Facts(facts) if facts.iter().any(|(name, _)| name == "System"));
     assert!(facts.iter().any(named), "{facts:?}");

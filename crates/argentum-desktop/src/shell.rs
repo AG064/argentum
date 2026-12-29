@@ -55,6 +55,7 @@ mod status;
 mod tree;
 mod viewer;
 mod voice;
+mod widgets;
 
 pub use attach::Adding;
 use attach::Slash;
@@ -64,6 +65,7 @@ pub use link::now_ms;
 use panel::Beside;
 use side::{Line, Renaming};
 use viewer::Viewed;
+use widgets::Widgets;
 
 actions!(
     window,
@@ -120,6 +122,9 @@ pub enum Open {
     /// The menu of a chat in the list, or of the open one in its title.
     Chat(SessionId),
     Title(SessionId),
+    /// The menu of a widget, and one that is looked at from the status bar.
+    Widget(u64),
+    Peek(u64),
 }
 
 /// A question cannot be answered in its first moment, so a click that was meant for
@@ -141,6 +146,7 @@ enum Undo {
     Close,
     /// Shows the file a chat was written into.
     Exported,
+    Widget,
 }
 
 impl Undo {
@@ -202,6 +208,7 @@ pub struct Shell {
     /// The attached file that is looked at.
     viewed: Option<Viewed>,
     beside: Beside,
+    widgets: Widgets,
     /// Finds a file of the project.
     seek_files: Entity<Field>,
     /// The questions on the side of the open chat, and where the next one is written.
@@ -341,6 +348,7 @@ impl Shell {
                     }
                     SettingsEvent::Market(at) => this.show_market(at.clone(), window, cx),
                     SettingsEvent::TryVoice => this.try_voice(cx),
+                    SettingsEvent::Ask(text) => this.ask_for_more(text, window, cx),
                 },
             ),
             cx.subscribe_in(&market, window, |this, _, event, window, cx| {
@@ -413,6 +421,7 @@ impl Shell {
             seek_scroll: ScrollHandle::new(),
             viewed: None,
             beside: Beside::default(),
+            widgets: Widgets::default(),
             seek_files,
             aside,
             aside_field,
@@ -1309,9 +1318,9 @@ impl Shell {
     fn home(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let name = self.desk.project().map(|project| project.name.clone());
-        div()
-            .flex_1()
-            .min_h_0()
+        let page = div()
+            .w_full()
+            .min_h_full()
             .flex()
             .flex_col()
             .items_center()
@@ -1339,6 +1348,13 @@ impl Shell {
             .child(self.composer(window, cx))
             .children(self.status(cx))
             .child(self.recent(cx))
+            .children(self.home_widgets(cx));
+        div()
+            .id("home")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(page)
     }
 
     /// The chats that need an answer, then the last ones.
@@ -1432,6 +1448,7 @@ impl Shell {
                 self.store_drafts(cx);
                 window.remove_window();
             }
+            Undo::Widget => self.undo_widget(cx),
             Undo::Exported => {
                 if let Some(path) = &self.exported {
                     cx.reveal_path(path);
@@ -1457,6 +1474,7 @@ impl Shell {
             Undo::Back => !self.beside.back.is_empty() && self.desk.can_put_back(),
             Undo::Close => true,
             Undo::Exported => self.exported.is_some(),
+            Undo::Widget => self.can_undo_widget(),
         });
         let word = undo.map_or("", Undo::word);
         let body = div()
@@ -1618,6 +1636,7 @@ impl Render for Shell {
             self.asked = ask.map(|id| (id, Instant::now()));
             self.asked_scroll = ScrollHandle::new();
         }
+        self.watch_widgets(window, cx);
         let small = narrow(window);
         let takes = self.desk.ready() && !self.in_market;
         let main: AnyElement = if self.in_settings {
@@ -1758,17 +1777,22 @@ impl Render for Shell {
                                 .flex()
                                 .children(before)
                                 .child(
-                                    div()
+                                    self.takes_floating(div().id("page"), cx)
+                                        .relative()
                                         .flex_1()
                                         .min_w_0()
                                         .h_full()
                                         .flex()
                                         .flex_col()
-                                        .child(main),
+                                        .child(main)
+                                        .when(takes, |page| {
+                                            page.children(self.floating_widgets(cx))
+                                        }),
                                 )
+                                .when(takes, |row| row.children(self.panel_zone(cx)))
                                 .children(after)
                         })
-                        .when(takes && cx.has_active_drag(), |page| {
+                        .when(takes && cx.has_active_drag() && !self.carries(cx), |page| {
                             page.child(self.drop_place(cx))
                         }),
                 )

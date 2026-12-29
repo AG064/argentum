@@ -19,6 +19,7 @@ use argentum_view::{
         UsageWindowKind, VerificationRunnerId, VerificationRunnerInspection,
         VerificationRunnerReview,
         goal_supervision::VerificationInputScope,
+        hooks::{AgentHook, HookPoint},
         imports::{ImportItemView, ImportOrigin, ImportResultView},
         learning::{LearningCase, LearningState},
         memory::{MemoryAuthor, MemoryNote},
@@ -28,7 +29,10 @@ use argentum_view::{
         tool_limits::ToolLimitOverrides,
         usage_settings::{ModelPrice, UsageSettings, UsageSourceConfig},
     },
-    jobs::{Device, Devices, Engine, Fit, Job, LocalModel, Pairing, Report, SignIn, Start, Update},
+    jobs::{
+        Device, Devices, Engine, Fit, Job, LocalModel, Pairing, Report, SignIn, Speed, SpeedReport,
+        Start, Update,
+    },
     market::EXTENSIONS,
     voice::{OwnVoice, Stage},
 };
@@ -75,6 +79,7 @@ pub struct Kept {
     limits: BTreeMap<String, u64>,
     memory: Vec<MemoryNote>,
     learning: LearningState,
+    hooks: Vec<AgentHook>,
     allowed: Vec<StandingApproval>,
     projects: Vec<(&'static str, &'static str, bool)>,
     imports: Vec<ImportItemView>,
@@ -107,6 +112,10 @@ fn case(id: i64, correction: &str, expected: &str) -> LearningCase {
         files: Vec::new(),
         created_at: 0,
     }
+}
+
+fn hook(line: &str, point: HookPoint, tool: Option<&str>, seconds: u64) -> AgentHook {
+    AgentHook::typed(line, point, tool, seconds * 1_000, |_| false).expect("a sample")
 }
 
 /// What the services say is left.
@@ -206,6 +215,8 @@ impl Kept {
             "module.voice-input",
             "module.read-aloud",
             "module.learn-corrections",
+            "module.widgets",
+            "module.hooks",
             EXTENSIONS,
         ] {
             if let Ok(next) = registry.owner_set_capability_enabled(&policy, module, true) {
@@ -284,6 +295,17 @@ impl Kept {
                 ],
                 ..LearningState::default()
             },
+            hooks: vec![
+                hook("git fetch origin", HookPoint::RunStart, None, 60),
+                hook(
+                    "node scripts/lint-staged.js",
+                    HookPoint::BeforeTool,
+                    Some("git_write"),
+                    30,
+                ),
+                hook("cargo fmt", HookPoint::AfterTool, Some("edit_text"), 30),
+                hook("dprint fmt", HookPoint::AfterTool, Some("write_text"), 30),
+            ],
             allowed: allowed(now, chats),
             projects: vec![
                 ("argentum", "A:\\projects\\argentum", true),
@@ -335,6 +357,7 @@ impl Kept {
         self.engine.running = None;
         self.memory.clear();
         self.learning = LearningState::default();
+        self.hooks.clear();
         self.allowed.clear();
         self.projects = vec![("argentum", "A:\\projects\\argentum", true)];
         self.voice = Stage::Absent;
@@ -365,6 +388,11 @@ impl Kept {
             .collect()
     }
 
+    pub fn is_on(&self, capability: &str) -> bool {
+        self.registry
+            .capability_is_enabled(&self.policy, capability)
+    }
+
     pub fn harness(&self) -> HarnessSnapshot {
         self.registry
             .snapshot(&self.layout, &self.policy, &HarnessFacts::default())
@@ -372,6 +400,12 @@ impl Kept {
 
     fn harness_event(&self) -> AppEvent {
         AppEvent::HarnessSnapshotLoaded(self.harness())
+    }
+
+    fn hooks_event(&self) -> AppEvent {
+        AppEvent::AgentHooksSnapshot {
+            hooks: self.hooks.clone(),
+        }
     }
 
     pub fn start(&self) -> Vec<AppEvent> {
@@ -519,6 +553,15 @@ impl Kept {
             AppCommand::DeleteMemoryNote { id } => {
                 self.memory.retain(|note| note.id != *id);
                 one(self.memory_event())
+            }
+            AppCommand::ListAgentHooks => one(self.hooks_event()),
+            AppCommand::AddAgentHook { hook } => {
+                self.hooks.push(hook.clone());
+                one(self.hooks_event())
+            }
+            AppCommand::RemoveAgentHook { hook_id } => {
+                self.hooks.retain(|hook| hook.id != *hook_id);
+                one(self.hooks_event())
             }
             AppCommand::LoadLearning => one(self.learning_event()),
             AppCommand::AddCorrection {
@@ -723,6 +766,28 @@ impl Kept {
                     say(Report::Engine(self.engine.clone())),
                 ]
             }
+            Job::MeasureSpeed => {
+                let facts = vec![
+                    ("Model", "unsloth/Qwen3-Coder-Next-GGUF".to_owned()),
+                    ("Size", "UD-Q2_K_XL".to_owned()),
+                    ("Graphics card", "NVIDIA GeForce RTX 2070".to_owned()),
+                    ("Memory", "48 GB".to_owned()),
+                    ("Speed", "11.4 tokens/s".to_owned()),
+                ];
+                let report = SpeedReport {
+                    facts,
+                    address: "https://github.com/AG064/argentum/issues/new".into(),
+                };
+                let speed = Speed::Is {
+                    tenths: 114,
+                    report: Some(report),
+                };
+                vec![
+                    say(Report::Speed(Speed::Measuring)),
+                    (2_400, News::Report(Report::Speed(speed))),
+                ]
+            }
+            Job::LeaveSpeed => vec![say(Report::Speed(Speed::Unknown))],
             Job::StopModel => {
                 self.engine.running = None;
                 vec![

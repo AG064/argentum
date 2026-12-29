@@ -149,6 +149,18 @@ fn reply(mut stream: TcpStream, seen: &Mutex<Vec<Value>>, go: &AtomicBool) -> st
         let call = json!({"tool_calls": [{"index": 0, "id": "call-1", "type": "function",
             "function": {"name": "execute_shell", "arguments": arguments.to_string()}}]});
         say(call, Some("tool_calls"))?;
+    } else if last["role"] != "tool" && words.contains("Show the branch") {
+        let command = if cfg!(windows) {
+            json!(["cmd", "/C", "echo main"])
+        } else {
+            json!(["echo", "main"])
+        };
+        let widget = json!({"id": "branch", "title": "Branch", "source": {"command": command},
+            "parts": [{"kind": "value", "label": "Now on", "value": "{{.}}"}]});
+        let arguments = json!({"action": "write", "widget": widget}).to_string();
+        let call = json!({"tool_calls": [{"index": 0, "id": "call-1", "type": "function",
+            "function": {"name": "widgets", "arguments": arguments}}]});
+        say(call, Some("tool_calls"))?;
     } else if last["role"] != "tool" && words.contains("Write the note: ") {
         let text = words.split("Write the note: ").last().unwrap_or_default();
         let text = text.split('.').next().unwrap_or_default();

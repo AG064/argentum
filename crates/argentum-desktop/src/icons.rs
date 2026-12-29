@@ -56,6 +56,7 @@ icons![
     "graduation-cap",
     "image",
     "key",
+    "layout-dashboard",
     "list-checks",
     "maximize",
     "message-circle",

@@ -163,6 +163,7 @@ impl Shell {
                     .px(px(8.))
                     .when(shown, |slot| slot.child(lines.size_full())),
             )
+            .children(self.sidebar_widgets(cx))
             .child(
                 div()
                     .px(px(8.))
@@ -436,7 +437,11 @@ impl Shell {
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .focus_visible(move |style| style.border_1().border_color(focus))
-            .child(icon(name, look.text_2))
+            .child(if name.is_empty() {
+                div().size(px(16.)).into_any_element()
+            } else {
+                icon(name, look.text_2).into_any_element()
+            })
             .child(label)
     }
 

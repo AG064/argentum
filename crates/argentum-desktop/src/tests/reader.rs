@@ -12,7 +12,7 @@ use argentum_view::{
 use super::*;
 
 impl Desk {
-    fn has_pages(&mut self, on: bool) {
+    pub(super) fn has_pages(&mut self, on: bool) {
         let command = AppCommand::SetHarnessCapabilityEnabled {
             capability_id: READER.into(),
             enabled: on,
@@ -25,7 +25,7 @@ impl Desk {
         self.sent();
     }
 
-    fn opened(&mut self) -> Vec<String> {
+    pub(super) fn opened(&mut self) -> Vec<String> {
         let sent = self.sent();
         let pages = sent.into_iter().filter_map(|order| match order {
             Order::App(AppCommand::BrowserNavigate { url }) => Some(url),
@@ -92,10 +92,8 @@ fn a_link_opens_beside_the_chat_and_a_part_of_the_page_can_be_quoted() {
     let place = |desk: &mut Desk, block: u32, offset: usize| {
         desk.shell(|shell, _, cx| {
             let selection = shell.sheet().read(cx).selection.clone();
-            let place = selection
-                .borrow()
-                .place([crate::chat::FIRST, 1, block, 0], offset);
-            place
+            let selection = selection.borrow();
+            selection.place([crate::chat::FIRST, 1, block, 0], offset)
         })
     };
     // The link of the page opens the next one.

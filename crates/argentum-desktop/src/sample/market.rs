@@ -223,6 +223,7 @@ fn item_of(job: &Job) -> Option<&str> {
 pub fn run_of(job: &Job) -> Option<RunId> {
     let name = match job {
         Job::CheckModel { .. } | Job::StartModel | Job::LeaveModel | Job::StopModel => "the start",
+        Job::MeasureSpeed | Job::LeaveSpeed => "the speed",
         Job::GetVoice | Job::LeaveVoice | Job::RemoveVoice => "the voice",
         Job::Dictate { .. } | Job::TalkLive { .. } | Job::StopListening => "the microphone",
         Job::ReadAloud { .. } | Job::StopReading => "the speakers",
