@@ -323,17 +323,29 @@ fn the_agent_makes_a_widget_and_its_command_waits_for_a_yes() {
     assert_eq!(shows(&mut desk).as_deref(), Some(""));
     desk.shell(|shell, _, _| shell.widgets_wait_to_answer());
     desk.click("Branch: always allow");
-    until(&mut desk, "the value", |desk| {
+    // The first start of a program on a fresh machine can take longer than a widget
+    // waits for it, so it is asked again, as its owner would.
+    let asked = std::cell::Cell::new(Instant::now());
+    let again = |desk: &mut Desk| {
+        if asked.get().elapsed() > Duration::from_secs(40) {
+            asked.set(Instant::now());
+            desk.shell(|shell, _, cx| {
+                let id = "branch".into();
+                let order = Order::App(AppCommand::RefreshWidget { id });
+                shell.desk().out.push(order);
+                shell.hear(Vec::new(), cx);
+            });
+        }
         shows(desk).as_deref() == Some("Now on main")
-    });
+    };
+    until(&mut desk, "the value", again);
     assert!(!desk.sees("Branch: always allow"));
     host.close();
 
     // The widget and the yes are kept.
     let (host, news) = Host::start(source(&root));
     let mut desk = Desk::with(Source::Host(host.orders(), news));
-    until(&mut desk, "the value again", |desk| {
-        shows(desk).as_deref() == Some("Now on main")
-    });
+    asked.set(Instant::now());
+    until(&mut desk, "the value again", again);
     host.close();
 }

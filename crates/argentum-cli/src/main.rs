@@ -1643,7 +1643,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                                 let count = host.local_handle().go_back(session_id, run_id)?;
                                 if !json {
                                     println!(
-                                        "Took back {}. Files stay as they are. Undo it with: argentum session bring-back {session_id}",
+                                        "Took back {}. Files stay as they are. `argentum session bring-back` returns them.",
                                         messages(count)
                                     );
                                 }
