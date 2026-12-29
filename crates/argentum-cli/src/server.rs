@@ -883,6 +883,14 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::PreviewWorkspaceFile { .. }
         // A page is loaded only when the owner asks for it, never by a client.
         | AppCommand::BrowserNavigate { .. }
+        // Widgets are parts of the owner's window. One can run a command.
+        | AppCommand::ListWidgets
+        | AppCommand::SaveWidget { .. }
+        | AppCommand::MoveWidget { .. }
+        | AppCommand::ShowWidgetEverywhere { .. }
+        | AppCommand::RemoveWidget { .. }
+        | AppCommand::RefreshWidget { .. }
+        | AppCommand::AllowWidget { .. }
         // Spend limits are the owner's setting, in the app or the local CLI.
         | AppCommand::SetProviderSpendLimit { .. }
         // The run budget is the owner's setting too: no prompt or client raises it.

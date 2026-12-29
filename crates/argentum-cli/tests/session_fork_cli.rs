@@ -298,6 +298,24 @@ fn a_question_about_a_session_is_answered_and_the_session_stays() {
     assert_eq!(run(&["session", "inspect", &id]), before);
 }
 
+/// Turns a module on as the owner's own window does.
+fn turn_on(folder: &Path, capability: &str) {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    runtime.block_on(async {
+        let mut config = argentum_cli::HostConfig::in_memory(folder);
+        config.database = Some(folder.join("state.db"));
+        let mut host = argentum_cli::CommandHost::start(config).expect("the host");
+        host.local_handle()
+            .dispatch(argentum_domain::AppCommand::SetHarnessCapabilityEnabled {
+                capability_id: capability.into(),
+                enabled: true,
+            })
+            .await
+            .expect("the owner turns it on");
+        host.shutdown().await.expect("closed");
+    });
+}
+
 /// A page of a server on this computer, and what the command says while the module is
 /// off.
 #[test]
@@ -325,21 +343,7 @@ fn a_page_is_printed_as_text_once_its_module_is_on() {
     // The owner's own window turns it on. A script like this one cannot.
     let on = command(&["harness", "capability", "browser.reader", "enable"]);
     assert!(!on.status.success(), "{on:?}");
-    tokio::runtime::Runtime::new()
-        .expect("a runtime")
-        .block_on(async {
-            let mut config = argentum_cli::HostConfig::in_memory(folder.path());
-            config.database = Some(folder.path().join("state.db"));
-            let mut host = argentum_cli::CommandHost::start(config).expect("the host");
-            host.local_handle()
-                .dispatch(argentum_domain::AppCommand::SetHarnessCapabilityEnabled {
-                    capability_id: "browser.reader".into(),
-                    enabled: true,
-                })
-                .await
-                .expect("the owner turns it on");
-            host.shutdown().await.expect("closed");
-        });
+    turn_on(folder.path(), "browser.reader");
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("a request");
         let mut lines = BufReader::new(stream.try_clone().expect("the stream")).lines();
@@ -368,4 +372,70 @@ fn a_page_is_printed_as_text_once_its_module_is_on() {
     );
     assert!(text.contains("## Lantern\n\nIt is lit.") && text.contains("- one\n- two\n"));
     assert!(!text.contains("evil") && !text.contains('\u{1b}'));
+}
+
+#[test]
+fn widgets_are_kept_read_and_moved_from_the_command_line() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let command = |arguments: &[&str]| {
+        let ran = std::process::Command::new(env!("CARGO_BIN_EXE_argentum"))
+            .args(arguments)
+            .arg("--workspace")
+            .arg(folder.path())
+            .arg("--database")
+            .arg(folder.path().join("state.db"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the command runs");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\r', "");
+        (ran.status.success(), text(&ran.stdout), text(&ran.stderr))
+    };
+    let write = |name: &str, text: &str| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, text).expect("the file");
+        path.display().to_string()
+    };
+    write("tests.json", r#"{"passed": 41}"#);
+    let widget = write(
+        "widget.json",
+        r#"{"id": "tests", "title": "Tests", "source": {"file": "tests.json"},
+            "parts": [{"kind": "value", "label": "Passed", "value": "{{passed}}"}]}"#,
+    );
+    let (done, _, why) = command(&["widgets", "set", &widget]);
+    assert!(!done && why.contains("widgets are off"), "{why}");
+    turn_on(folder.path(), "module.widgets");
+    assert_eq!(
+        command(&["widgets", "set", &widget]),
+        (
+            true,
+            "tests  Tests  Sidebar  tests.json\n".into(),
+            String::new()
+        )
+    );
+    assert_eq!(
+        command(&["widgets", "show", "tests"]).1,
+        "Tests\nPassed: 41\n"
+    );
+    let (done, _, why) = command(&["widgets", "show", "other"]);
+    assert!(!done && why.contains("no widget named other"), "{why}");
+    let moved = command(&["widgets", "move", "tests", "status-bar"]).1;
+    assert_eq!(moved, "tests  Tests  Status bar  tests.json\n");
+
+    // A command is not run before the owner said yes at a terminal.
+    let runs = write(
+        "runs.json",
+        r#"{"id": "branch", "title": "Branch", "source": {"command": ["cmd", "/C", "echo main"]}}"#,
+    );
+    assert!(command(&["widgets", "set", &runs]).0);
+    assert_eq!(
+        command(&["widgets", "show", "branch"]).1,
+        "Branch\nIt wants to run this: cmd /C \"echo main\"\n\
+         To allow it: argentum widgets allow branch\n"
+    );
+    let (done, _, why) = command(&["widgets", "allow", "branch"]);
+    assert!(!done && why.contains("needs a terminal"), "{why}");
+    assert_eq!(
+        command(&["widgets", "remove", "branch"]).1,
+        "tests  Tests  Status bar  tests.json\n"
+    );
 }

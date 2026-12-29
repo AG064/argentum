@@ -29,6 +29,8 @@ pub const SESSION_PORT: u16 = 47_911;
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(15);
 /// How long the end of accepting may go unnoticed.
 const LOOK: Duration = Duration::from_millis(100);
+/// How many connections may wait at once to say who they are.
+const MAX_UNKNOWN: usize = 32;
 
 type Key = [u8; 32];
 
@@ -175,6 +177,17 @@ impl RemoteServer {
         let stream = stream.try_clone().ok()?;
         let mut state = self.state();
         state.stop.as_ref()?;
+        // Nobody knows yet who these are. The oldest one makes room, so a stranger who
+        // opens many and says nothing keeps no paired device out.
+        let connections = &state.connections;
+        let unknown = connections.iter().filter(|(_, one)| one.peer.is_none());
+        let mut unknown: Vec<u64> = unknown.map(|(id, _)| *id).collect();
+        if unknown.len() >= MAX_UNKNOWN {
+            unknown.sort_unstable();
+            if let Some(oldest) = state.connections.remove(&unknown[0]) {
+                let _ = oldest.stream.shutdown(Shutdown::Both);
+            }
+        }
         state.last += 1;
         let id = state.last;
         state
@@ -347,6 +360,19 @@ mod tests {
         }
         assert!(received.starts_with("{\"protocol_version\""));
         assert!(received.contains("\"type\":\"ready\""));
+
+        // Many that say nothing neither keep a paired device out nor pile up.
+        let silent: Vec<_> = (0..MAX_UNKNOWN + 8)
+            .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+            .collect();
+        let (again, _) = connect(&phone).unwrap();
+        let unknown = {
+            let state = server.state();
+            let all = state.connections.values();
+            all.filter(|one| one.peer.is_none()).count()
+        };
+        assert!(unknown <= MAX_UNKNOWN, "{unknown}");
+        drop((silent, again));
 
         // Forgotten, it is cut off at once and cannot come back.
         server.set_paired(Vec::new());

@@ -20,6 +20,7 @@ use std::{
 use argentum_domain::{
     added::{AddedFile, AddedItem, AddedKind, AddedState, AddedTool, KEPT},
     extensions::{ExtensionDefinition, ExtensionRecord, ExtensionTransport, ExtensionTrust},
+    hooks::split_command,
     modules::SearchService,
     AppCommand, Sha256Digest,
 };
@@ -226,41 +227,16 @@ fn npx(project: &Path) -> Result<(PathBuf, String), String> {
     Ok((node, script.to_string_lossy().into_owned()))
 }
 
-/// Splits what was typed into words. Quotes hold a word with spaces together.
-fn words(line: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let (mut word, mut quoted, mut open) = (String::new(), false, false);
-    for c in line.chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                open = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if open || !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-                open = false;
-            }
-            c => word.push(c),
-        }
-    }
-    if open || !word.is_empty() {
-        words.push(word);
-    }
-    words
-}
-
 /// The program somebody typed, with its arguments.
 fn program(line: &str, project: &Path) -> Result<(PathBuf, Vec<String>), String> {
-    let mut words = words(line);
+    let mut words = split_command(line);
     // A path with spaces is often typed without quotes.
     let whole: Vec<&str> = line.split(' ').collect();
     for end in (1..=whole.len()).rev() {
         let path = PathBuf::from(whole[..end].join(" "));
         if path.is_absolute() && path.is_file() {
             let rest = whole[end..].join(" ");
-            return usable(path).map(|path| (path, self::words(&rest)));
+            return usable(path).map(|path| (path, split_command(&rest)));
         }
     }
     if words.is_empty() {
@@ -1227,7 +1203,11 @@ pub async fn get_model(
                 tell(doing, done, total);
             }
         });
-        download.await.map(drop).map_err(|error| error.to_string())
+        download.await.map_err(|error| error.to_string())?;
+        for file in &variant.files {
+            crate::speed::record_source(&layout.models_dir, &file.local_name, repo);
+        }
+        Ok(())
     };
     tokio::select! {
         done = work => done,

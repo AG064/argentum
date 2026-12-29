@@ -549,7 +549,7 @@ fn a_program_is_found_by_its_path_or_its_name() {
     assert_eq!(args, ["--serve", "a b", ""]);
     let quoted = format!("\"{}\" x", tool.display());
     // A quoted path is one word.
-    assert_eq!(words(&quoted)[0], tool.to_string_lossy());
+    assert_eq!(split_command(&quoted)[0], tool.to_string_lossy());
     for wrong in ["", "  ", "./tool", "no-such-program"] {
         assert!(program(wrong, &project).is_err(), "{wrong:?}");
     }
