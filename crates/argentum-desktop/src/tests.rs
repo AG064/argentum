@@ -34,6 +34,7 @@ mod chats;
 mod code;
 mod composer;
 mod first;
+mod frame;
 mod goal;
 mod help;
 mod languages;

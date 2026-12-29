@@ -300,7 +300,7 @@ impl Shell {
                 .into_any_element(),
         };
         let edge = if narrow(window) { px(10.) } else { px(40.) };
-        let size = window.viewport_size();
+        let size = room(window);
         let width = match &viewed.shows {
             Some(Shows::Picture(_)) => px(1400.),
             _ => px(880.),

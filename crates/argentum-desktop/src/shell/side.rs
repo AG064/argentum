@@ -150,7 +150,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .window_control_area(WindowControlArea::Drag)
+                    .moves_window()
                     .child(logo(px(22.)))
                     .child(
                         div()
@@ -160,12 +160,12 @@ impl Shell {
                             .child(tr!("Argentum")),
                     )
                     .child(
-                        icon_button("hide", "panel-left", tr!("Hide sidebar"), cx).on_click(
-                            cx.listener(|this, _, window, cx| {
+                        icon_button("hide", "panel-left", tr!("Hide sidebar"), cx)
+                            .stands_in_bar()
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_sidebar(false, window);
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     ),
             )
             .children(self.desk.project().map(|_| self.project(cx)))

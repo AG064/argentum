@@ -17,6 +17,7 @@ use gpui::{
 use super::{Market, Sheet};
 use crate::{
     field::{Field, FieldEvent},
+    frame::room,
     icons::icon_at,
     kit::{Named, Segments, over_window, segments, step_inside},
     shell::{NextControl, PreviousControl},
@@ -240,7 +241,7 @@ impl Market {
         let trust = trust::colors();
         let shelf = self.shelf.read(cx);
         let asked = asked(sheet, shelf);
-        let whole = window.viewport_size();
+        let whole = room(window);
         let shade = gpui::black().opacity(0.56);
         let body = match sheet {
             Sheet::TurnOn(review) => self.reads(review, cx),

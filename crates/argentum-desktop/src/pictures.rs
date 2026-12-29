@@ -85,6 +85,17 @@ fn first(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     });
 }
 
+/// The window as it is where the system draws no frame.
+fn framed(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    crate::frame::pretend(true);
+    first(shell, window, cx);
+}
+
+fn framed_goal(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    crate::frame::pretend(true);
+    goal_dialog(shell, window, cx);
+}
+
 /// The chat stands in its middle, so it runs under the title and the message box.
 fn middle(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_session(0, cx);
@@ -1604,6 +1615,8 @@ const SCENES: &[Scene] = &[
     scene("home-125", "argentum", 1.25, (1100., 760.), home),
     scene("answer-150", "argentum", 1.5, (1100., 660.), first),
     scene("question-150", "silver", 1.5, (1100., 660.), question),
+    scene("frame-dark", "argentum", 1., (940., 600.), framed),
+    scene("frame-goal", "silver", 1.25, (940., 640.), framed_goal),
     scene("answer-200", "argentum", 2., (940., 500.), first),
     scene("live-200", "argentum", 2., (940., 500.), live),
 ];
@@ -1628,6 +1641,7 @@ pub fn show(
 
 /// Everything as it is before a scene.
 fn start_over(shell: &mut Shell, preset: &str, window: &mut Window, cx: &mut Context<Shell>) {
+    crate::frame::pretend(false);
     shell.leave_settings(window, cx);
     shell.start_over(look(preset), cx);
     let settings = shell.settings().clone();
@@ -1732,6 +1746,9 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
         picture.save(folder.join(format!("{}.png", scene.name)))?;
         println!("{} {}x{}", scene.name, picture.width(), picture.height());
     }
+    if only.is_none_or(|only| only == "bar") {
+        bar(window, cx)?;
+    }
     if only.is_none_or(|only| only == "speed") {
         speed(window, cx)?;
     }
@@ -1792,6 +1809,39 @@ fn frame(window: WindowHandle<Shell>, cx: &mut AsyncApp) -> gpui::Result<()> {
         window.refresh();
         window.draw(cx).clear(cx);
     })
+}
+
+/// What Windows is told about the bar at the top: which part of it is a button of the
+/// window, and that a press on one of our own buttons reaches it.
+fn bar(window: WindowHandle<Shell>, cx: &mut AsyncApp) -> gpui::Result<()> {
+    window.update(cx, |shell, window, cx| {
+        start_over(shell, "argentum", window, cx);
+        first(shell, window, cx);
+    })?;
+    win::scale(&title(), 1., WIDE);
+    frame(window, cx)?;
+    let sidebar = |cx: &mut AsyncApp| window.update(cx, |shell, _, _| shell.has_sidebar());
+    let (right, middle) = (WIDE.0, 26.);
+    for (name, x, wanted) in [
+        ("close", right - 23., win::CLOSE),
+        ("maximize", right - 69., win::MAXIMIZE),
+        ("minimize", right - 115., win::MINIMIZE),
+        ("bar", right / 2., win::BAR),
+    ] {
+        let found = win::part(&title(), (x, middle));
+        let word = if found == wanted { "right" } else { "WRONG" };
+        println!("{name}: {word}, {found}");
+    }
+    // The button that hides the sidebar.
+    let width = window.update(cx, |_, _, cx| crate::theme::theme(cx).sidebar_width)?;
+    let before = sidebar(cx)?;
+    win::press(&title(), (f32::from(width) - 24., middle));
+    let hides = before && !sidebar(cx)?;
+    println!(
+        "a button in the bar: {}",
+        if hides { "right" } else { "WRONG" }
+    );
+    Ok(())
 }
 
 /// Ten thousand messages: the time to open them, to scroll, and to add to the last.
@@ -1860,6 +1910,7 @@ mod win {
         fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
         fn SendMessageW(window: *mut c_void, message: u32, w: usize, l: isize) -> isize;
         fn IsWindowVisible(window: *mut c_void) -> i32;
+        fn ClientToScreen(window: *mut c_void, point: *mut [i32; 2]) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -1895,6 +1946,48 @@ mod win {
                 dpi | dpi << 16,
                 &raw const rect as isize,
             );
+        }
+    }
+
+    pub const BAR: isize = 2;
+    pub const MINIMIZE: isize = 8;
+    pub const MAXIMIZE: isize = 9;
+    pub const CLOSE: isize = 20;
+
+    fn both([x, y]: [i32; 2]) -> isize {
+        isize::from(x as i16) & 0xFFFF | isize::from(y as i16) << 16
+    }
+
+    /// Our own window, and a place in it as it counts on the screen.
+    fn place(title: &str, (x, y): (f32, f32)) -> (*mut c_void, [i32; 2]) {
+        const WM_MOUSEMOVE: u32 = 0x0200;
+        let window = find(title);
+        let mut at = [x as i32, y as i32];
+        // SAFETY: our own window on this thread, and a point that outlives the call. The
+        // mouse of the person is not touched.
+        unsafe {
+            SendMessageW(window, WM_MOUSEMOVE, 0, both(at));
+            ClientToScreen(window, &raw mut at);
+        }
+        (window, at)
+    }
+
+    /// What Windows takes a place of the window for.
+    pub fn part(title: &str, at: (f32, f32)) -> isize {
+        const WM_NCHITTEST: u32 = 0x0084;
+        let (window, at) = place(title, at);
+        // SAFETY: the question Windows asks our own window for each move of the mouse.
+        unsafe { SendMessageW(window, WM_NCHITTEST, 0, both(at)) }
+    }
+
+    /// Presses a place in the bar, as Windows tells it.
+    pub fn press(title: &str, at: (f32, f32)) {
+        const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+        const WM_NCLBUTTONUP: u32 = 0x00A2;
+        let (window, at) = place(title, at);
+        for message in [WM_NCLBUTTONDOWN, WM_NCLBUTTONUP] {
+            // SAFETY: what Windows sends to our own window for a press.
+            unsafe { SendMessageW(window, message, BAR as usize, both(at)) };
         }
     }
 

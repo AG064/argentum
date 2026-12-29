@@ -254,7 +254,7 @@ impl Shell {
     /// Whether the panel stands where the chat does, because both do not fit.
     pub(super) fn covers(&self, window: &Window, cx: &App) -> bool {
         let look = theme(cx);
-        let mut width = window.viewport_size().width;
+        let mut width = room(window).width;
         if self.sidebar && !narrow(window) {
             width -= look.sidebar_width;
         }
@@ -535,7 +535,7 @@ impl Shell {
         let grows = side == Width::Sidebar || theme(cx).panel_left;
         let mut wanted = if grows { width + moved } else { width - moved };
         if side == Width::Panel {
-            let mut room = window.viewport_size().width - px(CHAT_NEEDS);
+            let mut room = room(window).width - px(CHAT_NEEDS);
             if self.sidebar {
                 room -= theme(cx).sidebar_width;
             }

@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::{
+    frame::{Bar, corner, room},
     icons::{icon_alone, icon_at},
     theme::{Paper, Theme, arrive, theme, trust},
 };
@@ -160,7 +161,7 @@ const HEADER: f32 = 48.;
 
 /// A dialog in the middle of the window, over a shade that takes every click.
 pub fn over_window(card: impl IntoElement, shade: Hsla, window: &Window) -> AnyElement {
-    let whole = window.viewport_size();
+    let whole = room(window);
     let over = div()
         .w(whole.width)
         .h(whole.height)
@@ -187,6 +188,7 @@ pub fn over_window(card: impl IntoElement, shade: Hsla, window: &Window) -> AnyE
                 .right(px(WINDOW_BUTTONS))
                 .h(px(HEADER))
                 .occlude()
+                .moves_window()
                 .bg(shade),
         )
         .child(
@@ -200,7 +202,7 @@ pub fn over_window(card: impl IntoElement, shade: Hsla, window: &Window) -> AnyE
                 .bg(shade),
         )
         .child(card);
-    deferred(anchored().position(point(px(0.), px(0.))).child(over))
+    deferred(anchored().position(corner(window)).child(over))
         .with_priority(3)
         .into_any_element()
 }

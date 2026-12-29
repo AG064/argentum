@@ -14,15 +14,15 @@ use argentum_view::{
     settings::Place,
 };
 use gpui::{
-    AnimationExt, AnyElement, Context, FontWeight, IntoElement, Role, SharedString, Window,
-    WindowControlArea, div, point, prelude::*, px, relative,
+    AnimationExt, AnyElement, Context, FontWeight, IntoElement, Role, SharedString, Window, div,
+    point, prelude::*, px, relative,
 };
 
 use super::{Asked, Settings, SettingsEvent, glimpse::Glimpse, models::PLAN, rows::notice};
 use crate::{
+    frame::{Bar, room, window_buttons},
     icons::{brand, icon, icon_at, logo, provider_icon},
     kit::{Named, bar, button, live_dot, main_button, name, row},
-    shell::window_buttons,
     theme::{arrive, theme},
 };
 
@@ -144,7 +144,7 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let look = theme(cx).clone();
-        let wide = window.viewport_size().width >= px(WIDE);
+        let wide = room(window).width >= px(WIDE);
         let hero = first.step() == Step::Folder;
         let title = first.step().title();
         let body = match first.step() {
@@ -240,7 +240,7 @@ impl Settings {
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .window_control_area(WindowControlArea::Drag)
+                    .moves_window()
                     .when(!hero, |bar| {
                         bar.child(logo(px(20.))).child(
                             div()
