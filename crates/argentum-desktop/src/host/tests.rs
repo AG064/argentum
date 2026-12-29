@@ -482,8 +482,18 @@ fn a_command_runs_after_a_yes_and_only_then() {
     assert!(room.desk.send("Keep it short", 0));
     room.pump();
     room.desk.answer(ask, Some(ApprovalScope::Action));
-    let turn = room.ended();
+    room.ended();
     assert!(proof.exists());
+    // Where the window fell behind, the steps are read again after the end.
+    let ran = |turn: &Turn| {
+        let mut steps = turn.steps().iter();
+        steps.any(|(_, step)| matches!(step, Step::Ran { .. }))
+    };
+    let ix = room.desk.entries().len() - 1;
+    room.until("the command", |desk| {
+        desk.turn(ix).is_some_and(|turn| ran(&turn))
+    });
+    let turn = room.last().expect("a run");
     let request = model.asked().pop().expect("a request").to_string();
     assert!(request.contains("Keep it short"), "{request}");
 
@@ -494,7 +504,6 @@ fn a_command_runs_after_a_yes_and_only_then() {
         .find_map(|(key, step)| matches!(step, Step::Ran { .. }).then(|| key.0.clone()))
         .expect("the command");
     room.desk.want_output(&call);
-    let ix = room.desk.entries().len() - 1;
     room.until("the output", |desk| {
         desk.turn(ix).is_some_and(|turn| {
             turn.steps().iter().any(
