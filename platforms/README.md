@@ -1,12 +1,12 @@
 # Platforms
 
-Argentum keeps platform behavior behind `argentum-platform` and uses Slint's
-native backends for the desktop app.
+Argentum keeps platform behavior behind `argentum-platform`. The desktop app draws its
+window with GPUI, and the Android app still uses Slint.
 
 | Platform | Release files | Notes |
 | --- | --- | --- |
 | Windows x64 | Installer, portable zip, CLI zips | Desktop app and CLI |
-| Android arm64 | APK | Same interface at narrow width. See [Argentum on Android](../docs/ANDROID_HOST.md) |
+| Android arm64 | APK | See [Argentum on Android](../docs/ANDROID_HOST.md) |
 | Linux x64 | `.deb`, tarballs | Desktop app and CLI, tested in CI |
 | macOS | None | Development stopped with 0.1.9 |
 | iOS | None | No app host exists |
@@ -29,7 +29,8 @@ variable is unset, the app uses the default location.
 $root = 'C:\temp\argentum-desktop-run'
 $env:ARGENTUM_DATA_DIR = Join-Path $root 'data'
 $env:ARGENTUM_WORKSPACE = Join-Path $root 'workspace'
-cargo run -p argentum-app --locked
+cd crates/argentum-desktop
+cargo run --locked
 ```
 
 `ARGENTUM_DATA_DIR` relocates application state only. `ARGENTUM_WORKSPACE`

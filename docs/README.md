@@ -4,7 +4,7 @@
 
 ## Products
 
-- [Argentum desktop and Android](../crates/argentum-app/README.md): the native app and its modules
+- [Argentum desktop](../crates/argentum-desktop/README.md): the native app
 - [Argentum Genesis](../crates/argentum-cli/README.md): the command-line agent
 
 ## Getting started

@@ -8,15 +8,17 @@ tools, store, security and platform code. Neither keeps a separate copy of that
 core.
 
 `argentum-cli` owns the command host and the terminal and JSONL output.
-`argentum-app` and `argentum-ui` are the Slint frontend. The Android app
-(`argentum-android`) uses the same command host. Computer use is Windows-only and
+`argentum-desktop` is the desktop window, made with GPUI. What it shows is worked out in
+`argentum-view`, which knows no toolkit. `argentum-app` and `argentum-ui` are the Slint
+interface that only the Android app (`argentum-android`) still uses. All of them use the
+same command host. Computer use is Windows-only and
 off by default. See [WINDOWS_APPLICATION_CONTROL.md](WINDOWS_APPLICATION_CONTROL.md).
 
 ## CLI dependencies and packaging
 
 The Cargo workspace has `default-members = ["crates/argentum-cli"]`, and the CLI
-has `default = []`. A default CLI build does not include `argentum-app`,
-`argentum-ui`, Slint, `argentum-android`, JNI, Android activity, native llama.cpp
+has `default = []`. A default CLI build does not include `argentum-desktop`,
+`argentum-app`, `argentum-ui`, GPUI, Slint, `argentum-android`, JNI, Android activity, native llama.cpp
 or external MCP. It does include the shared Rust types of
 `argentum-android-inference`; that crate's llama.cpp dependency applies only to
 Android targets. To see the selected graph:

@@ -12,8 +12,9 @@ the zips or the APK.
 ## Before tagging
 
 1. Set `version` in `[workspace.package]` of `Cargo.toml` to the release version, and
-   `versionName` in `platforms/android/app/build.gradle.kts` to match. The
-   release workflow fails on a tag when they differ. It does not check
+   `version` in `crates/argentum-desktop/Cargo.toml` and `versionName` in
+   `platforms/android/app/build.gradle.kts` to match. The release workflow fails on
+   a tag when they differ. It does not check
    `versionCode`, so raise that by hand for each release.
 2. In the repository secrets, set `ANDROID_KEYSTORE_BASE64`,
    `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
@@ -29,7 +30,8 @@ the zips or the APK.
 | Locked fresh build | `cargo build --locked --release` on a clean runner | `Release` workflow, jobs `windows`, `linux-x64` and `android` |
 | Complete applicable offline tests | `scripts/test-offline.ps1` | `Native CLI qualification`, job `windows`, step "Credential-free tests" |
 | Store tests on Linux | `cargo test --locked -p argentum-store --lib` | `Android and Linux`, job `linux-store` |
-| Linux tests | `cargo build`, strict Clippy and a desktop app start check with a screenshot and `cargo test --workspace` on Ubuntu 24.04 | `Linux` workflow, job `linux-x64`, artifacts `desktop-start-*` |
+| Linux tests | `cargo build`, strict Clippy and `cargo test --workspace` on Ubuntu 24.04 | `Linux` workflow, job `linux-x64` |
+| Desktop app | Format, strict Clippy and the tests that press and type in the hidden window, on Windows and Ubuntu 24.04; a start check with a screenshot on Ubuntu | `Native CLI qualification`, job `window`; `Linux` workflow, job `window`, artifact `desktop-start-linux-x64` |
 | Format and strict lint | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` | `Native CLI qualification`, job `windows`; Android lint in `Android and Linux`, job `android-lint` |
 | Source policy, license and advisory review | `cargo deny check` with `deny.toml` | `Native CLI qualification`, job `windows`, step "Advisory, source and license policy" |
 | Source review | Merged pull requests to `development`; a security review of security-sensitive changes per `SECURITY.md` | Pull request history |
@@ -48,7 +50,7 @@ the zips or the APK.
 | Android release build and signing | `./gradlew :app:assembleRelease` builds the native libraries with cargo-ndk, then CI signs the APK. `apksigner verify --print-certs`, only `arm64-v8a` libraries | `Release` workflow, job `android`, step "Check the signed APK" |
 | Android emulator UI tests | The debug APK opens, first run accepts a local server, Settings opens, Back closes Settings and the drawer without leaving the app, and a message reaches a fake provider and its reply is shown | `Android emulator` workflow, job `emulator`, artifact `android-emulator-evidence` (screenshots, logcat, instrumentation output) |
 | Android device qualification | Install the signed APK on an arm64 device, first run, restart | Manual, on a device; record the device and Android version |
-| Slint visual acceptance | Owner review of the desktop and Android UI on real screens | Manual, owner |
+| Visual acceptance | Owner review of the desktop and Android apps on real screens | Manual, owner |
 | Code signing | Windows and Linux files are not code signed | Release notes state it |
 
 ## Tag and draft
@@ -81,24 +83,15 @@ After any merge, check the author and committer with
 
 ## Speed check
 
-Before a release, run the long-session benchmark on the same computer for the
-previous release and for the new one, with nothing else building:
+Before a release, measure the window on the same computer for the previous release and
+for the new one, with nothing else building:
 
 ```
-cargo run --release -p argentum-app --example long_session_bench
+cd crates/argentum-desktop
+cargo run --release --features pictures -- --pictures C:\temp\pictures speed
 ```
 
-It writes a made-up session of 300 turns beside the build output, renders with
-the software renderer into memory (no window), and prints startup, history,
-request, drawing, streaming and memory figures. Compare the two runs and explain
-any figure that got clearly worse. Timings vary between computers, so they are
-not checked in CI.
-
-Run the desktop measurement the same way. It starts the app's own host and
-window without an operating system window, on a made-up session of 1000
-messages, and prints start, scroll, streaming, memory and idle figures (idle
-processor use on Windows only):
-
-```
-cargo run --release -p argentum-app --example desktop_speed
-```
+It opens a made-up chat of 10,000 messages in a window that is never shown, and prints
+the time to open it, to scroll and to add to the last answer, and the memory. Compare
+the two runs and explain any figure that got clearly worse. Timings vary between
+computers, so they are not checked in CI.

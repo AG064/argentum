@@ -70,7 +70,8 @@ in `fuzz/`.
 
 ## Running the apps
 
-The desktop app is `cargo run -p argentum-app`. The Android app is described in
+The desktop app is `cargo run` in `crates/argentum-desktop`, a Cargo workspace of its
+own with its own tests and format and lint checks. The Android app is described in
 [docs/ANDROID_HOST.md](docs/ANDROID_HOST.md).
 
 ## Pull requests
