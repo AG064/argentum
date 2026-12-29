@@ -195,10 +195,7 @@ impl Shell {
         let page = Page::new(&format!("x.{lang}"), text);
         self.viewed = Some(Viewed {
             name: name.into(),
-            note: match page.len() {
-                1 => "1 line".into(),
-                count => format!("{count} lines").into(),
-            },
+            note: count!(page.len(), "{n} line", "{n} lines").into(),
             icon: "file-diff",
             file: None,
             shows: Some(Shows::Text(page)),
@@ -274,7 +271,7 @@ impl Shell {
             Some(Shows::Nothing) => middle(
                 div()
                     .text_color(look.text_2)
-                    .child("This file is not here any more")
+                    .child(tr!("This file is not here any more"))
                     .into_any_element(),
             ),
             Some(Shows::Picture(picture)) => div()
@@ -346,19 +343,21 @@ impl Shell {
                     )
                     .child(div().flex_1())
                     .children(copy.map(|text| {
-                        icon_button("copy file", "copy", "Copy text", cx).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        icon_button("copy file", "copy", tr!("Copy text"), cx).on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-                                this.say("Copied".into(), None, cx);
-                            },
-                        ))
+                                this.say(tr!("Copied").into(), None, cx);
+                            }),
+                        )
                     }))
-                    .child(icon_button("close file", "x", "Close (Esc)", cx).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.close_file(cx);
-                            window.focus(&this.field.focus_handle(cx), cx);
-                        }),
-                    )),
+                    .child(
+                        icon_button("close file", "x", tr!("Close (Esc)"), cx).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.close_file(cx);
+                                window.focus(&this.field.focus_handle(cx), cx);
+                            }),
+                        ),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(body));
         Some(

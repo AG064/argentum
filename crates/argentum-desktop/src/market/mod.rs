@@ -129,7 +129,7 @@ fn settings_of(item: &str) -> Option<Place> {
 
 impl Market {
     pub fn new(shelf: Entity<Shelf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let find = cx.new(|cx| Field::new("Search the Marketplace", "Search", 1, cx));
+        let find = cx.new(|cx| Field::new(said!("Search the Marketplace"), said!("Search"), 1, cx));
         let watch = [
             cx.subscribe_in(&find, window, |this, _, event, window, cx| match event {
                 FieldEvent::Changed => {
@@ -308,7 +308,7 @@ impl Market {
 
     fn called(&self, id: &str, cx: &App) -> Text {
         let item = self.shelf.read(cx).find(id);
-        item.map(|item| item.name.clone()).unwrap_or_default()
+        item.map(Item::title).unwrap_or_default()
     }
 
     fn cancel(&self, id: &str, cx: &mut Context<Self>) {
@@ -344,12 +344,16 @@ impl Market {
         if self.act(cx, |shelf| shelf.turn_off(id, By::Owner)).is_err() {
             return;
         }
-        let others = match self.shelf.read(cx).took() {
-            0 => return,
-            1 => "1 other".to_owned(),
-            many => format!("{many} others"),
-        };
-        let text = format!("{} turned off, with {others}", self.called(id, cx));
+        let others = self.shelf.read(cx).took();
+        if others == 0 {
+            return;
+        }
+        let text = count!(
+            others,
+            "{name} turned off, with {n} other",
+            "{name} turned off, with {n} others",
+            name = self.called(id, cx)
+        );
         cx.emit(MarketEvent::Off(text.into()));
     }
 

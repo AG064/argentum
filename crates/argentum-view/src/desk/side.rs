@@ -63,11 +63,15 @@ impl Returned {
     fn stayed(&self) -> Option<Problem> {
         let text = match self.left.as_slice() {
             [] => return None,
-            [(path, why)] => format!("{path}: {why}"),
+            [(path, why)] => tr!("{path}: {why}", path, why),
             more => {
                 let names: Vec<_> = more.iter().map(|(path, _)| path.as_str()).collect();
-                let (count, names) = (more.len(), names.join(", "));
-                format!("{count} files stayed as they are: {names}")
+                count!(
+                    more.len(),
+                    "{n} file stayed as it is: {names}",
+                    "{n} files stayed as they are: {names}",
+                    names = names.join(", ")
+                )
             }
         };
         Some(Problem { text, act: None })

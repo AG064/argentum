@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use argentum_view::say;
 use argentum_view::{
     desk::Choice,
     domain::{ThinkingMode, model_tiers::ChosenModel},
@@ -191,27 +192,22 @@ impl Shell {
             .filter(|level| *level != ThinkingMode::Off);
         let (short, full) = match names {
             Some((short, full)) => (short, Some(full)),
-            None => ("Choose a model".to_owned(), None),
+            None => (tr!("Choose a model").to_owned(), None),
         };
         let open = self.open == Some(Open::Models);
         div()
             .relative()
             .min_w_0()
             .child(
-                chip(
-                    "model",
-                    mark,
-                    short,
-                    level.map(ThinkingMode::label),
-                    true,
-                    cx,
-                )
-                .text_color(look.text_2)
-                .when_some(full, |chip, full| {
-                    chip.named(full.clone())
-                        .when(!open, |chip| chip.tooltip(tip(full)))
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.toggle(Open::Models, window, cx))),
+                chip("model", mark, short, level.map(say::thinking), true, cx)
+                    .text_color(look.text_2)
+                    .when_some(full, |chip, full| {
+                        chip.named(full.clone())
+                            .when(!open, |chip| chip.tooltip(tip(full)))
+                    })
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle(Open::Models, window, cx)),
+                    ),
             )
             .when(open, |slot| slot.child(self.over_end(self.models(cx))))
     }
@@ -257,12 +253,12 @@ impl Shell {
     fn stop_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let hover = look.accent_hover;
-        self.round("stop", "Stop", cx)
+        self.round("stop", tr!("Stop"), cx)
             .bg(look.accent)
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .child(div().size(px(11.)).rounded(px(3.)).bg(look.accent_text))
-            .tooltip(tip("Stop (Esc)"))
+            .tooltip(tip(tr!("Stop (Esc)")))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.is_still(cx) {
                     this.stop(cx);
@@ -273,12 +269,12 @@ impl Shell {
     /// Stands where the button that sends is, while there is nothing to send.
     fn talk_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
-        self.round("talk", "Talk", cx)
+        self.round("talk", tr!("Talk"), cx)
             .bg(look.text)
             .cursor_pointer()
             .hover(|style| style.opacity(0.88))
             .child(icon_alone("audio-lines", px(18.), look.canvas))
-            .tooltip(tip("Talk"))
+            .tooltip(tip(tr!("Talk")))
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.is_still(cx) {
                     this.talk(cx);
@@ -288,7 +284,11 @@ impl Shell {
 
     fn send_button(&self, live: bool, ready: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
-        let label = if live { "Add to this run" } else { "Send" };
+        let label = if live {
+            tr!("Add to this run")
+        } else {
+            tr!("Send")
+        };
         let button = self.round("send", label, cx);
         if !ready {
             return button
@@ -301,9 +301,9 @@ impl Shell {
             .hover(|style| style.opacity(0.88))
             .child(icon_alone("send", px(18.), look.canvas))
             .when(live, |button| {
-                button.tooltip(tip(
-                    "Add to this run (Enter), or send after it (Ctrl Enter)",
-                ))
+                button.tooltip(tip(tr!(
+                    "Add to this run (Enter), or send after it (Ctrl Enter)"
+                )))
             })
             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
     }
@@ -318,16 +318,16 @@ impl Shell {
             chip(
                 "plan-first",
                 Some("list-checks"),
-                "Plan first",
+                tr!("Plan first"),
                 None,
                 false,
                 cx,
             )
             .flex_none()
-            .aria_description("On. Press to turn it off.")
+            .aria_description(tr!("On. Press to turn it off."))
             .text_color(look.text)
             .child(icon_at("x", px(13.), look.text_3))
-            .tooltip(tip("Turn off Plan first"))
+            .tooltip(tip(tr!("Turn off Plan first")))
             .on_click(cx.listener(|this, _, _, cx| this.turn_plan_first(cx))),
         )
     }
@@ -357,8 +357,12 @@ impl Shell {
             return None;
         }
         let words = match window {
-            Some(window) => format!("{} of {} tokens", short(used), short(window)),
-            None => format!("{} tokens", short(used)),
+            Some(window) => tr!(
+                "{used} of {most} tokens",
+                used = short(used),
+                most = short(window)
+            ),
+            None => tr!("{amount} tokens", amount = short(used)),
         };
         let part = used as f32 / window? as f32;
         let opens = self.tabs(cx).contains(&Tab::Context);
@@ -367,7 +371,7 @@ impl Shell {
             div()
                 .id("context")
                 .role(if opens { Role::Button } else { Role::Meter })
-                .named("Context used")
+                .named(tr!("Context used"))
                 .aria_numeric_value(f64::from((part * 100.).round()))
                 .aria_description(words.clone())
                 .rounded(look.round(8.))
@@ -493,7 +497,7 @@ impl Shell {
             .unwrap_or_default();
         let plans = self.planner(cx).is_some();
         let now = self.desk.thinking();
-        let labels: Vec<_> = levels.iter().map(|level| level.label()).collect();
+        let labels: Vec<_> = levels.iter().map(|level| say::thinking(*level)).collect();
         let level = levels.iter().position(|level| *level == now);
         let body = div()
             .id("models")
@@ -508,7 +512,7 @@ impl Shell {
                         .pt(look.space(4.))
                         .pb(look.space(6.))
                         .text_color(look.text_2)
-                        .child("Model for plans"),
+                        .child(tr!("Model for plans")),
                 )
             })
             .when(finds, |body| {
@@ -527,9 +531,9 @@ impl Shell {
                     .items_center()
                     .text_color(look.text_3)
                     .child(if finds {
-                        "Nothing found"
+                        tr!("Nothing found")
                     } else {
-                        "No models yet"
+                        tr!("No models yet")
                     })
                     .into_any_element()
             } else {
@@ -547,7 +551,12 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(div().flex_1().text_color(look.text_2).child("Thinking"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(look.text_2)
+                                .child(tr!("Thinking")),
+                        )
                         .child(segments(
                             "level",
                             &labels,
@@ -608,7 +617,7 @@ impl Shell {
         let mark = mark.and_then(|maker| brand(maker.mark()));
         let mark = mark.unwrap_or(if local { "cpu" } else { "server" });
         let note = if model.free {
-            Some("Free".to_owned())
+            Some(tr!("Free").to_owned())
         } else {
             model.window.map(short)
         };
@@ -733,11 +742,11 @@ impl Shell {
     fn plan_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let (hover, focus, on) = (look.hover, look.accent_ink, self.desk.plans_first());
-        let line = "Changes nothing until you start the work";
+        let line = tr!("Changes nothing until you start the work");
         div()
             .id("plan line")
             .role(Role::MenuItemCheckBox)
-            .named("Plan first")
+            .named(tr!("Plan first"))
             .aria_description(line)
             .aria_toggled(on.into())
             .tab_index(0)
@@ -755,7 +764,7 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .line_height(relative(1.35))
-                    .child("Plan first")
+                    .child(tr!("Plan first"))
                     .child(
                         div()
                             .text_size(look.size(12.))

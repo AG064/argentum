@@ -3,6 +3,7 @@
 
 //! The sidebar: the project, the chats and what this month used.
 
+use argentum_view::say;
 use argentum_view::{
     desk::{State, ago, group},
     domain::SessionId,
@@ -156,10 +157,10 @@ impl Shell {
                             .flex_1()
                             .text_size(look.size(15.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Argentum"),
+                            .child(tr!("Argentum")),
                     )
                     .child(
-                        icon_button("hide", "panel-left", "Hide sidebar", cx).on_click(
+                        icon_button("hide", "panel-left", tr!("Hide sidebar"), cx).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.show_sidebar(false, window);
                                 cx.notify();
@@ -175,19 +176,25 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .child(
-                        self.entry("new", "square-pen", "New chat", Some("Ctrl N"), cx)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.new_chat(window, cx);
-                            })),
+                        self.entry(
+                            "new",
+                            "square-pen",
+                            tr!("New chat"),
+                            Some(tr!("Ctrl N")),
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.new_chat(window, cx);
+                        })),
                     )
                     .child(
-                        self.entry("search", "search", "Search", Some("Ctrl K"), cx)
+                        self.entry("search", "search", tr!("Search"), Some(tr!("Ctrl K")), cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_search(window, cx);
                             })),
                     )
                     .child(
-                        self.entry("market", "boxes", "Marketplace", None, cx)
+                        self.entry("market", "boxes", tr!("Marketplace"), None, cx)
                             .aria_selected(self.in_market)
                             .when(self.in_market, |entry| entry.bg(look.pressed))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -212,7 +219,7 @@ impl Shell {
                     .items_center()
                     .gap(px(2.))
                     .child(
-                        self.entry("settings", "settings", "Settings", None, cx)
+                        self.entry("settings", "settings", tr!("Settings"), None, cx)
                             .flex_1()
                             .min_w_0()
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -247,7 +254,7 @@ impl Shell {
                         div()
                             .id("archived")
                             .role(Role::Button)
-                            .named(format!("Archived, {count}"))
+                            .named(tr!("Archived, {count}", count))
                             .aria_expanded(self.archived)
                             .tab_index(0)
                             .h(look.space(30.))
@@ -260,7 +267,7 @@ impl Shell {
                             .text_color(look.text_3)
                             .cursor_pointer()
                             .hover(move |style| style.bg(hover))
-                            .child(div().flex_1().child("Archived"))
+                            .child(div().flex_1().child(tr!("Archived")))
                             .child(count.to_string())
                             .child(crate::icons::icon_at(
                                 if self.archived {
@@ -308,7 +315,7 @@ impl Shell {
                 icon_button(
                     key("chat more", chat),
                     "ellipsis",
-                    format!("More for {name}"),
+                    tr!("More for {name}", name),
                     cx,
                 )
                 .size(look.space(25.))
@@ -374,8 +381,8 @@ impl Shell {
                 )
                 .when(!quiet, |line| {
                     line.aria_description(match state {
-                        State::Live => "Working",
-                        _ => "Needs you",
+                        State::Live => tr!("Working"),
+                        _ => tr!("Needs you"),
                     })
                 })
                 .child(more)
@@ -408,35 +415,41 @@ impl Shell {
             None => body
                 .w(px(214.))
                 .role(Role::Menu)
-                .child(self.choice("rename", "pencil", "Rename", cx).on_click(
+                .child(self.choice("rename", "pencil", tr!("Rename"), cx).on_click(
                     cx.listener(move |this, _, window, cx| this.begin_rename(chat, window, cx)),
                 ))
                 .when(!archived, |menu| {
                     menu.child(
-                        self.choice("pin", "pin", if pinned { "Unpin" } else { "Pin" }, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open = None;
-                                this.desk.pin(chat, !pinned);
-                                this.settle(cx);
-                                cx.notify();
-                            })),
+                        self.choice(
+                            "pin",
+                            "pin",
+                            if pinned { tr!("Unpin") } else { tr!("Pin") },
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open = None;
+                            this.desk.pin(chat, !pinned);
+                            this.settle(cx);
+                            cx.notify();
+                        })),
                     )
                 })
                 .when(
                     self.desk.open() == Some(chat) && self.desk.can_recap(),
                     |menu| {
-                        menu.child(self.choice("recap it", "align-left", "Recap", cx).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.open = None;
-                                this.desk.ask_recap();
-                                this.settle(cx);
-                                cx.notify();
-                            }),
-                        ))
+                        menu.child(
+                            self.choice("recap it", "align-left", tr!("Recap"), cx)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open = None;
+                                    this.desk.ask_recap();
+                                    this.settle(cx);
+                                    cx.notify();
+                                })),
+                        )
                     },
                 )
                 .when(self.desk.can_continue_chat(chat), |menu| {
-                    let label = "Continue in a new chat";
+                    let label = tr!("Continue in a new chat");
                     menu.child(self.choice("continue", "git-fork", label, cx).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.open = None;
@@ -448,7 +461,7 @@ impl Shell {
                     ))
                 })
                 .child(
-                    self.choice("export", "download", "Export", cx)
+                    self.choice("export", "download", tr!("Export"), cx)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open = None;
                             this.export(chat, cx);
@@ -459,7 +472,11 @@ impl Shell {
                     self.choice(
                         "archive",
                         if archived { "undo" } else { "archive" },
-                        if archived { "Bring back" } else { "Archive" },
+                        if archived {
+                            tr!("Bring back")
+                        } else {
+                            tr!("Archive")
+                        },
                         cx,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -467,7 +484,7 @@ impl Shell {
                         this.desk.archive(chat, !archived);
                         this.settle(cx);
                         if !archived {
-                            this.say("Archived".into(), Some(Undo::Archive(chat)), cx);
+                            this.say(tr!("Archived").into(), Some(Undo::Archive(chat)), cx);
                         }
                         cx.notify();
                     })),
@@ -515,7 +532,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let name = self.desk.row(chat).map(|row| row.name().to_owned());
-        let field = cx.new(|cx| Field::new("Name of the chat", "Name", 1, cx));
+        let field = cx.new(|cx| Field::new(said!("Name of the chat"), said!("Name"), 1, cx));
         field.update(cx, |field, cx| {
             field.fill(&name.unwrap_or_default(), window, cx)
         });
@@ -552,7 +569,12 @@ impl Shell {
             let branch = place::short(branch);
             match changed {
                 0 => branch.to_owned(),
-                changed => format!("{branch}, {changed} changed"),
+                changed => count!(
+                    changed,
+                    "{branch}, {n} changed",
+                    "{branch}, {n} changed",
+                    branch
+                ),
             }
         });
         div()
@@ -563,7 +585,7 @@ impl Shell {
                 div()
                     .id("project")
                     .role(Role::Button)
-                    .named(format!("Project {name}"))
+                    .named(tr!("Project {name}", name))
                     .tab_index(0)
                     .min_h(look.space(48.))
                     .flex()
@@ -686,7 +708,7 @@ impl Shell {
                     .border_t_1()
                     .border_color(look.line)
                     .child(
-                        self.choice("another", "plus", "Open another folder", cx)
+                        self.choice("another", "plus", tr!("Open another folder"), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
                     )
                     .when(self.desk.is_working(), |foot| {
@@ -697,7 +719,7 @@ impl Shell {
                                 .pb(px(5.))
                                 .text_size(look.size(12.))
                                 .text_color(look.text_3)
-                                .child("Another project stops the work in this one"),
+                                .child(tr!("Another project stops the work in this one")),
                         )
                     }),
             )
@@ -753,52 +775,68 @@ impl Shell {
         let left = left.unwrap_or_default();
         let short = |tokens: u64| {
             let shown = Unit::Tokens.show(i64::try_from(tokens).unwrap_or(i64::MAX));
-            shown.replace(" million", "M")
+            shown.replace(&tr!("{amount} million", amount = ""), "M")
         };
         // What it is, how much, how much of what, how full, and more about it.
         type Line = (String, String, String, Option<(f32, bool)>, String);
         let mut lines: Vec<Line> = Vec::new();
         for window in left.windows.iter().take(3) {
-            let resets = window.resets_in_text(now);
-            let resets = resets.map_or_else(String::new, |time| format!(", resets in {time}"));
+            let resets = say::starts_anew_in(window, now);
+            let (name, percent) = (say::allowance(window), window.percent);
+            let about = match resets {
+                Some(time) => tr!(
+                    "{name}: {percent}% used, resets in {time}",
+                    name,
+                    percent,
+                    time
+                ),
+                None => tr!("{name}: {percent}% used", name, percent),
+            };
             lines.push((
-                window.name(),
+                say::allowance(window),
                 format!("{}%", window.percent),
                 String::new(),
                 Some((f32::from(window.percent) / 100., window.limited)),
-                format!("{}: {}% used{resets}", window.name(), window.percent),
+                about,
             ));
         }
         if let Some((used, limit)) = self.desk.month()
             && (lines.is_empty() || limit.is_some())
         {
             lines.push((
-                time::OffsetDateTime::now_utc().month().to_string(),
+                say::month_alone(time::OffsetDateTime::now_utc().month()).to_owned(),
                 short(used),
-                limit.map_or_else(String::new, |limit| format!("of {}", short(limit))),
+                limit.map_or_else(String::new, |limit| tr!("of {limit}", limit = short(limit))),
                 limit.map(|limit| (used as f32 / limit.max(1) as f32, used >= limit)),
                 match limit {
-                    Some(limit) => format!(
-                        "This month: {} of {} tokens with {}",
-                        short(used),
-                        short(limit),
-                        profile.label
+                    Some(limit) => tr!(
+                        "This month: {used} of {most} tokens with {name}",
+                        used = short(used),
+                        most = short(limit),
+                        name = profile.label
                     ),
-                    None => format!("This month: {} tokens with {}", short(used), profile.label),
+                    None => tr!(
+                        "This month: {used} tokens with {name}",
+                        used = short(used),
+                        name = profile.label
+                    ),
                 },
             ));
         }
         if let Some(balance) = left.balance.filter(|one| !one.short.is_empty()) {
             let more = match balance.lines.is_empty() {
                 true => balance.remaining,
-                false => balance.lines.join(", "),
+                false => {
+                    let lines = balance.lines.iter().map(|line| say::of_account(line));
+                    lines.collect::<Vec<_>>().join(", ")
+                }
             };
             lines.push((
-                "Balance".to_owned(),
+                tr!("Balance").to_owned(),
                 balance.short,
                 String::new(),
                 None,
-                format!("Balance with {}: {more}", profile.label),
+                tr!("Balance with {label}: {more}", label = profile.label, more),
             ));
         }
         if lines.is_empty() {

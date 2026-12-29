@@ -4,6 +4,8 @@
 //! What each permission mode lets happen, in words for people. The runtime decides;
 //! a test compares every cell here with its decision.
 
+use crate::say::Said;
+
 /// What happens when the agent wants to do something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Access {
@@ -13,11 +15,11 @@ pub enum Access {
 }
 
 impl Access {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Off => "Off",
-            Self::Asks => "Asks",
-            Self::Runs => "Runs",
+            Self::Off => tr!("Off"),
+            Self::Asks => tr!("Asks"),
+            Self::Runs => tr!(in "access", "Runs"),
         }
     }
 }
@@ -40,13 +42,13 @@ impl Area {
         Self::Computer,
     ];
 
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Read => "Read files",
-            Self::Change => "Change files",
-            Self::Commands => "Run commands",
-            Self::Network => "Use the network",
-            Self::Computer => "Use other apps",
+            Self::Read => tr!("Read files"),
+            Self::Change => tr!("Change files"),
+            Self::Commands => tr!("Run commands"),
+            Self::Network => tr!("Use the network"),
+            Self::Computer => tr!("Use other apps"),
         }
     }
 }
@@ -95,32 +97,32 @@ impl Mode {
         }
     }
 
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Conversation => "Conversation",
-            Self::Observe => "Observe",
-            Self::Guided => "Guided",
-            Self::Supervised => "Supervised",
-            Self::Automatic => "Automatic",
-            Self::Verification => "Verification",
-            Self::Developer => "Developer",
-            Self::FullAccess => "Full access",
-            Self::Custom => "Custom",
+            Self::Conversation => tr!("Conversation"),
+            Self::Observe => tr!("Observe"),
+            Self::Guided => tr!("Guided"),
+            Self::Supervised => tr!("Supervised"),
+            Self::Automatic => tr!("Automatic"),
+            Self::Verification => tr!("Verification"),
+            Self::Developer => tr!("Developer"),
+            Self::FullAccess => tr!("Full access"),
+            Self::Custom => tr!("Custom"),
         }
     }
 
     /// One line for the modes that are not in the table.
-    pub const fn line(self) -> &'static str {
+    pub fn line(self) -> &'static str {
         match self {
-            Self::Conversation => "Chat only, no tools",
-            Self::Observe => "Reads, changes nothing",
-            Self::Guided => "Asks before each change",
-            Self::Supervised => "Asks when something is risky",
-            Self::Automatic => "Changes files, asks for the rest",
-            Self::Verification => "Edits and runs approved checks",
-            Self::Developer => "Asks nothing, files stay in the project",
-            Self::FullAccess => "Asks nothing, reaches everything",
-            Self::Custom => "Chosen tool by tool",
+            Self::Conversation => tr!("Chat only, no tools"),
+            Self::Observe => tr!("Reads, changes nothing"),
+            Self::Guided => tr!("Asks before each change"),
+            Self::Supervised => tr!("Asks when something is risky"),
+            Self::Automatic => tr!("Changes files, asks for the rest"),
+            Self::Verification => tr!("Edits and runs approved checks"),
+            Self::Developer => tr!("Asks nothing, files stay in the project"),
+            Self::FullAccess => tr!("Asks nothing, reaches everything"),
+            Self::Custom => tr!("Chosen tool by tool"),
         }
     }
 
@@ -168,8 +170,8 @@ impl Mode {
 #[derive(Clone, Copy, Debug)]
 pub struct Tool {
     pub id: &'static str,
-    pub label: &'static str,
-    pub group: &'static str,
+    pub label: Said,
+    pub group: Said,
     pub area: Area,
     /// A module: off until it is turned on.
     pub module: bool,
@@ -178,8 +180,8 @@ pub struct Tool {
 const fn tool(id: &'static str, label: &'static str, group: &'static str, area: Area) -> Tool {
     Tool {
         id,
-        label,
-        group,
+        label: Said::new(label),
+        group: Said::new(group),
         area,
         module: false,
     }
@@ -188,8 +190,8 @@ const fn tool(id: &'static str, label: &'static str, group: &'static str, area: 
 const fn module(id: &'static str, label: &'static str, group: &'static str, area: Area) -> Tool {
     Tool {
         id,
-        label,
-        group,
+        label: Said::new(label),
+        group: Said::new(group),
         area,
         module: true,
     }

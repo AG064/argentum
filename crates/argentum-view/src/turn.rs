@@ -187,15 +187,15 @@ pub enum Act {
 }
 
 impl Act {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::TryAgain => "Try again",
-            Self::ChooseModel => "Choose a model",
-            Self::Everywhere => "Use in every chat",
-            Self::AddProvider => "Add a provider",
-            Self::NewChat => "New chat",
-            Self::Usage => "Open usage",
-            Self::Record => "Turn on",
+            Self::TryAgain => tr!("Try again"),
+            Self::ChooseModel => tr!("Choose a model"),
+            Self::Everywhere => tr!("Use in every chat"),
+            Self::AddProvider => tr!("Add a provider"),
+            Self::NewChat => tr!("New chat"),
+            Self::Usage => tr!("Open usage"),
+            Self::Record => tr!("Turn on"),
         }
     }
 }
@@ -668,22 +668,22 @@ pub fn looked_line(all: &[Looked]) -> String {
             continue;
         }
         parts.push(match (look, count) {
-            (Look::Read, 1) => format!("read {}", short(all, look)),
-            (Look::Read, n) => format!("read {n} files"),
-            (Look::List, 1) => "listed a folder".to_owned(),
-            (Look::List, n) => format!("listed {n} folders"),
-            (Look::Search, 1) => "searched once".to_owned(),
-            (Look::Search, n) => format!("searched {n} times"),
-            (Look::WebSearch, 1) => "searched the web".to_owned(),
-            (Look::WebSearch, n) => format!("searched the web {n} times"),
-            (Look::Web, 1) => format!("opened {}", short(all, look)),
-            (Look::Web, n) => format!("opened {n} pages"),
+            (Look::Read, 1) => tr!("read {name}", name = short(all, look)),
+            (Look::Read, n) => count!(n, "read {n} file", "read {n} files"),
+            (Look::List, n) => count!(n, "listed {n} folder", "listed {n} folders"),
+            (Look::Search, n) => count!(n, "searched once", "searched {n} times"),
+            (Look::WebSearch, 1) => tr!("searched the web").to_owned(),
+            (Look::WebSearch, n) => {
+                count!(n, "searched the web once", "searched the web {n} times")
+            }
+            (Look::Web, 1) => tr!("opened {name}", name = short(all, look)),
+            (Look::Web, n) => count!(n, "opened {n} page", "opened {n} pages"),
         });
     }
     let mut line = parts.join(", ");
-    if let Some(first) = line.get(..1).map(str::to_uppercase) {
-        line.replace_range(..1, &first);
-    }
+    let first = line.chars().next().map_or(0, char::len_utf8);
+    let capital = line[..first].to_uppercase();
+    line.replace_range(..first, &capital);
     line
 }
 
@@ -700,11 +700,19 @@ fn short(all: &[Looked], look: Look) -> &str {
 /// "42s", "2m 5s", "1h 3m".
 pub fn took(seconds: u32) -> String {
     match seconds {
-        0..=59 => format!("{seconds}s"),
-        60..=3599 if seconds.is_multiple_of(60) => format!("{}m", seconds / 60),
-        60..=3599 => format!("{}m {}s", seconds / 60, seconds % 60),
-        _ if seconds % 3600 < 60 => format!("{}h", seconds / 3600),
-        _ => format!("{}h {}m", seconds / 3600, seconds % 3600 / 60),
+        0..=59 => tr!("{seconds}s", seconds),
+        60..=3599 if seconds.is_multiple_of(60) => tr!("{minutes}m", minutes = seconds / 60),
+        60..=3599 => tr!(
+            "{minutes}m {seconds}s",
+            minutes = seconds / 60,
+            seconds = seconds % 60
+        ),
+        _ if seconds % 3600 < 60 => tr!("{hours}h", hours = seconds / 3600),
+        _ => tr!(
+            "{hours}h {minutes}m",
+            hours = seconds / 3600,
+            minutes = seconds % 3600 / 60
+        ),
     }
 }
 

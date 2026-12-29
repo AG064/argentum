@@ -234,9 +234,9 @@ fn an_amount_is_read_as_people_write_it() {
     let mut aim = Aim::default();
     for (ix, amount) in AMOUNTS.iter().enumerate() {
         assert_eq!(aim.amount(ix), None);
-        let value = amount.read(amount.example).unwrap();
+        let value = amount.read(amount.example.now()).unwrap();
         aim.limit(ix, value);
-        assert_eq!(aim.amount(ix), value, "{}", amount.name);
+        assert_eq!(aim.amount(ix), value, "{}", amount.name.now());
         assert_eq!(amount.read(&amount.show(value.unwrap())), Ok(value));
     }
     assert_eq!(aim.whole.seconds, Some(3_600));

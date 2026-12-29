@@ -6,7 +6,7 @@
 use argentum_domain::{
     app_control::{AppPatch, AppSessionPatch},
     undo::ActionUndo,
-    GitOperation, UiPatch,
+    GitOperation, UiLanguage, UiPatch,
 };
 
 use super::*;
@@ -350,6 +350,16 @@ async fn changes_to_argentum_are_taken_back() {
     assert_eq!(wide(), before + 40);
     fixture.back(&widened).await.unwrap();
     assert_eq!(wide(), before);
+
+    let language = || runtime.store.load_ui_preferences().unwrap().language;
+    let patch = Box::new(UiPatch {
+        language: Some(UiLanguage::Russian),
+        ..UiPatch::default()
+    });
+    let spoken = fixture.does(ToolInput::UpdateUi { patch }).await.unwrap();
+    assert_eq!(language(), Some(UiLanguage::Russian));
+    fixture.back(&spoken).await.unwrap();
+    assert_eq!(language(), None);
 }
 
 #[tokio::test]

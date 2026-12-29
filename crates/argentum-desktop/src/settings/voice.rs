@@ -31,10 +31,10 @@ impl Settings {
         let own = self.known.own_voice.as_ref();
         sections.extend(own.and_then(|own| self.voice_question(own, cx)));
         let sample = row(
-            name("Sample", None, cx),
+            name(tr!("Sample"), None, cx),
             self.press(
                 "sample",
-                if self.tries { "Stop" } else { "Play" },
+                if self.tries { tr!("Stop") } else { tr!("Play") },
                 cx,
                 |_, _, cx| cx.emit(SettingsEvent::TryVoice),
             ),
@@ -42,12 +42,12 @@ impl Settings {
         );
         sections.extend(self.group(
             Place::Voice,
-            "Speaking",
+            said!("Speaking"),
             vec![sample.into_any_element()],
             cx,
         ));
         if let Some(own) = own {
-            sections.push(self.section("Argentum's voice", vec![self.own_voice(own, cx)], cx));
+            sections.push(self.section(tr!("Argentum's voice"), vec![self.own_voice(own, cx)], cx));
         }
         sections
     }
@@ -56,21 +56,25 @@ impl Settings {
         let look = theme(cx).clone();
         let line = match own.stage {
             Stage::Absent | Stage::Here => {
-                format!("English, Russian and more, {}", size(own.bytes))
+                tr!("English, Russian and more, {size}", size = size(own.bytes))
             }
-            Stage::Coming(here) => format!("{} of {}", size(here), size(own.bytes)),
+            Stage::Coming(here) => tr!(
+                "{done} of {total}",
+                done = size(here),
+                total = size(own.bytes)
+            ),
         };
         let control = match own.stage {
-            Stage::Absent => self.press("get voice", "Get", cx, |this, _, cx| {
+            Stage::Absent => self.press("get voice", tr!("Get"), cx, |this, _, cx| {
                 this.asked = Some(Asked::GetVoice);
                 cx.notify();
             }),
-            Stage::Coming(_) => self.press("leave voice", "Cancel", cx, |this, _, cx| {
+            Stage::Coming(_) => self.press("leave voice", tr!("Cancel"), cx, |this, _, cx| {
                 this.job(Job::LeaveVoice, cx);
             }),
             Stage::Here => self.bin(
                 "remove voice".to_owned(),
-                format!("Remove {}", own.name),
+                tr!("Remove {name}", name = own.name),
                 cx,
                 |this, _, cx| {
                     this.asked = Some(Asked::RemoveVoice);
@@ -101,25 +105,25 @@ impl Settings {
         let (question, job) = match (&self.asked, own.stage) {
             (Some(Asked::GetVoice), Stage::Absent) => (
                 Question {
-                    title: format!("Get {called}?").into(),
+                    title: tr!("Get {called}?", called).into(),
                     command: None,
                     facts: vec![
-                        ("Size".into(), bytes.into()),
-                        ("From".into(), own.from.clone().into()),
-                        ("License".into(), own.license.clone().into()),
+                        (tr!("Size").into(), bytes.into()),
+                        (tr!(in "a source", "From").into(), own.from.clone().into()),
+                        (tr!("License").into(), own.license.clone().into()),
                     ],
-                    text: "Speaks on this computer. Nothing it reads is sent anywhere.".into(),
-                    yes: "Get",
+                    text: tr!("Speaks on this computer. Nothing it reads is sent anywhere.").into(),
+                    yes: tr!("Get"),
                 },
                 Job::GetVoice,
             ),
             (Some(Asked::RemoveVoice), Stage::Here) => (
                 Question {
-                    title: format!("Remove {called}?").into(),
+                    title: tr!("Remove {called}?", called).into(),
                     command: None,
                     facts: Vec::new(),
-                    text: format!("Frees {bytes}. Getting it back is a new download.").into(),
-                    yes: "Remove",
+                    text: tr!("Frees {bytes}. Getting it back is a new download.", bytes).into(),
+                    yes: tr!("Remove"),
                 },
                 Job::RemoveVoice,
             ),

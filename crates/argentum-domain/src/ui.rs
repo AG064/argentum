@@ -225,6 +225,17 @@ words! {
     }
 }
 
+words! {
+    /// The language of the window.
+    UiLanguage {
+        /// The first language of the system that the window speaks.
+        System = "system",
+        English = "en",
+        German = "de",
+        Russian = "ru",
+    }
+}
+
 /// How a theme is built, besides its colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiStyle {
@@ -587,6 +598,9 @@ pub struct UiPreferences {
     pub backdrop: Option<UiBackdrop>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panes: Option<UiPanes>,
+    /// Nothing follows the system.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<UiLanguage>,
 }
 
 /// How much reasoning to request from a provider that supports it.
@@ -692,6 +706,7 @@ impl Default for UiPreferences {
             material: None,
             backdrop: None,
             panes: None,
+            language: None,
         }
     }
 }
@@ -735,6 +750,8 @@ pub struct UiPatch {
     pub backdrop: Option<UiBackdrop>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panes: Option<UiPanes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<UiLanguage>,
     /// Optional modules to turn on or off, by stable surface ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub modules: BTreeMap<String, bool>,
@@ -963,6 +980,8 @@ impl UiPreferences {
         let mut next = if patch.reset {
             Self {
                 first_run_complete: self.first_run_complete,
+                // What it says is no part of how it looks.
+                language: self.language,
                 ..Self::default()
             }
         } else {
@@ -1012,6 +1031,9 @@ impl UiPreferences {
         }
         if let Some(value) = patch.panes {
             next.panes = (value != own.panes).then_some(value);
+        }
+        if let Some(value) = patch.language {
+            next.language = (value != UiLanguage::System).then_some(value);
         }
         next.version = UI_PREFERENCES_VERSION;
         next.validate()?;
@@ -1098,6 +1120,15 @@ impl UiPatch {
         }
         if let Some(value) = self.panes {
             parts.push(format!("panes to {}", value.id()));
+        }
+        if let Some(value) = self.language {
+            let name = match value {
+                UiLanguage::System => "that of the system",
+                UiLanguage::English => "English",
+                UiLanguage::German => "German",
+                UiLanguage::Russian => "Russian",
+            };
+            parts.push(format!("language to {name}"));
         }
         if parts.is_empty() {
             "no change".to_owned()
@@ -1795,6 +1826,43 @@ mod tests {
             .expect("reset");
         assert_eq!(reset.font_percent, 100);
         assert!(reset.first_run_complete);
+    }
+
+    #[test]
+    fn a_language_is_kept_until_the_system_decides_again() {
+        let usual = UiPreferences::default();
+        let stored = serde_json::to_value(&usual).unwrap();
+        // What an older version wrote, and what it can still read.
+        assert!(stored.get("language").is_none());
+        assert_eq!(
+            serde_json::from_value::<UiPreferences>(stored).unwrap(),
+            usual
+        );
+
+        let choose = |language| UiPatch {
+            language: Some(language),
+            ..UiPatch::default()
+        };
+        assert_eq!(choose(UiLanguage::German).describe(), "language to German");
+        let german = usual.with_patch(&choose(UiLanguage::German)).unwrap();
+        let stored = serde_json::to_value(&german).unwrap();
+        assert_eq!(stored["language"], "de");
+        assert_eq!(
+            serde_json::from_value::<UiPreferences>(stored).unwrap(),
+            german
+        );
+
+        // Another look is no other language.
+        let reset = UiPatch {
+            reset: true,
+            ..UiPatch::default()
+        };
+        let reset = german.with_patch(&reset).unwrap();
+        assert_eq!(reset.language, Some(UiLanguage::German));
+        assert_eq!(
+            german.with_patch(&choose(UiLanguage::System)).unwrap(),
+            usual
+        );
     }
 
     #[test]

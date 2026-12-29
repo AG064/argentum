@@ -18,7 +18,7 @@ pub const PROGRAMS: bool = cfg!(windows);
 /// Whether models run on this system. llama.cpp is offered for Windows only.
 const MODELS: bool = cfg!(windows);
 
-pub const CHECKED: &str = "December 26, 2026";
+pub const CHECKED: time::Date = time::macros::date!(2026 - 12 - 26);
 /// The module that MCP servers and skills work through.
 pub const EXTENSIONS: &str = "extension.external";
 /// The module that models of this computer run with.

@@ -5,6 +5,7 @@
 //! what can be done with its worktree afterwards. A chat that works in the project's
 //! folder says nothing.
 
+use argentum_view::say;
 use argentum_view::{
     desk::WorksIn,
     domain::worktrees::{BroughtChanges, MadeWorktree},
@@ -25,14 +26,16 @@ pub(super) fn short(branch: &str) -> &str {
 
 /// What to say about files that came into the project, or went out of it.
 fn words(brought: &BroughtChanges) -> String {
-    let files = match brought.files.as_slice() {
-        [] => return "Nothing new to bring".to_owned(),
-        [file] => name_of(file).to_owned(),
-        files => format!("{} files", files.len()),
-    };
-    match brought.taken_back {
-        true => format!("{files} taken back"),
-        false => format!("{files} brought into the project"),
+    match (brought.files.as_slice(), brought.taken_back) {
+        ([], _) => tr!("Nothing new to bring").to_owned(),
+        ([file], true) => tr!("{name} taken back", name = name_of(file)),
+        ([file], false) => tr!("{name} brought into the project", name = name_of(file)),
+        (files, true) => count!(files.len(), "{n} file taken back", "{n} files taken back"),
+        (files, false) => count!(
+            files.len(),
+            "{n} file brought into the project",
+            "{n} files brought into the project"
+        ),
     }
 }
 
@@ -61,24 +64,24 @@ impl Shell {
                     .text_size(look.size(13.))
                     .text_color(look.text_3)
                     .child(live_dot("making worktree", cx))
-                    .child("Making a worktree"),
+                    .child(tr!("Making a worktree")),
             );
         }
         let (icon, label, hint) = match &place {
             WorksIn::Worktree(made) => (
                 "git-branch",
                 short(&made.branch).to_owned(),
-                format!("Works on {}", made.branch),
+                tr!("Works on {branch}", branch = made.branch),
             ),
             WorksIn::Choice { worktree: true } => (
                 "git-branch",
-                "New worktree".to_owned(),
-                "Where this chat works".to_owned(),
+                tr!("New worktree").to_owned(),
+                tr!("Where this chat works").to_owned(),
             ),
             _ => (
                 "folder",
-                "Project folder".to_owned(),
-                "Where this chat works".to_owned(),
+                tr!("Project folder").to_owned(),
+                tr!("Where this chat works").to_owned(),
             ),
         };
         Some(
@@ -131,11 +134,16 @@ impl Shell {
             .w(px(300.))
             .p(px(5.))
             .text_size(look.size(13.5))
-            .child(line(false, "Project folder", "Changes your files", cx))
+            .child(line(
+                false,
+                tr!("Project folder"),
+                tr!("Changes your files"),
+                cx,
+            ))
             .child(line(
                 true,
-                "New worktree",
-                "A separate copy on its own branch",
+                tr!("New worktree"),
+                tr!("A separate copy on its own branch"),
                 cx,
             ))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(cx)));
@@ -148,7 +156,7 @@ impl Shell {
         let line = || div().my(px(5.)).h(px(1.)).bg(look.line);
         let folder = shown_folder(&made.folder.display().to_string());
         let under = match made.away {
-            true => "The folder was removed. The next message makes it again".into(),
+            true => tr!("The folder was removed. The next message makes it again").into(),
             false => folder,
         };
         let head = div()
@@ -172,13 +180,13 @@ impl Shell {
             .child(head)
             .when(!made.away || made.can_take_back, |menu| menu.child(line()))
             .when(!made.away, |menu| {
-                let bring = "Bring changes into the project";
+                let bring = tr!("Bring changes into the project");
                 menu.child(self.choice("bring", "git-merge", bring, cx).on_click(
                     cx.listener(|this, _, _, cx| this.with_worktree(Desk::bring_changes, cx)),
                 ))
             })
             .when(made.can_take_back, |menu| {
-                let back = "Take the changes back";
+                let back = tr!("Take the changes back");
                 menu.child(
                     self.choice("take back", "undo", back, cx)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -195,7 +203,7 @@ impl Shell {
             })
             .when(!made.away, |menu| {
                 menu.child(
-                    self.choice("open folder", "folder", "Open the folder", cx)
+                    self.choice("open folder", "folder", tr!("Open the folder"), cx)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open = None;
                             this.show_folder(&there, cx);
@@ -204,7 +212,7 @@ impl Shell {
                 )
                 .child(line())
                 .child(
-                    self.choice("remove worktree", "trash", "Remove the folder", cx)
+                    self.choice("remove worktree", "trash", tr!("Remove the folder"), cx)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.removes = true;
                             cx.notify();
@@ -224,9 +232,9 @@ impl Shell {
 
     fn sure_to_remove(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.wants_yes(
-            "Remove the folder?".into(),
-            REMOVES_FOLDER,
-            ("remove it", "Remove"),
+            tr!("Remove the folder?").into(),
+            say::look(REMOVES_FOLDER),
+            ("remove it", tr!("Remove")),
             |this, cx| this.with_worktree(Desk::remove_worktree, cx),
             cx,
         )

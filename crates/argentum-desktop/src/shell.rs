@@ -159,11 +159,11 @@ enum Undo {
 }
 
 impl Undo {
-    const fn word(self) -> &'static str {
+    fn word(self) -> &'static str {
         match self {
-            Self::Close => "Close",
-            Self::Exported => "Show in folder",
-            _ => "Undo",
+            Self::Close => tr!("Close"),
+            Self::Exported => tr!("Show in folder"),
+            _ => tr!("Undo"),
         }
     }
 }
@@ -278,14 +278,15 @@ impl Shell {
         let settings =
             cx.new(|cx| Settings::new(UiPreferences::default(), shelf.clone(), window, cx));
         let market = cx.new(|cx| Market::new(shelf.clone(), window, cx));
-        let field = cx.new(|cx| Field::new("Message", "Message Argentum", 9, cx).takes_files());
-        let seek = cx.new(|cx| Field::new("Search", "Search", 1, cx));
-        let find = cx.new(|cx| Field::new("Find a model", "Find a model", 1, cx));
-        let seek_files = cx.new(|cx| Field::new("Find a file", "Find a file", 1, cx));
+        let field = cx
+            .new(|cx| Field::new(said!("Message"), said!("Message Argentum"), 9, cx).takes_files());
+        let seek = cx.new(|cx| Field::new(said!("Search"), said!("Search"), 1, cx));
+        let find = cx.new(|cx| Field::new(said!("Find a model"), said!("Find a model"), 1, cx));
+        let seek_files = cx.new(|cx| Field::new(said!("Find a file"), said!("Find a file"), 1, cx));
         let aside = cx.new(Chat::in_card);
-        let aside_field = cx.new(|cx| Field::new("Side question", EXPLAIN, 6, cx));
+        let aside_field = cx.new(|cx| Field::new(said!("Side question"), EXPLAIN, 6, cx));
         let sheet = cx.new(Chat::of_page);
-        let address = cx.new(|cx| Field::new("Web address", "Web address", 1, cx));
+        let address = cx.new(|cx| Field::new(said!("Web address"), said!("Web address"), 1, cx));
         let watch = [
             // What is behind the window belongs to the theme.
             cx.observe_global_in::<Theme>(window, |_, window, cx| {
@@ -384,6 +385,11 @@ impl Shell {
                         cx.notify();
                     }
                     SettingsEvent::Market(at) => this.show_market(at.clone(), window, cx),
+                    SettingsEvent::Language => {
+                        this.desk.say_anew();
+                        this.settle(cx);
+                        cx.notify();
+                    }
                     SettingsEvent::TryVoice => this.try_voice(cx),
                     SettingsEvent::Ask(text) => this.ask_for_more(text, window, cx),
                 },
@@ -559,10 +565,12 @@ impl Shell {
                     .settings
                     .update(cx, |settings, cx| settings.wear(theme, cx));
                 match worn {
-                    Some(ix) => {
-                        self.say(format!("{name} is in use").into(), Some(Undo::Look(ix)), cx)
-                    }
-                    None => self.say(format!("{name} cannot be used").into(), None, cx),
+                    Some(ix) => self.say(
+                        tr!("{name} is in use", name).into(),
+                        Some(Undo::Look(ix)),
+                        cx,
+                    ),
+                    None => self.say(tr!("{name} cannot be used", name).into(), None, cx),
                 }
             }
             MarketEvent::Settings(place) => self.show_settings(Some(*place), window, cx),
@@ -793,14 +801,14 @@ impl Shell {
         };
         match made {
             Some(folder) => self.show_project(folder, cx),
-            None => self.say("The folder could not be made".into(), None, cx),
+            None => self.say(tr!("The folder could not be made").into(), None, cx),
         }
     }
 
     /// Lets the person choose where a chat is written to.
     fn export(&mut self, chat: SessionId, cx: &mut Context<Self>) {
         let folder = std::env::home_dir().unwrap_or_default();
-        let documents = folder.join("Documents");
+        let documents = folder.join(tr!("Documents"));
         let folder = if documents.is_dir() {
             documents
         } else {
@@ -833,7 +841,7 @@ impl Shell {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open".into()),
+            prompt: Some(tr!("Open").into()),
         });
         cx.spawn(async move |this, cx| {
             let folder = match chosen.await {
@@ -946,7 +954,11 @@ impl Shell {
         }
         if !self.desk.has_room() {
             if self.desk.open().is_some() {
-                self.say("No more messages can wait for this run".into(), None, cx);
+                self.say(
+                    tr!("No more messages can wait for this run").into(),
+                    None,
+                    cx,
+                );
             }
             return;
         }
@@ -1198,7 +1210,7 @@ impl Shell {
         }
         let asked = matches!(&self.toast, Some(toast) if toast.undo == Some(Undo::Close));
         if !asked {
-            self.say("Closing stops the work".into(), Some(Undo::Close), cx);
+            self.say(tr!("Closing stops the work").into(), Some(Undo::Close), cx);
         }
         asked
     }
@@ -1310,12 +1322,12 @@ impl Shell {
             .window_control_area(WindowControlArea::Drag)
             .when((!self.sidebar || narrow(window)) && !closed, |row| {
                 row.child(
-                    icon_button("show", "panel-left", "Show sidebar", cx).on_click(cx.listener(
-                        |this, _, window, cx| {
+                    icon_button("show", "panel-left", tr!("Show sidebar"), cx).on_click(
+                        cx.listener(|this, _, window, cx| {
                             this.show_sidebar(true, window);
                             cx.notify();
-                        },
-                    )),
+                        }),
+                    ),
                 )
             })
             .children(title.map(|title| {
@@ -1331,7 +1343,7 @@ impl Shell {
                 let opens = Open::Title(chat);
                 div()
                     .relative()
-                    .child(icon_button("more", "ellipsis", "More", cx).on_click(
+                    .child(icon_button("more", "ellipsis", tr!("More"), cx).on_click(
                         cx.listener(move |this, _, window, cx| this.toggle(opens, window, cx)),
                     ))
                     .when(self.open == Some(opens), |slot| {
@@ -1342,7 +1354,7 @@ impl Shell {
             .when(!self.tabs(cx).is_empty(), |row| {
                 let open = self.tab(cx).is_some();
                 row.child(
-                    icon_button("side panel", "panel-right", "Side panel (Ctrl .)", cx)
+                    icon_button("side panel", "panel-right", tr!("Side panel (Ctrl .)"), cx)
                         .aria_expanded(open)
                         .when(open, |button| button.bg(look.hover))
                         .on_click(cx.listener(|this, _, _, cx| this.turn_panel(cx))),
@@ -1395,15 +1407,15 @@ impl Shell {
                             .pt(look.space(20.))
                             .flex()
                             .gap(px(8.))
-                            .child(main_button("again", "Try again", cx).on_click(cx.listener(
-                                |this, _, _, cx| {
+                            .child(main_button("again", tr!("Try again"), cx).on_click(
+                                cx.listener(|this, _, _, cx| {
                                     this.desk = Desk::default();
                                     this.desk.out.push(Order::Again);
                                     this.start_again(cx);
-                                },
-                            )))
+                                }),
+                            ))
                             .child(
-                                button("choose", "Choose another folder", cx)
+                                button("choose", tr!("Choose another folder"), cx)
                                     .h(look.space(34.))
                                     .px(px(16.))
                                     .text_size(look.size(13.5))
@@ -1438,8 +1450,8 @@ impl Shell {
                     .font_weight(FontWeight(350.))
                     .text_color(look.text)
                     .child(match name {
-                        Some(name) => format!("What should we do in {name}?"),
-                        None => "What should we do?".to_owned(),
+                        Some(name) => tr!("What should we do in {name}?", name),
+                        None => tr!("What should we do?").to_owned(),
                     }),
             )
             .children(self.above(cx))
@@ -1502,8 +1514,8 @@ impl Shell {
                             look.text_3
                         })
                         .child(match state {
-                            State::NeedsYou => "Needs you".to_owned(),
-                            State::Live => "Working".to_owned(),
+                            State::NeedsYou => tr!("Needs you").to_owned(),
+                            State::Live => tr!("Working").to_owned(),
                             State::Quiet => argentum_view::desk::ago(row.updated, now, offset()),
                         }),
                 )
@@ -1712,7 +1724,7 @@ pub fn window_buttons(window: &Window, cx: &App) -> Div {
         .child(one(
             "min",
             "minus",
-            "Minimize",
+            tr!("Minimize"),
             WindowControlArea::Min,
             look.hover,
         ))
@@ -1720,7 +1732,7 @@ pub fn window_buttons(window: &Window, cx: &App) -> Div {
             one(
                 "max",
                 "restore",
-                "Restore",
+                tr!("Restore"),
                 WindowControlArea::Max,
                 look.hover,
             )
@@ -1728,7 +1740,7 @@ pub fn window_buttons(window: &Window, cx: &App) -> Div {
             one(
                 "max",
                 "maximize",
-                "Maximize",
+                tr!("Maximize"),
                 WindowControlArea::Max,
                 look.hover,
             )
@@ -1736,7 +1748,7 @@ pub fn window_buttons(window: &Window, cx: &App) -> Div {
         .child(one(
             "close",
             "x",
-            "Close",
+            tr!("Close"),
             WindowControlArea::Close,
             look.accent,
         ))
@@ -1747,9 +1759,9 @@ impl Render for Shell {
         let look = theme(cx).clone();
         let live = self.live();
         let hint = if live {
-            "Add to this run"
+            said!("Add to this run")
         } else {
-            "Message Argentum"
+            said!("Message Argentum")
         };
         self.field
             .update(cx, |field, cx| field.set_placeholder(hint, cx));
@@ -1800,7 +1812,7 @@ impl Render for Shell {
         div()
             .id("argentum")
             .role(Role::Application)
-            .named("Argentum")
+            .named(tr!("Argentum"))
             .track_focus(&self.focus)
             .relative()
             .size_full()

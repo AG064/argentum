@@ -932,3 +932,23 @@ fn a_theme_is_always_there() {
     );
     assert!(!shelf.can_remove("theme.nord"));
 }
+
+#[test]
+fn what_was_agreed_to_is_kept_in_the_same_words_in_every_language() {
+    use crate::say::{speak_here, Language};
+    let all: Vec<Vec<Entry>> = catalog()
+        .iter()
+        .flat_map(|item| item.variants.iter().map(|variant| variant.access.clone()))
+        .collect();
+    speak_here(Some(Language::English));
+    let english: Vec<_> = all.iter().map(|access| agreed_to(access)).collect();
+    for language in Language::ALL {
+        speak_here(Some(language));
+        for (access, kept) in all.iter().zip(&english) {
+            assert_eq!(&agreed_to(access), kept);
+            let read: Vec<_> = kept.iter().filter_map(shelf::entry_of).collect();
+            assert_eq!(&read, access, "{}", language.tag());
+        }
+    }
+    speak_here(None);
+}

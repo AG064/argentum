@@ -51,7 +51,7 @@ impl Shell {
         if let Some(text) = self.voice.to_send() {
             if !self.live() && self.desk.ready() && self.desk.model().is_none() {
                 self.voice.close_ear();
-                self.say("Choose a model first".into(), None, cx);
+                self.say(tr!("Choose a model first").into(), None, cx);
             } else {
                 let live = self.live();
                 if self.desk.send(&text, now_ms()) {
@@ -181,7 +181,7 @@ impl Shell {
 
     pub(super) fn dictate_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         self.could_listen().then(|| {
-            icon_button("dictate", "mic", "Dictate", cx)
+            icon_button("dictate", "mic", tr!("Dictate"), cx)
                 .on_click(cx.listener(|this, _, _, cx| this.dictate(cx)))
         })
     }
@@ -199,25 +199,27 @@ impl Shell {
                             div()
                                 .id("dictated")
                                 .role(Role::Timer)
-                                .named("Dictating")
+                                .named(tr!("Dictating"))
                                 .aria_value(time.clone())
                                 .min_w(px(34.))
                                 .text_size(look.size(13.))
                                 .text_color(look.text_2)
                                 .child(time),
                         )
-                        .child(icon_button("discard", "x", "Discard (Esc)", cx).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.hush(cx);
-                            }),
-                        ))
                         .child(
-                            self.round("done", "Done", cx)
+                            icon_button("discard", "x", tr!("Discard (Esc)"), cx).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.hush(cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            self.round("done", tr!("Done"), cx)
                                 .bg(look.text)
                                 .cursor_pointer()
                                 .hover(|style| style.opacity(0.88))
                                 .child(icon_alone("check", px(18.), look.canvas))
-                                .tooltip(tip("Done (Enter)"))
+                                .tooltip(tip(tr!("Done (Enter)")))
                                 .on_click(cx.listener(|this, _, _, cx| this.dictate(cx))),
                         ),
                 )
@@ -227,14 +229,14 @@ impl Shell {
                     div()
                         .id("writes down")
                         .role(Role::Status)
-                        .aria_value("Writing")
+                        .aria_value(tr!("Writing"))
                         .pr(px(6.))
                         .text_size(look.size(13.))
                         .text_color(look.text_3)
-                        .child("Writing"),
+                        .child(tr!("Writing")),
                 )
                 .child(
-                    self.round("done", "Done", cx)
+                    self.round("done", tr!("Done"), cx)
                         .bg(look.pressed)
                         .child(icon_alone("check", px(18.), look.text_3)),
                 ),
@@ -255,9 +257,9 @@ impl Shell {
             return None;
         }
         let words = if reads {
-            "Reading aloud"
+            tr!("Reading aloud")
         } else {
-            "Listening. Each sentence is sent"
+            tr!("Listening. Each sentence is sent")
         };
         Some(
             self.bar(look)
@@ -278,7 +280,7 @@ impl Shell {
                 )
                 .when(reads, |row| {
                     row.child(
-                        quiet("stop reading", "Stop reading", cx).on_click(cx.listener(
+                        quiet("stop reading", tr!("Stop reading"), cx).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.voice.stop_reading();
                                 this.settle(cx);
@@ -289,7 +291,7 @@ impl Shell {
                 })
                 .when(live, |row| {
                     row.child(
-                        quiet("end talk", "End talk", cx)
+                        quiet("end talk", tr!("End talk"), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.talk(cx))),
                     )
                 }),
@@ -326,7 +328,7 @@ impl Shell {
                     ))
                 }))
                 .child(
-                    icon_button("close trouble", "x", "Dismiss", cx).on_click(cx.listener(
+                    icon_button("close trouble", "x", tr!("Dismiss"), cx).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.voice.close_trouble();
                             cx.notify();

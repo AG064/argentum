@@ -24,6 +24,7 @@ use crate::{
     desk::Order,
     jobs::{Added, Engine, Fit, FoundModel, Job, ModelFacts, Report, Secret, Step},
     known::Known,
+    say::listed_both,
     words::{rank, terms},
 };
 
@@ -46,6 +47,17 @@ pub struct Have {
     pub of_project: bool,
 }
 
+/// What an item is once something worked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    Ready,
+    On,
+    Key,
+    Added,
+    New,
+    Gone,
+}
+
 /// Something that is under way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loading {
@@ -54,8 +66,8 @@ pub struct Loading {
     pub done: u64,
     /// Nothing where nobody knows how much there is.
     pub total: u64,
-    /// What to say after its name once it worked.
-    said: &'static str,
+    /// What to say once it worked.
+    said: Then,
 }
 
 impl Loading {
@@ -177,7 +189,7 @@ impl Shelf {
                     || self.loading(&item.id).is_some()
             })
             .collect();
-        here.sort_by_key(|item| item.name.to_lowercase());
+        here.sort_by_key(|item| item.title().to_lowercase());
         here
     }
 
@@ -215,13 +227,13 @@ impl Shelf {
                 let variants: Vec<&str> = item.variants.iter().map(|one| &*one.name).collect();
                 let around = format!(
                     "{} {} {} {} {}",
-                    item.line,
+                    listed_both(&item.line),
                     item.publisher,
-                    item.words,
+                    listed_both(&item.words),
                     item.kind.label(),
                     variants.join(" ")
                 );
-                rank(&terms, &item.name, &around).map(|rank| (rank, item))
+                rank(&terms, &listed_both(&item.name), &around).map(|rank| (rank, item))
             })
             .collect();
         found.sort_by_key(|(rank, _)| *rank);
@@ -286,7 +298,7 @@ impl Shelf {
         self.find(id).ok_or(Refused::Unknown)
     }
 
-    fn begin(&mut self, id: &Text, variant: &Variant, step: Step, said: &'static str) {
+    fn begin(&mut self, id: &Text, variant: &Variant, step: Step, said: Then) {
         let started = Loading {
             variant: variant.id.clone(),
             step,
@@ -335,7 +347,7 @@ impl Shelf {
             Run::Files { .. } | Run::Folder(_) => orders.push(put(&item, &variant, None, false)),
             _ => return Err(Refused::Unknown),
         }
-        self.begin(&item.id, &variant, Step::Downloading, "is ready");
+        self.begin(&item.id, &variant, Step::Downloading, Then::Ready);
         Ok(orders)
     }
 
@@ -388,7 +400,7 @@ impl Shelf {
             let key = typed.map(Secret::new);
             let have = self.have(&item.id);
             let left_out = have.map(left_out).unwrap_or_default();
-            self.begin(&item.id, &variant, Step::Starting, "is on");
+            self.begin(&item.id, &variant, Step::Starting, Then::On);
             return Ok(vec![Order::Job(Job::PutItem {
                 item: Box::new(item),
                 variant: variant.id.into_owned(),
@@ -479,7 +491,7 @@ impl Shelf {
             let variant = self.chosen(&item).clone();
             let have = self.have(&id);
             let left_out = have.map(left_out).unwrap_or_default();
-            self.begin(&id, &variant, Step::Starting, "is on");
+            self.begin(&id, &variant, Step::Starting, Then::On);
             orders.push(Order::Job(Job::PutItem {
                 item: Box::new(item),
                 variant: variant.id.into_owned(),
@@ -521,7 +533,7 @@ impl Shelf {
             let service = variant.id.into_owned();
             return Ok(vec![Order::Job(Job::SaveSearchKey { service, key })]);
         }
-        self.begin(&id, &variant, Step::Starting, "has the new key");
+        self.begin(&id, &variant, Step::Starting, Then::Key);
         let item = id.into_owned();
         Ok(vec![Order::Job(Job::SaveItemKey { item, key })])
     }
@@ -603,7 +615,7 @@ impl Shelf {
             },
             _ => Job::RemoveItem { item: id.into() },
         };
-        self.begin(&item.id, &variant, Step::Removing, "removed");
+        self.begin(&item.id, &variant, Step::Removing, Then::Gone);
         Ok(vec![Order::Job(job)])
     }
 
@@ -662,7 +674,7 @@ impl Shelf {
             Run::Engine => Order::Job(Job::GetEngine),
             _ => put(&item, &variant, self.have(id), on),
         };
-        self.begin(&item.id, &variant, Step::Downloading, "updated");
+        self.begin(&item.id, &variant, Step::Downloading, Then::New);
         Ok(vec![order])
     }
 
@@ -685,7 +697,7 @@ impl Shelf {
             on: false,
         });
         self.items.push(item.clone());
-        self.begin(&item.id, &variant, Step::Adding, "added");
+        self.begin(&item.id, &variant, Step::Adding, Then::Added);
         Ok(vec![order])
     }
 
@@ -810,7 +822,7 @@ impl Shelf {
         let files: Vec<Variant> = files.collect();
         if files.is_empty() {
             let id = item.id.clone();
-            let why = "There is no file here that llama.cpp can run".to_owned();
+            let why = tr!("There is no file here that llama.cpp can run").to_owned();
             self.failed.insert(id, why);
         } else {
             item.variants = files;
@@ -909,11 +921,18 @@ impl Shelf {
         }
         let said = loading?.said;
         let name = match self.find(&id) {
-            Some(item) => item.name.to_string(),
+            Some(item) => item.title().into_owned(),
             // An own item that was removed is no longer in the list.
             None => id.rsplit('.').next().unwrap_or_default().to_owned(),
         };
-        Some(format!("{name} {said}"))
+        Some(match said {
+            Then::Ready => tr!("{name} is ready", name),
+            Then::On => tr!("{name} is on", name),
+            Then::Key => tr!("{name} has the new key", name),
+            Then::Added => tr!("{name} added", name),
+            Then::New => tr!("{name} updated", name),
+            Then::Gone => tr!("{name} removed", name),
+        })
     }
 
     /// Takes which modules are on. Returns what has to be asked because of it.
@@ -1111,7 +1130,7 @@ impl Shelf {
             let id = project_id(&skill.name);
             if self.find(&id).is_none() {
                 let mut item = own_skill(&skill.name, "project.skill");
-                item.publisher = "In this project".into();
+                item.publisher = said!("In this project").into();
                 item.line = skill.about.clone().into();
                 self.items.push(item);
             }
@@ -1181,16 +1200,16 @@ const fn fits(fit: Fit) -> Fits {
 /// The access that was agreed to, as it is kept.
 pub fn agreed_to(access: &[Entry]) -> Vec<AgreedAccess> {
     let entries = access.iter().map(|entry| AgreedAccess {
-        area: entry.area.label().to_owned(),
+        area: entry.area.kept().to_owned(),
         what: entry.what.to_string(),
         asks: entry.asks,
     });
     entries.collect()
 }
 
-fn entry_of(agreed: &AgreedAccess) -> Option<Entry> {
+pub(super) fn entry_of(agreed: &AgreedAccess) -> Option<Entry> {
     let area = Area::ALL.into_iter();
-    let area = area.into_iter().find(|area| area.label() == agreed.area)?;
+    let area = area.into_iter().find(|area| area.kept() == agreed.area)?;
     Some(Entry {
         area,
         what: agreed.what.clone().into(),
@@ -1214,7 +1233,7 @@ fn item_of(state: &AddedState, agreed: &[Entry]) -> Item {
         AddedKind::Skill => {
             let mut item = own_skill(&added.name, "own.skill");
             if added.files.is_empty() {
-                item.publisher = "In this project".into();
+                item.publisher = said!("In this project").into();
             }
             item
         }
@@ -1235,7 +1254,7 @@ fn own(kind: Kind, name: &str, of: &str) -> Item {
         line: "".into(),
         about: "".into(),
         mark: mark(name),
-        publisher: "Added by you".into(),
+        publisher: said!("Added by you").into(),
         license: "".into(),
         source: None,
         words: "".into(),
@@ -1264,7 +1283,7 @@ fn own_skill(name: &str, of: &str) -> Item {
     let mut item = own(Kind::Skill, name, of);
     item.variants[0].access = vec![Entry {
         area: Area::Files,
-        what: "Reads its own folder".into(),
+        what: said!("Reads its own folder").into(),
         asks: false,
     }];
     item
@@ -1299,18 +1318,22 @@ fn own_server(name: &str, at: &str, key: Option<&str>) -> Result<Item, Refused> 
         if !is_address && !named {
             return Err(Refused::Key);
         }
-        let shown: Text = if is_address { "Key" } else { name }.to_owned().into();
+        let shown = if is_address {
+            Text::Borrowed(said!("Key"))
+        } else {
+            Text::Owned(name.to_owned())
+        };
         variant
             .access
             .push(reaches(Area::Keys, shown.clone(), false));
         variant.need = Some(Need {
             name: shown,
-            example: "Paste it here".into(),
+            example: said!("Paste it here").into(),
             secret: true,
             variable: if is_address { "" } else { name }.to_owned().into(),
         });
     }
-    let tools = reaches(Area::Tools, "Every tool it offers".into(), true);
+    let tools = reaches(Area::Tools, said!("Every tool it offers").into(), true);
     variant.access.push(tools);
     Ok(item)
 }
@@ -1320,7 +1343,7 @@ fn own_file(file: &str, bytes: u64, fit: Fit) -> Item {
     let name = file.strip_suffix(".gguf").unwrap_or(file);
     let mut item = own(Kind::Model, name, "file");
     item.id = format!("file.{file}").into();
-    item.publisher = "On this computer".into();
+    item.publisher = said!("On this computer").into();
     item.parent = Some(ENGINE.into());
     let variant = &mut item.variants[0];
     variant.bytes = Some(bytes);
@@ -1342,14 +1365,14 @@ fn from_hub(model: &FoundModel) -> Item {
     let mut item = own(Kind::Model, short, "hub");
     item.id = format!("hub.{}", model.repo).into();
     item.line = if model.gated {
-        format!("{owner}, asks for a token").into()
+        tr!("{owner}, asks for a token", owner).into()
     } else {
         owner.to_owned().into()
     };
-    item.publisher = format!("{owner} on Hugging Face").into();
+    item.publisher = tr!("{owner} on Hugging Face", owner).into();
     item.license = model.license.clone().into();
     item.source = Some(format!("https://huggingface.co/{}", model.repo).into());
-    item.choice = "Size".into();
+    item.choice = said!("Size").into();
     item.parent = Some(ENGINE.into());
     item.own = false;
     item.found = true;

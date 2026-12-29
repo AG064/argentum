@@ -9,7 +9,11 @@ use argentum_domain::{
 };
 use serde_json::Value;
 
-use crate::{panel::short, settings::Unit};
+use crate::{
+    panel::short,
+    say::{self, Said},
+    settings::Unit,
+};
 
 /// More checks than this cannot be asked for at once.
 pub const MAX_CHECKS: usize = 4;
@@ -172,11 +176,11 @@ impl Aim {
 /// An amount a goal can be limited by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Amount {
-    pub name: &'static str,
+    pub name: Said,
     pub unit: Unit,
     /// It limits every single run instead of the whole goal.
     pub of_run: bool,
-    pub example: &'static str,
+    pub example: Said,
     /// In the unit it is written in.
     most: u64,
 }
@@ -189,25 +193,49 @@ const fn amount(
     most: u64,
 ) -> Amount {
     Amount {
-        name,
+        name: Said::new(name),
         unit,
         of_run,
-        example,
+        example: Said::new(example),
         most,
     }
 }
 
 /// Everything that can be limited. The first two are what most people want.
 pub const AMOUNTS: [Amount; 9] = [
-    amount("Time", Unit::Minutes, false, "60 min", NO_SECONDS / 60),
-    amount("Tokens", Unit::Tokens, false, "2 million", NO_TOKENS),
-    amount("Runs", Unit::Count, false, "10", NO_COUNT),
-    amount("Requests", Unit::Count, false, "200", NO_COUNT),
-    amount("Tool calls", Unit::Count, false, "500", NO_COUNT),
-    amount("Time", Unit::Minutes, true, "30 min", NO_SECONDS / 60),
-    amount("Tokens", Unit::Tokens, true, "1 million", 10_000_000),
-    amount("Requests", Unit::Count, true, "64", NO_COUNT),
-    amount("Tool calls", Unit::Count, true, "512", NO_COUNT),
+    amount(
+        said!("Time"),
+        Unit::Minutes,
+        false,
+        said!("60 min"),
+        NO_SECONDS / 60,
+    ),
+    amount(
+        said!("Tokens"),
+        Unit::Tokens,
+        false,
+        said!("2 million"),
+        NO_TOKENS,
+    ),
+    amount(said!("Runs"), Unit::Count, false, "10", NO_COUNT),
+    amount(said!("Requests"), Unit::Count, false, "200", NO_COUNT),
+    amount(said!("Tool calls"), Unit::Count, false, "500", NO_COUNT),
+    amount(
+        said!("Time"),
+        Unit::Minutes,
+        true,
+        said!("30 min"),
+        NO_SECONDS / 60,
+    ),
+    amount(
+        said!("Tokens"),
+        Unit::Tokens,
+        true,
+        said!("1 million"),
+        10_000_000,
+    ),
+    amount(said!("Requests"), Unit::Count, true, "64", NO_COUNT),
+    amount(said!("Tool calls"), Unit::Count, true, "512", NO_COUNT),
 ];
 
 impl Amount {
@@ -226,9 +254,9 @@ impl Amount {
         match number {
             Some(number) if (1..=self.most).contains(&number) => Ok(Some(number)),
             Some(number) if number > self.most => {
-                Err(format!("{} is the most", self.show(self.most)))
+                Err(tr!("{amount} is the most", amount = self.show(self.most)))
             }
-            _ => Err(format!("Write it like {}", self.example)),
+            _ => Err(tr!("Write it like {example}", example = self.example.now())),
         }
     }
 }
@@ -338,10 +366,19 @@ pub fn used(goal: &Goal, running: u64) -> Option<String> {
     }
     let tokens = tokens(goal);
     if let Some(most) = aim.whole.tokens {
-        return Some(format!("{} of {} tokens", short(tokens), short(most)));
+        return Some(tr!(
+            "{used} of {most} tokens",
+            used = short(tokens),
+            most = short(most)
+        ));
     }
     if let Some(most) = aim.whole.runs {
-        return Some(format!("{} of {most} runs", goal.iteration));
+        return Some(count!(
+            most,
+            "{used} of {n} run",
+            "{used} of {n} runs",
+            used = goal.iteration
+        ));
     }
     (spent >= 60).then(|| span(spent))
 }
@@ -361,18 +398,30 @@ fn of_time(spent: u64, most: u64) -> String {
         let tenths = spent / 360;
         let whole = most / 3_600;
         return match tenths % 10 {
-            0 => format!("{} of {whole} h", tenths / 10),
-            tenth => format!("{}.{tenth} of {whole} h", tenths / 10),
+            0 => tr!("{used} of {most} h", used = tenths / 10, most = whole),
+            tenth => tr!(
+                "{used} of {most} h",
+                used = say::tenth(tenths / 10, tenth),
+                most = whole
+            ),
         };
     }
-    format!("{} of {} min", spent / 60, most.div_ceil(60))
+    tr!(
+        "{used} of {most} min",
+        used = spent / 60,
+        most = most.div_ceil(60)
+    )
 }
 
 fn span(seconds: u64) -> String {
     match seconds / 60 {
-        minutes @ 0..=59 => format!("{minutes} min"),
-        minutes if minutes % 60 == 0 => format!("{} h", minutes / 60),
-        minutes => format!("{} h {} min", minutes / 60, minutes % 60),
+        minutes @ 0..=59 => tr!("{minutes} min", minutes),
+        minutes if minutes % 60 == 0 => tr!("{hours} h", hours = minutes / 60),
+        minutes => tr!(
+            "{hours} h {minutes} min",
+            hours = minutes / 60,
+            minutes = minutes % 60
+        ),
     }
 }
 
@@ -381,26 +430,30 @@ pub fn facts(goal: &Goal, running: u64) -> Vec<Fact> {
     let whole = Aim::of(goal).whole;
     let counters = goal.accounting.as_ref().map(|account| &account.counters);
     let count = |used: u64, most: Option<u64>| match most {
-        Some(most) => format!("{used} of {most}"),
+        Some(most) => tr!("{used} of {most}", used, most),
         None => used.to_string(),
     };
     let spent = worked(goal, running) / 1_000;
     let mut facts = vec![
         Fact {
-            name: "Time",
+            name: tr!("Time"),
             value: whole
                 .seconds
                 .map_or_else(|| span(spent), |most| of_time(spent, most)),
         },
         Fact {
-            name: "Tokens",
+            name: tr!("Tokens"),
             value: match whole.tokens {
-                Some(most) => format!("{} of {}", short(tokens(goal)), short(most)),
+                Some(most) => tr!(
+                    "{used} of {most}",
+                    used = short(tokens(goal)),
+                    most = short(most)
+                ),
                 None => short(tokens(goal)),
             },
         },
         Fact {
-            name: "Runs",
+            name: tr!("Runs"),
             value: count(
                 counters
                     .map_or(goal.iteration, |counters| counters.iterations)
@@ -409,7 +462,7 @@ pub fn facts(goal: &Goal, running: u64) -> Vec<Fact> {
             ),
         },
         Fact {
-            name: "Tool calls",
+            name: tr!("Tool calls"),
             value: count(
                 counters
                     .map_or(goal.tools_used, |counters| counters.tool_admissions)
@@ -420,7 +473,7 @@ pub fn facts(goal: &Goal, running: u64) -> Vec<Fact> {
     ];
     if let Some(counters) = counters.filter(|_| whole.requests.is_some()) {
         facts.push(Fact {
-            name: "Requests",
+            name: tr!("Requests"),
             value: count(counters.request_attempts.into(), whole.requests),
         });
     }
@@ -518,53 +571,53 @@ pub fn shown(goal: &Goal, work: Option<&GoalInvocationStatus>, running: Option<u
 pub fn stopped(reason: &str) -> Option<&'static str> {
     Some(match reason {
         "goal_paused" | "cancelled" | "shutdown" | "completed" | "verified" => return None,
-        "session_switched" => "It stopped when another chat was opened.",
+        "session_switched" => tr!("It stopped when another chat was opened."),
         "goal_deadline_exceeded"
         | "invocation_deadline"
         | "goal_invocation_deadline"
         | "invocation_time_reserve"
-        | "run_budget_time_reached" => "The time is used up.",
-        "goal_budget_exhausted" | "run_budget_tokens_reached" => "The tokens are used up.",
-        "goal_request_limit" => "The requests are used up.",
-        "goal_tool_limit" => "The tool calls are used up.",
-        "goal_iteration_limit" => "The runs are used up.",
+        | "run_budget_time_reached" => tr!("The time is used up."),
+        "goal_budget_exhausted" | "run_budget_tokens_reached" => tr!("The tokens are used up."),
+        "goal_request_limit" => tr!("The requests are used up."),
+        "goal_tool_limit" => tr!("The tool calls are used up."),
+        "goal_iteration_limit" => tr!("The runs are used up."),
         "iteration_limit" | "goal_invocation_iteration_limit" => {
-            "The checks did not pass after 16 runs."
+            tr!("The checks did not pass after 16 runs.")
         }
-        "insufficient_progress" => "Two runs in a row changed nothing.",
-        "criteria_failed" => "A check does not pass.",
-        "delivery_configuration_changed" => "The model or its settings changed.",
+        "insufficient_progress" => tr!("Two runs in a row changed nothing."),
+        "criteria_failed" => tr!("A check does not pass."),
+        "delivery_configuration_changed" => tr!("The model or its settings changed."),
         "completion_source_changed"
         | "completion_evidence_or_outputs_changed"
         | "source_changed_during_verification"
         | "verification_source_changed"
         | "verification_stale"
         | "installed_dependencies_changed_during_verification"
-        | "installed_dependency_revision_changed" => "Files changed while the checks ran.",
-        "verification_cancelled" => "A check was stopped.",
+        | "installed_dependency_revision_changed" => tr!("Files changed while the checks ran."),
+        "verification_cancelled" => tr!("A check was stopped."),
         "verification_unavailable"
         | "verification_unknown"
         | "verification_input_unavailable"
         | "verification_execution_failed"
-        | "input_scope_unavailable" => "A check could not run.",
-        "approval_denied" => "A step was not allowed.",
-        "approval_required" => "A step needs your permission.",
-        "provider_failure" => "The model provider did not answer.",
-        "provider_limit_reached" => "The provider's limit is used up for now.",
+        | "input_scope_unavailable" => tr!("A check could not run."),
+        "approval_denied" => tr!("A step was not allowed."),
+        "approval_required" => tr!("A step needs your permission."),
+        "provider_failure" => tr!("The model provider did not answer."),
+        "provider_limit_reached" => tr!("The provider's limit is used up for now."),
         "context_capacity_exceeded" | "context_token_capacity_exceeded" => {
-            "This chat no longer fits into the model."
+            tr!("This chat no longer fits into the model.")
         }
-        "goal_usage_overrun" => "The last run used more than was left.",
+        "goal_usage_overrun" => tr!("The last run used more than was left."),
         "goal_usage_unresolved" | "goal_accounting_unresolved" => {
-            "It is not known what the last request used."
+            tr!("It is not known what the last request used.")
         }
         "tool_loop_repeated" | "tool_loop_limit" | "repeated_tool_rejection" => {
-            "The model repeated the same step."
+            tr!("The model repeated the same step.")
         }
         "goal_unfinished_run" | "goal_host_interrupted" | "interrupted" => {
-            "Argentum closed while it worked."
+            tr!("Argentum closed while it worked.")
         }
-        _ => "It stopped.",
+        _ => tr!("It stopped."),
     })
 }
 
@@ -576,10 +629,10 @@ pub enum Own {
 }
 
 impl Own {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Work => "Working on the goal",
-            Self::Check => "Checking the goal",
+            Self::Work => tr!("Working on the goal"),
+            Self::Check => tr!("Checking the goal"),
         }
     }
 }
@@ -638,13 +691,13 @@ pub fn in_words(text: &str) -> Option<String> {
         .map(|item| format!("- {}", item.trim()))
         .collect();
     if !left.is_empty() {
-        add(&format!("Still to do:\n\n{}", left.join("\n")));
+        add(&tr!("Still to do:\n\n{join}", join = left.join("\n")));
     }
     if words.is_empty() {
         words = match status {
-            "ready" => "Done, the checks come next.",
-            "blocked" => "It cannot go on.",
-            _ => "More is left to do.",
+            "ready" => tr!("Done, the checks come next."),
+            "blocked" => tr!("It cannot go on."),
+            _ => tr!("More is left to do."),
         }
         .to_owned();
     }

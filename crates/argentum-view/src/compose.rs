@@ -7,6 +7,7 @@
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+use crate::say;
 use argentum_domain::{
     attachments::{
         check_limits, refusal_for, strip_attachment_note, AttachmentKind, AttachmentMeta,
@@ -80,11 +81,17 @@ pub struct Attached {
 
 /// "Rust, 4.2 KB", "PDF, 3 pages": what a file is, beside its name.
 pub fn about(meta: &AttachmentMeta) -> String {
-    let size = argentum_domain::attachments::size_label(meta.size);
+    let size = say::own_point(argentum_domain::attachments::size_label(meta.size));
     match meta.kind {
-        AttachmentKind::Pdf if meta.pages == 1 => format!("PDF, 1 page, {size}"),
-        AttachmentKind::Pdf if meta.pages > 1 => format!("PDF, {} pages, {size}", meta.pages),
-        AttachmentKind::Pdf => format!("PDF, {size}"),
+        AttachmentKind::Pdf if meta.pages > 0 => {
+            count!(
+                meta.pages,
+                "PDF, {n} page, {size}",
+                "PDF, {n} pages, {size}",
+                size
+            )
+        }
+        AttachmentKind::Pdf => tr!("PDF, {size}", size),
         AttachmentKind::Text if !meta.language.is_empty() && meta.language != "Text" => {
             format!("{}, {size}", meta.language)
         }
@@ -320,8 +327,12 @@ impl Compose {
         self.files += ids.len() as u64;
         let draft = self.change();
         draft.files.extend(files);
-        draft.trouble =
-            over.then(|| format!("A message takes {MAX_ATTACHMENTS} files. The rest was left out"));
+        draft.trouble = over.then(|| {
+            tr!(
+                "A message takes {MAX_ATTACHMENTS} files. The rest was left out",
+                MAX_ATTACHMENTS
+            )
+        });
         ids
     }
 
@@ -348,7 +359,7 @@ impl Compose {
             let pictures = draft.files.iter().filter_map(|file| file.loaded.as_ref());
             let pictures = pictures.filter(|file| is_picture(&file.meta)).count();
             if is_picture(&loaded.meta) && pictures >= MAX_PICTURES {
-                return Err(format!("A message takes {MAX_PICTURES} pictures"));
+                return Err(tr!("A message takes {MAX_PICTURES} pictures", MAX_PICTURES));
             }
             check_limits(&sizes).map(|()| loaded)
         });

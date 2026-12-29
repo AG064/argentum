@@ -87,7 +87,7 @@ impl Source {
                 }
                 AppPaths::discover()
                     .and_then(|paths| paths.load_workspace())
-                    .map_err(|_| "The last project could not be read.".to_owned())
+                    .map_err(|_| tr!("The last project could not be read.").to_owned())
             }
             #[cfg(test)]
             Self::Given(_, folder, ..) => Ok(folder.clone()),
@@ -271,9 +271,11 @@ async fn serve(
             Err(why) => {
                 let _ = news.send(match &open {
                     // The project that was open comes back, with the reason.
-                    Some(_) => {
-                        News::NotOpened(format!("{} could not be opened. {why}", name(&folder)))
-                    }
+                    Some(_) => News::NotOpened(tr!(
+                        "{name} could not be opened. {why}",
+                        name = name(&folder),
+                        why
+                    )),
                     None => News::NotStarted(why),
                 });
                 next = open.take();
@@ -318,12 +320,14 @@ async fn project(orders: &mut Orders, last: Option<&Path>) -> Option<PathBuf> {
 fn why_not(error: &HostError) -> String {
     match error {
         HostError::Store(StoreError::HostOwnershipLive) => {
-            "Argentum is already open. Close it and try again.".to_owned()
+            tr!("Argentum is already open. Close it and try again.").to_owned()
         }
         HostError::Store(StoreError::HostRecoveryRequired) => {
-            "Argentum did not close cleanly, and its data needs a check first.".to_owned()
+            tr!("Argentum did not close cleanly, and its data needs a check first.").to_owned()
         }
-        HostError::Store(_) => "The saved data could not be read. Nothing was changed.".to_owned(),
+        HostError::Store(_) => {
+            tr!("The saved data could not be read. Nothing was changed.").to_owned()
+        }
         other => argentum_view::desk::problem(&other.to_string()).text,
     }
 }
@@ -335,7 +339,7 @@ async fn start(
     updated: &Arc<AtomicBool>,
 ) -> Result<(CommandHost, Tools), String> {
     let folder =
-        check_workspace_folder(folder).map_err(|_| "The folder is not there.".to_owned())?;
+        check_workspace_folder(folder).map_err(|_| tr!("The folder is not there.").to_owned())?;
     let mut config = source.config(&folder)?;
     if let Some(before) = before {
         // A folder opened for the first time starts with the providers and modules of
@@ -349,7 +353,7 @@ async fn start(
         match recovered {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => return Err(why_not(&HostError::Store(error))),
-            Err(_) => return Err("The saved data could not be checked.".to_owned()),
+            Err(_) => return Err(tr!("The saved data could not be checked.").to_owned()),
         }
     }
     let secrets = config.secret_store();
@@ -785,7 +789,7 @@ impl Desk {
                         stored.ok().flatten()
                     })
                     .map(stored_file)
-                    .ok_or_else(|| format!("{} is not here any more", file.meta.name)),
+                    .ok_or_else(|| tr!("{name} is not here any more", name = file.meta.name)),
             };
             files.into_iter().map(one).collect()
         };

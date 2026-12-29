@@ -46,11 +46,11 @@ pub enum Fix {
 }
 
 impl Fix {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Microphone => "Microphone settings",
-            Self::Speech => "Speech settings",
-            Self::Voice => "Voice settings",
+            Self::Microphone => tr!("Microphone settings"),
+            Self::Speech => tr!("Speech settings"),
+            Self::Voice => tr!("Voice settings"),
         }
     }
 
@@ -332,7 +332,7 @@ impl Voice {
                     self.ear = Ear::Closed;
                     match words {
                         Ok(words) if words.trim().is_empty() => {
-                            Some(Heard::Tell("Nothing was heard"))
+                            Some(Heard::Tell(tr!("Nothing was heard")))
                         }
                         Ok(words) => Some(Heard::Write(words.trim().to_owned())),
                         Err(trouble) => {

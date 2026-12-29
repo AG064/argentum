@@ -16,6 +16,7 @@ use argentum_domain::{
 
 use crate::{
     follow::called,
+    say::{self, Said},
     turn::{took, Call, Look, Outcome},
 };
 
@@ -42,15 +43,19 @@ impl Tab {
         Self::Widgets,
     ];
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Work => "Work",
-            Self::Changes => "Changes",
-            Self::Files => "Files",
-            Self::Context => "Context",
-            Self::Reader => "Reader",
-            Self::Widgets => "Widgets",
-        }
+    pub fn label(self) -> &'static str {
+        self.name().now()
+    }
+
+    pub const fn name(self) -> Said {
+        Said::new(match self {
+            Self::Work => said!("Work"),
+            Self::Changes => said!("Changes"),
+            Self::Files => said!("Files"),
+            Self::Context => said!("Context"),
+            Self::Reader => said!("Reader"),
+            Self::Widgets => said!("Widgets"),
+        })
     }
 
     /// The settings that show it. It is there while one of them is on.
@@ -77,14 +82,14 @@ pub enum Sort {
 }
 
 impl Sort {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Model => "Model",
-            Self::Reading => "Reading",
-            Self::Editing => "Editing",
-            Self::Commands => "Commands",
-            Self::Other => "Other tools",
-            Self::Waiting => "Waiting for you",
+            Self::Model => tr!("Model"),
+            Self::Reading => tr!("Reading"),
+            Self::Editing => tr!("Editing"),
+            Self::Commands => tr!("Commands"),
+            Self::Other => tr!("Other tools"),
+            Self::Waiting => tr!("Waiting for you"),
         }
     }
 
@@ -126,48 +131,43 @@ pub struct Pace {
     pub pieces: Vec<Piece>,
 }
 
-/// What a step does and to what. The word before says what the colour says.
-fn named(call: &Call) -> (Sort, &'static str, String) {
+/// What kind of work a step is, and what it does to what. `what` is the whole path or
+/// only its end.
+fn named(call: &Call, whole: bool) -> (Sort, String) {
+    let end = |path: &str| {
+        let last = path
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next();
+        match last {
+            Some(last) if !whole && !last.is_empty() => last.to_owned(),
+            _ => path.to_owned(),
+        }
+    };
     match call {
-        Call::Look(look, what) => {
-            let word = match look {
-                Look::Read | Look::Web => "Read",
-                Look::List => "List",
-                Look::Search => "Search",
-                Look::WebSearch => "Search the web for",
-            };
-            (Sort::Reading, word, what.clone())
+        Call::Look(Look::Read, what) => (Sort::Reading, tr!("Read {what}", what = end(what))),
+        Call::Look(Look::List, what) => (Sort::Reading, tr!("List {what}", what = end(what))),
+        // Only a path gets shorter. What was looked for stays as it is.
+        Call::Look(Look::Web, what) => (Sort::Reading, tr!("Read {what}", what)),
+        Call::Look(Look::Search, what) => (Sort::Reading, tr!("Search {what}", what)),
+        Call::Look(Look::WebSearch, what) => {
+            (Sort::Reading, tr!("Search the web for {what}", what))
         }
         Call::Run(command) => (
             Sort::Commands,
-            "",
             command.lines().next().unwrap_or_default().trim().to_owned(),
         ),
-        Call::Edit(path) => (Sort::Editing, "Edit", path.clone()),
-        Call::Help(title) => (Sort::Other, "Helper:", title.clone()),
-        Call::Check(what) => (Sort::Other, "", what.clone()),
-        Call::Other(name, detail) if detail.is_empty() => (Sort::Other, "", name.clone()),
-        Call::Other(name, detail) => (Sort::Other, "", format!("{name}, {detail}")),
+        Call::Edit(path) => (Sort::Editing, tr!("Edit {what}", what = end(path))),
+        Call::Help(title) => (Sort::Other, tr!("Helper: {what}", what = title)),
+        Call::Check(what) => (Sort::Other, what.clone()),
+        Call::Other(name, detail) if detail.is_empty() => (Sort::Other, name.clone()),
+        Call::Other(name, detail) => (Sort::Other, format!("{name}, {detail}")),
     }
 }
 
 /// The short and the whole words of a step.
 fn words(call: &Call) -> (String, String) {
-    let (_, word, what) = named(call);
-    if word.is_empty() {
-        return (what.clone(), what);
-    }
-    // Only a path gets shorter. What was looked for stays as it is.
-    let is_path = matches!(call, Call::Look(Look::Read | Look::List, _) | Call::Edit(_));
-    let last = what
-        .trim_end_matches(['/', '\\'])
-        .rsplit(['/', '\\'])
-        .next();
-    let short = match last {
-        Some(last) if is_path && !last.is_empty() => format!("{word} {last}"),
-        _ => format!("{word} {what}"),
-    };
-    (short, format!("{word} {what}"))
+    (named(call, false).1, named(call, true).1)
 }
 
 /// The time of one run, or of the newest one.
@@ -192,7 +192,7 @@ fn sort_of(what: &WorkKind) -> Sort {
     match what {
         WorkKind::Model | WorkKind::Summary => Sort::Model,
         WorkKind::Waiting => Sort::Waiting,
-        WorkKind::Tool(trace) => named(&called(trace)).0,
+        WorkKind::Tool(trace) => named(&called(trace), true).0,
     }
 }
 
@@ -204,9 +204,9 @@ fn pieces(run: &RunWork) -> Vec<Piece> {
         .map(|piece| {
             let own = |words: &str| (words.to_owned(), words.to_owned());
             let ((name, whole), outcome) = match &piece.what {
-                WorkKind::Model => (own("Model"), Outcome::Done),
-                WorkKind::Summary => (own("Summary of earlier messages"), Outcome::Done),
-                WorkKind::Waiting => (own("Waiting for you"), Outcome::Done),
+                WorkKind::Model => (own(tr!("Model")), Outcome::Done),
+                WorkKind::Summary => (own(tr!("Summary of earlier messages")), Outcome::Done),
+                WorkKind::Waiting => (own(tr!("Waiting for you")), Outcome::Done),
                 WorkKind::Tool(trace) => (words(&called(trace)), crate::follow::outcome(trace)),
             };
             Piece {
@@ -310,12 +310,12 @@ pub enum Part {
 }
 
 impl Part {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Summary => "Summary",
-            Self::Chat => "Chat",
-            Self::Tools => "Tools",
-            Self::Instructions => "Instructions and memory",
+            Self::Summary => tr!("Summary"),
+            Self::Chat => tr!("Chat"),
+            Self::Tools => tr!("Tools"),
+            Self::Instructions => tr!("Instructions and memory"),
         }
     }
 }
@@ -460,15 +460,15 @@ pub fn bars(requests: &[RequestWork]) -> Vec<Bar> {
 
 impl Bar {
     /// What the request was for, when it was not a part of a run's own work.
-    pub const fn purpose(&self) -> Option<&'static str> {
+    pub fn purpose(&self) -> Option<&'static str> {
         Some(match self.side {
             None => return None,
-            Some(SideWork::Summary) => "Summary",
-            Some(SideWork::Title) => "Title",
-            Some(SideWork::Learning) => "Learning",
-            Some(SideWork::Aside) => "Side question",
-            Some(SideWork::Recap) => "Recap",
-            Some(SideWork::Helper) => "Helper",
+            Some(SideWork::Summary) => tr!("Summary"),
+            Some(SideWork::Title) => tr!("Title"),
+            Some(SideWork::Learning) => tr!("Learning"),
+            Some(SideWork::Aside) => tr!("Side question"),
+            Some(SideWork::Recap) => tr!("Recap"),
+            Some(SideWork::Helper) => tr!("Helper"),
         })
     }
 }
@@ -519,11 +519,11 @@ pub fn short(tokens: u64) -> String {
     match tokens {
         0..=999 => tokens.to_string(),
         1_000..=999_499 => match tenths(1_000) {
-            (whole, tenth @ 1..) if whole < 10 => format!("{whole}.{tenth}k"),
+            (whole, tenth @ 1..) if whole < 10 => format!("{}k", say::tenth(whole, tenth)),
             _ => format!("{}k", (tokens + 500) / 1_000),
         },
         _ => match tenths(1_000_000) {
-            (whole, tenth @ 1..) if whole < 100 => format!("{whole}.{tenth}M"),
+            (whole, tenth @ 1..) if whole < 100 => format!("{}M", say::tenth(whole, tenth)),
             _ => format!("{}M", (tokens + 500_000) / 1_000_000),
         },
     }
@@ -533,19 +533,25 @@ pub fn short(tokens: u64) -> String {
 /// way, and only short ones say more here.
 pub fn time(ms: u64) -> String {
     match ms {
-        0..=9_949 => format!("{}.{}s", (ms + 50) / 1_000, (ms + 50) / 100 % 10),
+        0..=9_949 => tr!(
+            "{seconds}s",
+            seconds = say::tenth((ms + 50) / 1_000, (ms + 50) / 100 % 10)
+        ),
         _ => took(u32::try_from((ms + 500) / 1_000).unwrap_or(u32::MAX)),
     }
 }
 
 /// Where older messages were summed up, in one line.
 pub fn summed_up(mark: &CompactionMark) -> String {
-    let what = "Earlier messages summarized";
     match (mark.before_tokens, mark.after_tokens) {
         (Some(before), Some(after)) if after < before => {
-            format!("{what}, {} to {} tokens", short(before), short(after))
+            tr!(
+                "Earlier messages summarized, {before} to {after} tokens",
+                before = short(before),
+                after = short(after)
+            )
         }
-        _ => what.to_owned(),
+        _ => tr!("Earlier messages summarized").to_owned(),
     }
 }
 

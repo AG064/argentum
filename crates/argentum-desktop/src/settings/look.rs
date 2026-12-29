@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use argentum_view::say;
 use argentum_view::{
     domain::{AppCommand, UI_COLOR_TOKENS, UiColor, UiPreferences, widgets::WidgetPlace},
     palette::{from_hsv, hex, readings, theme as made_of, to_hsv},
@@ -27,17 +28,17 @@ use crate::{
 const THREE: [(&str, &str, [u32; 6]); 3] = [
     (
         "canvas",
-        "Background",
+        said!("Background"),
         [0x0B0B0D, 0x000000, 0x11151C, 0x15110E, 0xF6F6F7, 0xFBF6EE],
     ),
     (
         "text",
-        "Text",
+        said!("Text"),
         [0xEDEDEF, 0xDCE4EC, 0xF1E6D6, 0xC9D3C5, 0x17171A, 0x2B2622],
     ),
     (
         "accent",
-        "Accent",
+        said!("Accent"),
         [0xD2202E, 0xC8C8CE, 0x2F8F7B, 0xC4762B, 0x4A78DB, 0x8B66CC],
     ),
 ];
@@ -45,42 +46,42 @@ const THREE: [(&str, &str, [u32; 6]); 3] = [
 /// What people call each colour.
 fn token_label(token: &str) -> &'static str {
     match token {
-        "canvas" => "Background",
-        "sidebar" => "Sidebar",
-        "surface" => "Panels",
-        "raised" => "Raised panels",
-        "overlay" => "Menus",
-        "code-bg" => "Code background",
-        "hover" => "Under the pointer",
-        "pressed" => "Chosen",
-        "border" => "Lines",
-        "border-strong" => "Strong lines",
-        "text" => "Text",
-        "text-2" => "Second text",
-        "text-3" => "Quiet text",
-        "silver" => "Silver",
-        "accent" => "Accent",
-        "accent-hover" => "Accent under the pointer",
-        "accent-text" => "Text on accent",
-        "accent-ink" => "Links",
-        "ok" => "Good",
-        "warn" => "Needs you",
-        "danger" => "Problem",
-        "diff-add-text" => "Added text",
-        "diff-add-bg" => "Added lines",
-        "diff-del-text" => "Removed text",
-        "diff-del-bg" => "Removed lines",
-        _ => "Other",
+        "canvas" => tr!("Background"),
+        "sidebar" => tr!("Sidebar"),
+        "surface" => tr!("Panels"),
+        "raised" => tr!("Raised panels"),
+        "overlay" => tr!("Menus"),
+        "code-bg" => tr!("Code background"),
+        "hover" => tr!("Under the pointer"),
+        "pressed" => tr!("Chosen"),
+        "border" => tr!("Lines"),
+        "border-strong" => tr!("Strong lines"),
+        "text" => tr!("Text"),
+        "text-2" => tr!("Second text"),
+        "text-3" => tr!("Quiet text"),
+        "silver" => tr!("Silver"),
+        "accent" => tr!("Accent"),
+        "accent-hover" => tr!("Accent under the pointer"),
+        "accent-text" => tr!("Text on accent"),
+        "accent-ink" => tr!("Links"),
+        "ok" => tr!("Good"),
+        "warn" => tr!("Needs you"),
+        "danger" => tr!("Problem"),
+        "diff-add-text" => tr!("Added text"),
+        "diff-add-bg" => tr!("Added lines"),
+        "diff-del-text" => tr!("Removed text"),
+        "diff-del-bg" => tr!("Removed lines"),
+        _ => tr!("Other"),
     }
 }
 
 const SETS: [(&str, &[&str]); 3] = [
-    ("Minimal", &["reasoning"]),
+    (said!("Minimal"), &["reasoning"]),
     (
-        "Standard",
+        said!("Standard"),
         &["sessions", "context-meter", "reasoning", "command-palette"],
     ),
-    ("Everything", &["*"]),
+    (said!("Everything"), &["*"]),
 ];
 
 fn paint(color: UiColor) -> Hsla {
@@ -177,14 +178,14 @@ pub fn small_window(look: &Theme, round: Pixels, height: Pixels) -> impl IntoEle
 impl Settings {
     pub(super) fn appearance(&self, small: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut sections = vec![self.themes(small, cx)];
-        sections.extend(self.group(Place::Appearance, "Style", Vec::new(), cx));
-        sections.extend(self.group(Place::Appearance, "Text and space", Vec::new(), cx));
-        sections.extend(self.group(Place::Appearance, "Fonts", Vec::new(), cx));
+        sections.extend(self.group(Place::Appearance, said!("Style"), Vec::new(), cx));
+        sections.extend(self.group(Place::Appearance, said!("Text and space"), Vec::new(), cx));
+        sections.extend(self.group(Place::Appearance, said!("Fonts"), Vec::new(), cx));
         let shown = self.book.has_place(Place::Shown).then(|| {
             self.go(
                 None,
-                "What is shown",
-                self.set_shown().map(Into::into),
+                tr!("What is shown"),
+                self.set_shown().map(|set| say::text(set).into()),
                 Place::Shown,
                 cx,
             )
@@ -193,23 +194,23 @@ impl Settings {
             let count = self.known.widgets.len();
             self.go(
                 None,
-                "Widgets",
+                tr!("Widgets"),
                 (count > 0).then(|| count.to_string().into()),
                 Place::Widgets,
                 cx,
             )
         });
         let shown = shown.into_iter().chain(widgets).collect();
-        sections.extend(self.group(Place::Appearance, "Layout", shown, cx));
+        sections.extend(self.group(Place::Appearance, said!("Layout"), shown, cx));
         sections
     }
 
     fn themes(&self, small: bool, cx: &mut Context<Self>) -> AnyElement {
         let rows = vec![
             self.tiles(if small { 3 } else { 6 }, 82., cx),
-            self.go(None, "Your theme", None, Place::YourTheme, cx),
+            self.go(None, tr!("Your theme"), None, Place::YourTheme, cx),
         ];
-        self.section("Theme", rows, cx)
+        self.section(tr!("Theme"), rows, cx)
     }
 
     /// Every theme as a small window.
@@ -259,7 +260,7 @@ impl Settings {
         }
         if colored {
             tiles.push(
-                self.tile("own", "Yours", true, &look, height, cx)
+                self.tile("own", tr!("Yours"), true, &look, height, cx)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show(Place::YourTheme, window, cx);
                     }))
@@ -273,7 +274,7 @@ impl Settings {
                 div()
                     .id("themes")
                     .role(Role::RadioGroup)
-                    .named("Theme")
+                    .named(tr!("Theme"))
                     .grid()
                     .grid_cols(columns)
                     .gap(px(if most == 3 { 10. } else { 8. }))
@@ -281,7 +282,7 @@ impl Settings {
             )
             .when(folds, |themes| {
                 themes.child(div().pt(px(8.)).flex().justify_center().child(
-                    quiet("all themes", format!("Show all {all}"), cx).on_click(cx.listener(
+                    quiet("all themes", tr!("Show all {all}", all), cx).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.unfolded.push("themes".into());
                             cx.notify();
@@ -391,7 +392,7 @@ impl Settings {
         let one = BTreeMap::from([(token.to_owned(), hex(color))]);
         self.refused = match self.book.set_colors(one, By::Owner) {
             Ok(()) => None,
-            Err(_) => Some((Key::Token(token), "Text would be hard to read".into())),
+            Err(_) => Some((Key::Token(token), tr!("Text would be hard to read").into())),
         };
         self.apply(cx);
         cx.notify();
@@ -403,7 +404,8 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> Result<(), SharedString> {
         let text = text.trim_start_matches('#');
-        let color = UiColor::parse(&format!("#{text}")).ok_or("Six digits, such as #D2202E")?;
+        let color =
+            UiColor::parse(&format!("#{text}")).ok_or(tr!("Six digits, such as #D2202E"))?;
         self.hsv = to_hsv(color);
         self.wear_picked(cx);
         Ok(())
@@ -416,6 +418,7 @@ impl Settings {
             .iter()
             .enumerate()
             .map(|(ix, (token, label, choices))| {
+                let label = say::look(label);
                 let now = self.color(token);
                 let known = choices.iter().any(|choice| of(*choice) == now);
                 let mut dots: Vec<AnyElement> = choices
@@ -434,13 +437,13 @@ impl Settings {
                     .collect();
                 dots.push(self.any_color(
                     Key::Three(ix),
-                    format!("{label}: any color").into(),
+                    tr!("{label}: any color", label).into(),
                     now,
                     !known,
                     cx,
                 ));
                 row(
-                    name(*label, None, cx),
+                    name(label, None, cx),
                     div()
                         .flex()
                         .flex_wrap()
@@ -454,12 +457,12 @@ impl Settings {
             })
             .collect();
         let right = own.then(|| {
-            self.quiet("plain", "Reset colors", cx, |this, _, cx| {
+            self.quiet("plain", tr!("Reset colors"), cx, |this, _, cx| {
                 let preset = this.book.look().preset.clone();
                 this.set("look.theme", Value::Is(preset), cx);
             })
         });
-        let mut sections = vec![self.section_with("Colors", right, rows, cx)];
+        let mut sections = vec![self.section_with(tr!("Colors"), right, rows, cx)];
         let shape: Vec<AnyElement> = [
             "look.font",
             "look.code-font",
@@ -470,19 +473,28 @@ impl Settings {
         .filter_map(|id| SETTINGS.iter().find(|setting| setting.id == id))
         .map(|setting| self.one(setting, cx))
         .collect();
-        sections.push(self.section("Type and shape", shape, cx));
+        sections.push(self.section(tr!("Type and shape"), shape, cx));
         let read = readings(&self.book.look().resolved_colors())
             .into_iter()
-            .map(|one| self.fact(one.label, format!("{:.1} to 1", one.contrast), cx))
+            .map(|one| {
+                self.fact(
+                    one.label,
+                    tr!(
+                        "{number} to 1",
+                        number = say::decimal(one.contrast.into(), 1)
+                    ),
+                    cx,
+                )
+            })
             .collect();
-        sections.push(self.section("Contrast", read, cx));
+        sections.push(self.section(tr!("Contrast"), read, cx));
         let unfolded = self.unfolded.iter().any(|name| name == "colors");
         let mut every = vec![
-            self.pressable("Every color".into(), cx, |this, _, cx| {
+            self.pressable(tr!("Every color").into(), cx, |this, _, cx| {
                 this.fold("colors", cx)
             })
             .aria_expanded(unfolded)
-            .child(div().flex_1().child("Every color"))
+            .child(div().flex_1().child(tr!("Every color")))
             .child(icon_at(
                 if unfolded {
                     "chevron-down"
@@ -650,7 +662,7 @@ impl Settings {
             div()
                 .id("shade")
                 .role(Role::Slider)
-                .named("Strength and brightness")
+                .named(tr!("Strength and brightness"))
                 .aria_value(hex(color))
                 .relative()
                 .w_full()
@@ -689,7 +701,7 @@ impl Settings {
         let rainbow = div()
             .id("hue")
             .role(Role::Slider)
-            .named("Color")
+            .named(tr!("Color"))
             .aria_numeric_value(f64::from(hue) * 360.)
             .relative()
             .w_full()
@@ -729,7 +741,7 @@ impl Settings {
             None => input(&look)
                 .id("code")
                 .role(Role::Button)
-                .named(format!("Color code {}", hex(color)))
+                .named(tr!("Color code {hex}", hex = hex(color)))
                 .tab_index(0)
                 .w_full()
                 .font_family(look.mono.clone())
@@ -785,7 +797,7 @@ impl Settings {
             .set_shown()
             .and_then(|set| SETS.iter().position(|(label, _)| *label == set))
             .unwrap_or(usize::MAX);
-        let labels = SETS.map(|(label, _)| label);
+        let labels = SETS.map(|(label, _)| say::text(label));
         segments(
             "set",
             &labels,
@@ -808,27 +820,27 @@ impl Settings {
     pub(super) fn widgets(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
         let mut rows = vec![
-            self.pressable("Ask for a widget".into(), cx, |_, _, cx| {
-                cx.emit(SettingsEvent::Ask("Make a widget that shows "));
+            self.pressable(tr!("Ask for a widget").into(), cx, |_, _, cx| {
+                cx.emit(SettingsEvent::Ask(tr!("Make a widget that shows ")));
             })
             .text_color(look.text_2)
             .child(icon("plus", look.text_2))
-            .child("Ask for a widget")
+            .child(tr!("Ask for a widget"))
             .into_any_element(),
         ];
         let places = || WidgetPlace::ALL.into_iter();
         rows.extend(self.known.widgets.iter().map(|kept| {
             let (title, here) = (&kept.widget.title, kept.widget.place);
             let list = places().map(|place| Choice {
-                label: place.label().into(),
+                label: say::widget_place(place).into(),
                 ..Choice::new(place.id(), "")
             });
             let moved = kept.widget.id.clone();
             let gone = kept.clone();
             let place = self.pick(
                 Key::Widget(kept.widget.id.clone().into()),
-                format!("Place of {title}"),
-                here.label(),
+                tr!("Place of {title}", title),
+                say::widget_place(here),
                 (false, here.id().into()),
                 list.collect(),
                 cx,
@@ -855,17 +867,17 @@ impl Settings {
                             .pr(px(10.))
                             .text_size(look.size(12.5))
                             .text_color(look.text_3)
-                            .child("Every project"),
+                            .child(tr!("Every project")),
                     )
                 })
                 .child(div().pr(px(4.)).child(place))
                 .child(self.bin(
                     format!("widget {}", kept.widget.id),
-                    format!("Remove {title}"),
+                    tr!("Remove {title}", title),
                     cx,
                     move |this, _, cx| {
                         this.remove(
-                            format!("{} removed", gone.widget.title),
+                            tr!("{name} removed", name = gone.widget.title),
                             AppCommand::RemoveWidget {
                                 id: gone.widget.id.clone(),
                             },
@@ -1075,7 +1087,7 @@ impl Settings {
         div()
             .id("outline")
             .role(Role::Image)
-            .named("The window with the parts that are on")
+            .named(tr!("The window with the parts that are on"))
             .p(px(18.))
             .flex()
             .justify_center()

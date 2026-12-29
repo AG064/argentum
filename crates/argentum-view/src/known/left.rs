@@ -14,7 +14,7 @@ use argentum_domain::{
 };
 
 use super::Known;
-use crate::{desk::Order, panel::short};
+use crate::{desk::Order, panel::short, say};
 
 /// Readings that are on their way or here, with the time each was asked for.
 #[derive(Clone, Debug, Default)]
@@ -147,7 +147,7 @@ impl Known {
             })
             .or_else(|| {
                 let left = &report?.balance.as_ref()?.short;
-                (!left.is_empty()).then(|| format!("{left} left"))
+                (!left.is_empty()).then(|| tr!("{left} left", left))
             })
     }
 }
@@ -155,9 +155,9 @@ impl Known {
 /// "5h 42%, wk 18%"
 fn allowances(report: &UsageReport) -> String {
     let words = report.windows.iter().map(|window| {
-        let name = window.short_name().to_lowercase();
+        let name = say::allowance_in_short(window);
         if window.limited {
-            format!("{name} used up")
+            tr!("{name} used up", name)
         } else {
             format!("{name} {}%", window.percent)
         }
@@ -167,22 +167,22 @@ fn allowances(report: &UsageReport) -> String {
 
 /// The tighter of the two limits a reply told, unless it started anew since.
 fn replies(limits: &ProviderRateLimits, now: u64) -> Option<String> {
-    let line = |what: &str, window: &Option<RateLimitWindow>| {
+    let line = |requests: bool, window: &Option<RateLimitWindow>| {
         let window = window.as_ref()?;
         if window.resets_at_unix_seconds.is_some_and(|at| at <= now) {
             return None;
         }
         let (left, of) = (window.remaining?, window.limit?);
         let share = left.saturating_mul(1_000) / of.max(1);
-        Some((
-            share,
-            format!("{} of {} {what} left", short(left), short(of)),
-        ))
+        let (left, of) = (short(left), short(of));
+        let text = if requests {
+            tr!("{left} of {of} requests left", left, of)
+        } else {
+            tr!("{left} of {of} tokens left", left, of)
+        };
+        Some((share, text))
     };
-    let both = [
-        line("requests", &limits.requests),
-        line("tokens", &limits.tokens),
-    ];
+    let both = [line(true, &limits.requests), line(false, &limits.tokens)];
     let tightest = both.into_iter().flatten().min_by_key(|(share, _)| *share);
     tightest.map(|(_, line)| line)
 }

@@ -14,6 +14,7 @@ use crate::{
     approvals::{program, Allowed, Where},
     desk::Order,
     goal::check_name,
+    say::of_core,
 };
 
 /// A check the project brings. It runs only when the owner approved it.
@@ -62,7 +63,11 @@ impl Known {
             .filter(|approval| approval.check().is_none())
             .map(|approval| {
                 let kind = approval.kind();
-                let what = approval.what();
+                let what = match approval.subject {
+                    // Exactly what was approved.
+                    GrantSubject::Action { .. } => approval.what(),
+                    _ => of_core(&approval.what()),
+                };
                 let since = approval.last_used_at.unwrap_or(approval.created_at);
                 Allowed {
                     id: approval.audit_id,

@@ -20,25 +20,23 @@ use crate::{
 const FEW: usize = 6;
 
 fn messages(count: usize) -> String {
-    match count {
-        1 => "1 message".to_owned(),
-        count => format!("{count} messages"),
-    }
+    count!(count, "{n} message", "{n} messages")
 }
 
 fn files(count: usize) -> String {
-    match count {
-        1 => "1 file".to_owned(),
-        count => format!("{count} files"),
-    }
+    count!(count, "{n} file", "{n} files")
 }
 
 /// What a button says that returns what was there before.
 fn returns(before: &Before) -> String {
     let messages = messages(before.messages as usize);
     match before.files.len() {
-        0 => format!("Bring back {messages} that stood here"),
-        count => format!("Bring back {messages} and {} from before", files(count)),
+        0 => tr!("Bring back {messages} that stood here", messages),
+        count => tr!(
+            "Bring back {messages} and {files} from before",
+            messages,
+            files = files(count)
+        ),
     }
 }
 
@@ -102,8 +100,11 @@ impl Shell {
         };
         let goes = match at.later {
             0 => None,
-            1 => Some("Takes back 1 later message".to_owned()),
-            count => Some(format!("Takes back {count} later messages")),
+            count => Some(count!(
+                count,
+                "Takes back {n} later message",
+                "Takes back {n} later messages"
+            )),
         };
         let head = self
             .bar(look)
@@ -112,9 +113,9 @@ impl Shell {
                 div()
                     .id("edits")
                     .role(Role::Status)
-                    .named("Editing a sent message")
+                    .named(tr!("Editing a sent message"))
                     .flex_none()
-                    .child("Editing a sent message"),
+                    .child(tr!("Editing a sent message")),
             )
             .child(
                 div()
@@ -126,7 +127,7 @@ impl Shell {
                     .children(goes),
             )
             .child(
-                icon_button("stop editing", "x", "Stop editing", cx).on_click(cx.listener(
+                icon_button("stop editing", "x", tr!("Stop editing"), cx).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.stop_rewriting(cx);
                         window.focus(&this.field.focus_handle(cx), cx);
@@ -143,14 +144,11 @@ impl Shell {
     /// Whether the files go back with the message.
     fn files_go(&self, at: &Rewriting, look: &Theme, cx: &mut Context<Self>) -> Div {
         let count = at.files.len();
-        let label = match count {
-            1 => "Put the file back".to_owned(),
-            count => format!("Put {count} files back"),
-        };
+        let label = count!(count, "Put the file back", "Put {n} files back");
         let names = |file: &argentum_view::desk::Earlier| {
             let name = super::panel::name_of(&file.path).to_owned();
             if file.removes {
-                format!("{name} (removed)")
+                tr!("{name} (removed)", name)
             } else {
                 name
             }
@@ -187,7 +185,7 @@ impl Shell {
                                 .pt(px(2.))
                                 .text_size(look.size(12.))
                                 .text_color(look.text_3)
-                                .child("Changes made by commands stay."),
+                                .child(tr!("Changes made by commands stay.")),
                         )
                     })
                     .when(count > 1, |words| words.tooltip(tip(names))),
@@ -213,7 +211,11 @@ impl Shell {
         if self.desk.rewriting().is_some() {
             return None;
         }
-        let words = format!("{} taken back", messages(before.messages as usize));
+        let words = count!(
+            before.messages,
+            "{n} message taken back",
+            "{n} messages taken back"
+        );
         Some(
             self.bar(look)
                 .child(icon("undo", look.text_2))
@@ -228,7 +230,7 @@ impl Shell {
                 )
                 .when(self.desk.can_bring_back(), |row| {
                     row.child(
-                        button("bring back", "Bring back", cx)
+                        button("bring back", tr!("Bring back"), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
                     )
                 }),
@@ -261,12 +263,12 @@ impl Shell {
                         .text_size(look.size(12.5))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(look.text_2)
-                        .child("Messages"),
+                        .child(tr!("Messages")),
                 )
                 .children(rows)
                 .when(hidden > 0, |list| {
                     list.child(div().pt(look.space(4.)).flex().child(
-                        quiet("all messages", format!("Show {hidden} more"), cx).on_click(
+                        quiet("all messages", tr!("Show {hidden} more", hidden), cx).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.beside.all_messages = true;
                                 cx.notify();
@@ -291,7 +293,7 @@ impl Shell {
             None => turn.prompt.lines().next().unwrap_or_default().to_owned(),
         };
         let size = if left_out {
-            "Left out".to_owned()
+            tr!("Left out").to_owned()
         } else {
             short(one.tokens)
         };
@@ -303,9 +305,9 @@ impl Shell {
         let (hover, focus) = (look.hover, look.accent_ink);
         let can = self.desk.can_leave_out(ix);
         let (mark, label) = if left_out {
-            ("eye-off", format!("Include {text}"))
+            ("eye-off", tr!("Include {text}", text))
         } else {
-            ("eye", format!("Leave out {text}"))
+            ("eye", tr!("Leave out {text}", text))
         };
         Some(
             div()

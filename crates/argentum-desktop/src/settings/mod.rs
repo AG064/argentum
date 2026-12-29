@@ -59,13 +59,13 @@ pub use look::small_window;
 actions!(settings, [Find]);
 
 /// What a mode lets happen without asking. Empty for the careful ones.
-pub const fn mode_warning(mode: Mode) -> &'static str {
+pub fn mode_warning(mode: Mode) -> &'static str {
     match mode {
         Mode::Developer => {
-            "Commands, network and other apps run without asking. Files stay in the project."
+            tr!("Commands, network and other apps run without asking. Files stay in the project.")
         }
         Mode::FullAccess => {
-            "Commands, network and other apps run without asking, on the whole computer."
+            tr!("Commands, network and other apps run without asking, on the whole computer.")
         }
         _ => "",
     }
@@ -95,6 +95,8 @@ pub enum SettingsEvent {
     NewFolder,
     /// The first start is to be shown in place of everything else.
     First,
+    /// The window speaks another language now.
+    Language,
     /// The beginning of a message, for the owner to finish.
     Ask(&'static str),
 }
@@ -259,8 +261,8 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let find = cx.new(|cx| Field::new("Find a setting", "Find a setting", 1, cx));
-        let narrow = cx.new(|cx| Field::new("Search", "Search", 1, cx));
+        let find = cx.new(|cx| Field::new(said!("Find a setting"), said!("Find a setting"), 1, cx));
+        let narrow = cx.new(|cx| Field::new(said!("Search"), said!("Search"), 1, cx));
         let watch = [
             cx.subscribe_in(&find, window, |this, _, event, window, cx| match event {
                 FieldEvent::Changed => {
@@ -604,6 +606,7 @@ impl Settings {
             }
         }
         self.read_modules();
+        cx.notify();
     }
 
     #[cfg(feature = "pictures")]
@@ -647,11 +650,11 @@ impl Settings {
             tenths: 114,
             report: Some(argentum_view::jobs::SpeedReport {
                 facts: vec![
-                    ("Model", "unsloth/Qwen3-Coder-Next-GGUF".into()),
-                    ("Size", "UD-Q2_K_XL".into()),
-                    ("Graphics card", "NVIDIA GeForce RTX 2070".into()),
-                    ("Memory", "48 GB".into()),
-                    ("Speed", "11.4 tokens/s".into()),
+                    (tr!("Model"), "unsloth/Qwen3-Coder-Next-GGUF".into()),
+                    (tr!("Size"), "UD-Q2_K_XL".into()),
+                    (tr!("Graphics card"), "NVIDIA GeForce RTX 2070".into()),
+                    (tr!("Memory"), "48 GB".into()),
+                    (tr!("Speed"), "11.4 tokens/s".into()),
                 ],
                 address: String::new(),
             }),
@@ -808,7 +811,10 @@ impl Settings {
     }
 
     /// Shows the look in every window at once.
-    fn draw_look(&self, cx: &mut Context<Self>) {
+    pub(super) fn draw_look(&self, cx: &mut Context<Self>) {
+        if crate::language::choose(self.book.look().language) {
+            cx.emit(SettingsEvent::Language);
+        }
         cx.set_global(Theme::new(self.book.look()));
         cx.set_reduce_motion(self.book.look().reduced_motion);
         cx.refresh_windows();
@@ -819,7 +825,7 @@ impl Settings {
             .tools_here()
             .filter(|tool| self.known.is_on(tool.id))
             .count();
-        format!("{on} of {} on", self.tools_here().count())
+        tr!("{on} of {all} on", on, all = self.tools_here().count())
     }
 
     /// The tools there are. Those of a module come with it.
@@ -1003,7 +1009,7 @@ impl Settings {
                 .gap(px(6.))
                 .window_control_area(WindowControlArea::Drag)
                 .child(
-                    icon_button("leave", "arrow-left", "Back to the chat", cx)
+                    icon_button("leave", "arrow-left", tr!("Back to the chat"), cx)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
                 )
                 .child(
@@ -1011,7 +1017,7 @@ impl Settings {
                         .flex_1()
                         .text_size(look.size(15.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Settings"),
+                        .child(tr!("Settings")),
                 )
                 .when(full, |bar| bar.child(window_buttons(window, cx))),
         )
@@ -1025,7 +1031,7 @@ impl Settings {
                     .child(div().flex_1().min_w_0().child(self.find.clone()))
                     .when(finding, |row| {
                         row.child(
-                            icon_button("clear-find", "x", "Clear", cx)
+                            icon_button("clear-find", "x", tr!("Clear"), cx)
                                 .size(px(22.))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.find.update(cx, |field, cx| {
@@ -1047,7 +1053,7 @@ impl Settings {
             div()
                 .id("pages")
                 .role(Role::TabList)
-                .named("Settings")
+                .named(tr!("Settings"))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -1107,7 +1113,7 @@ impl Settings {
             Place::Provider => self
                 .known
                 .profile(&self.provider)
-                .map_or_else(|| "Provider".into(), |one| one.label.clone().into()),
+                .map_or_else(|| tr!("Provider").into(), |one| one.label.clone().into()),
             place => place.label().into(),
         }
     }
@@ -1179,15 +1185,14 @@ impl Settings {
         let text = text.trim().to_owned();
         let more = self.opens(
             Some("boxes"),
-            "Search the Marketplace".into(),
+            tr!("Search the Marketplace").into(),
             None,
             cx,
             move |_, _, cx| cx.emit(SettingsEvent::Market(At::Search(text.clone()))),
         );
         let title = match count {
-            0 => "Nothing found".into(),
-            1 => "1 result".into(),
-            many => format!("{many} results").into(),
+            0 => tr!("Nothing found").into(),
+            many => count!(many, "{n} result", "{n} results").into(),
         };
         let mut body = Vec::new();
         if !pages.is_empty() {
@@ -1196,7 +1201,7 @@ impl Settings {
         for (place, rows) in places {
             let open = self.quiet(
                 format!("to {}", place.label()),
-                "Open page",
+                tr!("Open page"),
                 cx,
                 move |this, window, cx| this.show(place, window, cx),
             );
@@ -1219,7 +1224,7 @@ impl Settings {
         let changed = parent.is_none() && !finding && self.book.is_changed(self.place);
         // The bar of a small window leads back, so the page does not.
         let (leads, parent) = if small {
-            (parent.map_or("Settings", Place::label), None)
+            (parent.map_or(tr!("Settings"), Place::label), None)
         } else {
             ("", parent)
         };
@@ -1249,7 +1254,7 @@ impl Settings {
                                 icon_button(
                                     "to-list",
                                     "arrow-left",
-                                    format!("Back to {leads}"),
+                                    tr!("Back to {name}", name = leads),
                                     cx,
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
@@ -1290,7 +1295,7 @@ impl Settings {
                                     div()
                                         .id("to-parent")
                                         .role(Role::Button)
-                                        .named(format!("Back to {}", parent.label()))
+                                        .named(tr!("Back to {label}", label = parent.label()))
                                         .tab_index(0)
                                         .ml(px(-4.))
                                         .mb(look.space(6.))
@@ -1331,7 +1336,7 @@ impl Settings {
                                         let place = self.place;
                                         row.child(self.quiet(
                                             "reset",
-                                            "Use defaults",
+                                            tr!("Use defaults"),
                                             cx,
                                             move |this, _, cx| {
                                                 this.book.reset(place);

@@ -23,13 +23,13 @@ pub enum Step {
 }
 
 impl Step {
-    pub const fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
-            Self::Folder => "Choose a folder to work in",
-            Self::Model => "Connect a model",
-            Self::Freedom => "What may it do without asking?",
-            Self::BringIn => "Bring in what you have",
-            Self::Look => "Choose a look",
+            Self::Folder => tr!("Choose a folder to work in"),
+            Self::Model => tr!("Connect a model"),
+            Self::Freedom => tr!("What may it do without asking?"),
+            Self::BringIn => tr!("Bring in what you have"),
+            Self::Look => tr!("Choose a look"),
         }
     }
 }

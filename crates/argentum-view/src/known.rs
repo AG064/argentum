@@ -1306,24 +1306,31 @@ impl Known {
             let step = STEPS.iter().find(|(step, _)| *step == id)?.1;
             let used = self.tiers.as_ref()?.tier_for(step)?;
             let chat = self.selected()?;
-            (used.profile_id != chat.id).then(|| format!("Not used with {}", chat.label))
+            (used.profile_id != chat.id).then(|| tr!("Not used with {label}", label = chat.label))
         })
     }
 
     fn sends(&self, id: &str) -> Option<String> {
-        let (profile, what) = match id {
+        let (profile, chat) = match id {
             "models.plans" => {
                 let planner = self.planner.as_ref()?.as_ref()?;
-                (planner.profile_id.as_str(), "the chat")
+                (planner.profile_id.as_str(), true)
             }
             "models.helpers" => {
                 let model = self.module_setting(HELPERS.id, SETTING_MODEL)?;
-                (chosen(model)?.0, "what helpers read")
+                (chosen(model)?.0, false)
             }
             _ => return None,
         };
         let other = self.profiles.iter().find(|one| one.id == profile)?;
-        (!other.selected).then(|| format!("Sends {what} to {}", other.label))
+        (!other.selected).then(|| {
+            let label = &other.label;
+            if chat {
+                tr!("Sends the chat to {label}", label)
+            } else {
+                tr!("Sends what helpers read to {label}", label)
+            }
+        })
     }
 
     /// The name people know a model by.

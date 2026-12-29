@@ -189,10 +189,10 @@ pub struct Reading {
 pub fn readings(colors: &BTreeMap<&'static str, UiColor>) -> Vec<Reading> {
     let get = |name: &str| colors.get(name).copied().unwrap_or(BLACK);
     [
-        ("Text", "text", "canvas"),
-        ("Quiet text", "text-3", "canvas"),
-        ("Links", "accent-ink", "canvas"),
-        ("Buttons", "accent-text", "accent"),
+        (tr!("Text"), "text", "canvas"),
+        (tr!("Quiet text"), "text-3", "canvas"),
+        (tr!("Links"), "accent-ink", "canvas"),
+        (tr!("Buttons"), "accent-text", "accent"),
     ]
     .into_iter()
     .map(|(label, over, under)| Reading {

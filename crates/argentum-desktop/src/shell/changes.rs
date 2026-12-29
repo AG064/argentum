@@ -36,10 +36,10 @@ fn only_lines(diff: &str) -> &str {
 /// What Git calls a change, in a word. The usual kind needs none.
 fn word_of(status: &str) -> Option<&'static str> {
     match status {
-        "A" | "?" => Some("New"),
-        "D" => Some("Removed"),
-        "R" => Some("Renamed"),
-        "U" => Some("Conflict"),
+        "A" | "?" => Some(tr!("New")),
+        "D" => Some(tr!("Removed")),
+        "R" => Some(tr!("Renamed")),
+        "U" => Some(tr!("Conflict")),
         _ => None,
     }
 }
@@ -86,16 +86,16 @@ impl Shell {
             Some(_) => div().pt(look.space(18.)).child(
                 div()
                     .text_color(look.text_2)
-                    .child("This chat changed no files"),
+                    .child(tr!("This chat changed no files")),
             ),
-            None => nothing("This chat changed no files", look),
+            None => nothing(tr!("This chat changed no files"), look),
         });
         let blank = !own && git.is_none();
         div()
             .children(cut_off)
             .children(chat)
             .children(empty)
-            .when(blank, |tab| tab.child(nothing("No changes", look)))
+            .when(blank, |tab| tab.child(nothing(tr!("No changes"), look)))
             .children(git)
             .into_any_element()
     }
@@ -115,7 +115,7 @@ impl Shell {
             .child(counts(added, removed, cx))
             .when(files.len() > 1 && can, |row| {
                 row.child(
-                    quiet("restore all", "Restore all", cx)
+                    quiet("restore all", tr!("Restore all"), cx)
                         .mr(px(-9.))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let files = this.desk.changed_files();
@@ -131,7 +131,7 @@ impl Shell {
             .enumerate()
             .map(|(ix, file)| self.changed_file(ix, file, can, look, cx))
             .collect::<Vec<_>>();
-        part("This chat", Some(right), div().children(rows), look)
+        part(tr!("This chat"), Some(right), div().children(rows), look)
     }
 
     /// The line of a file, which opens to what was changed in it.
@@ -192,8 +192,8 @@ impl Shell {
     ) -> Div {
         let open = self.beside.lines.contains(&file.path);
         let word = match file.kind {
-            FileChangeKind::Added => Some("New"),
-            FileChangeKind::Deleted => Some("Removed"),
+            FileChangeKind::Added => Some(tr!("New")),
+            FileChangeKind::Deleted => Some(tr!("Removed")),
             FileChangeKind::Modified => None,
         };
         let opens = file.clone();
@@ -235,22 +235,34 @@ impl Shell {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        button_for(("restore", ix), "Restore", format!("Restore {name}"), cx)
-                            .when(!can, |button| button.opacity(0.45).cursor_default())
-                            .when(can, |button| {
-                                button.on_click(cx.listener(move |this, _, _, cx| {
-                                    let earlier = this.desk.earlier(&back);
-                                    this.put_back(vec![earlier], cx);
-                                }))
-                            }),
+                        button_for(
+                            ("restore", ix),
+                            tr!("Restore"),
+                            tr!("Restore {name}", name),
+                            cx,
+                        )
+                        .when(!can, |button| button.opacity(0.45).cursor_default())
+                        .when(can, |button| {
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                let earlier = this.desk.earlier(&back);
+                                this.put_back(vec![earlier], cx);
+                            }))
+                        }),
                     )
                     .when(!gone && self.is_shown("shown.files", cx), |row| {
                         row.child(
-                            button_for(("show file", ix), "Show file", format!("Show {name}"), cx)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            button_for(
+                                ("show file", ix),
+                                tr!("Show file"),
+                                tr!("Show {name}", name),
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.desk.look_into(Some(&shows));
                                     this.show_panel(Some(argentum_view::panel::Tab::Files), cx);
-                                })),
+                                },
+                            )),
                         )
                     }),
             )
@@ -306,7 +318,7 @@ impl Shell {
                     div().p(px(5.)).border_t_1().border_color(look.line).child(
                         quiet(
                             SharedString::from(format!("all of {key}")),
-                            format!("Show all {count} lines"),
+                            tr!("Show all {count} lines", count),
                             cx,
                         )
                         .on_click(cx.listener(
@@ -348,7 +360,7 @@ impl Shell {
                         .child(file_name(&one.relative_path, look)),
                 )
                 .child(
-                    icon_button(("check write", ix), "refresh", "Check again", cx).on_click(
+                    icon_button(("check write", ix), "refresh", tr!("Check again"), cx).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.desk.check_cut_off(id);
                             this.settle(cx);
@@ -358,8 +370,8 @@ impl Shell {
                 .child(
                     button_for(
                         ("restore write", ix),
-                        "Restore",
-                        format!("Restore {name}"),
+                        tr!("Restore"),
+                        tr!("Restore {name}", name),
                         cx,
                     )
                     .when(!can, |button| button.opacity(0.45).cursor_default())
@@ -371,7 +383,7 @@ impl Shell {
                 )
         });
         Some(part(
-            "Interrupted changes",
+            tr!("Interrupted changes"),
             None,
             div().children(rows.collect::<Vec<_>>()),
             look,
@@ -387,7 +399,7 @@ impl Shell {
                     .text_color(look.text_2)
                     .line_height(relative(1.45))
                     .child(why);
-                return Some(part("Git", None, why, look));
+                return Some(part(tr!("Git"), None, why, look));
             }
         };
         let branch = self.desk.git().map(|(branch, _)| branch.to_owned());
@@ -406,7 +418,7 @@ impl Shell {
                     .child(div().min_w_0().truncate().child(branch))
             }))
             .child(
-                icon_button("refresh git", "refresh", "Read again", cx)
+                icon_button("refresh git", "refresh", tr!("Read again"), cx)
                     .size(look.space(26.))
                     .mr(px(-6.))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -421,7 +433,7 @@ impl Shell {
         let body = if files.is_empty() {
             div()
                 .text_color(look.text_2)
-                .child("Everything is committed")
+                .child(tr!("Everything is committed"))
         } else {
             let rows = files.iter().map(|file| {
                 let open = self.beside.git.contains(&file.path);
@@ -448,7 +460,7 @@ impl Shell {
             });
             div().children(rows.collect::<Vec<_>>())
         };
-        Some(part("Not committed", Some(right), body, look))
+        Some(part(tr!("Not committed"), Some(right), body, look))
     }
 
     /// Takes back what one run changed, once the owner has seen what that is.
@@ -491,17 +503,24 @@ impl Shell {
             return None;
         };
         let title = match files.as_slice() {
-            [file] => format!("Restore {} to before these changes?", name_of(&file.path)),
-            _ => format!("Restore {} files to before these changes?", files.len()),
+            [file] => tr!(
+                "Restore {name} to before these changes?",
+                name = name_of(&file.path)
+            ),
+            files => count!(
+                files.len(),
+                "Restore {n} file to before these changes?",
+                "Restore {n} files to before these changes?"
+            ),
         };
         let (yes, no) = match files.as_slice() {
-            [_] => ("Restore file", "Keep it"),
-            _ => ("Restore files", "Keep them"),
+            [_] => (tr!("Restore file"), tr!("Keep it")),
+            _ => (tr!("Restore files"), tr!("Keep them")),
         };
         let rows = files.iter().map(|file| {
             let note = match (&file.what, file.removes, file.later) {
-                (_, true, _) => Some("Will be removed"),
-                (PutBack::Interrupted(_), ..) | (_, _, true) => Some("Later edits go too"),
+                (_, true, _) => Some(tr!("Will be removed")),
+                (PutBack::Interrupted(_), ..) | (_, _, true) => Some(tr!("Later edits go too")),
                 _ => None,
             };
             div()

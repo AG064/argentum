@@ -24,6 +24,7 @@ use argentum_view::{
     jobs::{FoundModel, Report, Step},
     market::{By, Kind},
     panel::Tab,
+    say::Language,
     settings::Place,
 };
 use gpui::{
@@ -1607,12 +1608,40 @@ const SCENES: &[Scene] = &[
     scene("live-200", "argentum", 2., (940., 500.), live),
 ];
 
+/// How many scenes there are, for tests that look at all of them.
+#[cfg(test)]
+pub const COUNT: usize = SCENES.len();
+
+/// Shows a scene and returns its name.
+#[cfg(test)]
+pub fn show(
+    ix: usize,
+    shell: &mut Shell,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> &'static str {
+    let scene = &SCENES[ix];
+    start_over(shell, scene.preset, window, cx);
+    (scene.set)(shell, window, cx);
+    scene.name
+}
+
+/// Everything as it is before a scene.
+fn start_over(shell: &mut Shell, preset: &str, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.leave_settings(window, cx);
+    shell.start_over(look(preset), cx);
+    let settings = shell.settings().clone();
+    settings.update(cx, |settings, cx| settings.start_over(preset, window, cx));
+}
+
 pub fn asked() -> bool {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("--pictures") {
         return false;
     }
     let folder = PathBuf::from(args.next().expect("a folder for the pictures"));
+    let language = std::env::var("ARGENTUM_PICTURES_LANGUAGE").unwrap_or_default();
+    crate::language::pretend(Language::of(&language).unwrap_or(Language::English));
     let only = args.next();
     std::fs::create_dir_all(&folder).expect("the folder for the pictures");
     gpui_platform::application()
@@ -1679,11 +1708,7 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
             cx.set_global(Theme::new(&look(scene.preset)));
         });
         window.update(cx, |shell, window, cx| {
-            shell.leave_settings(window, cx);
-            shell.start_over(look(scene.preset), cx);
-            shell.settings().clone().update(cx, |settings, cx| {
-                settings.start_over(scene.preset, window, cx)
-            });
+            start_over(shell, scene.preset, window, cx)
         })?;
         // Outside of an update: the window answers this message at once.
         win::scale(&title(), scene.scale, scene.size);
@@ -1747,11 +1772,7 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
         let is_page = |scene: &&Scene| pages.iter().any(|page| scene.name.starts_with(page));
         for scene in SCENES.iter().filter(is_page) {
             window.update(cx, |shell, window, cx| {
-                shell.leave_settings(window, cx);
-                shell.start_over(look("argentum"), cx);
-                shell.settings().clone().update(cx, |settings, cx| {
-                    settings.start_over("argentum", window, cx)
-                });
+                start_over(shell, "argentum", window, cx);
                 (scene.set)(shell, window, cx)
             })?;
             frame(window, cx)?;

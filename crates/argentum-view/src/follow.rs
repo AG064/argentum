@@ -432,14 +432,14 @@ fn call(trace: &ToolTrace, described: Option<&str>) -> Call {
             Call::Look(Look::Read, target.to_owned())
         }
         "list_directory" if matches!(target, "" | ".") => {
-            Call::Look(Look::List, "The project folder".to_owned())
+            Call::Look(Look::List, tr!("The project folder").to_owned())
         }
         "list_directory" => Call::Look(Look::List, target.to_owned()),
         "search_text" | "search_filenames" => Call::Look(
             Look::Search,
             quoted.unwrap_or_else(|| {
                 if matches!(target, "" | ".") {
-                    "The project folder".to_owned()
+                    tr!("The project folder").to_owned()
                 } else {
                     target.to_owned()
                 }
@@ -459,7 +459,7 @@ fn call(trace: &ToolTrace, described: Option<&str>) -> Call {
         // While it works, its summary is only the server that is asked.
         CODE_TOOL => {
             let ended = trace.summary.contains("\n\n").then_some(target);
-            let what = described.or(ended).unwrap_or("Checked code");
+            let what = described.or(ended).unwrap_or(tr!("Checked code"));
             Call::Check(what.to_owned())
         }
         tool if EDITS.contains(&tool) => {
@@ -505,28 +505,30 @@ pub(crate) fn command(summary: &str) -> String {
 fn other(tool: &str, target: &str) -> (String, String) {
     if private(tool) {
         return (
-            "Used an app".to_owned(),
-            "What was typed is hidden".to_owned(),
+            tr!("Used an app").to_owned(),
+            tr!("What was typed is hidden").to_owned(),
         );
     }
     if let Some((server, what)) = target.split_once(": ").filter(|_| tool == "extension") {
         return match what {
-            "its tools" | "its resources" => (format!("Looked at {server}"), String::new()),
-            what => (format!("Used {server}"), what.to_owned()),
+            "its tools" | "its resources" => (tr!("Looked at {server}", server), String::new()),
+            what => (tr!("Used {server}", server), what.to_owned()),
         };
     }
     let name = match tool {
-        "git_read" => "Looked at Git",
-        "git_write" => "Changed Git",
-        WEB_REQUEST_TOOL => "Sent a web request",
-        "verify" | "start_verification" | "poll_process_job" | "check_rust" => "Ran checks",
-        "cancel_process_job" => "Stopped the checks",
-        "ui_inspect" | "argentum_inspect" => "Read Argentum's settings",
-        "ui_update" | "argentum_update" => "Changed Argentum's settings",
-        "read_output" => "Read more of an output",
-        "desktop_look" | "desktop_list_windows" | "desktop_inspect" => "Looked at the open windows",
-        "desktop_screenshot" => "Took a picture of a window",
-        "extension" => "Looked at the connected servers",
+        "git_read" => tr!("Looked at Git"),
+        "git_write" => tr!("Changed Git"),
+        WEB_REQUEST_TOOL => tr!("Sent a web request"),
+        "verify" | "start_verification" | "poll_process_job" | "check_rust" => tr!("Ran checks"),
+        "cancel_process_job" => tr!("Stopped the checks"),
+        "ui_inspect" | "argentum_inspect" => tr!("Read Argentum's settings"),
+        "ui_update" | "argentum_update" => tr!("Changed Argentum's settings"),
+        "read_output" => tr!("Read more of an output"),
+        "desktop_look" | "desktop_list_windows" | "desktop_inspect" => {
+            tr!("Looked at the open windows")
+        }
+        "desktop_screenshot" => tr!("Took a picture of a window"),
+        "extension" => tr!("Looked at the connected servers"),
         _ => "",
     };
     if name.is_empty() {

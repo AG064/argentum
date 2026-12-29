@@ -9,6 +9,7 @@ use std::sync::Arc;
 use argentum_domain::{AppCommand, BrowserBlock, BrowserBlockKind, BrowserPage, BrowserPageState};
 
 use super::{Desk, Order};
+use crate::say::of_core;
 use crate::turn::{Change, Key, Outcome, Turn};
 
 /// The module it belongs to.
@@ -30,11 +31,11 @@ pub struct Sheet {
 
 impl Sheet {
     fn new(page: &BrowserPage) -> Self {
-        let trouble = (page.state != BrowserPageState::Ready).then(|| page.message.clone());
+        let trouble = (page.state != BrowserPageState::Ready).then(|| of_core(&page.message));
         let title = page.title.trim().to_owned();
         let mut parts = parts(page);
         if trouble.is_none() && parts.is_empty() {
-            parts.push(part("This page has no text."));
+            parts.push(part(tr!("This page has no text.")));
         }
         Self {
             address: page.url.clone(),

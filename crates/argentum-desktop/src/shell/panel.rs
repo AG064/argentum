@@ -9,9 +9,10 @@ use std::{
     sync::Arc,
 };
 
+use argentum_view::say;
 use argentum_view::{
     desk::{Back, Earlier},
-    domain::{usage_settings::cost_text, widgets::WidgetPlace},
+    domain::widgets::WidgetPlace,
     panel::{Bar, Filled, Pace, Part, Piece, Sort, Tab, bars, pace, short, time, total},
     settings::Width,
     turn::{Outcome, Problem},
@@ -284,8 +285,8 @@ impl Shell {
             let count = returned.done.len();
             if count > 0 {
                 let words = match returned.done.as_slice() {
-                    [file] => format!("{} restored", name_of(&file.path)),
-                    _ => format!("{count} files restored"),
+                    [file] => tr!("{name} restored", name = name_of(&file.path)),
+                    _ => count!(count, "{n} file restored", "{n} files restored"),
                 };
                 self.beside.back = returned.done;
                 self.say(words.into(), Some(Undo::Back), cx);
@@ -357,12 +358,12 @@ impl Shell {
                     .children(tabs),
             )
             .child(
-                icon_button("close panel", "x", "Close panel (Ctrl .)", cx).on_click(cx.listener(
-                    |this, _, window, cx| {
+                icon_button("close panel", "x", tr!("Close panel (Ctrl .)"), cx).on_click(
+                    cx.listener(|this, _, window, cx| {
                         this.show_panel(None, cx);
                         window.focus(&this.field.focus_handle(cx), cx);
-                    },
-                )),
+                    }),
+                ),
             );
         let body = match tab {
             Tab::Work => self.work_tab(&look, cx),
@@ -393,7 +394,7 @@ impl Shell {
             div()
                 .id("panel")
                 .role(Role::Complementary)
-                .named("Side panel")
+                .named(tr!("Side panel"))
                 .relative()
                 .flex_none()
                 .flex()
@@ -444,9 +445,9 @@ impl Shell {
                 .items_center()
                 .gap(px(10.))
                 .child(dot(look.warn))
-                .child(div().flex_1().child("Argentum needs you"))
+                .child(div().flex_1().child(tr!("Argentum needs you")))
                 .child(
-                    button("to question", "Open", cx)
+                    button("to question", tr!("Open"), cx)
                         .on_click(cx.listener(|this, _, _, cx| this.show_panel(None, cx))),
                 )
                 .into_any_element()
@@ -572,7 +573,7 @@ impl Shell {
                 .id("plan steps")
                 .role(Role::List)
                 .children(self.plan_steps(look));
-            part("Plan", None, steps, look)
+            part(tr!("Plan"), None, steps, look)
         });
         let work = match self.desk.side().work() {
             None => waits("reads work", cx).into_any_element(),
@@ -585,7 +586,7 @@ impl Shell {
                     self.pace(&pace, before, after, look, cx)
                 }
                 None if plan.is_some() => div().into_any_element(),
-                None => nothing("No work in this chat yet", look).into_any_element(),
+                None => nothing(tr!("No work in this chat yet"), look).into_any_element(),
             },
         };
         div().children(plan).child(work).into_any_element()
@@ -622,7 +623,7 @@ impl Shell {
                 .child(step(
                     "run before",
                     "chevron-left",
-                    "Earlier run",
+                    tr!("Earlier run"),
                     before,
                     cx,
                 ))
@@ -630,11 +631,17 @@ impl Shell {
                     div()
                         .id("run place")
                         .role(Role::Status)
-                        .aria_value(format!("Run {} of {}", pace.place, pace.of))
+                        .aria_value(tr!("Run {place} of {of}", place = pace.place, of = pace.of))
                         .px(px(2.))
-                        .child(format!("Run {} of {}", pace.place, pace.of)),
+                        .child(tr!("Run {place} of {of}", place = pace.place, of = pace.of)),
                 )
-                .child(step("run after", "chevron-right", "Later run", after, cx))
+                .child(step(
+                    "run after",
+                    "chevron-right",
+                    tr!("Later run"),
+                    after,
+                    cx,
+                ))
                 .into_any_element()
         });
         let shares: Vec<_> = pace
@@ -680,12 +687,12 @@ impl Shell {
             .role(Role::List)
             .when(hidden > 0, |list| {
                 list.child(div().pb(look.space(4.)).child(
-                    quiet("all steps", format!("Show {hidden} earlier"), cx).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    quiet("all steps", tr!("Show {hidden} earlier", hidden), cx).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.beside.all_steps = true;
                             cx.notify();
-                        },
-                    )),
+                        }),
+                    ),
                 ))
             })
             .children(
@@ -697,13 +704,13 @@ impl Shell {
             );
         div()
             .child(part(
-                "Time",
+                tr!("Time"),
                 place,
                 div().child(whole).child(chart).child(words),
                 look,
             ))
             .when(!pace.pieces.is_empty(), |tab| {
-                tab.child(part("Steps", None, steps, look))
+                tab.child(part(tr!("Steps"), None, steps, look))
             })
             .into_any_element()
     }
@@ -712,8 +719,8 @@ impl Shell {
         let runs = piece.outcome == Outcome::Running;
         let failed = piece.outcome == Outcome::Failed;
         let said = match piece.outcome {
-            Outcome::Running => "Working".to_owned(),
-            Outcome::Failed => format!("Failed, {}", time(piece.ms)),
+            Outcome::Running => tr!("Working").to_owned(),
+            Outcome::Failed => tr!("Failed, {time}", time = time(piece.ms)),
             _ => time(piece.ms),
         };
         let hover = look.hover;
@@ -812,7 +819,11 @@ impl Shell {
     fn filled(&self, filled: &Filled, look: &Theme, cx: &mut Context<Self>) -> Div {
         let percent = filled.percent();
         let part_of = filled.used as f32 / filled.window.max(1) as f32;
-        let words = format!("{} of {} tokens", short(filled.used), short(filled.window));
+        let words = tr!(
+            "{used} of {most} tokens",
+            used = short(filled.used),
+            most = short(filled.window)
+        );
         let sums = self.desk.is_summing();
         let can = !sums && !self.live();
         let parts = || {
@@ -824,8 +835,11 @@ impl Shell {
         };
         let left_out = match filled.left_out {
             0 => None,
-            1 => Some("1 older message no longer fits".to_owned()),
-            count => Some(format!("{count} older messages no longer fit")),
+            count => Some(count!(
+                count,
+                "{n} older message no longer fits",
+                "{n} older messages no longer fit"
+            )),
         };
         div()
             .pt(look.space(20.))
@@ -838,7 +852,7 @@ impl Shell {
                         div()
                             .id("context ring")
                             .role(Role::Meter)
-                            .named("Context")
+                            .named(tr!("Context"))
                             .aria_numeric_value(percent as f64)
                             .aria_description(words.clone())
                             .relative()
@@ -874,10 +888,10 @@ impl Shell {
                                     .gap(px(9.))
                                     .text_color(look.text_2)
                                     .child(live_dot("sums up", cx))
-                                    .child("Summarizing")
+                                    .child(tr!("Summarizing"))
                                     .into_any_element()
                             } else {
-                                button("summarize", "Summarize now", cx)
+                                button("summarize", tr!("Summarize now"), cx)
                                     .when(!can, |button| button.opacity(0.45).cursor_default())
                                     .when(can, |button| {
                                         button.on_click(cx.listener(|this, _, _, cx| {
@@ -927,21 +941,21 @@ impl Shell {
         let one = &bars[at];
         let (new, cached) = (look.parts[0], look.text_3);
         let mut rows = vec![
-            ("New", short(one.new), Some(new)),
-            ("From cache", short(one.cached), Some(cached)),
-            ("Written", short(one.written), None),
+            (tr!("New"), short(one.new), Some(new)),
+            (tr!("From cache"), short(one.cached), Some(cached)),
+            (tr!("Written"), short(one.written), None),
         ];
-        rows.extend(one.ms.map(|ms| ("Time", time(ms), None)));
+        rows.extend(one.ms.map(|ms| (tr!("Time"), time(ms), None)));
         rows.extend(
             one.speed()
-                .map(|speed| ("Speed", format!("{speed} tokens/s"), None)),
+                .map(|speed| (tr!("Speed"), tr!("{speed} tokens/s", speed), None)),
         );
-        let said = format!(
-            "Request {} of {}, {} new, {} from cache",
-            at + 1,
-            bars.len(),
-            short(one.new),
-            short(one.cached)
+        let said = tr!(
+            "Request {at} of {count}, {new} new, {cached} from cache",
+            at = at + 1,
+            count = bars.len(),
+            new = short(one.new),
+            cached = short(one.cached)
         );
         let who = if let Some(purpose) = one.purpose() {
             purpose.to_owned()
@@ -953,7 +967,7 @@ impl Shell {
         let chart = div()
             .id("requests")
             .role(Role::Slider)
-            .named("Requests")
+            .named(tr!("Requests"))
             .aria_numeric_value((at + 1) as f64)
             .aria_value(said)
             .tab_index(0)
@@ -1009,10 +1023,15 @@ impl Shell {
         let right = div()
             .min_w_0()
             .truncate()
-            .child(format!("{} of {}, {who}", at + 1, bars.len()))
+            .child(tr!(
+                "{at} of {count}, {who}",
+                at = at + 1,
+                count = bars.len(),
+                who
+            ))
             .into_any_element();
         part(
-            "Requests",
+            tr!("Requests"),
             Some(right),
             div().child(chart).child(legend(
                 rows.into_iter()
@@ -1032,19 +1051,19 @@ impl Shell {
             return None;
         }
         let currency = settings.map_or("$", |settings| settings.currency.as_str());
-        let mut rows = vec![("Tokens".to_owned(), short(all.tokens))];
+        let mut rows = vec![(tr!("Tokens").to_owned(), short(all.tokens))];
         if let Some(cost) = all.cost {
-            let cost = cost_text(currency, cost);
+            let cost = say::cost(currency, cost);
             rows.push((
-                "Cost".to_owned(),
+                tr!("Cost").to_owned(),
                 if all.partly {
-                    format!("{cost} or more")
+                    tr!("{cost} or more", cost)
                 } else {
                     cost
                 },
             ));
         }
-        rows.push(("From cache".to_owned(), format!("{}%", all.cached)));
+        rows.push((tr!("From cache").to_owned(), format!("{}%", all.cached)));
         if used.len() > 1 {
             let profile = self.desk.profile().map(|profile| profile.id.clone());
             let profile = profile.unwrap_or_default();
@@ -1072,7 +1091,7 @@ impl Shell {
                 )
                 .child(value)
         });
-        Some(part("This chat", None, div().children(rows), look))
+        Some(part(tr!("This chat"), None, div().children(rows), look))
     }
 }
 

@@ -4,6 +4,9 @@
 //! What Argentum shows, without any interface toolkit in it. The desktop window,
 //! Android and the CLI draw from the same types, so they cannot drift apart.
 
+#[macro_use]
+pub mod say;
+
 pub mod access;
 pub mod approvals;
 pub mod code;

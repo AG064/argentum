@@ -64,9 +64,9 @@ impl Shell {
         let sent = self.desk.answering(ask);
         let title = SharedString::from(ask.title.clone());
         let mut buttons = div().flex().flex_wrap().gap(px(8.)).child(
-            press("once", "Allow once", true, &trust)
+            press("once", tr!("Allow once"), true, &trust)
                 .rounded(px(8.))
-                .child("Allow once")
+                .child(tr!("Allow once"))
                 .on_click(cx.listener(|this, _, _, cx| this.answer(Some(ApprovalScope::Once), cx))),
         );
         if ask.always.is_some() || !ask.wider.is_empty() {
@@ -96,10 +96,12 @@ impl Shell {
                     }))
                     .when(more, |slot| {
                         slot.child(
-                            press("wider", "Allow more", false, &trust)
+                            press("wider", tr!("Allow more"), false, &trust)
                                 .map(|part| match label {
                                     Some(_) => part.rounded_r(px(8.)).px(px(9.)),
-                                    None => part.rounded(px(8.)).gap(px(7.)).child("Allow more"),
+                                    None => {
+                                        part.rounded(px(8.)).gap(px(7.)).child(tr!("Allow more"))
+                                    }
                                 })
                                 .child(icon_alone("chevron-down", px(14.), trust.text_2))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -113,9 +115,9 @@ impl Shell {
             );
         }
         let buttons = buttons.child(
-            press("deny", "Deny", false, &trust)
+            press("deny", tr!("Deny"), false, &trust)
                 .rounded(px(8.))
-                .child("Deny")
+                .child(tr!("Deny"))
                 .on_click(cx.listener(|this, _, _, cx| this.answer(None, cx))),
         );
         div()
@@ -199,7 +201,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .text_color(trust.text_2)
-                    .child("Answered")
+                    .child(tr!("Answered"))
                     .into_any_element()
             } else {
                 div().pt(px(14.)).child(buttons).into_any_element()
@@ -279,9 +281,9 @@ impl Shell {
     /// A mode that asks nothing has to be wanted.
     pub(super) fn wants_mode(&self, mode: Mode, cx: &mut Context<Self>) -> impl IntoElement {
         self.wants_yes(
-            format!("Turn on {}?", mode.label()),
+            tr!("Turn on {label}?", label = mode.label()),
             crate::settings::mode_warning(mode),
-            ("turn on", "Turn on"),
+            ("turn on", tr!("Turn on")),
             move |this, cx| this.choose_mode(mode, cx),
             cx,
         )
@@ -339,9 +341,9 @@ impl Shell {
                                 .on_click(cx.listener(move |this, _, _, cx| act(this, cx))),
                         )
                         .child(
-                            press("cancel", "Cancel", false, &trust)
+                            press("cancel", tr!("Cancel"), false, &trust)
                                 .rounded(px(8.))
-                                .child("Cancel")
+                                .child(tr!("Cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
                         ),
                 )

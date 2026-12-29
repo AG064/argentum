@@ -32,6 +32,7 @@ use crate::{
     goal::Own,
     jobs::{Job, Report},
     panel::changed,
+    say,
     turn::{Act, Change, Outcome, Phase, Problem, Turn},
 };
 
@@ -400,6 +401,16 @@ fn seconds(from: i64, to: i64) -> u32 {
 }
 
 impl Desk {
+    /// The window speaks another language, so everything it holds in words is said anew.
+    pub fn say_anew(&mut self) {
+        for ask in &mut self.asks {
+            *ask = ask.anew();
+        }
+        self.dirty.all = true;
+        self.dirty.head = true;
+        self.dirty.list = true;
+    }
+
     pub fn take_dirty(&mut self) -> Dirty {
         std::mem::take(&mut self.dirty)
     }
@@ -522,7 +533,7 @@ impl Desk {
     pub fn title(&self) -> &str {
         self.open
             .and_then(|chat| self.row(chat))
-            .map_or("New chat", Row::name)
+            .map_or(tr!("New chat"), Row::name)
     }
 
     pub fn state(&self, chat: SessionId) -> State {
@@ -1901,9 +1912,10 @@ impl Desk {
                 code,
                 ..
             } => {
-                let coded = code
-                    .as_deref()
-                    .map_or_else(|| message.clone(), |code| format!("{message} [{code}]"));
+                let coded = code.as_deref().map_or_else(
+                    || message.clone(),
+                    |code| tr!("{message} [{code}]", message, code),
+                );
                 let shown = match problem(&coded) {
                     known if known.text.contains('[') => problem(message),
                     known => known,
@@ -2207,7 +2219,7 @@ pub fn is_unused(title: &str) -> bool {
 impl Row {
     pub fn name(&self) -> &str {
         if self.is_unused() {
-            "New chat"
+            tr!("New chat")
         } else {
             self.title.trim()
         }
@@ -2249,9 +2261,9 @@ pub fn ago(then: i64, now: i64, offset_seconds: i32) -> String {
     let minutes = (now - then).max(0) / 60_000;
     let day = |at: i64| (at / 1000 + i64::from(offset_seconds)).div_euclid(86_400);
     match (minutes, day(now) - day(then)) {
-        (0, _) => "now".to_owned(),
-        (1..=59, _) => format!("{minutes}m"),
-        (_, 0) => format!("{}h", minutes / 60),
+        (0, _) => tr!("now").to_owned(),
+        (1..=59, _) => tr!("{minutes}m", minutes),
+        (_, 0) => tr!("{hours}h", hours = minutes / 60),
         (_, days) => {
             let Ok(date) =
                 time::OffsetDateTime::from_unix_timestamp(then / 1000 + i64::from(offset_seconds))
@@ -2259,9 +2271,13 @@ pub fn ago(then: i64, now: i64, offset_seconds: i32) -> String {
                 return String::new();
             };
             if days < 7 {
-                date.weekday().to_string()[..3].to_owned()
+                say::weekday(date.weekday()).to_owned()
             } else {
-                format!("{} {}", &date.month().to_string()[..3], date.day())
+                tr!(
+                    "{month} {day}",
+                    month = say::month(date.month()),
+                    day = date.day()
+                )
             }
         }
     }
@@ -2270,14 +2286,14 @@ pub fn ago(then: i64, now: i64, offset_seconds: i32) -> String {
 /// The heading a chat stands under.
 pub fn group(row: &Row, now: i64, offset_seconds: i32) -> &'static str {
     if row.pinned {
-        return "Pinned";
+        return tr!("Pinned");
     }
     let day = |at: i64| (at / 1000 + i64::from(offset_seconds)).div_euclid(86_400);
     match day(now) - day(row.updated) {
-        ..=0 => "Today",
-        1 => "Yesterday",
-        2..=6 => "This week",
-        _ => "Earlier",
+        ..=0 => tr!("Today"),
+        1 => tr!("Yesterday"),
+        2..=6 => tr!("This week"),
+        _ => tr!("Earlier"),
     }
 }
 

@@ -16,42 +16,42 @@ pub fn problem(message: &str) -> Problem {
     let known: &[(&[&str], &str, Option<Act>)] = &[
         (
             &["no provider is configured", "provider is not configured"],
-            "No model is connected yet.",
+            tr!("No model is connected yet."),
             Some(Act::AddProvider),
         ),
         (
             &["provider credentials are required"],
-            "This provider needs a key.",
+            tr!("This provider needs a key."),
             Some(Act::AddProvider),
         ),
         (
             &["HTTP 401", "HTTP 403"],
-            "The provider did not accept the key.",
+            tr!("The provider did not accept the key."),
             Some(Act::AddProvider),
         ),
         (
             &["HTTP 402"],
-            "The provider wants a payment first.",
+            tr!("The provider wants a payment first."),
             Some(Act::ChooseModel),
         ),
         (
             &["HTTP 404"],
-            "The provider does not know this model.",
+            tr!("The provider does not know this model."),
             Some(Act::ChooseModel),
         ),
         (
             &["HTTP 429", "provider_limit_reached"],
-            "The provider's limit is used up for now.",
+            tr!("The provider's limit is used up for now."),
             Some(Act::ChooseModel),
         ),
         (
             &["spend_limit_reached"],
-            "Your monthly limit for this provider is reached.",
+            tr!("Your monthly limit for this provider is reached."),
             Some(Act::Usage),
         ),
         (
             &["run_budget_tokens_reached", "run_budget_time_reached"],
-            "This run reached the limit you set.",
+            tr!("This run reached the limit you set."),
             Some(Act::Usage),
         ),
         (
@@ -60,22 +60,22 @@ pub fn problem(message: &str) -> Problem {
                 "context_capacity_exceeded",
                 "context_window_truncated",
             ],
-            "This chat no longer fits into the model.",
+            tr!("This chat no longer fits into the model."),
             Some(Act::NewChat),
         ),
         (
             &["that model has no known context window"],
-            "This model can only be used in every chat, not in one.",
+            tr!("This model can only be used in every chat, not in one."),
             Some(Act::Everywhere),
         ),
         (
             &["context_budget_invalid"],
-            "It is not known how much this model can hold.",
+            tr!("It is not known how much this model can hold."),
             Some(Act::ChooseModel),
         ),
         (
             &["output_limit_truncated"],
-            "The answer was cut off at the model's limit.",
+            tr!("The answer was cut off at the model's limit."),
             Some(Act::TryAgain),
         ),
         (
@@ -83,12 +83,12 @@ pub fn problem(message: &str) -> Problem {
                 "the local model add-on is not installed",
                 "no supported contained coding representation",
             ],
-            "The engine for local models is not installed.",
+            tr!("The engine for local models is not installed."),
             Some(Act::ChooseModel),
         ),
         (
             &["local llama.cpp", "local runtime", "local model"],
-            "The local model could not start.",
+            tr!("The local model could not start."),
             Some(Act::TryAgain),
         ),
         (
@@ -99,22 +99,22 @@ pub fn problem(message: &str) -> Problem {
                 "retryable HTTP",
                 "HTTP 5",
             ],
-            "The model provider cannot be reached.",
+            tr!("The model provider cannot be reached."),
             Some(Act::TryAgain),
         ),
         (
             &["the approved file precondition is stale"],
-            "It was changed since, so it stayed as it is.",
+            tr!("It was changed since, so it stayed as it is."),
             None,
         ),
         (
             &["restore is unavailable while"],
-            "A run works. Files can be put back when it is done.",
+            tr!("A run works. Files can be put back when it is done."),
             None,
         ),
         (
             &["wait for it first", "cannot fork a session with"],
-            "A run works in this chat. Stop it, or wait until it is done.",
+            tr!("A run works in this chat. Stop it, or wait until it is done."),
             None,
         ),
         (
@@ -123,27 +123,27 @@ pub fn problem(message: &str) -> Problem {
                 "message is not in the fork source",
                 "no messages were taken back",
             ],
-            "This chat was changed somewhere else in the meantime.",
+            tr!("This chat was changed somewhere else in the meantime."),
             None,
         ),
         (
             &["the source conversation"],
-            "Nothing was said in this chat yet.",
+            tr!("Nothing was said in this chat yet."),
             None,
         ),
         (
             &["restore requires a retained snapshot"],
-            "What was in it before was not kept.",
+            tr!("What was in it before was not kept."),
             None,
         ),
         (
             &["enable the session trajectory module"],
-            "No record is kept of what runs do.",
+            tr!("No record is kept of what runs do."),
             Some(Act::Record),
         ),
         (
             &["same tool calls four rounds"],
-            "The model repeated the same step, so the run was stopped.",
+            tr!("The model repeated the same step, so the run was stopped."),
             Some(Act::TryAgain),
         ),
     ];
@@ -166,21 +166,24 @@ fn of_a_goal(message: &str) -> Option<Problem> {
     let known: &[(&str, &str)] = &[
         (
             "goal cannot be changed while",
-            "A run works in this chat. The goal can be changed when it is done.",
+            tr!("A run works in this chat. The goal can be changed when it is done."),
         ),
-        ("goal is not configured", "This chat has no goal any more."),
+        (
+            "goal is not configured",
+            tr!("This chat has no goal any more."),
+        ),
         (
             "goal cannot be resumed",
-            "This goal cannot go on from here.",
+            tr!("This goal cannot go on from here."),
         ),
-        ("goal objective exceeds", "The goal is too long."),
+        ("goal objective exceeds", tr!("The goal is too long.")),
         (
             "acceptance_criteria_missing",
-            "The goal has no check that shows when it is reached.",
+            tr!("The goal has no check that shows when it is reached."),
         ),
         (
             "legacy_usage_history_unavailable",
-            "This goal is from an older version. Remove it and set it again.",
+            tr!("This goal is from an older version. Remove it and set it again."),
         ),
     ];
     let text = known
@@ -192,8 +195,8 @@ fn of_a_goal(message: &str) -> Option<Problem> {
             let code = message
                 .split(|c: char| !(c.is_ascii_lowercase() || c == '_'))
                 .find(|word| word.starts_with("goal_") && word.contains("_"))?;
-            let why = stopped(code).filter(|why| *why != "It stopped.")?;
-            Some(format!("The goal stopped. {why}"))
+            let why = stopped(code).filter(|why| *why != tr!("It stopped."))?;
+            Some(tr!("The goal stopped. {why}", why))
         })?;
     Some(Problem { text, act: None })
 }
@@ -208,7 +211,7 @@ pub fn plain(message: &str) -> String {
         }
     }
     if text.is_empty() {
-        return "Something went wrong.".to_owned();
+        return tr!("Something went wrong.").to_owned();
     }
     let mut letters = text.chars();
     let mut whole: String = letters

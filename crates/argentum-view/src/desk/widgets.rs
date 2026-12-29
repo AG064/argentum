@@ -31,7 +31,7 @@ pub fn in_short(parts: &[DrawnPart]) -> String {
         DrawnPart::List { items } => items.first().cloned(),
         DrawnPart::Checklist { items } => {
             let done = items.iter().filter(|(_, done)| *done).count();
-            Some(format!("{done} of {} done", items.len()))
+            Some(tr!("{done} of {items} done", done, items = items.len()))
         }
         DrawnPart::Table { rows, .. } => rows.first().map(|row| row.join(" ")),
         DrawnPart::Chart { points, unit, .. } => points

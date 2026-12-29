@@ -186,8 +186,8 @@ impl Shell {
         let asked = !talk.turns().is_empty();
         let hint = match (talk.quote(), asked) {
             (Some(_), _) => EXPLAIN,
-            (None, true) => "Ask more",
-            (None, false) => "Ask about this chat",
+            (None, true) => said!("Ask more"),
+            (None, false) => said!("Ask about this chat"),
         };
         self.aside_field
             .update(cx, |field, cx| field.set_placeholder(hint, cx));
@@ -207,20 +207,22 @@ impl Shell {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Side question"),
+                    .child(tr!("Side question")),
             )
             .child(
-                icon_button("close aside", "x", "Close side question", cx)
+                icon_button("close aside", "x", tr!("Close side question"), cx)
                     .on_click(cx.listener(|this, _, window, cx| this.close_aside(window, cx))),
             );
         let about = talk.quote().map(|quote| self.aside_quote(quote, &look, cx));
         let ready = talk.quote().is_some() || !self.aside_field.read(cx).text().trim().is_empty();
         let act = if works {
-            icon_button("stop aside", "square", "Stop the answer", cx)
+            icon_button("stop aside", "square", tr!("Stop the answer"), cx)
                 .on_click(cx.listener(|this, _, _, cx| this.stop_aside(cx)))
         } else {
             let color = if ready { look.text } else { look.text_3 };
-            let ask = self.round("ask aside", "Ask", cx).size(look.space(30.));
+            let ask = self
+                .round("ask aside", tr!("Ask"), cx)
+                .size(look.space(30.));
             ask.child(icon_alone("send", px(17.), color))
                 .when(ready, |button| {
                     let hover = look.hover;
@@ -253,7 +255,7 @@ impl Shell {
         let card = div()
             .id("aside")
             .role(Role::Dialog)
-            .named("Side question")
+            .named(tr!("Side question"))
             .w_full()
             .max_h_full()
             .flex()
@@ -337,7 +339,7 @@ impl Shell {
                     .child(line),
             )
             .child(
-                icon_button("drop quote", "x", "Ask about the whole chat", cx).on_click(
+                icon_button("drop quote", "x", tr!("Ask about the whole chat"), cx).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.desk.drop_aside_quote();
                         cx.notify();

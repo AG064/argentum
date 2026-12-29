@@ -3,6 +3,7 @@
 
 //! General and the pages inside it, and paired devices.
 
+use argentum_view::say;
 use argentum_view::{
     domain::{AppCommand, imports::ImportItemView},
     jobs::{Job, Pairing, Update},
@@ -25,10 +26,10 @@ const VERSION: &str = concat!("Argentum ", env!("CARGO_PKG_VERSION"));
 /// What kind of thing another app had.
 fn kind(item: &ImportItemView) -> &'static str {
     match item.kind.as_str() {
-        "instructions" => "Instructions",
-        "mcp_server" => "MCP server",
-        "skill" => "Skill",
-        _ => "Command",
+        "instructions" => tr!("Instructions"),
+        "mcp_server" => tr!("MCP server"),
+        "skill" => tr!("Skill"),
+        _ => tr!("Command"),
     }
 }
 
@@ -38,14 +39,22 @@ impl Settings {
         let count = self.book.changes().len();
         let here = self.known.projects.iter().find(|project| project.current);
         let project = here.map(|project| project.name.clone().into());
+        let language = self.setting_row("look.language", cx);
         vec![
             self.section("", vec![update], cx),
+            self.section("", language.into_iter().collect(), cx),
             self.section(
                 "",
                 vec![
-                    self.go(None, "Projects", project, Place::Projects, cx),
-                    self.go(None, "Bring in from another app", None, Place::BringIn, cx),
-                    self.opens(None, "Set up again".into(), None, cx, |this, _, cx| {
+                    self.go(None, tr!("Projects"), project, Place::Projects, cx),
+                    self.go(
+                        None,
+                        tr!("Bring in from another app"),
+                        None,
+                        Place::BringIn,
+                        cx,
+                    ),
+                    self.opens(None, tr!("Set up again").into(), None, cx, |this, _, cx| {
                         this.set_up_again(cx)
                     }),
                 ],
@@ -56,12 +65,12 @@ impl Settings {
                 vec![
                     self.go(
                         None,
-                        "Recent changes",
+                        tr!("Recent changes"),
                         (count > 0).then(|| count.to_string().into()),
                         Place::Changes,
                         cx,
                     ),
-                    self.go(None, "Diagnostics", None, Place::Diagnostics, cx),
+                    self.go(None, tr!("Diagnostics"), None, Place::Diagnostics, cx),
                 ],
                 cx,
             ),
@@ -69,19 +78,19 @@ impl Settings {
                 "",
                 vec![
                     self.link(
-                        "Help",
+                        tr!("Help"),
                         concat!("https://github.com/AG064/argentum", "#readme"),
                         cx,
                     ),
                     self.link(
-                        "Report a problem",
+                        tr!("Report a problem"),
                         argentum_platform::issue_report_url(
                             env!("CARGO_PKG_VERSION"),
                             std::env::consts::OS,
                         ),
                         cx,
                     ),
-                    self.go(None, "About", None, Place::About, cx),
+                    self.go(None, tr!("About"), None, Place::About, cx),
                 ],
                 cx,
             ),
@@ -99,11 +108,11 @@ impl Settings {
         let (detail, control): (Option<SharedString>, AnyElement) = match &self.known.update {
             Update::Unknown => (
                 None,
-                self.press("check", "Check for updates", cx, |this, _, cx| {
+                self.press("check", tr!("Check for updates"), cx, |this, _, cx| {
                     this.job(Job::CheckUpdate, cx)
                 }),
             ),
-            Update::Checking => (None, says("Checking".into()).into_any_element()),
+            Update::Checking => (None, says(tr!("Checking").into()).into_any_element()),
             Update::Current => (
                 None,
                 div()
@@ -111,7 +120,7 @@ impl Settings {
                     .items_center()
                     .gap(px(6.))
                     .child(icon_at("check", px(14.), look.text_2))
-                    .child(says("Up to date".into()))
+                    .child(says(tr!("Up to date").into()))
                     .into_any_element(),
             ),
             Update::Found {
@@ -120,15 +129,19 @@ impl Settings {
                 by_hand,
             } => {
                 let detail = match by_hand {
-                    Some(why) => format!("Version {version} is there. {why}"),
-                    None => format!("Version {version} is there"),
+                    Some(why) => tr!("Version {version} is there. {why}", version, why),
+                    None => tr!("Version {version} is there", version),
                 };
                 let (notes, by_hand) = (page.clone(), by_hand.is_some());
-                let more = self.quiet("new", "What is new", cx, move |_, _, cx| {
+                let more = self.quiet("new", tr!("What is new"), cx, move |_, _, cx| {
                     cx.open_url(&notes)
                 });
                 let page = page.clone();
-                let label = if by_hand { "Open the page" } else { "Download" };
+                let label = if by_hand {
+                    tr!("Open the page")
+                } else {
+                    tr!("Download")
+                };
                 let get = self.press("get", label, cx, move |this, _, cx| {
                     if by_hand {
                         cx.open_url(&page);
@@ -144,18 +157,18 @@ impl Settings {
             }
             Update::Loading(percent) => (
                 None,
-                says(format!("Downloading, {percent}%").into()).into_any_element(),
+                says(tr!("Downloading, {percent}%", percent).into()).into_any_element(),
             ),
             Update::Ready(version) => (
-                Some(format!("Version {version} is ready").into()),
-                main_button("install", "Restart and update", cx)
+                Some(tr!("Version {version} is ready", version).into()),
+                main_button("install", tr!("Restart and update"), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.job(Job::InstallUpdate, cx)))
                     .into_any_element(),
             ),
-            Update::Installed => (None, says("Restarting".into()).into_any_element()),
+            Update::Installed => (None, says(tr!("Restarting").into()).into_any_element()),
             Update::Failed(why) => (
                 Some(why.clone().into()),
-                self.press("check", "Try again", cx, |this, _, cx| {
+                self.press("check", tr!("Try again"), cx, |this, _, cx| {
                     this.job(Job::CheckUpdate, cx)
                 }),
             ),
@@ -175,7 +188,7 @@ impl Settings {
                     div()
                         .text_size(look.size(13.))
                         .text_color(look.text_3)
-                        .child("Current")
+                        .child(tr!("Current"))
                         .into_any_element()
                 } else {
                     let (root, gone) = (folder.clone(), called.clone());
@@ -184,21 +197,24 @@ impl Settings {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(
-                            self.press(format!("open {folder}"), "Open", cx, move |_, _, cx| {
+                        .child(self.press(
+                            format!("open {folder}"),
+                            tr!("Open"),
+                            cx,
+                            move |_, _, cx| {
                                 cx.emit(SettingsEvent::Project(Some(open.clone().into())));
-                            }),
-                        )
+                            },
+                        ))
                         .child(self.bin(
                             format!("forget {folder}"),
-                            format!("Remove {called} from the list"),
+                            tr!("Remove {called} from the list", called),
                             cx,
                             move |this, _, cx| {
                                 let listed = |listed| AppCommand::SetProjectListed {
                                     workspace_root: root.clone(),
                                     listed,
                                 };
-                                let text = format!("{gone} removed from the list");
+                                let text = tr!("{name} removed from the list", name = gone);
                                 this.remove(text, listed(false), listed(true), cx);
                             },
                         ))
@@ -208,12 +224,12 @@ impl Settings {
             })
             .collect();
         rows.push(
-            self.pressable("Open a folder".into(), cx, |_, _, cx| {
+            self.pressable(tr!("Open a folder").into(), cx, |_, _, cx| {
                 cx.emit(SettingsEvent::Project(None));
             })
             .text_color(look.text_2)
             .child(icon("plus", look.text_2))
-            .child("Open a folder")
+            .child(tr!("Open a folder"))
             .into_any_element(),
         );
         let mut sections = vec![self.section("", rows, cx)];
@@ -233,11 +249,11 @@ impl Settings {
         {
             sections.push(self.asks(
                 Question {
-                    title: format!("Remove the folder of {title}?").into(),
+                    title: tr!("Remove the folder of {title}?", title).into(),
                     command: None,
                     facts: Vec::new(),
-                    text: REMOVES_FOLDER.into(),
-                    yes: "Remove",
+                    text: say::look(REMOVES_FOLDER).into(),
+                    yes: tr!("Remove"),
                 },
                 cx,
                 move |this, cx| {
@@ -251,17 +267,21 @@ impl Settings {
             made.into_iter()
                 .map(|(chat, title, made)| {
                     let about = match made.away {
-                        true => format!("{}, folder removed", made.branch),
+                        true => tr!("{branch}, folder removed", branch = made.branch),
                         false => made.branch.clone(),
                     };
-                    let open =
-                        self.press(format!("open chat {chat}"), "Open", cx, move |_, _, cx| {
+                    let open = self.press(
+                        format!("open chat {chat}"),
+                        tr!("Open"),
+                        cx,
+                        move |_, _, cx| {
                             cx.emit(SettingsEvent::Chat(chat));
-                        });
+                        },
+                    );
                     let end = div().flex().items_center().gap(px(6.)).child(open).when(
                         !made.away,
                         |end| {
-                            let label = format!("Remove the folder of {title}");
+                            let label = tr!("Remove the folder of {title}", title);
                             let id = format!("remove worktree {chat}");
                             end.child(self.bin(id, label, cx, move |this, _, cx| {
                                 this.asked = Some(Asked::RemoveWorktree(chat));
@@ -272,7 +292,7 @@ impl Settings {
                     row(name(title.clone(), Some(about.into()), cx), end, cx).into_any_element()
                 })
                 .collect();
-        sections.extend(self.group(Place::Projects, "Worktrees", rows, cx));
+        sections.extend(self.group(Place::Projects, said!("Worktrees"), rows, cx));
         sections
     }
 
@@ -288,22 +308,25 @@ impl Settings {
                     .text_size(look.size(13.5))
                     .text_color(look.text_3)
                     .child(live_dot("looking", cx))
-                    .child("Looking for other apps")
+                    .child(tr!("Looking for other apps"))
                     .into_any_element(),
             ];
         };
         let mut apps: Vec<&'static str> = Vec::new();
         for item in &imports.items {
-            if !apps.contains(&item.origin.label()) {
-                apps.push(item.origin.label());
+            if !apps.contains(&say::look(item.origin.label())) {
+                apps.push(say::look(item.origin.label()));
             }
         }
         let mut sections: Vec<AnyElement> = Vec::new();
         if apps.is_empty() {
-            sections.push(self.nothing("Nothing to bring in", cx));
+            sections.push(self.nothing(tr!("Nothing to bring in"), cx));
         }
         for app in apps {
-            let items = imports.items.iter().filter(|one| one.origin.label() == app);
+            let items = imports
+                .items
+                .iter()
+                .filter(|one| say::look(one.origin.label()) == app);
             let rows = items
                 .map(|item| {
                     let result = imports.results.iter().find(|one| one.id == item.id);
@@ -324,10 +347,7 @@ impl Settings {
         }
         let ids = self.to_bring();
         if !ids.is_empty() {
-            let label = match ids.len() {
-                1 => "Bring in 1".to_owned(),
-                many => format!("Bring in {many}"),
-            };
+            let label = count!(ids.len(), "Bring in {n}", "Bring in {n}");
             sections.push(
                 div()
                     .pt(look.space(18.))
@@ -375,7 +395,11 @@ impl Settings {
             (Some((false, why)), _) => why.clone(),
             (_, Some(conflict)) => conflict.clone(),
             _ if !item.dropped.is_empty() => {
-                format!("{}, without {}", kind(item), item.dropped.join(", "))
+                tr!(
+                    "{kind}, without {parts}",
+                    kind = kind(item),
+                    parts = item.dropped.join(", ")
+                )
             }
             _ => kind(item).to_owned(),
         };
@@ -405,7 +429,7 @@ impl Settings {
         let look = theme(cx).clone();
         let changes = self.book.changes();
         if changes.is_empty() {
-            return vec![self.nothing("No changes", cx)];
+            return vec![self.nothing(tr!("No changes"), cx)];
         }
         let rows = changes
             .iter()
@@ -413,9 +437,9 @@ impl Settings {
             .rev()
             .map(|(ix, change)| {
                 let who = match change.by {
-                    By::Owner => "You",
-                    By::Agent => "Argentum",
-                    By::Elsewhere => "Another window",
+                    By::Owner => tr!("You"),
+                    By::Agent => tr!("Argentum"),
+                    By::Elsewhere => tr!("Another window"),
                 };
                 let values = div()
                     .flex()
@@ -423,12 +447,12 @@ impl Settings {
                     .gap(px(7.))
                     .text_size(look.size(12.))
                     .text_color(look.text_3)
-                    .child(change.from.clone())
+                    .child(change.from())
                     .child(icon_at("chevron-right", px(11.), look.text_3))
-                    .child(div().text_color(look.text_2).child(change.to.clone()));
+                    .child(div().text_color(look.text_2).child(change.to()));
                 row(
                     div()
-                        .child(name(change.what.clone(), None, cx))
+                        .child(name(change.what(), None, cx))
                         .child(values)
                         .into_any_element(),
                     div()
@@ -441,15 +465,18 @@ impl Settings {
                                 .text_color(look.text_3)
                                 .child(who),
                         )
-                        .child(
-                            self.press(format!("undo {ix}"), "Undo", cx, move |this, _, cx| {
+                        .child(self.press(
+                            format!("undo {ix}"),
+                            tr!("Undo"),
+                            cx,
+                            move |this, _, cx| {
                                 if this.book.undo(ix).is_err() {
-                                    this.say("Text would be hard to read", false, cx);
+                                    this.say(tr!("Text would be hard to read"), false, cx);
                                 }
                                 this.apply(cx);
                                 cx.notify();
-                            }),
-                        ),
+                            },
+                        )),
                     cx,
                 )
                 .into_any_element()
@@ -459,7 +486,7 @@ impl Settings {
     }
 
     fn facts(&self) -> Vec<(String, String)> {
-        let version = ("Version".to_owned(), VERSION.to_owned());
+        let version = (tr!("Version").to_owned(), VERSION.to_owned());
         std::iter::once(version)
             .chain(self.known.facts.iter().cloned())
             .collect()
@@ -477,15 +504,15 @@ impl Settings {
                 "",
                 vec![
                     row(
-                        name("These details", None, cx),
-                        self.press("copy facts", "Copy", cx, |this, _, cx| {
+                        name(tr!("These details"), None, cx),
+                        self.press("copy facts", tr!("Copy"), cx, |this, _, cx| {
                             let lines = this.facts().into_iter();
                             let text = lines
                                 .map(|(label, value)| format!("{label}: {value}"))
                                 .collect::<Vec<_>>()
                                 .join("\n");
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            this.say("Copied", false, cx);
+                            this.say(tr!("Copied"), false, cx);
                         }),
                         cx,
                     )
@@ -525,14 +552,14 @@ impl Settings {
             self.section(
                 "",
                 vec![
-                    self.link("Source code", SOURCE, cx),
+                    self.link(tr!("Source code"), SOURCE, cx),
                     self.link(
-                        "License",
+                        tr!("License"),
                         concat!("https://github.com/AG064/argentum", "/blob/main/LICENSE"),
                         cx,
                     ),
                     self.link(
-                        "Third-party notices",
+                        tr!("Third-party notices"),
                         concat!(
                             "https://github.com/AG064/argentum",
                             "/blob/main/THIRD_PARTY_NOTICES.md"
@@ -557,14 +584,15 @@ impl Settings {
             sections.push(
                 self.asks(
                     Question {
-                        title: format!("Does the other device show {number}?").into(),
+                        title: tr!("Does the other device show {number}?", number).into(),
                         command: None,
                         facts: Vec::new(),
-                        text:
+                        text: tr!(
                             "A paired device can read and steer your chats. Only go on when both \
                            numbers are the same."
-                                .into(),
-                        yes: "They are the same",
+                        )
+                        .into(),
+                        yes: tr!("They are the same"),
                     },
                     cx,
                     move |this, cx| {
@@ -588,9 +616,14 @@ impl Settings {
                         .child(icon("phone", look.text_2))
                         .child(name(device.name.clone(), None, cx))
                         .into_any_element(),
-                    self.press(format!("forget {id}"), "Forget", cx, move |this, _, cx| {
-                        this.job(Job::ForgetDevice { id: id.clone() }, cx);
-                    }),
+                    self.press(
+                        format!("forget {id}"),
+                        tr!("Forget"),
+                        cx,
+                        move |this, _, cx| {
+                            this.job(Job::ForgetDevice { id: id.clone() }, cx);
+                        },
+                    ),
                     cx,
                 )
                 .into_any_element()
@@ -607,7 +640,7 @@ impl Settings {
                         div()
                             .flex_1()
                             .child(name(
-                                "On the other device, open Devices and enter",
+                                tr!("On the other device, open Devices and enter"),
                                 None,
                                 cx,
                             ))
@@ -620,9 +653,11 @@ impl Settings {
                                     .child(address.clone()),
                             ),
                     )
-                    .child(self.press("stop pairing", "Cancel", cx, |this, _, cx| {
-                        this.close_form(cx);
-                    }))
+                    .child(
+                        self.press("stop pairing", tr!("Cancel"), cx, |this, _, cx| {
+                            this.close_form(cx);
+                        }),
+                    )
                     .into_any_element(),
             ),
             Pairing::Connecting => rows.push(
@@ -632,9 +667,9 @@ impl Settings {
                         .items_center()
                         .gap(px(10.))
                         .child(live_dot("connecting", cx))
-                        .child(name("Connecting", None, cx))
+                        .child(name(tr!("Connecting"), None, cx))
                         .into_any_element(),
-                    self.press("stop pairing", "Cancel", cx, |this, _, cx| {
+                    self.press("stop pairing", tr!("Cancel"), cx, |this, _, cx| {
                         this.close_form(cx);
                     }),
                     cx,
@@ -651,22 +686,22 @@ impl Settings {
                     );
                 }
                 rows.push(
-                    self.pressable("Pair a device".into(), cx, |this, _, cx| {
+                    self.pressable(tr!("Pair a device").into(), cx, |this, _, cx| {
                         this.job(Job::WaitForDevice, cx);
                     })
                     .text_color(look.text_2)
                     .child(icon("plus", look.text_2))
-                    .child("Pair a device")
+                    .child(tr!("Pair a device"))
                     .into_any_element(),
                 );
-                rows.extend(self.adding(Form::Pair, "Enter another device's address", cx));
+                rows.extend(self.adding(Form::Pair, tr!("Enter another device's address"), cx));
             }
         }
         sections.push(self.section("", rows, cx));
         let address = self
             .known
             .open_at()
-            .map(|address| self.fact("Address", address.to_owned(), cx));
+            .map(|address| self.fact(tr!("Address"), address.to_owned(), cx));
         sections.extend(self.group(Place::Devices, "", address.into_iter().collect(), cx));
         sections
     }

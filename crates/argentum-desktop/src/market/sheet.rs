@@ -8,12 +8,13 @@
 use argentum_view::market::{
     Area, By, ENGINE, Entry, Item, Kind, Need, PROGRAMS, Refused, Review, Shelf, Text, size,
 };
+use argentum_view::say::{inside, listed};
 use gpui::{
     AnimationExt, AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement,
     PathPromptOptions, Role, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 
-use super::{Market, Sheet, pages::lower};
+use super::{Market, Sheet};
 use crate::{
     field::{Field, FieldEvent},
     icons::icon_at,
@@ -48,19 +49,20 @@ impl Market {
             })
             | Sheet::Key(_, _, need) => vec![typed(need, cx)],
             Sheet::Add { skill: false } => vec![
-                line("Name", "Notes", cx),
+                line(said!("Name"), said!("Notes"), cx),
                 line(address(), "https://mcp.example.com", cx),
                 cx.new(|cx| {
-                    let field = Field::new("Key, if it needs one", "Paste the key", 1, cx);
+                    let field =
+                        Field::new(said!("Key, if it needs one"), said!("Paste the key"), 1, cx);
                     field.asking().secret()
                 }),
                 line(
-                    "Variable the program reads the key from",
+                    said!("Variable the program reads the key from"),
                     "NOTES_API_KEY",
                     cx,
                 ),
             ],
-            Sheet::Add { skill: true } => vec![line("Folder", folder(), cx)],
+            Sheet::Add { skill: true } => vec![line(said!("Folder"), folder(), cx)],
             Sheet::TurnOn(_) | Sheet::Update(_) | Sheet::Remove(..) => Vec::new(),
         };
         self.field_watch = self
@@ -176,7 +178,7 @@ impl Market {
         let [first, at, key, variable] =
             [NAME, ADDRESS, KEY, KEY_NAME].map(|ix| self.written(ix, cx));
         if !skill && first.is_empty() {
-            return self.refuse(NAME, "Enter a name", window, cx);
+            return self.refuse(NAME, tr!("Enter a name"), window, cx);
         }
         let added = self.change(cx, |shelf| {
             if skill {
@@ -192,11 +194,11 @@ impl Market {
                 self.close_sheet(window, cx);
                 return self.show_item(id, window, cx);
             }
-            Err(Refused::Name) => (NAME, "There is already one with this name"),
-            Err(Refused::Key) => (KEY_NAME, "Enter a name in capitals, such as API_KEY"),
-            Err(_) if skill => (NAME, "Enter the full path of a folder"),
-            Err(_) if PROGRAMS => (ADDRESS, "Enter an https address or a program"),
-            Err(_) => (ADDRESS, "Enter an https address"),
+            Err(Refused::Name) => (NAME, tr!("There is already one with this name")),
+            Err(Refused::Key) => (KEY_NAME, tr!("Enter a name in capitals, such as API_KEY")),
+            Err(_) if skill => (NAME, tr!("Enter the full path of a folder")),
+            Err(_) if PROGRAMS => (ADDRESS, tr!("Enter an https address or a program")),
+            Err(_) => (ADDRESS, tr!("Enter an https address")),
         };
         self.refuse(field, why, window, cx);
     }
@@ -214,7 +216,7 @@ impl Market {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose".into()),
+            prompt: Some(tr!("Choose").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(folders))) = chosen.await else {
@@ -248,7 +250,7 @@ impl Market {
             Sheet::Add { skill } => {
                 let choice = segments(
                     "own",
-                    &["MCP server", "Skill"],
+                    &[tr!("MCP server"), tr!("Skill")],
                     usize::from(*skill),
                     &Segments::asking(),
                     cx.listener(|this, ix: &usize, window, cx| {
@@ -398,7 +400,7 @@ impl Market {
                     .child(div().flex_1().min_w_0().child(field.clone()))
                     .when(folder, |row| {
                         row.pr(px(5.)).child(
-                            answer("choose-folder", "Choose", false)
+                            answer("choose-folder", tr!("Choose"), false)
                                 .h(px(28.))
                                 .px(px(11.))
                                 .rounded(px(7.))
@@ -414,19 +416,19 @@ impl Market {
     /// What it can reach, read before it is turned on.
     fn reads(&self, review: &Review, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut body = self.typing(cx);
-        body.push(table("Can reach", &review.access, None));
+        body.push(table(tr!("Can reach"), &review.access, None));
         let shelf = self.shelf.read(cx);
         let variant = shelf
             .find(&review.item)
             .and_then(|item| item.variant(&review.variant));
         let mut notes: Vec<SharedString> = Vec::new();
         if let Some(parent) = &review.parent {
-            notes.push(format!("Also turns on {parent}").into());
+            notes.push(tr!("Also turns on {parent}", parent = listed(parent)).into());
         }
         if let Some(variant) = variant {
             let requires = variant.requires.as_ref();
-            notes.extend(requires.map(|what| format!("Needs {what}").into()));
-            notes.extend(variant.cost.clone().map(Into::into));
+            notes.extend(requires.map(|what| tr!("Needs {what}", what = listed(what)).into()));
+            notes.extend(variant.cost.as_ref().map(|cost| listed(cost).into()));
         }
         if !notes.is_empty() {
             body.push(notes_below(notes));
@@ -438,9 +440,9 @@ impl Market {
     fn compares(&self, review: &Review, _: &App) -> Vec<AnyElement> {
         let trust = trust::colors();
         let parts = [
-            ("New access", &review.compared.new, Some(trust.mark)),
-            ("Unchanged", &review.compared.same, None),
-            ("No longer", &review.compared.gone, None),
+            (tr!("New access"), &review.compared.new, Some(trust.mark)),
+            (tr!("Unchanged"), &review.compared.same, None),
+            (tr!("No longer"), &review.compared.gone, None),
         ];
         parts
             .into_iter()
@@ -462,11 +464,11 @@ fn notes_below(notes: Vec<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-const fn address() -> &'static str {
+fn address() -> &'static str {
     if PROGRAMS {
-        "Address or program"
+        said!("Address or program")
     } else {
-        "Address"
+        said!("Address")
     }
 }
 
@@ -488,18 +490,23 @@ fn loses(shelf: &Shelf, item: &Text, variant: &Text) -> Vec<AnyElement> {
 
 fn gone_with(shelf: &Shelf, item: &Item, variant: &str) -> String {
     let bytes = item.variant(variant).and_then(|one| one.bytes);
-    let frees = bytes.map_or_else(String::new, |bytes| format!("Frees {}. ", size(bytes)));
     match item.kind {
         _ if item.id == ENGINE => {
-            "Models that run on this computer stop. Their files stay.".to_owned()
+            tr!("Models that run on this computer stop. Their files stay.").to_owned()
         }
-        Kind::Model => format!("{frees}Getting it back is a new download."),
+        Kind::Model => match bytes {
+            Some(bytes) => tr!(
+                "Frees {size}. Getting it back is a new download.",
+                size = size(bytes)
+            ),
+            None => tr!("Getting it back is a new download.").to_owned(),
+        },
         Kind::Skill if item.own => {
-            "Its copy in this project is deleted. The folder it came from stays.".to_owned()
+            tr!("Its copy in this project is deleted. The folder it came from stays.").to_owned()
         }
-        Kind::Skill => "Its files in this project are deleted.".to_owned(),
-        _ if shelf.is_answered(&item.id, variant) => "Its key is deleted with it.".to_owned(),
-        _ => "The agent can no longer use it in this project.".to_owned(),
+        Kind::Skill => tr!("Its files in this project are deleted.").to_owned(),
+        _ if shelf.is_answered(&item.id, variant) => tr!("Its key is deleted with it.").to_owned(),
+        _ => tr!("The agent can no longer use it in this project.").to_owned(),
     }
 }
 
@@ -510,7 +517,7 @@ fn line(label: &'static str, example: &'static str, cx: &mut App) -> Entity<Fiel
 fn typed(need: &Need, cx: &mut App) -> Entity<Field> {
     let need = need.clone();
     cx.new(|cx| {
-        let field = Field::new(need.name, need.example, 1, cx).asking();
+        let field = Field::new(need.name.clone(), need.example.clone(), 1, cx).asking();
         if need.secret { field.secret() } else { field }
     })
 }
@@ -518,9 +525,9 @@ fn typed(need: &Need, cx: &mut App) -> Entity<Field> {
 /// Why what was typed is not enough.
 fn missing(need: &Need, text: &str) -> String {
     if text.is_empty() {
-        format!("Enter the {}", lower(&need.name))
+        tr!("Enter the {name}", name = inside(&need.name))
     } else {
-        "This is not a valid address".to_owned()
+        tr!("This is not a valid address").to_owned()
     }
 }
 
@@ -528,53 +535,54 @@ fn asked(sheet: &Sheet, shelf: &Shelf) -> Asked {
     let called = |id: &Text| {
         shelf
             .find(id)
-            .map_or_else(String::new, |item| item.name.to_string())
+            .map_or_else(String::new, |item| item.title().into_owned())
     };
     match sheet {
         Sheet::TurnOn(review) => {
             let item = shelf.find(&review.item);
             let variant = item.filter(|item| item.variants.len() > 1);
             let variant = variant.and_then(|item| item.variant(&review.variant));
+            let name = called(&review.item);
             // "Turn on Nothing else" reads as a name, so a skill says what it is.
-            let what = match item.map(|item| item.kind) {
-                Some(Kind::Skill) => " skill",
-                _ => "",
+            let title = match item.map(|item| item.kind) {
+                Some(Kind::Skill) => tr!("Turn on {name} skill?", name),
+                _ => tr!("Turn on {name}?", name),
             };
             Asked {
-                title: format!("Turn on {}{what}?", called(&review.item)).into(),
-                about: variant.map(|variant| variant.name.clone().into()),
-                yes: "Turn on",
-                no: "Cancel",
+                title: title.into(),
+                about: variant.map(|variant| listed(&variant.name).into()),
+                yes: tr!("Turn on"),
+                no: tr!("Cancel"),
             }
         }
         Sheet::Update(review) => Asked {
-            title: format!("Update {}?", called(&review.item)).into(),
+            title: tr!("Update {called}?", called = called(&review.item)).into(),
             about: review.update.clone().map(Into::into),
-            yes: "Update",
-            no: "Not now",
+            yes: tr!("Update"),
+            no: tr!("Not now"),
         },
         Sheet::Key(item, _, need) => Asked {
-            title: format!("Replace the {}", lower(&need.name)).into(),
+            title: tr!("Replace the {name}", name = inside(&need.name)).into(),
             about: Some(called(item).into()),
-            yes: "Save",
-            no: "Cancel",
+            yes: tr!("Save"),
+            no: tr!("Cancel"),
         },
         Sheet::Remove(item, variant) => {
             let found = shelf.find(item).filter(|item| item.kind == Kind::Model);
             let which = found.filter(|item| item.variants.len() > 1);
             let which = which.and_then(|item| item.variant(variant));
             Asked {
-                title: format!("Remove {}?", called(item)).into(),
-                about: which.map(|variant| variant.name.clone().into()),
-                yes: "Remove",
-                no: "Cancel",
+                title: tr!("Remove {called}?", called = called(item)).into(),
+                about: which.map(|variant| listed(&variant.name).into()),
+                yes: tr!("Remove"),
+                no: tr!("Cancel"),
             }
         }
         Sheet::Add { .. } => Asked {
-            title: "Add your own".into(),
+            title: tr!("Add your own").into(),
             about: None,
-            yes: "Add",
-            no: "Cancel",
+            yes: tr!("Add"),
+            no: tr!("Cancel"),
         },
     }
 }
@@ -618,12 +626,11 @@ fn table(title: &'static str, entries: &[Entry], color: Option<gpui::Hsla>) -> A
     let rows = areas.into_iter().enumerate().map(|(ix, area)| {
         let lines = entries.iter().filter(|entry| entry.area == area);
         let lines = lines.map(|entry| {
-            let what = SharedString::from(entry.what.clone());
-            let asks = if entry.asks { ", asks first" } else { "" };
+            let what = SharedString::from(entry.shown());
             div()
                 .id(SharedString::from(format!("{title} {area:?} {what}")))
                 .role(Role::Label)
-                .aria_value(format!("{title}. {}: {what}{asks}", area.label()))
+                .aria_value(format!("{title}. {}", entry.in_words()))
                 .flex()
                 .items_start()
                 .gap(px(10.))
@@ -636,7 +643,7 @@ fn table(title: &'static str, entries: &[Entry], color: Option<gpui::Hsla>) -> A
                             // As high as the first line beside it.
                             .line_height(px(19.6))
                             .text_color(trust.text_2)
-                            .child("Asks first"),
+                            .child(tr!("Asks first")),
                     )
                 })
         });

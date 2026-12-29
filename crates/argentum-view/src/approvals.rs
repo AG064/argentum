@@ -62,13 +62,13 @@ impl Filter {
         Self::Unused,
     ];
 
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Commands => "Commands",
-            Self::Websites => "Websites",
-            Self::Files => "Files",
-            Self::Unused => "Unused",
+            Self::All => tr!("All"),
+            Self::Commands => tr!("Commands"),
+            Self::Websites => tr!("Websites"),
+            Self::Files => tr!("Files"),
+            Self::Unused => tr!("Unused"),
         }
     }
 
@@ -164,8 +164,8 @@ pub fn groups(all: &[Allowed], filter: Filter, search: &str) -> Vec<Group> {
             }
             Group {
                 label: match place {
-                    Where::Chat => "This chat".to_owned(),
-                    Where::Project => "This project".to_owned(),
+                    Where::Chat => tr!("This chat").to_owned(),
+                    Where::Project => tr!("This project").to_owned(),
                     Where::OtherChat(name) => name.clone(),
                 },
                 // A search or a filter shows what it found.
@@ -182,11 +182,10 @@ pub fn groups(all: &[Allowed], filter: Filter, search: &str) -> Vec<Group> {
 /// "Today", "3 days ago", "2 months ago".
 pub fn ago(days: u32) -> String {
     match days {
-        0 => "Today".to_owned(),
-        1 => "Yesterday".to_owned(),
-        2..=29 => format!("{days} days ago"),
-        30..=59 => "1 month ago".to_owned(),
-        _ => format!("{} months ago", days / 30),
+        0 => tr!("Today").to_owned(),
+        1 => tr!("Yesterday").to_owned(),
+        2..=29 => count!(days, "{n} day ago", "{n} days ago"),
+        _ => count!(days / 30, "{n} month ago", "{n} months ago"),
     }
 }
 

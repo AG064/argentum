@@ -5,10 +5,8 @@
 //! full the context is, after the numbers of the status bar for who wants them. Each number
 //! opens the place that tells more about it.
 
-use argentum_view::{
-    domain::usage_settings::cost_text,
-    panel::{Tab, short, total},
-};
+use argentum_view::panel::{Tab, short, total};
+use argentum_view::say;
 
 use gpui::{ElementId, Stateful};
 
@@ -126,19 +124,22 @@ impl Shell {
         let left = left.map(|(left, window)| {
             (
                 "bar context",
-                format!("{} left", short(left)),
-                format!("Of {} tokens the model can hold", short(window)),
+                tr!("{left} left", left = short(left)),
+                tr!(
+                    "Of {short} tokens the model can hold",
+                    short = short(window)
+                ),
             )
         });
         let cost = all.cost.filter(|_| cost).map(|cost| {
-            let cost = cost_text(currency, cost);
+            let cost = say::cost(currency, cost);
             let about = if all.partly {
-                "Cost of this chat. Some models have no price."
+                tr!("Cost of this chat. Some models have no price.")
             } else {
-                "Cost of this chat"
+                tr!("Cost of this chat")
             };
             let words = if all.partly {
-                format!("{cost} or more")
+                tr!("{cost} or more", cost)
             } else {
                 cost
             };
@@ -147,8 +148,8 @@ impl Shell {
         let cached = (cached && all.tokens > 0).then(|| {
             (
                 "bar cached",
-                format!("{}% from cache", all.cached),
-                "Of what this chat sent".to_owned(),
+                tr!("{percent}% from cache", percent = all.cached),
+                tr!("Of what this chat sent").to_owned(),
             )
         });
         let tells = self.tabs(cx).contains(&Tab::Context);

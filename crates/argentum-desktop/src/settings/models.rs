@@ -3,6 +3,7 @@
 
 //! Models: which one does what, providers, and models on this computer.
 
+use argentum_view::say;
 use argentum_view::{
     domain::{AppCommand, DEFAULT_PROVIDER_ID, ProviderPresetSummary, ProviderProfile},
     jobs::{Job, LocalModel, SignIn, Speed, Start},
@@ -43,11 +44,17 @@ impl Settings {
             .map(|profile| self.provider_row(profile, cx))
             .collect();
         providers.push(self.this_computer(cx));
-        providers.push(self.go(Some("plus"), "Add a provider", None, Place::AddProvider, cx));
+        providers.push(self.go(
+            Some("plus"),
+            tr!("Add a provider"),
+            None,
+            Place::AddProvider,
+            cx,
+        ));
         let mut sections = Vec::new();
-        sections.extend(self.group(Place::Models, "For each task", Vec::new(), cx));
-        sections.push(self.section("Providers", providers, cx));
-        sections.extend(self.group(Place::Models, "Chats", Vec::new(), cx));
+        sections.extend(self.group(Place::Models, said!("For each task"), Vec::new(), cx));
+        sections.push(self.section(tr!("Providers"), providers, cx));
+        sections.extend(self.group(Place::Models, said!("Chats"), Vec::new(), cx));
         sections
     }
 
@@ -60,9 +67,10 @@ impl Settings {
     /// What is missing before this provider can answer.
     fn lacks(&self, provider: &str) -> Option<&'static str> {
         if provider == PLAN {
-            (!self.known.has_key(provider)).then_some("Signed out")
+            (!self.known.has_key(provider)).then_some(tr!("Signed out"))
         } else {
-            (self.known.wants_key(provider) && !self.known.has_key(provider)).then_some("No key")
+            (self.known.wants_key(provider) && !self.known.has_key(provider))
+                .then_some(tr!("No key"))
         }
     }
 
@@ -76,8 +84,7 @@ impl Settings {
         let state: Option<SharedString> = match (self.lacks(&profile.id), models) {
             (Some(lacks), _) => Some(lacks.into()),
             (None, 0) => None,
-            (None, 1) => Some("1 model".into()),
-            (None, many) => Some(format!("{many} models").into()),
+            (None, many) => Some(count!(many, "{n} model", "{n} models").into()),
         };
         let id = SharedString::from(profile.id.clone());
         self.opens(
@@ -118,7 +125,7 @@ impl Settings {
                 .child(field.clone())
                 .into_any_element();
         }
-        let label = if there { "Replace" } else { "Add" };
+        let label = if there { tr!("Replace") } else { tr!("Add") };
         let id = format!("{key:?}");
         div()
             .flex()
@@ -137,20 +144,31 @@ impl Settings {
     fn account_row(&self, provider: &SharedString, cx: &mut Context<Self>) -> AnyElement {
         let there = self.known.has_key(provider);
         if provider.as_ref() == PLAN {
-            let detail = if there { "Signed in" } else { "Signed out" };
+            let detail = if there {
+                tr!("Signed in")
+            } else {
+                tr!("Signed out")
+            };
             let control = self.sign_in(provider, there, cx);
-            return row(name("Account", Some(detail.into()), cx), control, cx).into_any_element();
+            return row(name(tr!("Account"), Some(detail.into()), cx), control, cx)
+                .into_any_element();
         }
         let key = Key::Secret(provider.clone());
-        let detail = if there { "Saved" } else { "Missing" };
+        let detail = if there { tr!("Saved") } else { tr!("Missing") };
         let id = provider.to_string();
-        let control = self.hidden(key.clone(), there, "Remove the key", cx, move |this, cx| {
-            let provider = id.clone();
-            this.job(Job::RemoveKey { provider }, cx);
-        });
+        let control = self.hidden(
+            key.clone(),
+            there,
+            tr!("Remove the key"),
+            cx,
+            move |this, cx| {
+                let provider = id.clone();
+                this.job(Job::RemoveKey { provider }, cx);
+            },
+        );
         self.with_refusal(
             &key,
-            row(name("API key", Some(detail.into()), cx), control, cx),
+            row(name(tr!("API key"), Some(detail.into()), cx), control, cx),
             cx,
         )
     }
@@ -170,16 +188,18 @@ impl Settings {
                 .gap(px(10.))
                 .text_size(look.size(12.5))
                 .text_color(look.text_3)
-                .child("Waiting for the browser")
-                .child(self.quiet("leave-sign-in", "Cancel", cx, |this, _, cx| {
-                    this.close_form(cx);
-                }))
+                .child(tr!("Waiting for the browser"))
+                .child(
+                    self.quiet("leave-sign-in", tr!("Cancel"), cx, |this, _, cx| {
+                        this.close_form(cx);
+                    }),
+                )
                 .into_any_element(),
-            _ if there => self.press("sign-out", "Sign out", cx, move |this, _, cx| {
+            _ if there => self.press("sign-out", tr!("Sign out"), cx, move |this, _, cx| {
                 let provider = provider.clone();
                 this.job(Job::SignOut { provider }, cx);
             }),
-            _ => self.press("sign-in", "Sign in", cx, move |this, _, cx| {
+            _ => self.press("sign-in", tr!("Sign in"), cx, move |this, _, cx| {
                 let provider = provider.clone();
                 this.job(Job::SignIn { provider }, cx);
             }),
@@ -190,22 +210,22 @@ impl Settings {
         let look = theme(cx).clone();
         let id = self.provider.clone();
         let Some(profile) = self.known.profile(&id).cloned() else {
-            return vec![self.nothing("Removed", cx)];
+            return vec![self.nothing(tr!("Removed"), cx)];
         };
         let mut sections = Vec::new();
         if self.asked == Some(Asked::RemoveProvider(id.clone())) {
             let provider = id.to_string();
             sections.push(self.asks(
                 Question {
-                    title: format!("Remove {}?", profile.label).into(),
+                    title: tr!("Remove {label}?", label = profile.label).into(),
                     command: None,
                     facts: Vec::new(),
                     text: if self.known.wants_key(&id) {
-                        "Its key is removed too. Chats stay.".into()
+                        tr!("Its key is removed too. Chats stay.").into()
                     } else {
-                        "Chats stay.".into()
+                        tr!("Chats stay.").into()
                     },
-                    yes: "Remove",
+                    yes: tr!("Remove"),
                 },
                 cx,
                 move |this, cx| {
@@ -222,7 +242,7 @@ impl Settings {
         if id.as_ref() == PLAN || self.known.wants_key(&id) {
             rows.push(self.account_row(&id, cx));
         }
-        rows.push(self.fact("Address", profile.endpoint.clone(), cx));
+        rows.push(self.fact(tr!("Address"), profile.endpoint.clone(), cx));
         rows.push(self.connection(&id, cx));
         rows.extend(self.account_left(&id, cx));
         // The provider does not say how much a model of an own server can hold.
@@ -233,13 +253,17 @@ impl Settings {
             let shown = room.map(|room| shown_tokens(room.usable_context_tokens));
             let value = self.text_value(
                 key.clone(),
-                "Context size",
-                shown.clone().unwrap_or_else(|| "Not set".into()),
+                tr!("Context size"),
+                shown.clone().unwrap_or_else(|| tr!("Not set").into()),
                 shown.is_none(),
                 Stands::Number(px(130.)),
                 cx,
             );
-            rows.push(self.with_refusal(&key, row(name("Context size", None, cx), value, cx), cx));
+            rows.push(self.with_refusal(
+                &key,
+                row(name(tr!("Context size"), None, cx), value, cx),
+                cx,
+            ));
         }
         sections.push(self.section("", rows, cx));
         if let Some(known) = known {
@@ -254,7 +278,7 @@ impl Settings {
                 .justify_end()
                 .child(self.quiet(
                     "remove provider",
-                    format!("Remove {}", profile.label),
+                    tr!("Remove {label}", label = profile.label),
                     cx,
                     move |this, _, cx| {
                         this.asked = Some(Asked::RemoveProvider(gone.clone()));
@@ -279,17 +303,18 @@ impl Settings {
             // Nothing to say is no trouble. A reading that failed is one.
             let trouble = trouble.map(|trouble| {
                 let why = argentum_view::desk::problem(trouble).text;
-                row(name("Balance", Some(why.into()), cx), div(), cx).into_any_element()
+                row(name(tr!("Balance"), Some(why.into()), cx), div(), cx).into_any_element()
             });
             return trouble.into_iter().collect();
         };
         let mut rows = Vec::new();
         if let Some(balance) = left.balance {
-            let more = balance.lines.join(", ");
+            let more = balance.lines.iter().map(|line| say::of_account(line));
+            let more = more.collect::<Vec<_>>().join(", ");
             let more = (balance.lines.len() > 1).then_some(more);
             rows.push(
                 row(
-                    name("Balance", more.map(Into::into), cx),
+                    name(tr!("Balance"), more.map(Into::into), cx),
                     div()
                         .text_size(theme(cx).size(13.))
                         .text_color(theme(cx).text_2)
@@ -300,7 +325,7 @@ impl Settings {
             );
         }
         for window in &left.windows {
-            rows.push(self.window_row(window.name(), window, cx));
+            rows.push(self.window_row(say::allowance(window), window, cx));
         }
         rows
     }
@@ -314,7 +339,7 @@ impl Settings {
             .map(|tested| tested.detail.clone().into());
         let id = id.clone();
         row(
-            name("Connection", detail, cx),
+            name(tr!("Connection"), detail, cx),
             div()
                 .flex()
                 .items_center()
@@ -322,7 +347,7 @@ impl Settings {
                 .text_size(look.size(13.))
                 .text_color(look.text_2)
                 .when(testing, |state| {
-                    state.child(live_dot("testing", cx)).child("Testing")
+                    state.child(live_dot("testing", cx)).child(tr!("Testing"))
                 })
                 .when(!testing && tested.is_some_and(|one| one.works), |state| {
                     state.child(
@@ -331,11 +356,11 @@ impl Settings {
                             .items_center()
                             .gap(px(6.))
                             .child(icon("check", look.text_2))
-                            .child("Works"),
+                            .child(tr!("Works")),
                     )
                 })
                 .when(!testing, |state| {
-                    state.child(self.press("test", "Test", cx, move |this, _, cx| {
+                    state.child(self.press("test", tr!("Test"), cx, move |this, _, cx| {
                         this.testing = Some(id.clone());
                         let order = this.known.try_out(&id);
                         this.order(order, cx);
@@ -355,7 +380,7 @@ impl Settings {
         let look = theme(cx).clone();
         if provider.models.is_empty() {
             let trouble = provider.trouble.clone()?;
-            return Some(self.section("Models", vec![self.fact(trouble, "", cx)], cx));
+            return Some(self.section(tr!("Models"), vec![self.fact(trouble, "", cx)], cx));
         }
         let wanted = self.narrow.read(cx).text().trim().to_lowercase();
         let long = provider.models.len() > MODELS;
@@ -387,27 +412,27 @@ impl Settings {
         for model in found.into_iter().take(if all { 400 } else { MODELS }) {
             let mut facts: Vec<String> = Vec::new();
             if model.free {
-                facts.push("Free".to_owned());
+                facts.push(tr!("Free").to_owned());
             }
             if let Some(window) = model.window {
-                facts.push(format!("{} tokens", shown_tokens(window)));
+                facts.push(tr!("{amount} tokens", amount = shown_tokens(window)));
             }
             rows.push(self.fact(model.name.clone(), facts.join(", "), cx));
         }
         if !all && count > MODELS {
             rows.push(
-                self.pressable("Show all".into(), cx, move |this, _, cx| {
+                self.pressable(tr!("Show all").into(), cx, move |this, _, cx| {
                     this.fold(mark.clone(), cx)
                 })
                 .text_color(look.text_2)
-                .child(format!("Show all {count}"))
+                .child(tr!("Show all {count}", count))
                 .into_any_element(),
             );
         }
         if count == 0 {
-            rows.push(self.fact("Nothing found", "", cx));
+            rows.push(self.fact(tr!("Nothing found"), "", cx));
         }
-        Some(self.section("Models", rows, cx))
+        Some(self.section(tr!("Models"), rows, cx))
     }
 
     fn month_of(&self, id: &SharedString, cx: &mut Context<Self>) -> AnyElement {
@@ -419,8 +444,10 @@ impl Settings {
         let month = div()
             .child(row(
                 name(
-                    "Tokens used",
-                    part.map(|part| format!("{:.0}% of the limit", part * 100.).into()),
+                    tr!("Tokens used"),
+                    part.map(|part| {
+                        tr!("{percent}% of the limit", percent = (part * 100.).round()).into()
+                    }),
                     cx,
                 ),
                 div()
@@ -441,12 +468,12 @@ impl Settings {
                 ))
             }));
         let key = Key::MonthLimit(id.clone());
-        let shown = limit.map_or_else(|| "No limit".into(), shown_tokens);
+        let shown = limit.map_or_else(|| tr!("No limit").into(), shown_tokens);
         let limit_row = row(
-            name("Stop at", None, cx),
+            name(tr!("Stop at"), None, cx),
             self.text_value(
                 key.clone(),
-                "Monthly limit",
+                tr!("Monthly limit"),
                 shown,
                 limit.is_none(),
                 Stands::Number(px(130.)),
@@ -455,7 +482,7 @@ impl Settings {
             cx,
         );
         self.section_with(
-            "This month",
+            tr!("This month"),
             Some(self.only_here(cx)),
             vec![
                 month.into_any_element(),
@@ -490,24 +517,26 @@ impl Settings {
             self.known.presets.iter().filter(fits).cloned().collect();
         type Belongs = fn(&ProviderPresetSummary) -> bool;
         let groups: [(&'static str, Belongs); 3] = [
-            ("Tested with Argentum", |one| one.tested && !one.local),
-            ("More", |one| !one.tested && !one.local),
-            ("On this computer or your network", |one| one.local),
+            (tr!("Tested with Argentum"), |one| one.tested && !one.local),
+            (tr!("More"), |one| !one.tested && !one.local),
+            (tr!("On this computer or your network"), |one| one.local),
         ];
         for (title, belongs) in groups {
             let mut rows: Vec<AnyElement> = Vec::new();
             for preset in presets.iter().filter(|one| belongs(one)) {
                 rows.extend(self.preset_row(preset, cx));
             }
-            if title.starts_with("On this") && "your own server".contains(&wanted) {
-                rows.extend(self.adding(Form::Server, "Your own server", cx));
+            if title.starts_with("On this")
+                && tr!("Your own server").to_lowercase().contains(&wanted)
+            {
+                rows.extend(self.adding(Form::Server, tr!("Your own server"), cx));
             }
             if !rows.is_empty() {
                 sections.push(self.section(title, rows, cx));
             }
         }
         if sections.len() == 1 {
-            sections.push(self.nothing("Nothing found", cx));
+            sections.push(self.nothing(tr!("Nothing found"), cx));
         }
         sections
     }
@@ -526,7 +555,7 @@ impl Settings {
             return vec![self.opens(
                 Some(mark),
                 preset.label.clone().into(),
-                Some("Added".into()),
+                Some(tr!("Added").into()),
                 cx,
                 move |this, window, cx| this.show_provider(shown.clone(), window, cx),
             )];
@@ -542,9 +571,11 @@ impl Settings {
                     label,
                     div().when(!preset.docs_url.is_empty(), |end| {
                         let page = preset.docs_url.clone();
-                        end.child(self.quiet("get-key", "Get a key", cx, move |_, _, cx| {
-                            cx.open_url(&page)
-                        }))
+                        end.child(
+                            self.quiet("get-key", tr!("Get a key"), cx, move |_, _, cx| {
+                                cx.open_url(&page)
+                            }),
+                        )
                     }),
                     cx,
                 )
@@ -554,17 +585,21 @@ impl Settings {
             return rows;
         }
         let (local, preset_id) = (preset.local, preset.id.clone());
-        let named = format!("Add {}", preset.label);
-        let add = button_for(SharedString::from(format!("add {id}")), "Add", named, cx).on_click(
-            cx.listener(move |this, _, window, cx| {
-                if local {
-                    let preset = preset_id.clone();
-                    this.job(Job::AddProvider { preset, key: None }, cx);
-                } else {
-                    this.open_form(form.clone(), window, cx);
-                }
-            }),
-        );
+        let named = tr!("Add {label}", label = preset.label);
+        let add = button_for(
+            SharedString::from(format!("add {id}")),
+            tr!("Add"),
+            named,
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if local {
+                let preset = preset_id.clone();
+                this.job(Job::AddProvider { preset, key: None }, cx);
+            } else {
+                this.open_form(form.clone(), window, cx);
+            }
+        }));
         vec![row(label, add, cx).into_any_element()]
     }
 
@@ -577,7 +612,7 @@ impl Settings {
             let running = engine.running.as_deref().map(file_name);
             return self.go(
                 Some("cpu"),
-                "This computer",
+                tr!("This computer"),
                 running,
                 Place::LocalModels,
                 cx,
@@ -585,8 +620,8 @@ impl Settings {
         }
         self.opens(
             Some("cpu"),
-            "This computer".into(),
-            Some("Not set up".into()),
+            tr!("This computer").into(),
+            Some(tr!("Not set up").into()),
             cx,
             |_, _, cx| cx.emit(SettingsEvent::Market(At::Item(ENGINE.into()))),
         )
@@ -601,11 +636,11 @@ impl Settings {
             let bytes = size(bytes.map_or(0, |one| one.bytes));
             sections.push(self.asks(
                 Question {
-                    title: format!("Remove {}?", file_name(model)).into(),
+                    title: tr!("Remove {file_name}?", file_name = file_name(model)).into(),
                     command: None,
                     facts: Vec::new(),
-                    text: format!("Frees {bytes}. Getting it back is a new download.").into(),
-                    yes: "Remove",
+                    text: tr!("Frees {bytes}. Getting it back is a new download.", bytes).into(),
+                    yes: tr!("Remove"),
                 },
                 cx,
                 move |this, cx| {
@@ -627,12 +662,12 @@ impl Settings {
             .collect();
         models.push(self.opens(
             Some("plus"),
-            "Get more models".into(),
+            tr!("Get more models").into(),
             None,
             cx,
             |_, _, cx| cx.emit(SettingsEvent::Market(At::Kind(MarketKind::Model))),
         ));
-        sections.push(self.section("Models", models, cx));
+        sections.push(self.section(tr!("Models"), models, cx));
         let version = self.known.engine.version.clone();
         let mut engine = vec![self.opens(
             None,
@@ -642,22 +677,22 @@ impl Settings {
             |_, _, cx| cx.emit(SettingsEvent::Market(At::Item(ENGINE.into()))),
         )];
         engine.extend(self.local_room(cx));
-        sections.extend(self.group(Place::LocalModels, "Engine", engine, cx));
-        sections.extend(self.group(Place::LocalModels, "Fine tuning", Vec::new(), cx));
+        sections.extend(self.group(Place::LocalModels, said!("Engine"), engine, cx));
+        sections.extend(self.group(Place::LocalModels, said!("Fine tuning"), Vec::new(), cx));
         let there = self.known.token;
         let token = self.hidden(
             Key::HuggingFace,
             there,
-            "Remove the token",
+            tr!("Remove the token"),
             cx,
             |this, cx| this.job(Job::RemoveToken, cx),
         );
-        let saved = there.then(|| SharedString::from("Saved"));
+        let saved = there.then(|| SharedString::from(tr!("Saved")));
         sections.push(self.section(
-            "Downloads",
+            tr!("Downloads"),
             vec![self.with_refusal(
                 &Key::HuggingFace,
-                row(name("Hugging Face token", saved, cx), token, cx),
+                row(name(tr!("Hugging Face token"), saved, cx), token, cx),
                 cx,
             )],
             cx,
@@ -676,11 +711,11 @@ impl Settings {
             .collect();
         Some(self.asks(
             Question {
-                title: format!("Start {}?", file_name(name)).into(),
+                title: tr!("Start {file_name}?", file_name = file_name(name)).into(),
                 command: None,
                 facts,
-                text: "Runs until you stop it or close Argentum.".into(),
-                yes: "Start",
+                text: tr!("Runs until you stop it or close Argentum.").into(),
+                yes: tr!("Start"),
             },
             cx,
             |this, cx| this.job(Job::StartModel, cx),
@@ -704,13 +739,13 @@ impl Settings {
         Some(
             self.asks(
                 Question {
-                    title: "Share this speed?".into(),
+                    title: tr!("Share this speed?").into(),
                     command: None,
                     facts: facts
                         .map(|(what, value)| ((*what).into(), value.clone().into()))
                         .collect(),
-                    text: "Opens a form with these lines on GitHub. You send it there.".into(),
-                    yes: "Open GitHub",
+                    text: tr!("Opens a form with these lines on GitHub. You send it there.").into(),
+                    yes: tr!("Open GitHub"),
                 },
                 cx,
                 move |this, cx| {
@@ -729,15 +764,17 @@ impl Settings {
             this.job(Job::MeasureSpeed, cx);
         };
         match &self.known.speed {
-            Speed::Unknown => vec![self.quiet("measure", "Measure speed", cx, measure)],
-            Speed::Measuring => vec![self.quiet("leave-speed", "Cancel", cx, |this, _, cx| {
-                this.job(Job::LeaveSpeed, cx);
-            })],
+            Speed::Unknown => vec![self.quiet("measure", tr!("Measure speed"), cx, measure)],
+            Speed::Measuring => {
+                vec![self.quiet("leave-speed", tr!("Cancel"), cx, |this, _, cx| {
+                    this.job(Job::LeaveSpeed, cx);
+                })]
+            }
             Speed::Is { report, .. } => {
-                let again = icon_button("measure", "refresh", "Measure again", cx)
+                let again = icon_button("measure", "refresh", tr!("Measure again"), cx)
                     .on_click(cx.listener(move |this, _, window, cx| measure(this, window, cx)));
                 let share = report.is_some().then(|| {
-                    self.quiet("share-speed", "Share", cx, |this, _, cx| {
+                    self.quiet("share-speed", tr!("Share"), cx, |this, _, cx| {
                         this.asked = Some(Asked::ShareSpeed);
                         cx.notify();
                     })
@@ -757,13 +794,16 @@ impl Settings {
         let known = &self.known;
         let running = known.engine.running.as_deref() == Some(model.name.as_str());
         let state = match &known.start {
-            Start::Checking(name) if *name == model.name => Some("Checking".to_owned()),
-            Start::Starting(name) if *name == model.name => Some("Starting".to_owned()),
-            Start::Stopping if running => Some("Stopping".to_owned()),
+            Start::Checking(name) if *name == model.name => Some(tr!("Checking").to_owned()),
+            Start::Starting(name) if *name == model.name => Some(tr!("Starting").to_owned()),
+            Start::Stopping if running => Some(tr!("Stopping").to_owned()),
             _ if running => Some(match known.speed {
-                Speed::Unknown => "Running".to_owned(),
-                Speed::Measuring => "Measuring".to_owned(),
-                Speed::Is { tenths, .. } => format!("{}.{} tokens/s", tenths / 10, tenths % 10),
+                Speed::Unknown => tr!("Running").to_owned(),
+                Speed::Measuring => tr!("Measuring").to_owned(),
+                Speed::Is { tenths, .. } => tr!(
+                    "{speed} tokens/s",
+                    speed = say::tenth((tenths / 10).into(), (tenths % 10).into())
+                ),
             }),
             _ => None,
         };
@@ -791,7 +831,7 @@ impl Settings {
                 }))
                 .when(!busy && running, |end| end.children(self.speed_acts(cx)))
                 .when(!busy, |end| {
-                    let act = if running { "Stop" } else { "Start" };
+                    let act = if running { tr!("Stop") } else { tr!("Start") };
                     end.child(
                         self.press(format!("run {called}"), act, cx, move |this, _, cx| {
                             let name = file.to_string();
@@ -809,7 +849,7 @@ impl Settings {
                 .when(!busy && !running, |end| {
                     end.child(self.bin(
                         format!("delete {called}"),
-                        format!("Remove {called}"),
+                        tr!("Remove {called}", called),
                         cx,
                         move |this, _, cx| {
                             this.asked = Some(Asked::RemoveModel(gone.clone()));
@@ -836,7 +876,7 @@ impl Settings {
         let key = Key::Room(DEFAULT_PROVIDER_ID.into());
         let list = self.pick(
             key.clone(),
-            "Context size",
+            tr!("Context size"),
             shown_tokens(u64::from(room.tokens)),
             (false, room.tokens.to_string().into()),
             list.collect(),
@@ -854,7 +894,7 @@ impl Settings {
                 }
             },
         );
-        let label = name("Context size", None, cx);
+        let label = name(tr!("Context size"), None, cx);
         Some(self.with_refusal(&key, row(label, list, cx), cx))
     }
 

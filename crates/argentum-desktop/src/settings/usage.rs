@@ -3,10 +3,11 @@
 
 //! Usage and limits: what was used, what it cost, and where a run stops.
 
+use argentum_view::say;
 use argentum_view::{
     domain::{
         UsageWindow,
-        usage_settings::{ModelPrice, cost_text, price_text},
+        usage_settings::{ModelPrice, price_text},
     },
     jobs::Job,
     known::Day,
@@ -15,7 +16,7 @@ use argentum_view::{
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, Role, SharedString, div, prelude::*, px, relative,
 };
-use time::{Date, Month, OffsetDateTime};
+use time::{Date, OffsetDateTime};
 
 use super::{Key, Settings, SettingsEvent, form::Form, rows::Stands};
 use crate::{
@@ -28,30 +29,20 @@ use crate::{
 pub fn tokens(amount: u64) -> String {
     match amount {
         0..=999 => amount.to_string(),
-        1_000..=999_499 => format!("{:.0} thousand", amount as f64 / 1e3),
-        _ => format!("{:.1} million", amount as f64 / 1e6),
-    }
-}
-
-const fn month(month: Month) -> &'static str {
-    match month {
-        Month::January => "January",
-        Month::February => "February",
-        Month::March => "March",
-        Month::April => "April",
-        Month::May => "May",
-        Month::June => "June",
-        Month::July => "July",
-        Month::August => "August",
-        Month::September => "September",
-        Month::October => "October",
-        Month::November => "November",
-        Month::December => "December",
+        1_000..=999_499 => tr!(
+            "{amount} thousand",
+            amount = say::decimal(amount as f64 / 1e3, 0)
+        ),
+        _ => tr!(
+            "{amount} million",
+            amount = say::decimal(amount as f64 / 1e6, 1)
+        ),
     }
 }
 
 fn date(day: Date) -> String {
-    format!("{} {}", month(day.month()), day.day())
+    let (month, day) = (say::month_in_date(day.month()), day.day());
+    tr!("{month} {day}", month, day)
 }
 
 pub(super) fn now() -> u64 {
@@ -60,19 +51,19 @@ pub(super) fn now() -> u64 {
 
 impl Settings {
     fn money(&self, amount: u64) -> SharedString {
-        cost_text(self.book.get("usage.currency").word(), amount).into()
+        say::cost(self.book.get("usage.currency").word(), amount).into()
     }
 
     pub(super) fn usage(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut sections = vec![self.spent(cx)];
         sections.extend(self.allowances(cx));
         sections.extend(self.by_project(cx));
-        sections.extend(self.group(Place::Usage, "A run stops at", Vec::new(), cx));
+        sections.extend(self.group(Place::Usage, said!("A run stops at"), Vec::new(), cx));
         let more = vec![
-            self.go(None, "Prices", None, Place::Prices, cx),
+            self.go(None, tr!("Prices"), None, Place::Prices, cx),
             self.go(
                 None,
-                "Usage sources",
+                tr!("Usage sources"),
                 self.known
                     .usage_settings()
                     .map(|usage| usage.sources.len())
@@ -82,8 +73,8 @@ impl Settings {
                 cx,
             ),
         ];
-        sections.extend(self.group(Place::Usage, "Costs", more, cx));
-        let limits = self.go(None, "Tool limits", None, Place::ToolLimits, cx);
+        sections.extend(self.group(Place::Usage, said!("Costs"), more, cx));
+        let limits = self.go(None, tr!("Tool limits"), None, Place::ToolLimits, cx);
         sections.push(self.section("", vec![limits], cx));
         sections
     }
@@ -101,14 +92,18 @@ impl Settings {
         // The day under the pointer takes the place of the sum.
         let day = self.day.and_then(|ix| days.get(ix));
         let (used, cost, when) = match day {
-            Some(day) => (day.tokens, day.cost, format!("{}, ", date(day.date))),
-            None => (spent.tokens, spent.cost, String::new()),
+            Some(day) => (day.tokens, day.cost, Some(date(day.date))),
+            None => (spent.tokens, spent.cost, None),
         };
         // Without prices there is no sum of money to show.
         let (sum, about) = match cost {
-            Some(cost) => (self.money(cost), format!("{when}{} tokens", tokens(used))),
-            None => (SharedString::from(tokens(used)), format!("{when}tokens")),
+            Some(cost) => (
+                self.money(cost),
+                tr!("{amount} tokens", amount = tokens(used)),
+            ),
+            None => (SharedString::from(tokens(used)), tr!("tokens").to_owned()),
         };
+        let about = when.map_or(about.clone(), |when| format!("{when}, {about}"));
         let head = div()
             .px(px(16.))
             .pt(look.space(15.))
@@ -134,7 +129,7 @@ impl Settings {
             )
             .child(segments(
                 "days",
-                &["7 days", "30 days"],
+                &[tr!("7 days"), tr!("30 days")],
                 usize::from(!self.week),
                 &Segments::of(&look),
                 cx.listener(|this, ix: &usize, _, cx| {
@@ -147,7 +142,7 @@ impl Settings {
         let bars = div()
             .id("chart")
             .role(Role::Figure)
-            .named("Tokens for each day")
+            .named(tr!("Tokens for each day"))
             .h(px(HEIGHT))
             .flex()
             .items_end()
@@ -159,7 +154,11 @@ impl Settings {
                 div()
                     .id(("day", ix))
                     .role(Role::Image)
-                    .named(format!("{}: {} tokens", date(one.date), tokens(one.tokens)))
+                    .named(tr!(
+                        "{name}: {used} tokens",
+                        name = date(one.date),
+                        used = tokens(one.tokens)
+                    ))
                     // The whole column answers the pointer, not only the bar.
                     .flex_1()
                     .h_full()
@@ -200,7 +199,7 @@ impl Settings {
             .text_color(look.text_3)
             .child(named(0))
             .child(named(days.len() / 2))
-            .child("Today");
+            .child(tr!("Today"));
         let top = div()
             .child(head)
             .child(
@@ -223,8 +222,13 @@ impl Settings {
                 let price = one.cost.map(|cost| self.money(cost));
                 let used = tokens(one.tokens);
                 let says = match &price {
-                    Some(price) => format!("{}: {used} tokens, {price}", one.name),
-                    None => format!("{}: {used} tokens", one.name),
+                    Some(price) => tr!(
+                        "{name}: {used} tokens, {price}",
+                        name = one.name,
+                        used,
+                        price
+                    ),
+                    None => tr!("{name}: {used} tokens", name = one.name, used),
                 };
                 div()
                     .id(SharedString::from(format!("share {}", one.model)))
@@ -280,11 +284,11 @@ impl Settings {
                 rows.push(self.fact(account.name.clone(), balance.remaining.clone(), cx));
             }
             for window in &account.windows {
-                let label = format!("{}, {}", account.name, window.name());
+                let label = format!("{}, {}", account.name, say::allowance(window));
                 rows.push(self.window_row(label, window, cx));
             }
         }
-        (!rows.is_empty()).then(|| self.section("Limits", rows, cx))
+        (!rows.is_empty()).then(|| self.section(tr!("Limits"), rows, cx))
     }
 
     /// How much of an allowance is used, and when it starts anew.
@@ -296,17 +300,17 @@ impl Settings {
     ) -> AnyElement {
         let look = theme(cx).clone();
         let part = f32::from(window.percent) / 100.;
-        let resets = window.resets_in_text(now());
+        let resets = say::starts_anew_in(window, now());
         let line = row(
             name(
                 label,
-                resets.map(|time| format!("Resets in {time}").into()),
+                resets.map(|time| tr!("Resets in {time}", time).into()),
                 cx,
             ),
             div()
                 .text_size(look.size(13.))
                 .text_color(look.text_2)
-                .child(format!("{}% used", window.percent)),
+                .child(tr!("{percent}% used", percent = window.percent)),
             cx,
         );
         let color = if window.limited || part >= 0.9 {
@@ -343,10 +347,14 @@ impl Settings {
             .iter()
             .take(6)
             .map(|(project, used)| {
-                self.fact(project.clone(), format!("{} tokens", tokens(*used)), cx)
+                self.fact(
+                    project.clone(),
+                    tr!("{amount} tokens", amount = tokens(*used)),
+                    cx,
+                )
             })
             .collect();
-        (rows.len() > 1).then(|| self.section("Projects", rows, cx))
+        (rows.len() > 1).then(|| self.section(tr!("Projects"), rows, cx))
     }
 
     /// One of the three prices of a model, as it is typed.
@@ -391,7 +399,11 @@ impl Settings {
     }
 
     pub(super) fn prices(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        const COLUMNS: [&str; 3] = ["Read", "Cached", "Written"];
+        let columns = [
+            tr!(in "tokens", "Read"),
+            tr!(in "tokens", "Cached"),
+            tr!(in "tokens", "Written"),
+        ];
         let look = theme(cx).clone();
         let width = px(74.);
         let head = div()
@@ -402,15 +414,15 @@ impl Settings {
             .gap(px(8.))
             .text_size(look.size(12.))
             .text_color(look.text_3)
-            .child(div().flex_1().child("For a million tokens"))
+            .child(div().flex_1().child(tr!("For a million tokens")))
             .children(
-                COLUMNS.map(|column| div().w(width).px(px(8.)).flex().justify_end().child(column)),
+                columns.map(|column| div().w(width).px(px(8.)).flex().justify_end().child(column)),
             )
             .into_any_element();
         let mut rows = vec![head];
         let models = self.known.priced_models();
         if models.is_empty() {
-            return vec![self.nothing("No models yet", cx)];
+            return vec![self.nothing(tr!("No models yet"), cx)];
         }
         for model in models {
             let id = SharedString::from(model.clone());
@@ -419,8 +431,8 @@ impl Settings {
                     let price = self.price(&model, part);
                     self.text_value(
                         Key::Price(id.clone(), part),
-                        COLUMNS[part],
-                        price.clone().unwrap_or_else(|| "None".into()).into(),
+                        columns[part],
+                        price.clone().unwrap_or_else(|| tr!("None").into()).into(),
                         price.is_none(),
                         Stands::Number(width),
                         cx,
@@ -478,7 +490,7 @@ impl Settings {
                         .into_any_element(),
                     self.bin(
                         format!("source {id}"),
-                        format!("Remove {label}"),
+                        tr!("Remove {label}", label),
                         cx,
                         move |this, _, cx| this.job(Job::RemoveSource { id: id.clone() }, cx),
                     ),
@@ -487,7 +499,7 @@ impl Settings {
                 .into_any_element()
             })
             .collect();
-        rows.extend(self.adding(Form::Source, "Add an address", cx));
+        rows.extend(self.adding(Form::Source, tr!("Add an address"), cx));
         vec![self.section("", rows, cx)]
     }
 }
@@ -502,7 +514,7 @@ mod tests {
         assert_eq!(tokens(41_600), "42 thousand");
         assert_eq!(tokens(999_600), "1.0 million");
         assert_eq!(tokens(3_940_000), "3.9 million");
-        let day = Date::from_calendar_date(2026, Month::December, 5).expect("date");
+        let day = Date::from_calendar_date(2026, time::Month::December, 5).expect("date");
         assert_eq!(date(day), "December 5");
     }
 }

@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 AG064
+
+use std::path::{Path, PathBuf};
+
+use super::*;
+
+#[test]
+fn a_tag_of_the_system_finds_its_language() {
+    for (tag, language) in [
+        ("de-AT", Some(Language::German)),
+        ("ru_RU.UTF-8", Some(Language::Russian)),
+        ("EN", Some(Language::English)),
+        ("nl-NL", None),
+        ("", None),
+    ] {
+        assert_eq!(Language::of(tag), language, "{tag}");
+    }
+    assert_eq!(
+        Language::first_of(["nl-NL", "de-DE", "en-US"]),
+        Language::German
+    );
+    assert_eq!(Language::first_of(["nl"]), Language::English);
+}
+
+#[test]
+fn a_value_is_put_in_once_and_as_it_is() {
+    let name = "{other} {name}";
+    assert_eq!(
+        tr!("Get {name}, {other}", name, other = 3),
+        "Get {other} {name}, 3"
+    );
+    assert_eq!(put("a { b {x} {y", &[("x", &1)]), "a { b 1 {y");
+}
+
+#[test]
+fn a_number_has_the_form_of_its_language() {
+    let russian = [
+        (1, 0),
+        (2, 1),
+        (4, 1),
+        (5, 2),
+        (11, 2),
+        (12, 2),
+        (21, 0),
+        (22, 1),
+        (111, 2),
+        (0, 2),
+    ];
+    for (number, form) in russian {
+        assert_eq!(Language::Russian.form(number), form, "{number}");
+    }
+    assert_eq!(count!(1_u32, "{n} file", "{n} files"), "1 file");
+    assert_eq!(count!(1200_u32, "{n} file", "{n} files"), "1,200 files");
+    speak_here(Some(Language::German));
+    assert_eq!(
+        (whole(1_234_567), decimal(1.25, 1)),
+        ("1.234.567".into(), "1,2".into())
+    );
+    speak_here(None);
+}
+
+/// A text in the code or in a table: the singular, where it is one for a number, and
+/// where it stands.
+#[derive(Clone, Debug, Default)]
+struct Wanted {
+    one: Option<String>,
+    at: String,
+}
+
+type All = BTreeMap<String, Wanted>;
+
+/// Every text that is said somewhere.
+fn wanted() -> All {
+    let mut all = All::new();
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for root in ["src", "../argentum-desktop/src"] {
+        sources(&here.join(root), &mut files);
+    }
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        in_code(text, &name, &mut all);
+    }
+    in_tables(&mut all);
+    all
+}
+
+fn sources(folder: &Path, files: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        if matches!(&*name, "tests" | "sample" | "pictures") {
+            continue;
+        }
+        if path.is_dir() {
+            sources(&path, files);
+        } else if path.extension().is_some_and(|kind| kind == "rs") {
+            files.push(path);
+        }
+    }
+}
+
+/// The texts that the macros name in a file.
+fn in_code(text: &str, name: &str, all: &mut All) {
+    let code: String = text
+        .split_inclusive('\n')
+        .map(|line| match line.trim_start().starts_with("//") {
+            true => "\n",
+            false => line,
+        })
+        .collect();
+    for mark in ["tr!(", "said!(", "count!("] {
+        for (at, _) in code.match_indices(mark) {
+            let before = code[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let line = code[..at].matches('\n').count() + 1;
+            let rest = &code[at + mark.len()..];
+            let texts = literals(rest);
+            let at = format!("{name}:{line}");
+            let (key, one) = match (mark, texts.as_slice()) {
+                ("count!(", [one, more, ..]) => (more.clone(), Some(one.clone())),
+                ("count!(", _) | (_, []) => continue,
+                (_, [sense, text, ..]) if rest.trim_start().starts_with("in \"") => {
+                    (format!("{text} [{sense}]"), None)
+                }
+                (_, [text, ..]) => (text.clone(), None),
+            };
+            all.entry(key).or_insert(Wanted { one, at });
+        }
+    }
+}
+
+/// The texts right inside of the brackets that are open, not those of calls in them.
+fn literals(rest: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut depth = 0;
+    let mut letters = rest.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => break,
+            ')' | ']' | '}' => depth -= 1,
+            '"' => {
+                let text = literal(&mut letters);
+                if depth == 0 {
+                    found.push(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn literal(letters: &mut std::str::Chars) -> String {
+    let mut text = String::new();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '"' => break,
+            '\\' => match letters.next().unwrap() {
+                'n' => text.push('\n'),
+                'u' => {
+                    let code: String = letters
+                        .by_ref()
+                        .skip(1)
+                        .take_while(|letter| *letter != '}')
+                        .collect();
+                    text.push(char::from_u32(u32::from_str_radix(&code, 16).unwrap()).unwrap());
+                }
+                '\n' => {
+                    let rest = letters.as_str().trim_start();
+                    *letters = rest.chars();
+                }
+                other => text.push(other),
+            },
+            other => text.push(other),
+        }
+    }
+    text
+}
+
+fn in_tables(all: &mut All) {
+    use crate::settings::{Kind, SETTINGS};
+    let mut add = |text: &str, at: &str| {
+        if !text.is_empty() && !is_name(text) {
+            let at = at.to_owned();
+            all.entry(text.to_owned())
+                .or_insert(Wanted { one: None, at });
+        }
+    };
+    for setting in SETTINGS {
+        for text in [setting.label, setting.group, setting.words, setting.note] {
+            add(text.english(), setting.id);
+        }
+        match setting.kind {
+            // The names of themes stay, and every language has its own.
+            Kind::Choice(choices) if setting.id == "look.language" => {
+                add(choices[0].1, setting.id);
+            }
+            Kind::Choice(choices) if setting.id != "look.theme" => {
+                choices.iter().for_each(|(_, label)| add(label, setting.id));
+            }
+            Kind::Amount { empty, .. } | Kind::Pick { empty } => {
+                add(empty.unwrap_or_default(), setting.id);
+            }
+            Kind::Text { example } => add(example, setting.id),
+            Kind::Choice(_) | Kind::Switch => {}
+        }
+    }
+    for tool in crate::access::TOOLS {
+        add(tool.label.english(), tool.id);
+        add(tool.group.english(), tool.id);
+    }
+    for item in crate::market::catalog() {
+        let id = &*item.id;
+        if item.kind == crate::market::Kind::Module {
+            add(&item.name, id);
+        }
+        for text in [&item.line, &item.about, &item.words, &item.choice] {
+            add(text, id);
+        }
+        if let Some((_, why)) = &item.suits {
+            add(why, id);
+        }
+        for variant in &item.variants {
+            let more = [&variant.cost, &variant.requires];
+            more.into_iter().flatten().for_each(|text| add(text, id));
+            variant.access.iter().for_each(|one| add(&one.what, id));
+            if let Some(need) = &variant.need {
+                add(&need.name, id);
+                add(&need.example, id);
+            }
+        }
+    }
+}
+
+/// An address or a sign, which is the same in every language.
+fn is_name(text: &str) -> bool {
+    let address = !text.contains(' ') && text.contains(['.', '/', ':', '_']);
+    address || !text.contains(|c: char| c.is_alphabetic())
+}
+
+/// The names in a text that values stand for.
+fn places(text: &str) -> BTreeSet<&str> {
+    let parts = text.split('{').skip(1);
+    parts
+        .filter_map(|part| part.split_once('}').map(|(name, _)| name))
+        .collect()
+}
+
+#[test]
+fn every_text_is_in_every_language() {
+    let wanted = wanted();
+    if let Some(list) = std::env::var_os("ARGENTUM_TEXTS") {
+        let lines = wanted
+            .iter()
+            .map(|(text, about)| serde_json::json!([text, about.one, about.at]).to_string() + "\n");
+        std::fs::write(list, lines.collect::<String>()).unwrap();
+    }
+    let mut wrong = Vec::new();
+    for language in Language::ALL {
+        let Some(file) = language.file() else {
+            continue;
+        };
+        let words = read(file).unwrap();
+        let tag = language.tag();
+        for (text, about) in &wanted {
+            let Some(forms) = words.get(text) else {
+                wrong.push(format!("{tag}: {text:?} is missing ({})", about.at));
+                continue;
+            };
+            let count = if about.one.is_some() {
+                language.forms()
+            } else {
+                1
+            };
+            if forms.len() != count {
+                wrong.push(format!("{tag}: {text:?} needs {count} forms"));
+            }
+            for (ix, form) in forms.iter().enumerate() {
+                // Only where a form is for one thing alone can the number be left out.
+                let alone = ix == 0 && about.one.is_some() && language.form(21) != 0;
+                let mut named = places(text);
+                if alone && !form.contains("{n}") {
+                    named.remove("n");
+                }
+                let plain = text.split(" [").next().unwrap();
+                // The point of a shortened word ends no sentence.
+                let short = ["\u{442}\u{44b}\u{441}.", "Mio.", "Tsd."];
+                let ends = |text: &str| {
+                    let last = text.chars().next_back().filter(|c| ".?:!".contains(*c));
+                    last.filter(|_| !short.iter().any(|word| text.ends_with(word)))
+                };
+                if places(form) != named
+                    || form.trim() != form && text.trim() == text
+                    || ends(form) != ends(plain)
+                {
+                    wrong.push(format!("{tag}: {text:?} does not match {form:?}"));
+                }
+                if form.contains(['\u{2014}', '\u{2013}']) {
+                    wrong.push(format!("{tag}: {form:?} has a long dash"));
+                }
+            }
+        }
+        for text in words.keys().filter(|text| !wanted.contains_key(*text)) {
+            wrong.push(format!("{tag}: {text:?} is used nowhere"));
+        }
+    }
+    let many = wrong.len();
+    wrong.truncate(40);
+    assert!(wrong.is_empty(), "{many} are wrong:\n{}", wrong.join("\n"));
+}

@@ -5,6 +5,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// The texts of the window: `tr!` and `count!`.
+#[macro_use]
+extern crate argentum_view;
+
 mod behind;
 mod chat;
 mod field;
@@ -12,6 +16,7 @@ mod files;
 mod host;
 mod icons;
 mod kit;
+mod language;
 mod market;
 #[cfg(feature = "pictures")]
 mod pictures;
@@ -27,6 +32,7 @@ use argentum_view::domain::UiPreferences;
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 pub fn prepare(cx: &mut App, preferences: &UiPreferences) {
+    language::choose(preferences.language);
     cx.set_global(theme::Theme::new(preferences));
     // The last one wins, so the keys of a part come after those of the window.
     shell::bind(cx);
@@ -84,7 +90,7 @@ fn main() {
                 if let Err(error) = opened.await {
                     eprintln!("The window cannot open: {error:#}");
                     say_without_a_window(
-                        "Argentum cannot open its window. Update the driver of your graphics card and restart the computer.",
+                        tr!("Argentum cannot open its window. Update the driver of your graphics card and restart the computer."),
                     );
                     cx.update(|cx| cx.quit());
                 }
