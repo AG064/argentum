@@ -22,8 +22,10 @@ pub mod remote_app;
 pub mod remote_server;
 pub mod server;
 pub mod session_export;
+pub mod speed;
 pub mod tui;
 pub mod voice_setup;
+pub mod widgets;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -1814,7 +1816,7 @@ impl CommandHost {
         Ok(self.runtime.select_skill(name)?)
     }
 
-    pub(crate) fn project_id(&self) -> argentum_domain::ProjectId {
+    pub fn project_id(&self) -> argentum_domain::ProjectId {
         self.runtime.project_id()
     }
 
@@ -4403,8 +4405,8 @@ mod tests {
             .iter()
             .all(|descriptor| host_descriptors.contains(descriptor)));
         // Beyond the built-ins, the host adds only the delegation tool and the
-        // agent module tools, and every module tool asks before it reaches
-        // the network.
+        // agent module tools, and every module tool asks before it changes
+        // something or reaches the network.
         assert!(host_descriptors.iter().all(|descriptor| {
             builtin_descriptors.contains(descriptor)
                 || descriptor.id == "delegate_readonly"
@@ -4415,7 +4417,13 @@ mod tests {
         }) {
             assert!(descriptor.requires_approval, "{}", descriptor.id);
             assert!(descriptor.capability_id.starts_with("module."));
-            assert_eq!(descriptor.capabilities, vec![Capability::Network]);
+            // Widgets change only the window, and what they read is asked on its own.
+            let needs = if descriptor.id == argentum_domain::widgets::WIDGETS_TOOL {
+                vec![]
+            } else {
+                vec![Capability::Network]
+            };
+            assert_eq!(descriptor.capabilities, needs);
         }
         let write = host
             .tool_descriptors()

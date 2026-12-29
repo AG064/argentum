@@ -19,15 +19,18 @@ use argentum_platform::{default_secret_store, AppPaths, SECRET_SERVICE};
 use argentum_security::SecretValue;
 use argentum_view::market::Need;
 
+use crate::for_terminal;
+
 struct Console;
 
 impl Owner for Console {
     fn say(&self, text: &str) {
-        println!("{text}");
+        // It can hold what a server or a page says about itself.
+        println!("{}", for_terminal(text));
     }
 
     fn hint(&self, text: &str) {
-        eprintln!("{text}");
+        eprintln!("{}", for_terminal(text));
     }
 
     fn agrees(&self, question: &str) -> Option<bool> {
@@ -37,7 +40,7 @@ impl Owner for Console {
         if question.is_empty() {
             return Some(true);
         }
-        print!("{question} Type yes: ");
+        print!("{} Type yes: ", for_terminal(question));
         let mut answer = String::new();
         let read = io::stdout()
             .flush()

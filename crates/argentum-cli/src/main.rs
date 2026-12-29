@@ -1765,6 +1765,11 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             address,
             json,
         } => read_page(options, address, json).await?,
+        Arguments::Widgets {
+            options,
+            action,
+            json,
+        } => run_widgets_command(options, action, json).await?,
         Arguments::Learn {
             options,
             command,
@@ -4419,6 +4424,174 @@ async fn read_page(
     .await
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum WidgetsAction {
+    List,
+    Show(String),
+    Set(PathBuf),
+    Move(String, argentum_domain::widgets::WidgetPlace),
+    Remove(String),
+    Allow(String),
+}
+
+fn widgets_action(words: &[&str]) -> Result<WidgetsAction, String> {
+    use argentum_domain::widgets::WidgetPlace;
+    Ok(match words {
+        [] | ["list"] => WidgetsAction::List,
+        ["show", id] => WidgetsAction::Show((*id).into()),
+        ["set", file] => WidgetsAction::Set(file.into()),
+        ["move", id, place] => {
+            let places = WidgetPlace::ALL.map(WidgetPlace::id).join(", ");
+            let place = WidgetPlace::from_id(place)
+                .ok_or_else(|| format!("a widget stands in one of: {places}"))?;
+            WidgetsAction::Move((*id).into(), place)
+        }
+        ["remove", id] => WidgetsAction::Remove((*id).into()),
+        ["allow", id] => WidgetsAction::Allow((*id).into()),
+        _ => return Err(
+            "widgets requires 'list', 'show ID', 'set FILE', 'move ID PLACE', 'remove ID' or 'allow ID'"
+                .into(),
+        ),
+    })
+}
+
+async fn run_widgets_command(
+    options: CommonOptions,
+    action: WidgetsAction,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use argentum_domain::widgets::{KeptWidget, Widget, WidgetState, WIDGETS_CAPABILITY};
+    use argentum_domain::AppEvent;
+    let at_terminal = direct_local_user_interaction(
+        options.non_interactive,
+        json,
+        io::stdin().is_terminal(),
+        io::stdout().is_terminal(),
+    );
+    let config = options.host_config()?;
+    with_one_shot_host(config, move |host| {
+        Box::pin(async move {
+            let on = host.harness_snapshot()?.capabilities.into_iter();
+            if !on
+                .filter(|capability| capability.enabled)
+                .any(|capability| capability.id == WIDGETS_CAPABILITY)
+            {
+                return Err(format!(
+                    "widgets are off. 'argentum harness capability {WIDGETS_CAPABILITY} enable' turns them on"
+                )
+                .into());
+            }
+            let client = host.client();
+            let mut events = client.subscribe();
+            let mut heard = move || {
+                let mut heard = (None, None);
+                while let Ok(event) = events.try_recv() {
+                    match event {
+                        AppEvent::WidgetsLoaded { widgets, .. } => heard.0 = Some(widgets),
+                        AppEvent::WidgetRead(reading) => heard.1 = Some(*reading),
+                        _ => {}
+                    }
+                }
+                heard
+            };
+            client.dispatch(AppCommand::ListWidgets).await?;
+            let mut widgets: Vec<KeptWidget> = heard().0.unwrap_or_default();
+            let find = |id: &str| {
+                let found = widgets.iter().find(|kept| kept.widget.id == id).cloned();
+                found.ok_or_else(|| format!("there is no widget named {id}"))
+            };
+            match action {
+                WidgetsAction::List => {}
+                WidgetsAction::Show(id) | WidgetsAction::Allow(id) if find(&id).is_err() => {
+                    return Err(find(&id).unwrap_err().into());
+                }
+                WidgetsAction::Show(id) => {
+                    let kept = find(&id)?;
+                    client.dispatch(AppCommand::RefreshWidget { id }).await?;
+                    let reading = heard().1.ok_or("the command ended without a result")?;
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({ "widget": kept, "reading": reading })
+                        );
+                    } else {
+                        let text = argentum_cli::widgets::shown(&kept, &reading);
+                        print!("{}", for_terminal(&text));
+                        if reading.state == WidgetState::Asks {
+                            println!("To allow it: argentum widgets allow {}", kept.widget.id);
+                        }
+                    }
+                    return Ok(());
+                }
+                WidgetsAction::Allow(id) => {
+                    let kept = find(&id)?;
+                    let source = kept.widget.source.clone();
+                    let source = source.ok_or("this widget reads nothing")?;
+                    if !at_terminal {
+                        return Err("allowing a widget needs a terminal".into());
+                    }
+                    println!("{}", for_terminal(&source.words()));
+                    if let Some(covers) = argentum_cli::widgets::covers(&source) {
+                        println!("{}", for_terminal(&covers));
+                    }
+                    print!("Always allow this in the project? [y/N]: ");
+                    std::io::Write::flush(&mut io::stdout())?;
+                    let mut answer = String::new();
+                    io::stdin().read_line(&mut answer)?;
+                    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                        println!("Nothing was allowed.");
+                        return Ok(());
+                    }
+                    let allow = AppCommand::AllowWidget { id, source };
+                    host.local_handle().dispatch(allow).await?;
+                    let reading = heard().1.ok_or("the command ended without a result")?;
+                    let text = argentum_cli::widgets::shown(&kept, &reading);
+                    print!("{}", for_terminal(&text));
+                    return Ok(());
+                }
+                WidgetsAction::Set(file) => {
+                    let text = std::fs::read_to_string(&file)
+                        .map_err(|error| format!("{}: {error}", file.display()))?;
+                    let widget: Widget = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                        .map_err(|error| format!("{}: {error}", file.display()))?;
+                    let kept = match find(&widget.id) {
+                        Ok(before) => KeptWidget { widget, ..before },
+                        Err(_) => KeptWidget {
+                            widget,
+                            by: argentum_domain::widgets::WidgetAuthor::Owner,
+                            chat: None,
+                            project: Some(host.project_id()),
+                            at: None,
+                        },
+                    };
+                    let kept = Box::new(kept);
+                    client.dispatch(AppCommand::SaveWidget { kept }).await?;
+                }
+                WidgetsAction::Move(id, place) => {
+                    let command = AppCommand::MoveWidget {
+                        id,
+                        place,
+                        before: None,
+                        at: None,
+                    };
+                    client.dispatch(command).await?;
+                }
+                WidgetsAction::Remove(id) => {
+                    client.dispatch(AppCommand::RemoveWidget { id }).await?;
+                }
+            }
+            widgets = heard().0.unwrap_or(widgets);
+            if json {
+                println!("{}", serde_json::json!({ "widgets": widgets }));
+            } else {
+                print!("{}", for_terminal(&argentum_cli::widgets::list(&widgets)));
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
 fn page_text(page: &argentum_domain::BrowserPage) -> String {
     use argentum_domain::BrowserBlockKind as Kind;
     let mut text = String::new();
@@ -5376,13 +5549,12 @@ async fn print_hooks(host: &CommandHost, json: bool) -> Result<(), Box<dyn std::
     } else {
         for hook in &hooks {
             println!(
-                "{}  {}  tool={}  timeout={}ms  {} {}",
+                "{}  {}  tool={}  timeout={}ms  {}",
                 hook.id,
                 hook.point.as_str(),
                 hook.tool.as_deref().unwrap_or("any"),
                 hook.timeout_ms,
-                hook.program,
-                hook.args.join(" ")
+                hook.line()
             );
         }
     }
@@ -7848,6 +8020,11 @@ enum Arguments {
         address: String,
         json: bool,
     },
+    Widgets {
+        options: CommonOptions,
+        action: WidgetsAction,
+        json: bool,
+    },
     Learn {
         options: CommonOptions,
         command: AppCommand,
@@ -9321,7 +9498,9 @@ where
             unknown if command == "desktop" && unknown.starts_with('-') => {
                 return Err(format!("unknown desktop option '{unknown}'"));
             }
-            value if matches!(command, "voice" | "learn" | "page") => words.push(value.to_owned()),
+            value if matches!(command, "voice" | "learn" | "page" | "widgets") => {
+                words.push(value.to_owned())
+            }
             value if command == "desktop" && desktop_action.is_none() => {
                 desktop_action = Some(value.to_owned())
             }
@@ -9483,6 +9662,7 @@ where
                     | "voice"
                     | "learn"
                     | "page"
+                    | "widgets"
                     | "doctor"
                     | "instructions"
                     | "context"
@@ -9604,6 +9784,14 @@ where
             }),
             Err(_) => Err("page requires one ADDRESS".into()),
         },
+        "widgets" => {
+            let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+            Ok(Arguments::Widgets {
+                options,
+                action: widgets_action(&words)?,
+                json,
+            })
+        }
         "learn" => {
             let words = words.iter().map(String::as_str).collect::<Vec<_>>();
             Ok(Arguments::Learn {
@@ -11500,6 +11688,7 @@ argentum harness module MODULE_ID install|enable|disable|remove [OPTIONS]\n  \
 argentum harness trajectory [SESSION_ID] [OPTIONS]\n  \
 argentum tool list [OPTIONS]\n  \
 argentum learn list|add|remove|propose|compare|approve|rollback [OPTIONS]\n  \
+argentum widgets list|show ID|set FILE|move ID PLACE|remove ID|allow ID [OPTIONS]\n  \
 argentum voice listen|file WAV_FILE|say TEXT|list [OPTIONS]\n  \
 argentum voice set voice|speed|pitch|every-reply VALUE [OPTIONS]\n  \
 argentum voice install [--yes] [OPTIONS]\n  \
@@ -11549,6 +11738,7 @@ chat        Open the interactive terminal shell\n  \
 doctor      Read-only workspace, database, provider, harness and recovery diagnostics\n  \
 commands    List the CLI surface, availability and feature gates\n  \
 page        Read a web page as text, with the Page reader module on\n  \
+widgets     List, show, set, move, remove or allow widgets\n  \
 serve       Keep one runtime alive and exchange protocol v1 JSONL on stdin/stdout\n  \
   run         Submit one task and stream its output; --final-result emits one settled result\n  \
   result      Read one settled run result without launching work\n  \
@@ -13686,6 +13876,21 @@ mod tests {
             }
         ));
         assert!(parse_args(["learn", "add", "Check CI"]).is_err());
+        let widgets = |words: &[&str]| match parse_args(words.iter().copied()).unwrap() {
+            Arguments::Widgets { action, .. } => action,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(widgets(&["widgets"]), WidgetsAction::List);
+        assert_eq!(
+            widgets(&["widgets", "move", "tests", "status-bar"]),
+            WidgetsAction::Move(
+                "tests".into(),
+                argentum_domain::widgets::WidgetPlace::StatusBar
+            )
+        );
+        let nowhere = parse_args(["widgets", "move", "tests", "moon"]).unwrap_err();
+        assert!(nowhere.contains("above-message"), "{nowhere}");
+        assert!(parse_args(["widgets", "show"]).is_err());
         assert!(parse_args(["learn", "approve", "x"]).is_err());
         assert!(parse_args(["voice"]).is_err());
     }

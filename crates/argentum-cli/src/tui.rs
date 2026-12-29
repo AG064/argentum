@@ -47,6 +47,7 @@ mod settings;
 mod speaking;
 mod style;
 mod transcript;
+mod widgets;
 pub use local_text::run_local_text_session;
 mod terminal_diagnostic;
 #[cfg(windows)]
@@ -292,6 +293,7 @@ pub struct TuiState {
     manual_compaction: Option<RunId>,
     manual_cancellation: Option<tokio_util::sync::CancellationToken>,
     asides: aside::Asides,
+    widgets: widgets::Widgets,
     pending_approval: Option<ApprovalRequest>,
     session_approvals: BTreeMap<argentum_domain::SessionId, ApprovalRequest>,
     followups: queue::FollowUps,
@@ -384,6 +386,7 @@ impl TuiState {
             manual_compaction: None,
             manual_cancellation: None,
             asides: aside::Asides::default(),
+            widgets: widgets::Widgets::default(),
             pending_approval: None,
             session_approvals: BTreeMap::new(),
             followups: queue::FollowUps::default(),
@@ -1072,6 +1075,8 @@ impl TuiState {
                     self.append_system(&memory_listing(&self.memory_notes));
                 }
             }
+            AppEvent::WidgetsLoaded { widgets, change } => self.widgets_loaded(widgets, change),
+            AppEvent::WidgetRead(reading) => self.widget_read(&reading),
             AppEvent::ModelTiersLoaded {
                 settings,
                 selected_profile_id,
@@ -1958,7 +1963,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -2117,6 +2122,7 @@ impl TuiState {
                 }
             }
             "/btw" => self.aside_command(prompt),
+            "/widgets" => self.widgets_command(prompt),
             "/compact" => {
                 let argument = parts.next();
                 if argument == Some("at") {
@@ -3130,12 +3136,14 @@ async fn run_tty_session(host: &mut CommandHost, options: TuiOptions) -> Result<
 
     let mut command_tasks = JoinSet::new();
     // The owner's refresh time for the limit windows.
-    dispatch_tui_action(
-        &mut state,
-        &local,
-        &mut command_tasks,
-        TuiAction::Dispatch(AppCommand::LoadUsageSettings),
-    );
+    for command in [AppCommand::LoadUsageSettings, AppCommand::ListWidgets] {
+        dispatch_tui_action(
+            &mut state,
+            &local,
+            &mut command_tasks,
+            TuiAction::Dispatch(command),
+        );
+    }
 
     let session_result = run_tty_event_loop(
         &mut state,

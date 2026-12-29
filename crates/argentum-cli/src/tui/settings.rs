@@ -31,6 +31,7 @@ pub enum Action {
     Prepare(String),
     Activate,
     Unload,
+    MeasureSpeed,
     AddPreset(String),
     Confirm(Box<Action>),
     Command(AppCommand),
@@ -87,6 +88,7 @@ enum Effect {
     Done,
     Prepared(Box<PreparedLocalRuntime>),
     Forked(Box<argentum_domain::SessionForkSnapshot>),
+    Told(String),
 }
 fn state(t: &TuiState) -> Option<&State> {
     t.overlay.as_ref()?.settings.as_ref()
@@ -234,6 +236,11 @@ pub(super) fn open(
                     Action::Prepare(profile.model.clone()),
                 );
                 entry(&mut entries, "Unload owned local model", Action::Unload);
+                entry(
+                    &mut entries,
+                    "Measure the speed of the running local model",
+                    Action::MeasureSpeed,
+                );
             }
         }
         menu::View::Setup => {
@@ -947,6 +954,9 @@ pub(super) fn dispatch(
                         .await?
                 }
                 Action::Unload => local.unload_local_model().await?,
+                Action::MeasureSpeed => {
+                    return Ok(Effect::Told(crate::speed::measure(&local, cancel.clone()).await?))
+                }
                 Action::AddPreset(id) => {
                     local
                         .dispatch(AppCommand::AddProviderPreset {
@@ -1059,6 +1069,12 @@ pub(super) async fn finish(
             s.confirm = Some(Action::Activate);
             s.notice = detail;
             s.editor = None;
+        }
+        Ok(Effect::Told(text)) => {
+            let s = state_mut(t).unwrap();
+            s.cancel = tokio_util::sync::CancellationToken::new();
+            s.notice = text;
+            t.status = "Measured.".into();
         }
         Ok(Effect::Forked(fork)) => {
             let s = state_mut(t).unwrap();

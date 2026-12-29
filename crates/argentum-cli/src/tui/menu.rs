@@ -114,6 +114,13 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/widgets",
+        "What the widgets in the window show: /widgets [ID | allow ID | remove ID]",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/bring-back",
         "Undo the last /back",
         "conversation",

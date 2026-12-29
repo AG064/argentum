@@ -281,7 +281,7 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
                     match result {
                         Ok(path) => {
                             if let Some(file) = variant.files.first() {
-                                crate::speed_report::record_source(&models_dir, &file.local_name, &repo.id);
+                                argentum_cli::speed::record_source(&models_dir, &file.local_name, &repo.id);
                             }
                             app.set_market_state("repo".into());
                             offer_start(&window, &variant);

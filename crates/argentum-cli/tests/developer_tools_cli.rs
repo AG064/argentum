@@ -151,11 +151,11 @@ fn phase4_cli_lists_tools_profiles_grants_and_verification_evidence() {
 
     let tools = json(run_cli(workspace.path(), &database, &["tool", "list"]));
     let tools = tools["tools"].as_array().expect("tools");
-    // 28 built-in tools and the three Web module tools, which are listed while
-    // their modules stay off.
+    // 28 built-in tools, the three Web module tools and the widgets, which are
+    // listed while their modules stay off.
     assert_eq!(
         tools.len(),
-        31 + usize::from(cfg!(feature = "extensions"))
+        32 + usize::from(cfg!(feature = "extensions"))
             + 8 * usize::from(cfg!(feature = "desktop-control"))
     );
     for id in [
