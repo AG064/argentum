@@ -17,7 +17,8 @@ impl Shell {
         if self.searching.is_some() {
             return self.close_search(window, cx);
         }
-        if self.is_closed() || self.settings.read(cx).is_first() {
+        let shown = self.is_shown("shown.command-palette", cx);
+        if !shown || self.is_closed() || self.settings.read(cx).is_first() {
             return;
         }
         self.close_file(cx);

@@ -521,7 +521,11 @@ impl Shell {
         let (worn, speaks) = (book.theme_name(), book.has_module("module.read-aloud"));
         self.market
             .update(cx, |market, cx| market.set_worn(worn, cx));
-        self.chat.update(cx, |chat, cx| chat.set_speaks(speaks, cx));
+        let steps = self.is_shown("shown.reasoning", cx);
+        self.chat.update(cx, |chat, cx| {
+            chat.set_speaks(speaks, cx);
+            chat.set_steps(steps, cx);
+        });
         let (listens, choice) = {
             let settings = self.settings.read(cx);
             let listens = settings.book().has_module("module.voice-input");

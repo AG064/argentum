@@ -239,6 +239,15 @@ impl Desk {
         self.shell(|shell, _, cx| shell.settings().read(cx).book().get(id))
     }
 
+    /// Turns a setting on or off, as its switch does.
+    fn set(&mut self, id: &'static str, on: bool) {
+        self.shell(|shell, _, cx| {
+            let settings = shell.settings().clone();
+            settings.update(cx, |settings, cx| settings.turn(id, on, cx));
+        });
+        self.draw();
+    }
+
     /// Opens one page of the settings.
     fn page(&mut self, place: Place) {
         self.shell(|shell, window, cx| shell.show_settings(Some(place), window, cx));

@@ -92,3 +92,16 @@ fn it_stays_closed_before_there_is_a_project() {
     desk.keys("ctrl-k");
     assert!(!desk.is_searching());
 }
+
+#[test]
+fn a_window_without_the_search_has_no_way_into_it() {
+    let mut desk = Desk::new();
+    assert!(desk.spot("Search").is_some());
+    desk.set("shown.command-palette", false);
+    assert!(desk.spot("Search").is_none());
+    desk.keys("ctrl-k");
+    assert!(!desk.is_searching());
+    desk.set("shown.command-palette", true);
+    desk.keys("ctrl-k");
+    assert!(desk.is_searching());
+}

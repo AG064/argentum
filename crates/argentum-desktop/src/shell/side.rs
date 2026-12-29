@@ -187,12 +187,12 @@ impl Shell {
                             this.new_chat(window, cx);
                         })),
                     )
-                    .child(
+                    .children(self.is_shown("shown.command-palette", cx).then(|| {
                         self.entry("search", "search", tr!("Search"), Some(tr!("Ctrl K")), cx)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_search(window, cx);
-                            })),
-                    )
+                            }))
+                    }))
                     .child(
                         self.entry("market", "boxes", tr!("Marketplace"), None, cx)
                             .aria_selected(self.in_market)

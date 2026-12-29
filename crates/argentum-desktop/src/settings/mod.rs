@@ -546,6 +546,11 @@ impl Settings {
         self.set(id, Value::On(true), cx);
     }
 
+    #[cfg(test)]
+    pub fn turn(&mut self, id: &'static str, on: bool, cx: &mut Context<Self>) {
+        self.set(id, Value::On(on), cx);
+    }
+
     /// Another model makes the plans from the next message on, or the chat's own again.
     pub fn plan_with(&mut self, model: Option<(&str, &str)>, cx: &mut Context<Self>) {
         let model = model.map(|(provider, model)| argentum_view::known::choice(provider, model));

@@ -546,3 +546,20 @@ fn every_setting_stands_on_the_page_that_the_search_names() {
         .collect();
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+#[test]
+fn an_answer_without_its_steps_still_says_how_it_ended() {
+    let mut desk = Desk::new();
+    // An answer that went well needs no line about its work.
+    desk.shell(|shell, _, cx| shell.show_session(0, cx));
+    desk.draw();
+    assert!(desk.sees_any("Worked for"));
+    desk.set("shown.reasoning", false);
+    assert!(!desk.sees_any("Worked for"));
+    // One that is on its way says so.
+    desk.write("Show progress");
+    desk.keys("enter");
+    desk.cx.advance_clock(Duration::from_millis(300));
+    desk.draw();
+    assert!(desk.sees("Working"));
+}
