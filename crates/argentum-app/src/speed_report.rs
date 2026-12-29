@@ -123,21 +123,13 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
                 return;
             };
             let app = window.global::<App>();
-            if open_in_browser(&report.issue_url()) {
-                app.set_market_report_text(
-                    "The prefilled issue is open in your browser. Submit it there if you want to share it. Argentum sent nothing."
-                        .into(),
-                );
-                app.set_market_report_state("shown".into());
-            } else {
-                app.set_market_report_text(
-                    format!(
-                        "The browser could not be opened. To share the report, open {REPORT_ISSUE_URL} and paste:\n\n{}",
-                        report.entry_json()
-                    )
-                    .into(),
-                );
-            }
+            app.set_market_report_text(
+                format!(
+                    "To share the report, open {REPORT_ISSUE_URL} and paste:\n\n{}",
+                    report.entry_json()
+                )
+                .into(),
+            );
         });
     }
     {
@@ -151,39 +143,6 @@ pub(crate) fn connect(ui: &UiHandle, context: Context) {
             app.set_market_report_state("".into());
             app.set_market_report_text("".into());
         });
-    }
-}
-
-/// Open the project's own new-issue page in the default browser. Any other
-/// address is refused.
-fn open_in_browser(url: &str) -> bool {
-    if !url.starts_with(&format!("{REPORT_ISSUE_URL}?")) {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use windows::core::{HSTRING, PCWSTR};
-        use windows::Win32::UI::Shell::ShellExecuteW;
-        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        let operation = HSTRING::from("open");
-        let target = HSTRING::from(url);
-        // SAFETY: both strings are NUL-terminated and live across the call.
-        // ShellExecuteW opens the https address with the default browser.
-        let result = unsafe {
-            ShellExecuteW(
-                None,
-                PCWSTR(operation.as_ptr()),
-                PCWSTR(target.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        result.0 as isize > 32
-    }
-    #[cfg(not(windows))]
-    {
-        false
     }
 }
 
@@ -223,13 +182,5 @@ mod tests {
         assert!(text.contains("Nothing has been sent"), "{text}");
         assert!(text.contains("Argentum does not send it"), "{text}");
         assert!(!models.exists());
-    }
-
-    #[test]
-    fn only_the_project_issue_page_can_be_opened() {
-        assert!(!open_in_browser("https://example.com/?x"));
-        assert!(!open_in_browser(
-            "https://github.com/AG064/argentum/issues/newx?a"
-        ));
     }
 }
