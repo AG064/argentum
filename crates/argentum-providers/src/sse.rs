@@ -12,6 +12,7 @@
 
 use std::pin::Pin;
 
+use bytes::Bytes;
 use eventsource_stream::Eventsource;
 use futures_util::stream::{self, BoxStream, Stream, StreamExt};
 use reqwest::header::ACCEPT;
@@ -64,14 +65,59 @@ fn events_of(response: Response) -> BoxStream<'static, EventItem> {
         )
         .boxed();
     }
-    let messages = response.bytes_stream().eventsource().map(|item| {
-        item.map(Event::Message)
-            .map_err(|error| Box::new(Error::from(error)))
-    });
+    let messages = without_marks(response.bytes_stream())
+        .eventsource()
+        .map(|item| {
+            item.map(Event::Message)
+                .map_err(|error| Box::new(Error::from(error)))
+        });
     stream::once(async { Ok(Event::Open) })
         .chain(messages)
         .chain(stream::once(async { Err(Box::new(Error::StreamEnded)) }))
         .boxed()
+}
+
+/// The UTF-8 byte order mark.
+const MARK: &[u8] = b"\xEF\xBB\xBF";
+
+/// Leaves out byte order marks at the start of a reply. The format allows one there,
+/// but the parser behind this panics at it (RUSTSEC-2026-0733), and a provider could
+/// stop a run that way.
+fn without_marks<E: Send + 'static>(
+    bytes: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+) -> BoxStream<'static, Result<Bytes, E>> {
+    // What may still become a mark. There is none once the reply has begun.
+    let start = Some(Vec::new());
+    stream::unfold(
+        (bytes.boxed(), start),
+        |(mut bytes, mut start)| async move {
+            while let Some(held) = start.as_mut() {
+                match bytes.next().await {
+                    Some(Ok(chunk)) => {
+                        held.extend_from_slice(&chunk);
+                        let mut rest = held.as_slice();
+                        while let Some(after) = rest.strip_prefix(MARK) {
+                            rest = after;
+                        }
+                        if MARK.starts_with(rest) {
+                            *held = rest.to_vec();
+                        } else {
+                            let rest = Bytes::copy_from_slice(rest);
+                            return Some((Ok(rest), (bytes, None)));
+                        }
+                    }
+                    Some(Err(error)) => return Some((Err(error), (bytes, start))),
+                    None => {
+                        let held = start.take().filter(|held| !held.is_empty())?;
+                        return Some((Ok(held.into()), (bytes, None)));
+                    }
+                }
+            }
+            let item = bytes.next().await?;
+            Some((item, (bytes, None)))
+        },
+    )
+    .boxed()
 }
 
 impl EventStream {
@@ -89,5 +135,62 @@ impl Stream for EventStream {
         context: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         self.inner.as_mut().poll_next(context)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use super::*;
+
+    fn cut(reply: &[u8], size: usize) -> impl Stream<Item = Result<Bytes, Infallible>> {
+        let parts: Vec<_> = reply
+            .chunks(size)
+            .map(|part| Ok(Bytes::copy_from_slice(part)))
+            .collect();
+        stream::iter(parts)
+    }
+
+    /// A reply may start with a byte order mark, and a provider can send several. None of
+    /// them may stop the run, however the reply is cut into parts.
+    #[tokio::test]
+    async fn a_reply_may_start_with_byte_order_marks() {
+        for marks in 0..4 {
+            let mut reply = MARK.repeat(marks);
+            reply.extend_from_slice("data: one \u{feff} two\n\ndata: three\n\n".as_bytes());
+            for size in 1..=reply.len() {
+                let events: Vec<_> = without_marks(cut(&reply, size))
+                    .eventsource()
+                    .map(|event| event.expect("an event").data)
+                    .collect()
+                    .await;
+                assert_eq!(
+                    events,
+                    ["one \u{feff} two", "three"],
+                    "{marks} marks, parts of {size}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_mark_is_passed_on() {
+        for (reply, rest) in [
+            (&b"\xEF\xBB"[..], &b"\xEF\xBB"[..]),
+            (b"\xEF\xBB\xBF\xEF", b"\xEF"),
+            (b"\xEF\xBB\xBF", b""),
+            (b"", b""),
+            (b"\xEF\xBBdata", b"\xEF\xBBdata"),
+        ] {
+            for size in 1..=4 {
+                let parts: Vec<_> = without_marks(cut(reply, size)).collect().await;
+                let whole: Vec<u8> = parts
+                    .into_iter()
+                    .flat_map(|part| part.expect("bytes").to_vec())
+                    .collect();
+                assert_eq!(whole, rest, "{reply:?} in parts of {size}");
+            }
+        }
     }
 }
