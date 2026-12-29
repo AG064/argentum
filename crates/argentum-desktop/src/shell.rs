@@ -4,7 +4,9 @@
 //! The window: sidebar, conversation or start page, message box and questions.
 
 use std::{
+    cell::Cell,
     path::PathBuf,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -22,8 +24,8 @@ use gpui::{
     Anchor, AnimationExt, AnyElement, AnyWindowHandle, App, Context, Div, Entity, FocusHandle,
     Focusable, FontWeight, IntoElement, KeyBinding, ListAlignment, ListState, MouseButton,
     PathPromptOptions, Pixels, Render, Role, ScrollHandle, SharedString, Subscription, Task,
-    Window, WindowControlArea, actions, anchored, deferred, div, point, prelude::*, px, relative,
-    rems,
+    Window, WindowControlArea, actions, anchored, canvas, deferred, div, point, prelude::*, px,
+    relative, rems,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -35,7 +37,7 @@ use crate::{
     market::{At, Market, MarketEvent},
     sample::Stage,
     settings::{Settings, SettingsEvent},
-    theme::{arrive, theme},
+    theme::{Theme, arrive, theme},
 };
 
 mod above;
@@ -64,6 +66,7 @@ use link::Link;
 pub use link::now_ms;
 use panel::Beside;
 use side::{Line, Renaming};
+pub use side::{column, head};
 use viewer::Viewed;
 use widgets::Widgets;
 
@@ -178,6 +181,8 @@ pub struct Shell {
     /// Samples run without pauses.
     rush: bool,
     chat: Entity<Chat>,
+    /// How high what stands under the chat is.
+    dock: Rc<Cell<Pixels>>,
     /// The chat on screen.
     shown: Option<SessionId>,
     /// Names of models came.
@@ -244,7 +249,7 @@ pub struct Shell {
     toast_ends: Option<Task<()>>,
     leaves: bool,
     _minutes: Task<()>,
-    _watch: [Subscription; 14],
+    _watch: [Subscription; 16],
 }
 
 impl Focusable for Shell {
@@ -270,6 +275,13 @@ impl Shell {
         let sheet = cx.new(Chat::of_page);
         let address = cx.new(|cx| Field::new("Web address", "Web address", 1, cx));
         let watch = [
+            // What is behind the window belongs to the theme.
+            cx.observe_global_in::<Theme>(window, |_, window, cx| {
+                crate::behind::draw(window, theme(cx));
+            }),
+            cx.observe_window_appearance(window, |_, window, cx| {
+                crate::behind::draw(window, theme(cx));
+            }),
             cx.subscribe_in(&sheet, window, |this, _, event, window, cx| {
                 this.page_says(event, window, cx);
             }),
@@ -400,6 +412,7 @@ impl Shell {
             playing: Vec::new(),
             rush: false,
             chat,
+            dock: Rc::default(),
             shown: None,
             renamed: false,
             field,
@@ -513,10 +526,10 @@ impl Shell {
                 }
                 self.settle(cx);
             }
-            MarketEvent::Wear(name) => {
+            MarketEvent::Wear(theme, name) => {
                 let worn = self
                     .settings
-                    .update(cx, |settings, cx| settings.wear(name, cx));
+                    .update(cx, |settings, cx| settings.wear(theme, cx));
                 match worn {
                     Some(ix) => {
                         self.say(format!("{name} is in use").into(), Some(Undo::Look(ix)), cx)
@@ -1203,8 +1216,11 @@ impl Shell {
         let title = (open.is_some() && !self.desk.is_home())
             .then(|| SharedString::from(self.desk.title().to_owned()));
         div()
-            .flex_none()
-            .h(px(48.))
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(HEAD))
             .pl(px(12.))
             .flex()
             .items_center()
@@ -1347,7 +1363,10 @@ impl Shell {
             .children(self.above(cx))
             .child(self.composer(window, cx))
             .children(self.status(cx))
-            .child(self.recent(cx))
+            // The sidebar has them already.
+            .when(!self.sidebar || narrow(window), |page| {
+                page.child(self.recent(cx))
+            })
             .children(self.home_widgets(cx));
         div()
             .id("home")
@@ -1529,7 +1548,7 @@ impl Shell {
                 .justify_center()
                 .child(floating(
                     SharedString::from(format!("toast{}", toast.text)),
-                    div().child(body),
+                    body,
                     cx,
                 )),
         )
@@ -1537,9 +1556,23 @@ impl Shell {
 
     fn dock(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.status(cx);
+        let (dock, chat) = (self.dock.clone(), self.chat.downgrade());
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let height = bounds.size.height;
+                if dock.replace(height) != height {
+                    window.defer(cx, move |_, cx| {
+                        let _ = chat.update(cx, |chat, cx| chat.set_under(px(HEAD), height, cx));
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        );
         div()
+            .relative()
             .flex_none()
             .w_full()
+            .child(measure.absolute().inset_0())
             .px(px(24.))
             .pb(px(if status.is_some() { 6. } else { 18. }))
             .flex()
@@ -1550,6 +1583,9 @@ impl Shell {
             .children(status)
     }
 }
+
+/// The height of the bar at the top of the window.
+pub const HEAD: f32 = 52.;
 
 /// Seconds between the local time and UTC.
 fn offset() -> i32 {
@@ -1575,7 +1611,7 @@ pub fn window_buttons(window: &Window, cx: &App) -> Div {
                 .role(Role::Button)
                 .named(label)
                 .w(px(46.))
-                .h(px(48.))
+                .h(px(HEAD))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1649,16 +1685,26 @@ impl Render for Shell {
             self.home(window, cx).into_any_element()
         } else {
             div()
+                .relative()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
                 .child(
+                    // It runs under the title and the message box.
+                    div()
+                        .absolute()
+                        .top(px(-HEAD))
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .child(self.chat.clone()),
+                )
+                .child(
                     div()
                         .relative()
                         .flex_1()
                         .min_h_0()
-                        .child(self.chat.clone())
                         .children(self.aside_card(cx)),
                 )
                 .child(self.dock(window, cx))
@@ -1672,7 +1718,7 @@ impl Render for Shell {
             .relative()
             .size_full()
             .flex()
-            .bg(look.canvas)
+            .bg(look.base())
             .text_color(look.text)
             .font_family(look.ui.clone())
             .text_size(look.size(14.))
@@ -1750,6 +1796,7 @@ impl Render for Shell {
             }))
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
+            .children(look.backdrop(1.))
             .map(|row| {
                 if self.in_settings {
                     return row.child(self.settings.clone());
@@ -1763,7 +1810,7 @@ impl Render for Shell {
                         .h_full()
                         .flex()
                         .flex_col()
-                        .child(self.header(window, cx))
+                        .pt(px(HEAD))
                         .child({
                             let covers = self.covers(window, cx);
                             let panel = self.panel(covers, cx);
@@ -1792,6 +1839,8 @@ impl Render for Shell {
                                 .when(takes, |row| row.children(self.panel_zone(cx)))
                                 .children(after)
                         })
+                        // After the page, which runs under it.
+                        .child(self.header(window, cx))
                         .when(takes && cx.has_active_drag() && !self.carries(cx), |page| {
                             page.child(self.drop_place(cx))
                         }),

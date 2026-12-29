@@ -5,7 +5,7 @@
 //! contacts nobody. Versions, sizes, checksums and prices were read from the
 //! publishers on the day in [`CHECKED`].
 
-use argentum_domain::UiColor;
+use argentum_domain::{UiMaterial, UiPreferences};
 
 use super::{Area, Entry, Fits, Item, Kind, Need, Run, Sign, Text, Variant};
 use crate::desk::widgets::WIDGETS;
@@ -66,7 +66,7 @@ fn item(
         variants: Vec::new(),
         parent: None,
         suits: None,
-        colors: None,
+        preset: None,
         own: false,
         found: false,
     }
@@ -905,90 +905,151 @@ fn models() -> Vec<Item> {
     ]
 }
 
+/// Who made a theme, under which license, where it is, and other words for it.
+type Maker = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+const MAKERS: &[Maker] = &[
+    (
+        "nord",
+        "Sven Greb",
+        "MIT",
+        "https://github.com/nordtheme/nord",
+        "blue cold",
+    ),
+    (
+        "catppuccin-mocha",
+        "Catppuccin",
+        "MIT",
+        "https://github.com/catppuccin/catppuccin",
+        "purple pastel",
+    ),
+    (
+        "catppuccin-latte",
+        "Catppuccin",
+        "MIT",
+        "https://github.com/catppuccin/catppuccin",
+        "purple pastel",
+    ),
+    (
+        "tokyo-night",
+        "Enkia",
+        "MIT",
+        "https://github.com/enkia/tokyo-night-vscode-theme",
+        "blue neon",
+    ),
+    (
+        "dracula",
+        "Dracula",
+        "MIT",
+        "https://github.com/dracula/dracula-theme",
+        "purple",
+    ),
+    (
+        "one-dark",
+        "GitHub",
+        "MIT",
+        "https://github.com/atom/atom/tree/master/packages/one-dark-ui",
+        "atom gray",
+    ),
+    (
+        "gruvbox",
+        "Pavel Pertsev",
+        "MIT",
+        "https://github.com/morhetz/gruvbox",
+        "warm orange retro",
+    ),
+    (
+        "rose-pine",
+        "Ros\u{e9} Pine",
+        "MIT",
+        "https://github.com/rose-pine/rose-pine-theme",
+        "rose pink warm",
+    ),
+    (
+        "rose-pine-dawn",
+        "Ros\u{e9} Pine",
+        "MIT",
+        "https://github.com/rose-pine/rose-pine-theme",
+        "rose pink warm",
+    ),
+    (
+        "everforest",
+        "Sainnhe Park",
+        "MIT",
+        "https://github.com/sainnhe/everforest",
+        "green forest",
+    ),
+    (
+        "kanagawa",
+        "Tommaso Laurenzi",
+        "MIT",
+        "https://github.com/rebelot/kanagawa.nvim",
+        "blue ink wave",
+    ),
+    (
+        "solarized-dark",
+        "Ethan Schoonover",
+        "MIT",
+        "https://github.com/altercation/solarized",
+        "teal blue",
+    ),
+    (
+        "solarized-light",
+        "Ethan Schoonover",
+        "MIT",
+        "https://github.com/altercation/solarized",
+        "cream blue",
+    ),
+    (
+        "github-light",
+        "GitHub",
+        "MIT",
+        "https://github.com/primer/github-vscode-theme",
+        "white blue",
+    ),
+];
+
+/// The themes of the program, each with its own page.
 fn themes() -> Vec<Item> {
-    let theme = |id, name, by, source, colors: [u32; 3], words| {
-        let mut one = item(Kind::Theme, id, "palette", name, "", "")
-            .by(by, "MIT", source)
-            .words(words)
-            .choice(
-                "",
-                vec![Variant {
-                    id: t("colors"),
-                    ..Variant::default()
-                }],
-            );
-        one.colors = Some(colors.map(|color| {
-            let [_, r, g, b] = color.to_be_bytes();
-            UiColor { r, g, b, a: 255 }
-        }));
+    let themes = crate::settings::themes().map(|preset| {
+        let mut one = item(Kind::Theme, "", "palette", preset.label, "", preset.detail).choice(
+            "",
+            vec![Variant {
+                id: t("colors"),
+                ..Variant::default()
+            }],
+        );
+        let light = UiPreferences {
+            preset: preset.id.into(),
+            ..UiPreferences::default()
+        };
+        let light = light
+            .resolved_colors()
+            .get("canvas")
+            .is_some_and(|back| crate::palette::is_light(*back));
+        let mut words = vec![if light { "light" } else { "dark" }];
+        match preset.style.material {
+            UiMaterial::Glass => words.push("glass transparent clear blur"),
+            UiMaterial::Frosted | UiMaterial::Solid => {}
+        }
+        if let Some((_, by, license, source, more)) =
+            MAKERS.iter().find(|(id, ..)| *id == preset.id)
+        {
+            one = one.by(by, license, source);
+            words.push(more);
+        }
+        one.id = format!("theme.{}", preset.id).into();
+        one.words = words.join(" ").into();
+        one.preset = Some(preset.id);
         one
-    };
-    vec![
-        theme(
-            "theme.nord",
-            "Nord",
-            "Sven Greb",
-            "https://github.com/nordtheme/nord",
-            [0x2E3440, 0xECEFF4, 0x88C0D0],
-            "dark blue cold",
-        ),
-        theme(
-            "theme.catppuccin-mocha",
-            "Catppuccin Mocha",
-            "Catppuccin",
-            "https://github.com/catppuccin/catppuccin",
-            [0x1E1E2E, 0xCDD6F4, 0xCBA6F7],
-            "dark purple pastel",
-        ),
-        theme(
-            "theme.rose-pine",
-            "Ros\u{e9} Pine",
-            "Ros\u{e9} Pine",
-            "https://github.com/rose-pine/rose-pine-theme",
-            [0x191724, 0xE0DEF4, 0xEBBCBA],
-            "rose dark pink warm",
-        ),
-        theme(
-            "theme.dracula",
-            "Dracula",
-            "Dracula",
-            "https://github.com/dracula/dracula-theme",
-            [0x282A36, 0xF8F8F2, 0xBD93F9],
-            "dark purple",
-        ),
-        theme(
-            "theme.tokyo-night",
-            "Tokyo Night",
-            "Enkia",
-            "https://github.com/enkia/tokyo-night-vscode-theme",
-            [0x1A1B26, 0xC0CAF5, 0x7AA2F7],
-            "dark blue",
-        ),
-        theme(
-            "theme.gruvbox",
-            "Gruvbox",
-            "Pavel Pertsev",
-            "https://github.com/morhetz/gruvbox",
-            [0x282828, 0xEBDBB2, 0xFE8019],
-            "dark warm orange retro",
-        ),
-        theme(
-            "theme.catppuccin-latte",
-            "Catppuccin Latte",
-            "Catppuccin",
-            "https://github.com/catppuccin/catppuccin",
-            [0xEFF1F5, 0x4C4F69, 0x8839EF],
-            "light purple pastel",
-        ),
-        theme(
-            "theme.solarized-light",
-            "Solarized Light",
-            "Ethan Schoonover",
-            "https://github.com/altercation/solarized",
-            [0xFDF6E3, 0x586E75, 0x268BD2],
-            "light cream blue",
-        ),
-    ]
+    });
+    themes.collect()
 }
 
 /// Every item, by kind.

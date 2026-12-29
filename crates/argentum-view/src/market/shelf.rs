@@ -1230,7 +1230,7 @@ fn own(kind: Kind, name: &str, of: &str) -> Item {
         }],
         parent: Some(EXTENSIONS.into()),
         suits: None,
-        colors: None,
+        preset: None,
         own: true,
         found: false,
     }

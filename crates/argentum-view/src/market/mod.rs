@@ -12,8 +12,6 @@ mod shelf;
 
 use std::borrow::Cow;
 
-use argentum_domain::UiColor;
-
 pub use crate::settings::By;
 
 pub use catalog::{catalog, offered, CHECKED, ENGINE, EXTENSIONS, PROGRAMS};
@@ -274,8 +272,8 @@ pub struct Item {
     /// The module that has to be on for this to work.
     pub parent: Option<Text>,
     pub suits: Option<(Sign, Text)>,
-    /// Background, text and accent of a theme.
-    pub colors: Option<[UiColor; 3]>,
+    /// The theme this is.
+    pub preset: Option<&'static str>,
     /// Added by the owner, so nobody else describes it.
     pub own: bool,
     /// Found on another site and not in the list of the program.

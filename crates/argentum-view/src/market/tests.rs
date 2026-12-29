@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use argentum_domain::{
     added::{AddedItem, AddedKind, AddedState},
     modules::{DESKTOP_CAPABILITY, FIRST_PARTY_MODULES},
-    AppCommand, AppEvent, Capability, HarnessExecutionPolicy, LayoutProfile, UiPatch,
-    UiPreferences,
+    AppCommand, AppEvent, Capability, HarnessExecutionPolicy, LayoutProfile,
 };
 use argentum_harness::{HarnessFacts, HarnessRegistry};
 
@@ -207,7 +206,7 @@ fn every_item_is_there_once_and_complete() {
         assert!(!item.line.ends_with('.') && item.line.len() <= 42, "{id}");
         assert!(item.about.is_empty() || item.about.ends_with('.'), "{id}");
         assert_eq!(item.line.is_empty(), item.kind == Kind::Theme, "{id}");
-        assert_eq!(item.colors.is_some(), item.kind == Kind::Theme, "{id}");
+        assert_eq!(item.preset.is_some(), item.kind == Kind::Theme, "{id}");
         assert_eq!(item.choice.is_empty(), item.variants.len() == 1, "{id}");
         for one in &item.variants {
             // What runs says what it reaches. What is downloaded can be checked.
@@ -313,24 +312,14 @@ fn a_module_says_what_its_manifest_says() {
 }
 
 #[test]
-fn a_theme_can_be_read_and_used() {
-    for item in catalog() {
-        let Some([background, text, accent]) = item.colors else {
-            continue;
-        };
-        let colors = crate::palette::theme(background, text, accent);
-        let patch = UiPatch {
-            colors: colors
-                .into_iter()
-                .map(|(token, color)| (token, Some(color)))
-                .collect(),
-            ..UiPatch::default()
-        };
-        assert!(
-            UiPreferences::default().with_patch(&patch).is_ok(),
-            "{}",
-            item.name
-        );
+fn every_theme_has_a_page() {
+    let items = catalog();
+    for preset in crate::settings::themes() {
+        let item = items.iter().find(|item| item.preset == Some(preset.id));
+        let item = item.unwrap_or_else(|| panic!("{} is missing", preset.id));
+        assert_eq!(item.name, preset.label);
+        // Whoever made it is named. The rest are ours.
+        assert_eq!(item.source.is_some(), item.publisher != "Argentum");
     }
 }
 
@@ -368,7 +357,9 @@ fn search_finds_by_name_purpose_and_maker() {
     assert_eq!(names("github", None)[0], "GitHub");
     assert!(names("tavily", None).contains(&"Web search".to_owned()));
     assert_eq!(names("web s", None)[0], "Web search");
-    assert_eq!(names("dark", Some(Kind::Theme)).len(), 6);
+    assert_eq!(names("nord", Some(Kind::Theme)), ["Nord"]);
+    assert_eq!(names("glass", Some(Kind::Theme)).len(), 2);
+    assert!(names("light", Some(Kind::Theme)).len() >= 5);
     assert!(names("zzz", None).is_empty());
     assert!(names("", None).is_empty());
 }
@@ -928,6 +919,9 @@ fn hugging_face_is_asked_and_what_it_lists_can_be_had() {
 #[test]
 fn a_theme_is_always_there() {
     let shelf = shelf();
-    assert_eq!(shelf.here(Kind::Theme).len(), 8);
+    assert_eq!(
+        shelf.here(Kind::Theme).len(),
+        crate::settings::themes().count()
+    );
     assert!(!shelf.can_remove("theme.nord"));
 }

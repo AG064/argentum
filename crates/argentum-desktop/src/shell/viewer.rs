@@ -375,7 +375,7 @@ impl Shell {
                     this.close_file(cx);
                     window.focus(&this.field.focus_handle(cx), cx);
                 }))
-                .child(floating("file opens", div().child(panel), cx)),
+                .child(floating("file opens", panel, cx)),
         )
     }
 }

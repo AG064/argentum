@@ -380,7 +380,7 @@ impl Shell {
                 .justify_center()
                 .items_start()
                 .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx)))
-                .child(floating("search opens", div().child(body), cx)),
+                .child(floating("search opens", body, cx)),
         )
     }
 

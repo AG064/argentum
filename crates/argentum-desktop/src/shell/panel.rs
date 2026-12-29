@@ -18,7 +18,11 @@ use argentum_view::{
 };
 use gpui::{Hsla, KeyDownEvent, MouseButton};
 
-use super::{viewer::Page, *};
+use super::{
+    side::{APART, apart},
+    viewer::Page,
+    *,
+};
 use crate::{
     kit::{quiet, ring, tip},
     theme::Theme,
@@ -392,15 +396,30 @@ impl Shell {
                 .named("Side panel")
                 .relative()
                 .flex_none()
-                .h_full()
                 .flex()
                 .flex_col()
-                .bg(look.sidebar)
                 .text_size(look.size(13.))
                 .map(|panel| match (covers, look.panel_left) {
-                    (true, _) => panel.absolute().inset_0().occlude(),
-                    (false, true) => panel.w(width).border_r_1().border_color(look.line),
-                    (false, false) => panel.w(width).border_l_1().border_color(look.line),
+                    // It lies over the chat, so nothing may show through.
+                    (true, _) => panel.absolute().inset_0().occlude().bg(look.sidebar),
+                    _ if look.apart() => apart(panel, &look).w(width).mb(px(APART)).map(|panel| {
+                        match look.panel_left {
+                            true => panel.ml(px(APART)),
+                            false => panel.mr(px(APART)),
+                        }
+                    }),
+                    (false, true) => panel
+                        .h_full()
+                        .bg(look.pane().square())
+                        .w(width)
+                        .border_r_1()
+                        .border_color(look.line),
+                    (false, false) => panel
+                        .h_full()
+                        .bg(look.pane().square())
+                        .w(width)
+                        .border_l_1()
+                        .border_color(look.line),
                 })
                 .child(head)
                 .child(body)

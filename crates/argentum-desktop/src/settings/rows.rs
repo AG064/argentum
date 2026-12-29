@@ -90,6 +90,13 @@ pub enum Stands {
 /// Lists longer than this can be searched.
 const SHORT: usize = 12;
 
+// The settings that had a row since the test began.
+#[cfg(test)]
+thread_local! {
+    pub static DRAWN: std::cell::RefCell<std::collections::BTreeSet<&'static str>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
 impl Settings {
     /// A titled group of rows.
     pub fn section(
@@ -211,6 +218,8 @@ impl Settings {
     pub fn one(&self, setting: &'static Setting, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
         let id = setting.id;
+        #[cfg(test)]
+        DRAWN.with_borrow_mut(|drawn| drawn.insert(id));
         let key = Key::Setting(id);
         let value = self.book.get(id);
         let control = match setting.kind {

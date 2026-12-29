@@ -19,6 +19,8 @@ mod rows;
 mod usage;
 mod voice;
 
+#[cfg(test)]
+pub use rows::DRAWN;
 use std::{
     collections::{BTreeSet, HashMap},
     path::PathBuf,
@@ -34,7 +36,6 @@ use argentum_view::{
     jobs::{Job, Report, SignIn, Start},
     known::Known,
     market::{ENGINE, Shelf},
-    palette,
     settings::{Book, By, Hit, Place, Value, Width, search},
 };
 use gpui::{
@@ -49,7 +50,7 @@ use crate::{
     icons::{icon, icon_at},
     kit::{Named, Places, icon_button, input},
     market::At,
-    shell::{narrow, window_buttons},
+    shell::{HEAD, column, head, narrow, window_buttons},
     theme::{Theme, arrive, theme},
 };
 use form::{Filling, Form};
@@ -313,16 +314,7 @@ impl Settings {
         settings
     }
 
-    /// The themes that were added.
     fn read_shelf(&mut self, cx: &mut Context<Self>) {
-        let shelf = self.shelf.read(cx);
-        let themes = shelf.here(argentum_view::market::Kind::Theme);
-        let themes = themes.into_iter().filter_map(|theme| {
-            let [background, text, accent] = theme.colors?;
-            let colors = palette::theme(background, text, accent);
-            Some((theme.name.to_string(), colors))
-        });
-        self.book.set_themes(themes.collect());
         self.read_modules();
         cx.notify();
     }
@@ -525,10 +517,10 @@ impl Settings {
         self.known.store(&self.book)
     }
 
-    /// Puts an added theme on. Returns the place of the change, to take it back.
-    pub fn wear(&mut self, name: &str, cx: &mut Context<Self>) -> Option<usize> {
-        let colors = self.book.theme_colors(name).cloned()?;
-        let worn = self.book.set_colors(colors, By::Owner).is_ok();
+    /// Puts a theme on. Returns the place of the change, to take it back.
+    pub fn wear(&mut self, theme: &str, cx: &mut Context<Self>) -> Option<usize> {
+        let theme = Value::is(theme);
+        let worn = self.book.set("look.theme", theme, By::Owner).is_ok();
         self.apply(cx);
         cx.notify();
         worn.then(|| self.book.changes().len() - 1)
@@ -978,130 +970,117 @@ impl Settings {
     fn sidebar(&self, full: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let finding = !self.find.read(cx).text().is_empty();
-        div()
-            .flex_none()
-            .when(full, |list| list.w_full())
-            .when(!full, |list| {
-                list.w(look.sidebar_width)
-                    .border_r_1()
-                    .border_color(look.line)
-            })
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(look.sidebar)
-            .child(
-                div()
-                    .h(px(48.))
-                    .pl(px(9.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(
-                        icon_button("leave", "arrow-left", "Back to the chat", cx)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(look.size(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Settings"),
-                    )
-                    .when(full, |bar| bar.child(window_buttons(window, cx))),
-            )
-            .child(
-                // Lines up with the pages below it.
-                div().px(px(8.)).pt(px(4.)).pb(look.space(10.)).child(
-                    input(&look)
-                        .px(px(8.))
-                        .gap(px(11.))
-                        .child(icon("search", look.text_3))
-                        .child(div().flex_1().min_w_0().child(self.find.clone()))
-                        .when(finding, |row| {
-                            row.child(
-                                icon_button("clear-find", "x", "Clear", cx)
-                                    .size(px(22.))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.find.update(cx, |field, cx| {
-                                            field.take(window, cx);
-                                        });
-                                        window.focus(&this.find.focus_handle(cx), cx);
-                                    })),
-                            )
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                window.focus(&this.find.focus_handle(cx), cx);
-                            }),
-                        ),
-                ),
-            )
-            .child(
-                div()
-                    .id("pages")
-                    .role(Role::TabList)
-                    .named("Settings")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
+        let list = if full {
+            div().id("column").flex_none().size_full().flex().flex_col()
+        } else {
+            column(look.sidebar_width, false, &look)
+        };
+        list.child(
+            div()
+                .h(head(&look, full))
+                .pl(px(9.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .window_control_area(WindowControlArea::Drag)
+                .child(
+                    icon_button("leave", "arrow-left", "Back to the chat", cx)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(look.size(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Settings"),
+                )
+                .when(full, |bar| bar.child(window_buttons(window, cx))),
+        )
+        .child(
+            // Lines up with the pages below it.
+            div().px(px(8.)).pt(px(4.)).pb(look.space(10.)).child(
+                input(&look)
                     .px(px(8.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .children(
-                        Place::PAGES
-                            .into_iter()
-                            .filter(|page| self.book.has_place(*page))
-                            .map(|page| {
-                                let chosen = !finding && !full && self.place.page() == page;
-                                let (hover, pressed) = (look.hover, look.pressed);
-                                let focus = look.accent_ink;
-                                div()
-                                    .id(page.label())
-                                    .role(Role::Tab)
-                                    .named(page.label())
-                                    .aria_selected(chosen)
-                                    .tab_index(0)
-                                    .flex_none()
-                                    .h(look.space(35.))
-                                    .px(px(9.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(11.))
-                                    .rounded(look.round(8.))
-                                    .text_size(look.size(13.5))
-                                    .cursor_pointer()
-                                    .when(chosen, |row| row.bg(pressed))
-                                    .when(!chosen, |row| row.hover(move |style| style.bg(hover)))
-                                    .focus_visible(move |style| {
-                                        style.border_1().border_color(focus)
-                                    })
-                                    .child(icon(
-                                        page_icon(page),
-                                        if chosen { look.text } else { look.text_2 },
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .text_color(if chosen {
-                                                look.text
-                                            } else {
-                                                look.text_2
-                                            })
-                                            .child(page.label()),
-                                    )
-                                    .when(full, |row| {
-                                        row.child(icon_at("chevron-right", px(14.), look.text_3))
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.show(page, window, cx)
-                                    }))
-                            }),
+                    .gap(px(11.))
+                    .child(icon("search", look.text_3))
+                    .child(div().flex_1().min_w_0().child(self.find.clone()))
+                    .when(finding, |row| {
+                        row.child(
+                            icon_button("clear-find", "x", "Clear", cx)
+                                .size(px(22.))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.find.update(cx, |field, cx| {
+                                        field.take(window, cx);
+                                    });
+                                    window.focus(&this.find.focus_handle(cx), cx);
+                                })),
+                        )
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            window.focus(&this.find.focus_handle(cx), cx);
+                        }),
                     ),
-            )
+            ),
+        )
+        .child(
+            div()
+                .id("pages")
+                .role(Role::TabList)
+                .named("Settings")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .children(
+                    Place::PAGES
+                        .into_iter()
+                        .filter(|page| self.book.has_place(*page))
+                        .map(|page| {
+                            let chosen = !finding && !full && self.place.page() == page;
+                            let (hover, pressed) = (look.hover, look.pressed);
+                            let focus = look.accent_ink;
+                            div()
+                                .id(page.label())
+                                .role(Role::Tab)
+                                .named(page.label())
+                                .aria_selected(chosen)
+                                .tab_index(0)
+                                .flex_none()
+                                .h(look.space(35.))
+                                .px(px(9.))
+                                .flex()
+                                .items_center()
+                                .gap(px(11.))
+                                .rounded(look.round(8.))
+                                .text_size(look.size(13.5))
+                                .cursor_pointer()
+                                .when(chosen, |row| row.bg(pressed))
+                                .when(!chosen, |row| row.hover(move |style| style.bg(hover)))
+                                .focus_visible(move |style| style.border_1().border_color(focus))
+                                .child(icon(
+                                    page_icon(page),
+                                    if chosen { look.text } else { look.text_2 },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_color(if chosen { look.text } else { look.text_2 })
+                                        .child(page.label()),
+                                )
+                                .when(full, |row| {
+                                    row.child(icon_at("chevron-right", px(14.), look.text_3))
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.show(page, window, cx)
+                                }))
+                        }),
+                ),
+        )
     }
 
     fn title(&self) -> SharedString {
@@ -1240,7 +1219,7 @@ impl Settings {
                 page.child(
                     div()
                         .flex_none()
-                        .h(px(48.))
+                        .h(px(HEAD))
                         .pl(px(9.))
                         .flex()
                         .items_center()

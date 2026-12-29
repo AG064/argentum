@@ -10,7 +10,7 @@ use argentum_view::{
 
 use super::*;
 use crate::{
-    kit::{input, main_button, over_window, quiet, step_inside, switch},
+    kit::{OnPane, input, main_button, over_window, quiet, step_inside, switch},
     theme::Theme,
 };
 
@@ -562,10 +562,9 @@ impl Shell {
             .flex_col()
             .gap(look.space(16.))
             .p(px(20.))
-            .rounded(look.round(16.))
-            .bg(look.overlay)
+            .stands_on(look.float(), look.round(16.))
             .border_1()
-            .border_color(look.line_strong)
+            .border_color(look.rim())
             .shadow(look.floating())
             .text_size(look.size(13.5))
             .text_color(look.text)
