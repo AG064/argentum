@@ -14,11 +14,13 @@ use std::{
 };
 
 use argentum_domain::{
-    context_budget::ModelBudget, known_thinking_levels, model_display_name, AppCommand, AppEvent,
-    ConversationMessageStatus, ConversationRole, ConversationSnapshot, FileChangeOrigin,
-    FileChangeRecord, GitStatusSnapshot, GitViewState, GoalId, MessageId, ModelUsage, PlanStep,
-    Project, ProjectOverview, ProviderKind, ProviderModel, ProviderProfile, RunId,
-    SessionArchiveFilter, SessionId, SteeringLifecycle, TaskId, TaskLifecycle, ThinkingMode,
+    context_budget::ModelBudget,
+    known_thinking_levels, model_display_name,
+    model_names::{model_maker, provider_mark, short_model_name_among, Maker},
+    AppCommand, AppEvent, ConversationMessageStatus, ConversationRole, ConversationSnapshot,
+    FileChangeOrigin, FileChangeRecord, GitStatusSnapshot, GitViewState, GoalId, MessageId,
+    ModelUsage, PlanStep, Project, ProjectOverview, ProviderKind, ProviderModel, ProviderProfile,
+    RunId, SessionArchiveFilter, SessionId, SteeringLifecycle, TaskId, TaskLifecycle, ThinkingMode,
     ToolCallId, UiPreferences, WorkspaceSnapshot,
 };
 use uuid::Uuid;
@@ -36,6 +38,7 @@ use crate::{
 mod aside;
 mod ask;
 mod goal;
+mod planning;
 mod reader;
 mod rewind;
 mod side;
@@ -65,6 +68,8 @@ pub enum Order {
         skill: Option<String>,
         /// The goal it counts towards.
         goal: Option<GoalId>,
+        /// It asks for a plan only. Without one that is sure, it is not sent.
+        plan: bool,
         /// It takes the place of an earlier message.
         back: Option<Rewind>,
     },
@@ -261,6 +266,8 @@ pub struct Choice {
 pub struct Provider {
     pub id: String,
     pub name: String,
+    /// The name of its mark, if it is a known one.
+    pub mark: Option<&'static str>,
     pub selected: bool,
     /// Its models run on this computer.
     pub local: bool,
@@ -326,6 +333,7 @@ pub struct Desk {
     /// Runs of this window that the runtime still puts away. They may look done already.
     unsettled: HashSet<RunId>,
     rewinding: rewind::Rewinding,
+    planning: planning::Planning,
     goals: goal::Goals,
     profiles: Vec<ProviderProfile>,
     lists: HashMap<String, Vec<ProviderModel>>,
@@ -333,6 +341,8 @@ pub struct Desk {
     unlisted: HashMap<String, String>,
     /// The names kept from the last time a provider was asked, by model.
     names: HashMap<String, BTreeMap<String, String>>,
+    /// Providers that were asked for them.
+    asked_names: BTreeSet<String>,
     /// Models chosen for one chat, with their provider.
     own_models: HashMap<SessionId, (String, String)>,
     preferences: UiPreferences,
@@ -645,12 +655,32 @@ impl Desk {
             .to_owned()
     }
 
+    /// The name where there is little room. Two models of a provider never share one.
+    /// Without the maker's mark beside it, the maker is part of the name.
+    pub fn short_name(&self, profile: &str, model: &str, marked: bool) -> String {
+        let others = self.lists.get(profile).into_iter().flatten();
+        let others =
+            others
+                .filter(|known| known.id != model)
+                .map(|known| match known.label.trim() {
+                    "" => known.id.as_str(),
+                    label => label,
+                });
+        short_model_name_among(&self.name(profile, model), marked, others)
+    }
+
+    /// Who made a model, if its ID or its name says so.
+    pub fn maker(&self, profile: &str, model: &str) -> Option<Maker> {
+        model_maker(model).or_else(|| model_maker(&self.name(profile, model)))
+    }
+
     fn listed(&self) -> Option<&ProviderModel> {
-        let model = self.model()?;
-        self.lists
-            .get(&self.profile()?.id)?
-            .iter()
-            .find(|known| known.id == model)
+        self.listed_as(&self.profile()?.id, self.model()?)
+    }
+
+    fn listed_as(&self, profile: &str, model: &str) -> Option<&ProviderModel> {
+        let list = self.lists.get(profile)?;
+        list.iter().find(|known| known.id == model)
     }
 
     pub fn thinking(&self) -> ThinkingMode {
@@ -659,10 +689,19 @@ impl Desk {
 
     /// What can be chosen for the model in use. Empty when it has no such control.
     pub fn levels(&self) -> Vec<ThinkingMode> {
-        let Some((profile, model)) = self.profile().zip(self.model()) else {
+        self.profile()
+            .zip(self.model())
+            .map_or_else(Vec::new, |(profile, model)| {
+                self.levels_of(&profile.id, model)
+            })
+    }
+
+    /// What can be chosen for this model.
+    pub fn levels_of(&self, profile: &str, model: &str) -> Vec<ThinkingMode> {
+        let Some(profile) = self.profiles.iter().find(|known| known.id == profile) else {
             return Vec::new();
         };
-        let levels = match self.listed() {
+        let levels = match self.listed_as(&profile.id, model) {
             Some(listed) => listed.thinking_levels.clone(),
             None => known_thinking_levels(&profile.endpoint, model).to_vec(),
         };
@@ -726,6 +765,7 @@ impl Desk {
                 Provider {
                     id: profile.id.clone(),
                     name: profile.label.clone(),
+                    mark: provider_mark(&profile.endpoint, profile.kind),
                     selected: profile.selected,
                     local: profile.kind == ProviderKind::LocalLlamaCpp,
                     trouble: self.unlisted.get(&profile.id).map(|why| problem(why).text),
@@ -751,6 +791,7 @@ impl Desk {
 
     fn leave(&mut self) {
         self.leave_rewinding();
+        self.leave_planning();
         self.making = None;
         self.entries.clear();
         self.has_older = false;
@@ -943,6 +984,7 @@ impl Desk {
         self.dirty.changed.insert(self.entries.len() - 1);
         self.dirty.head = true;
         self.dirty.list = true;
+        let plan = self.plans_anew();
         self.out.push(Order::Send {
             run,
             task,
@@ -951,6 +993,7 @@ impl Desk {
             files: message.files,
             skill: message.skill,
             goal,
+            plan,
             back,
         });
         run
@@ -1110,6 +1153,16 @@ impl Desk {
         }));
     }
 
+    /// Asks a provider for its models if their names are not known, once.
+    pub fn want_names(&mut self, provider: &str) {
+        let known = self.lists.contains_key(provider) || self.names.contains_key(provider);
+        if !known && self.asked_names.insert(provider.to_owned()) {
+            self.out.push(Order::App(AppCommand::ListProviderModels {
+                provider_id: provider.to_owned(),
+            }));
+        }
+    }
+
     /// Asks each provider for its models, once.
     pub fn want_models(&mut self) {
         for profile in &self.profiles {
@@ -1265,6 +1318,7 @@ impl Desk {
                     return;
                 }
                 self.rewinding_failed(&order);
+                self.planning_failed(&order);
                 if matches!(
                     *order,
                     AppCommand::ListSkillCatalog
@@ -1311,6 +1365,7 @@ impl Desk {
             self.making = None;
             self.open = Some(chat);
             self.compose.made(chat);
+            self.made_with_plan(chat);
             self.opened = true;
             self.dirty.head = true;
             self.want_side();
@@ -1654,6 +1709,7 @@ impl Desk {
         }
         self.add_marks(&snapshot.compactions);
         self.rewound(snapshot);
+        self.planned(snapshot.plan.as_ref());
         // Nothing on screen moves when the last report only confirms what was seen.
         let same = loaded
             && self.entries.len() == known.len()

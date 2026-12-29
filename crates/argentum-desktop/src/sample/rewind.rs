@@ -8,7 +8,7 @@ use argentum_view::{
     domain::{
         AppCommand, AppEvent, ConversationMessage, ConversationRole, RunId, SessionForkCutoff,
         SessionForkSnapshot, SessionForkSource, SessionId,
-        session_work::{Continues, TakenBack},
+        session_work::{ChatPlan, Continues, TakenBack},
     },
     jobs::Report,
 };
@@ -105,6 +105,27 @@ impl Stage {
     }
 
     /// Makes a chat that goes on from another and has a message of its own.
+    /// A chat with a plan that waits to be carried out, made by another model.
+    #[cfg(feature = "pictures")]
+    pub fn plan_a_chat(&mut self) -> SessionId {
+        self.chats
+            .push(super::Chat::new("Show progress", Duration::ZERO, false));
+        let new = self.chats.len() - 1;
+        let asked =
+            "Show progress while the import runs, and test that the number never goes backwards.";
+        self.store(new, asked, super::PLAN_RUN, 24);
+        if let Some(plan) = self.chats[new].messages.last_mut() {
+            plan.profile_id = "anthropic".into();
+            plan.model = "claude-sonnet".into();
+        }
+        let ready = self.chats[new]
+            .messages
+            .last()
+            .map(|message| message.run_id);
+        self.chats[new].plan = Some(ChatPlan { ready });
+        self.chats[new].id
+    }
+
     #[cfg(feature = "pictures")]
     pub fn make_later_chat(&mut self, chat: usize) -> SessionId {
         let (source_session_id, last) = {
@@ -150,6 +171,15 @@ impl Stage {
                 chat.left_out.retain(|run| run != run_id);
                 if *left_out {
                     chat.left_out.push(*run_id);
+                }
+                Some(vec![self.conversation(ix)])
+            }
+            AppCommand::SetPlanFirst { session_id, on } => {
+                let ix = self.place(*session_id)?;
+                let plan = &mut self.chats[ix].plan;
+                match on {
+                    true => _ = plan.get_or_insert_default(),
+                    false => *plan = None,
                 }
                 Some(vec![self.conversation(ix)])
             }

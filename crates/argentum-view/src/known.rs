@@ -17,7 +17,7 @@ use argentum_domain::{
     is_supported_hosted_credential_provider_id,
     learning::LearningState,
     memory::MemoryNote,
-    model_tiers::{ModelStep, ModelTier, ModelTierSettings},
+    model_tiers::{ModelStep, ModelTier, ModelTierSettings, PlanModel},
     modules::ModuleSettings,
     modules::{
         is_module_capability, SearchService, VoiceChoice, IMAGES, READ_ALOUD,
@@ -105,6 +105,8 @@ pub struct Known {
     harness: Option<HarnessSnapshot>,
     modules: Option<ModuleSettings>,
     tiers: Option<ModelTierSettings>,
+    /// The model that makes plans, once it is known.
+    planner: Option<Option<PlanModel>>,
     limits: Option<Limits>,
     usage: Option<UsageSettings>,
     local: Option<BTreeMap<String, String>>,
@@ -368,9 +370,14 @@ impl Known {
             AppEvent::ModuleSettingsSnapshot { settings } => {
                 self.values(|known| put(&mut known.modules, Some(settings.clone())))
             }
-            AppEvent::ModelTiersLoaded { settings, .. } => {
-                self.values(|known| put(&mut known.tiers, Some(settings.clone())))
-            }
+            AppEvent::ModelTiersLoaded {
+                settings,
+                plan_model,
+                ..
+            } => self.values(|known| {
+                put(&mut known.tiers, Some(settings.clone()))
+                    | put(&mut known.planner, Some(plan_model.clone()))
+            }),
             AppEvent::LimitsLoaded {
                 tool_limits,
                 command_line,
@@ -684,7 +691,9 @@ impl Known {
             | AppCommand::SelectExecutionProfile { .. }
             | AppCommand::SetHarnessCapabilityEnabled { .. } => AppCommand::ListHarnessState,
             AppCommand::SetModuleSetting { .. } => AppCommand::LoadModuleSettings,
-            AppCommand::SaveModelTiers { .. } => AppCommand::LoadModelTiers,
+            AppCommand::SaveModelTiers { .. } | AppCommand::SetPlanModel { .. } => {
+                AppCommand::LoadModelTiers
+            }
             AppCommand::SaveLimits { .. } => AppCommand::LoadLimits,
             AppCommand::SaveUsageSettings { .. } => AppCommand::LoadUsageSettings,
             AppCommand::SetLocalPreset { .. } => AppCommand::LoadLocalPresets,
@@ -744,7 +753,10 @@ impl Known {
             }
             Order::App(AppCommand::ListHarnessState) => self.harness = None,
             Order::App(AppCommand::LoadModuleSettings) => self.modules = None,
-            Order::App(AppCommand::LoadModelTiers) => self.tiers = None,
+            Order::App(AppCommand::LoadModelTiers) => {
+                self.tiers = None;
+                self.planner = None;
+            }
             Order::App(AppCommand::LoadLimits) => self.limits = None,
             Order::App(AppCommand::LoadUsageSettings) => self.usage = None,
             Order::App(AppCommand::LoadLocalPresets) => self.preset = None,
@@ -805,6 +817,11 @@ impl Known {
                 } else {
                     choice(&profile.id, &profile.model)
                 }))
+            }
+            "models.plans" => {
+                let planner = self.planner.as_ref()?.as_ref();
+                let model = planner.map(|one| choice(&one.profile_id, &one.model));
+                Some(Value::Is(model.unwrap_or_default()))
             }
             "models.name-chats" => Some(Value::On(self.tiers.as_ref()?.session_titles)),
             "models.compact" => amount(Some(i64::from(limits()?.run.compact_percent))),
@@ -959,6 +976,17 @@ impl Known {
                     provider_id: provider.to_owned(),
                     model: model.to_owned(),
                 }));
+            }
+        }
+        if let Some(stored) = &mut self.planner {
+            let wanted = book.get("models.plans");
+            let wanted = chosen(wanted.word()).map(|(provider, model)| PlanModel {
+                profile_id: provider.to_owned(),
+                model: model.to_owned(),
+            });
+            if wanted != *stored {
+                stored.clone_from(&wanted);
+                out.push(Order::App(AppCommand::SetPlanModel { model: wanted }));
             }
         }
         let Some(stored) = &mut self.tiers else {
@@ -1208,6 +1236,32 @@ impl Known {
         Some(Order::App(AppCommand::SaveUsageSettings { settings: next }))
     }
 
+    /// The model that makes plans, if one is set for them.
+    pub fn planner(&self) -> Option<&PlanModel> {
+        self.planner.as_ref()?.as_ref()
+    }
+
+    /// What a choice of a model means that its name does not say: it sends the chat to
+    /// somebody else, or nobody uses it while the chat is with another provider.
+    pub fn told(&self, id: &str) -> Option<String> {
+        self.sends(id).or_else(|| {
+            let step = STEPS.iter().find(|(step, _)| *step == id)?.1;
+            let used = self.tiers.as_ref()?.tier_for(step)?;
+            let chat = self.selected()?;
+            (used.profile_id != chat.id).then(|| format!("Not used with {}", chat.label))
+        })
+    }
+
+    fn sends(&self, id: &str) -> Option<String> {
+        let planner = self.planner.as_ref()?.as_ref()?;
+        let other = self
+            .profiles
+            .iter()
+            .find(|one| one.id == planner.profile_id)?;
+        (id == "models.plans" && !other.selected)
+            .then(|| format!("Sends the chat to {}", other.label))
+    }
+
     /// The name people know a model by.
     pub fn model_name(&self, provider: &str, model: &str) -> String {
         self.providers
@@ -1220,9 +1274,14 @@ impl Known {
             )
     }
 
-    /// Every model that can be chosen, by its value, with its name and its provider.
-    pub fn models(&self) -> impl Iterator<Item = (String, &str, &str)> {
-        self.providers.iter().flat_map(|provider| {
+    /// The models a setting can use, by their value, with their name and their provider.
+    /// A step of the work stays with the provider of the chat.
+    pub fn models(&self, id: &str) -> impl Iterator<Item = (String, &str, &str)> {
+        let stays = STEPS.iter().any(|(step, _)| *step == id);
+        let chat = self.selected().map(|chat| chat.id.as_str());
+        let all = self.providers.iter();
+        let all = all.filter(move |one| !stays || chat.is_none_or(|chat| one.id == chat));
+        all.flat_map(|provider| {
             provider.models.iter().map(|model| {
                 (
                     choice(&provider.id, &model.id),

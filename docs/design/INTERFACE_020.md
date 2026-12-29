@@ -115,11 +115,30 @@ interface is in the catalog, with one role each.
 | First start | One question a page, with a picture of the window beside it that fills in |
 | Conversation | Messages, one folded line for finished work, changed files, a line where older messages were summarized |
 | Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent, widgets |
-| Message box | Add, model, thinking level, permission mode, context ring, talk, send or stop |
+| Message box | What the next message needs: add, the model with its thinking level, dictate, and one button that talks, sends or stops |
+| Under the message box | One quiet line for what holds for the whole chat: permissions, Plan first while it is on, figures for who wants them, the context ring |
 | Side panel | Work, Changes, Files, Context. Closed until asked for. Reader appears only while the Page reader is on, Widgets only while one stands there |
 | Phone | The same parts. The sidebar is a drawer, the panel fills the screen, controls are at least 48 dp |
 
 The side panel goes from 10 tabs to 4.
+
+### The message box
+
+One button stands at the end. With nothing written it talks, with text or a file it
+sends, and while a run works it stops. It never changes its place. Enter in an empty box
+does nothing. For half a second after the button changed, a press neither opens the
+microphone nor stops a run, because it was meant for what stood there before. Without the
+voice module the button only sends.
+
+The box shows the model that gets the next message. While a plan comes first and another
+model makes the plans, that model is shown, and the list then changes the model for
+plans.
+
+Models have a short name there: the family, the version and the size, without the build
+date, the kind of file and who offers it. "DeepSeek-V4.1-Flash-1017" is "V4.1 Flash"
+beside the mark of its maker and "DeepSeek V4.1 Flash" where there is no mark, as in the
+terminal. A name that cannot be shortened safely stays whole, and so do two names that
+would become the same. The list and the tip show the full name.
 
 ### Widgets
 
@@ -514,7 +533,8 @@ threads of its own, so the window never waits for it.
 | Another chat | Goes on from any answer. A line in it names the chat it came from |
 | Selected text | A small bar offers to quote it, ask about it on the side, quote it in a new chat, or copy it |
 | Side question | A card over the chat, from the Add menu, the search or `Ctrl ;`. The chat stays as it is, also while a run works |
-| Status bar | Off until asked for. Under the message box: context left, cost, share from the cache, and what the provider still allows |
+| Status bar | Off until asked for. In the line under the message box: context left, cost, share from the cache, and what the provider still allows |
+| Plan first | A switch under the permissions. The next messages only read and answer with a plan. "Start work" carries it out with the usual permissions. Another model can make the plans |
 | Limits | The foot of the sidebar shows a plan's allowances, this month and the balance, where the provider says them |
 | Widgets | Made by the agent, carried to any of six places, listed under Appearance. A command or page asks first |
 

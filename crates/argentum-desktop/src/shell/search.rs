@@ -163,6 +163,10 @@ impl Shell {
                 self.back_to_chat(window, cx);
                 self.write_goal(window, cx);
             }
+            Deed::Plan => {
+                self.back_to_chat(window, cx);
+                self.turn_plan_first(cx);
+            }
             Deed::Panel(tab) => {
                 self.back_to_chat(window, cx);
                 self.show_panel(Some(tab), cx);

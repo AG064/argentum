@@ -61,6 +61,7 @@ mod widgets;
 
 pub use attach::Adding;
 use attach::Slash;
+use composer::{Main, STILL};
 use goal::Aiming;
 use link::Link;
 pub use link::now_ms;
@@ -183,6 +184,10 @@ pub struct Shell {
     chat: Entity<Chat>,
     /// How high what stands under the chat is.
     dock: Rc<Cell<Pixels>>,
+    /// What the main button of the message box does, and since when.
+    main: Cell<(Main, Instant)>,
+    /// How long it stands still before it takes a press that starts or stops something.
+    pub rests: Duration,
     /// The chat on screen.
     shown: Option<SessionId>,
     /// Names of models came.
@@ -413,6 +418,8 @@ impl Shell {
             rush: false,
             chat,
             dock: Rc::default(),
+            main: Cell::new((Main::Send, cx.background_executor().now())),
+            rests: if cfg!(test) { Duration::ZERO } else { STILL },
             shown: None,
             renamed: false,
             field,
@@ -1195,10 +1202,25 @@ impl Shell {
 
     /// Something that opens above its button.
     fn over(&self, panel: impl IntoElement) -> impl IntoElement {
+        self.opens(Anchor::BottomLeft, panel)
+    }
+
+    /// The same for a button at the right, so both end there.
+    fn over_end(&self, panel: impl IntoElement) -> impl IntoElement {
+        self.opens(Anchor::BottomRight, panel)
+    }
+
+    fn opens(&self, from: Anchor, panel: impl IntoElement) -> impl IntoElement {
+        let place = div().absolute().bottom(relative(1.));
+        let place = if from == Anchor::BottomRight {
+            place.right_0()
+        } else {
+            place.left_0()
+        };
         deferred(
-            div().absolute().bottom(relative(1.)).left_0().child(
+            place.child(
                 anchored()
-                    .anchor(Anchor::BottomLeft)
+                    .anchor(from)
                     .offset(point(px(0.), px(-8.)))
                     .snap_to_window_with_margin(px(8.))
                     .child(panel),
@@ -1361,8 +1383,8 @@ impl Shell {
                     }),
             )
             .children(self.above(cx))
-            .child(self.composer(window, cx))
-            .children(self.status(cx))
+            .child(self.composer(cx))
+            .children(self.beneath(cx))
             // The sidebar has them already.
             .when(!self.sidebar || narrow(window), |page| {
                 page.child(self.recent(cx))
@@ -1554,8 +1576,8 @@ impl Shell {
         )
     }
 
-    fn dock(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = self.status(cx);
+    fn dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let beneath = self.beneath(cx);
         let (dock, chat) = (self.dock.clone(), self.chat.downgrade());
         let measure = canvas(
             move |bounds, window, cx| {
@@ -1574,13 +1596,13 @@ impl Shell {
             .w_full()
             .child(measure.absolute().inset_0())
             .px(px(24.))
-            .pb(px(if status.is_some() { 6. } else { 18. }))
+            .pb(px(if beneath.is_some() { 8. } else { 18. }))
             .flex()
             .flex_col()
             .items_center()
             .children(self.above(cx))
-            .child(self.composer(window, cx))
-            .children(status)
+            .child(self.composer(cx))
+            .children(beneath)
     }
 }
 
@@ -1707,7 +1729,7 @@ impl Render for Shell {
                         .min_h_0()
                         .children(self.aside_card(cx)),
                 )
-                .child(self.dock(window, cx))
+                .child(self.dock(cx))
                 .into_any_element()
         };
         div()

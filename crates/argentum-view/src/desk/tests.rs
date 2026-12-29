@@ -105,6 +105,7 @@ impl Stage {
     ) -> ConversationSnapshot {
         ConversationSnapshot {
             left_out: Vec::new(),
+            plan: None,
             taken_back: None,
             continues: None,
             compactions: Vec::new(),
@@ -199,6 +200,45 @@ fn say(run_id: RunId, text: &str) -> AppEvent {
 
 fn think(run_id: RunId, text: String) -> AppEvent {
     AppEvent::AssistantReasoningDelta { run_id, text }
+}
+
+#[test]
+fn a_short_name_is_never_that_of_another_model() {
+    let mut stage = Stage::new();
+    let list = |names: &[(&str, &str)]| {
+        let models = names.iter().map(|(id, label)| ProviderModel {
+            id: (*id).into(),
+            label: (*label).into(),
+            ..ProviderModel::default()
+        });
+        AppEvent::ProviderModelsSnapshot {
+            provider_id: "cloud".into(),
+            selected_model: "big".into(),
+            models: models.collect(),
+            source: Default::default(),
+        }
+    };
+    stage.event(list(&[
+        ("a", "Claude Sonnet 5.6"),
+        ("b-Q4_K_M.gguf", "Qwen3.5-4B-Q4_K_M"),
+        ("b-Q8_0.gguf", "Qwen3.5-4B-Q8_0"),
+        ("deepseek-chat", "deepseek-chat"),
+    ]));
+    let desk = &stage.desk;
+    assert_eq!(desk.short_name("cloud", "a", true), "Sonnet 5.6");
+    assert_eq!(desk.short_name("cloud", "a", false), "Claude Sonnet 5.6");
+    // How it is stored is all that tells them apart.
+    for (id, name) in [
+        ("b-Q4_K_M.gguf", "Qwen3.5-4B-Q4_K_M"),
+        ("b-Q8_0.gguf", "Qwen3.5-4B-Q8_0"),
+        ("deepseek-chat", "deepseek-chat"),
+        ("not-listed", "not-listed"),
+    ] {
+        assert_eq!(desk.short_name("cloud", id, true), name);
+    }
+    assert_eq!(desk.maker("cloud", "a"), Some(Maker::Claude));
+    assert_eq!(desk.maker("cloud", "deepseek-chat"), Some(Maker::DeepSeek));
+    assert_eq!(desk.maker("cloud", "not-listed"), None);
 }
 
 #[test]
@@ -714,6 +754,7 @@ fn older_messages_come_in_front() {
     let (old, new) = (Uuid::new_v4(), Uuid::new_v4());
     let page = |stage: &Stage, run, has_older| ConversationSnapshot {
         left_out: Vec::new(),
+        plan: None,
         taken_back: None,
         continues: None,
         compactions: Vec::new(),
@@ -893,6 +934,7 @@ fn stored_files_come_with_their_message_and_are_read_once() {
     let message = asked.id;
     let snapshot = ConversationSnapshot {
         left_out: Vec::new(),
+        plan: None,
         taken_back: None,
         continues: None,
         compactions: Vec::new(),

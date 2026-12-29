@@ -45,6 +45,7 @@ fn known() -> (Known, Book) {
             settings: ModelTierSettings::default(),
             profiles: Vec::new(),
             selected_profile_id: None,
+            plan_model: None,
             notice: None,
             refused: false,
         },
@@ -224,6 +225,7 @@ fn a_model_for_a_task_leaves_the_others_alone() {
         },
         profiles: Vec::new(),
         selected_profile_id: None,
+        plan_model: None,
         notice: None,
         refused: false,
     });
@@ -235,6 +237,10 @@ fn a_model_for_a_task_leaves_the_others_alone() {
     assert!(settings.tiers.contains(&own));
     assert_eq!(settings.tier_for(ModelStep::Planning).unwrap().model, "big");
     settings.validate().unwrap();
+
+    // The chat is with "one", so this step stays with the chat's own model.
+    assert!(known.told("models.planning").is_some());
+    assert_eq!(known.told("models.editing"), None);
 
     // The same model for another task needs no second entry.
     pick(&mut book, "models.editing", "two/big");
@@ -254,6 +260,43 @@ fn a_model_for_a_task_leaves_the_others_alone() {
     }
     let settings = tiers(&known.store(&book));
     assert_eq!((settings.tiers, settings.steps.len()), (vec![own], 0));
+}
+
+#[test]
+fn a_model_for_plans_says_who_else_reads_the_chat() {
+    let (mut known, mut book) = known();
+    let choice = |known: &Known| {
+        known
+            .planner()
+            .map(|one| known.model_name(&one.profile_id, &one.model))
+    };
+    assert_eq!(choice(&known), None);
+    book.set("models.plans", Value::is("two/big"), By::Owner)
+        .unwrap();
+    let orders = known.store(&book);
+    let [Order::App(AppCommand::SetPlanModel { model: Some(model) })] = &orders[..] else {
+        panic!("{orders:?}");
+    };
+    assert_eq!(
+        (model.profile_id.as_str(), model.model.as_str()),
+        ("two", "big")
+    );
+    assert_eq!(choice(&known).as_deref(), Some("big"));
+    assert!(known.told("models.plans").is_some());
+    assert_eq!(known.told("models.planning"), None);
+
+    // The provider of the chats reads them anyway.
+    book.set("models.plans", Value::is("one/small"), By::Owner)
+        .unwrap();
+    known.store(&book);
+    assert_eq!(known.told("models.plans"), None);
+    book.set("models.plans", Value::is(""), By::Owner).unwrap();
+    let orders = known.store(&book);
+    assert!(matches!(
+        &orders[..],
+        [Order::App(AppCommand::SetPlanModel { model: None })]
+    ));
+    assert_eq!(choice(&known), None);
 }
 
 #[test]
@@ -368,6 +411,7 @@ fn models_are_offered_with_the_provider_they_belong_to() {
     known.providers = vec![Provider {
         id: "two".into(),
         name: "Two".into(),
+        mark: None,
         selected: false,
         local: false,
         trouble: None,
@@ -380,8 +424,10 @@ fn models_are_offered_with_the_provider_they_belong_to() {
             window: None,
         }],
     }];
-    let all: Vec<_> = known.models().collect();
+    let all: Vec<_> = known.models("models.plans").collect();
     assert_eq!(all, [("two/vendor/gamma".to_owned(), "Gamma", "Two")]);
+    // The chat is with another provider, where a step of its work stays.
+    assert_eq!(known.models("models.editing").count(), 0);
     assert_eq!(chosen(&all[0].0), Some(("two", "vendor/gamma")));
     assert_eq!(known.model_name("two", "vendor/gamma"), "Gamma");
     assert_eq!(known.name_of("vendor/gamma"), "Gamma");

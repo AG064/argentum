@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! The message box, with the model, the thinking level, the permissions and how full
-//! the context is.
+//! The message box: what the next message needs, and one button that talks, sends or stops.
 
-use argentum_view::{desk::Choice, domain::ThinkingMode, panel::Tab};
+use std::time::Duration;
+
+use argentum_view::{
+    desk::Choice,
+    domain::{ThinkingMode, model_tiers::PlanModel},
+    panel::Tab,
+};
 use gpui::{MouseButton, Stateful, uniform_list};
 
 use super::*;
 use crate::{
     field,
+    icons::{brand, icon_at},
     kit::{OnPane, Segments, chip, input, ring, segments, tip},
     settings::mode_warning,
 };
@@ -17,11 +23,23 @@ use crate::{
 /// Longer lists get a field to find a model in.
 const LONG: usize = 10;
 
+/// So long the main button stands still before it opens the microphone or stops a run. A
+/// press that was meant for what stood there before does neither.
+pub(super) const STILL: Duration = Duration::from_millis(500);
+
+/// What the main button of the message box does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Main {
+    Talk,
+    Send,
+    Stop,
+}
+
 /// One line of the list of models. All are as high as each other, so a long list
 /// draws only what is seen.
 enum Entry {
     /// The provider, and why it gave no list.
-    Provider(SharedString, Option<SharedString>),
+    Provider(SharedString, Option<&'static str>, Option<SharedString>),
     Model(String, bool, Choice),
 }
 
@@ -41,21 +59,24 @@ fn short(tokens: u64) -> String {
 }
 
 impl Shell {
-    pub(super) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let live = self.live();
-        let small = narrow(window);
         let compose = &self.desk.compose;
         let written = !compose.text().trim().is_empty() || !compose.files().is_empty();
         let ready = compose.is_ready() && self.blind(cx).is_none();
-        let providers = self.desk.providers();
-        let local = providers.iter().any(|one| one.selected && one.local);
-        let model = self.desk.model_name();
-        let level = (!self.desk.levels().is_empty())
-            .then(|| self.desk.thinking())
-            .filter(|level| *level != ThinkingMode::Off && !small);
         let dictation = self.dictation(cx);
         let writes = dictation.is_none();
+        let main = if live {
+            Main::Stop
+        } else if written || !self.could_listen() {
+            Main::Send
+        } else {
+            Main::Talk
+        };
+        if self.main.get().0 != main {
+            self.main.set((main, cx.background_executor().now()));
+        }
         div()
             .relative()
             .w_full()
@@ -113,63 +134,107 @@ impl Shell {
                     .items_center()
                     .gap(px(2.))
                     .child(self.add_button(cx))
-                    .child(
-                        div()
-                            .relative()
-                            .min_w_0()
-                            .child(
-                                chip(
-                                    "model",
-                                    (model.is_some() && !small).then_some(if local {
-                                        "cpu"
-                                    } else {
-                                        "server"
-                                    }),
-                                    model.unwrap_or_else(|| "Choose a model".to_owned()),
-                                    level.map(ThinkingMode::label),
-                                    true,
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| this.toggle(Open::Models, window, cx),
-                                )),
-                            )
-                            .when(self.open == Some(Open::Models), |slot| {
-                                slot.child(self.over(self.models(cx)))
-                            }),
-                    )
-                    .children(self.desk.mode().map(|mode| {
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(
-                                chip("mode", Some("shield-check"), mode.label(), None, true, cx)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle(Open::Modes, window, cx)
-                                    })),
-                            )
-                            .when(self.open == Some(Open::Modes), |slot| {
-                                slot.child(match self.wanted {
-                                    Some(mode) => {
-                                        self.over(self.wants_mode(mode, cx)).into_any_element()
-                                    }
-                                    None => self.over(self.modes(mode, cx)).into_any_element(),
-                                })
-                            })
-                    }))
                     .child(div().flex_1())
-                    .children(self.meter(cx))
-                    .children(self.speak_buttons(cx))
+                    .child(self.model_chip(cx))
+                    .children(self.dictate_button(cx))
                     .child(div().w(px(4.)))
                     .when(live, |row| row.child(self.stop_button(cx)))
                     .when(live && (written || !writes), |row| {
                         row.child(div().w(px(4.)))
                     })
                     .children(dictation)
-                    .when(writes && (!live || written), |row| {
+                    .when(writes && main == Main::Talk, |row| {
+                        row.child(self.talk_button(cx))
+                    })
+                    .when(writes && (main == Main::Send || written), |row| {
                         row.child(self.send_button(live, ready, cx))
                     }),
             )
+    }
+
+    /// Whether the main button is long enough what it is to take a press.
+    fn is_still(&self, cx: &App) -> bool {
+        let since = self.main.get().1;
+        cx.background_executor().now().duration_since(since) >= self.rests
+    }
+
+    /// The model the next message goes to: the one for plans while it only plans.
+    fn next_model(&self, cx: &App) -> Option<(String, String)> {
+        if let Some(planner) = self.planner(cx) {
+            return Some((planner.profile_id.clone(), planner.model.clone()));
+        }
+        let (profile, model) = self.desk.profile().zip(self.desk.model())?;
+        Some((profile.id.clone(), model.to_owned()))
+    }
+
+    /// Another model than the chat's makes the plan that is asked for next.
+    pub(super) fn planner<'a>(&self, cx: &'a App) -> Option<&'a PlanModel> {
+        let planner = self.settings.read(cx).known().planner();
+        planner.filter(|_| self.desk.plans_first())
+    }
+
+    fn model_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = theme(cx).clone();
+        let next = self.next_model(cx);
+        let mark = next
+            .as_ref()
+            .and_then(|(profile, model)| self.desk.maker(profile, model))
+            .and_then(|maker| brand(maker.mark()));
+        let names = next.as_ref().map(|(profile, model)| {
+            let short = self.desk.short_name(profile, model, mark.is_some());
+            (short, self.desk.name(profile, model))
+        });
+        let level = next
+            .map(|(profile, model)| self.desk.levels_of(&profile, &model))
+            .filter(|levels| !levels.is_empty())
+            .map(|_| self.desk.thinking())
+            .filter(|level| *level != ThinkingMode::Off);
+        let (short, full) = match names {
+            Some((short, full)) => (short, Some(full)),
+            None => ("Choose a model".to_owned(), None),
+        };
+        let open = self.open == Some(Open::Models);
+        div()
+            .relative()
+            .min_w_0()
+            .child(
+                chip(
+                    "model",
+                    mark,
+                    short,
+                    level.map(ThinkingMode::label),
+                    true,
+                    cx,
+                )
+                .text_color(look.text_2)
+                .when_some(full, |chip, full| {
+                    chip.named(full.clone())
+                        .when(!open, |chip| chip.tooltip(tip(full)))
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.toggle(Open::Models, window, cx))),
+            )
+            .when(open, |slot| slot.child(self.over_end(self.models(cx))))
+    }
+
+    /// What the agent may do, which holds for every message.
+    pub(super) fn mode_chip(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let mode = self.desk.mode()?;
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .child(
+                    chip("mode", Some("shield-check"), mode.label(), None, true, cx).on_click(
+                        cx.listener(|this, _, window, cx| this.toggle(Open::Modes, window, cx)),
+                    ),
+                )
+                .when(self.open == Some(Open::Modes), |slot| {
+                    slot.child(match self.wanted {
+                        Some(mode) => self.over(self.wants_mode(mode, cx)).into_any_element(),
+                        None => self.over(self.modes(mode, cx)).into_any_element(),
+                    })
+                }),
+        )
     }
 
     pub(super) fn round(&self, id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
@@ -198,7 +263,27 @@ impl Shell {
             .hover(move |style| style.bg(hover))
             .child(div().size(px(11.)).rounded(px(3.)).bg(look.accent_text))
             .tooltip(tip("Stop (Esc)"))
-            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.is_still(cx) {
+                    this.stop(cx);
+                }
+            }))
+    }
+
+    /// Stands where the button that sends is, while there is nothing to send.
+    fn talk_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = theme(cx).clone();
+        self.round("talk", "Talk", cx)
+            .bg(look.text)
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.88))
+            .child(icon_alone("audio-lines", px(18.), look.canvas))
+            .tooltip(tip("Talk"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.is_still(cx) {
+                    this.talk(cx);
+                }
+            }))
     }
 
     fn send_button(&self, live: bool, ready: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -223,8 +308,49 @@ impl Shell {
             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
     }
 
+    /// The next message only plans.
+    pub(super) fn plans_chip(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        if !self.desk.plans_first() {
+            return None;
+        }
+        let look = theme(cx).clone();
+        Some(
+            chip(
+                "plan-first",
+                Some("list-checks"),
+                "Plan first",
+                None,
+                false,
+                cx,
+            )
+            .flex_none()
+            .aria_description("On. Press to turn it off.")
+            .text_color(look.text)
+            .child(icon_at("x", px(13.), look.text_3))
+            .tooltip(tip("Turn off Plan first"))
+            .on_click(cx.listener(|this, _, _, cx| this.turn_plan_first(cx))),
+        )
+    }
+
+    pub fn turn_plan_first(&mut self, cx: &mut Context<Self>) {
+        self.desk.plan_first(!self.desk.plans_first());
+        self.settle(cx);
+        cx.notify();
+    }
+
+    /// Another model makes the plans.
+    #[cfg(feature = "pictures")]
+    pub fn plan_with_for_picture(&mut self, cx: &mut Context<Self>) {
+        let model = argentum_view::domain::model_tiers::PlanModel {
+            profile_id: "anthropic".into(),
+            model: "claude-sonnet".into(),
+        };
+        let command = argentum_view::domain::AppCommand::SetPlanModel { model: Some(model) };
+        self.pass(argentum_view::desk::Order::App(command), cx);
+    }
+
     /// How much of the model's context the last request filled.
-    fn meter(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn meter(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let look = theme(cx).clone();
         let (used, window) = self.desk.meter()?;
         if !self.is_shown("shown.context-meter", cx) {
@@ -269,6 +395,7 @@ impl Shell {
     /// The models to choose from, narrowed to what is looked for.
     fn entries(&self, cx: &App) -> Vec<Entry> {
         let wanted = self.find.read(cx).text().trim().to_lowercase();
+        let planner = self.planner(cx);
         let mut entries = Vec::new();
         for provider in self.desk.providers() {
             let whole = provider.name.to_lowercase().contains(&wanted);
@@ -281,11 +408,17 @@ impl Shell {
                         || model.id.to_lowercase().contains(&wanted)
                 })
                 .collect();
+            if let Some(planner) = planner {
+                for model in &mut models {
+                    model.picked = planner.profile_id == provider.id && planner.model == model.id;
+                }
+            }
             // The one in use comes first.
             models.sort_by_key(|model| !model.picked);
             let trouble = provider.trouble.map(SharedString::from);
             if !models.is_empty() || (trouble.is_some() && whole) {
-                entries.push(Entry::Provider(provider.name.into(), trouble));
+                let mark = provider.mark.and_then(brand);
+                entries.push(Entry::Provider(provider.name.into(), mark, trouble));
                 let local = provider.local;
                 let id = &provider.id;
                 entries.extend(
@@ -321,7 +454,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.desk.choose_model(provider, model);
+        if self.planner(cx).is_some() {
+            // The chat's own model needs no choice of its own.
+            let own = self.desk.profile().is_some_and(|own| own.id == provider)
+                && self.desk.model() == Some(model);
+            self.settings.update(cx, |settings, cx| {
+                settings.plan_with((!own).then_some((provider, model)), cx);
+            });
+        } else {
+            self.desk.choose_model(provider, model);
+        }
         self.open = None;
         self.settle(cx);
         window.focus(&self.field.focus_handle(cx), cx);
@@ -344,7 +486,11 @@ impl Shell {
                     .collect::<Vec<_>>()
             }),
         );
-        let levels = self.desk.levels();
+        let levels = self
+            .next_model(cx)
+            .map(|(profile, model)| self.desk.levels_of(&profile, &model))
+            .unwrap_or_default();
+        let plans = self.planner(cx).is_some();
         let now = self.desk.thinking();
         let labels: Vec<_> = levels.iter().map(|level| level.label()).collect();
         let level = levels.iter().position(|level| *level == now);
@@ -354,6 +500,16 @@ impl Shell {
             .w(px(360.))
             .p(px(6.))
             .text_size(look.size(13.5))
+            .when(plans, |body| {
+                body.child(
+                    div()
+                        .px(px(9.))
+                        .pt(look.space(4.))
+                        .pb(look.space(6.))
+                        .text_color(look.text_2)
+                        .child("Model for plans"),
+                )
+            })
             .when(finds, |body| {
                 body.child(
                     input(&look)
@@ -412,7 +568,7 @@ impl Shell {
         let look = theme(cx).clone();
         let line = look.space(34.);
         let (provider, local, model) = match entry {
-            Entry::Provider(name, trouble) => {
+            Entry::Provider(name, mark, trouble) => {
                 return div()
                     .w_full()
                     .h(line)
@@ -423,7 +579,16 @@ impl Shell {
                     .gap(px(16.))
                     .text_size(look.size(12.))
                     .text_color(look.text_3)
-                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .children(mark.map(|mark| icon_at(mark, px(13.), look.text_3)))
+                            .child(div().min_w_0().truncate().child(name.clone())),
+                    )
                     .children(trouble.clone().map(|why| {
                         div()
                             .id(("trouble", ix))
@@ -438,6 +603,9 @@ impl Shell {
         };
         let (hover, focus) = (look.hover, look.accent_ink);
         let (id, name) = (model.id.clone(), SharedString::from(model.name.clone()));
+        let mark = self.desk.maker(&provider, &id);
+        let mark = mark.and_then(|maker| brand(maker.mark()));
+        let mark = mark.unwrap_or(if local { "cpu" } else { "server" });
         let note = if model.free {
             Some("Free".to_owned())
         } else {
@@ -460,7 +628,7 @@ impl Shell {
             .when(model.picked, |row| row.bg(look.hover))
             .hover(move |style| style.bg(hover))
             .focus_visible(move |style| style.border_1().border_color(focus))
-            .child(icon(if local { "cpu" } else { "server" }, look.text_2))
+            .child(icon(mark, look.text_2))
             .child(div().flex_1().min_w_0().truncate().child(name))
             .children(note.map(|note| {
                 div()
@@ -540,8 +708,52 @@ impl Shell {
             .children(first)
             .child(div().my(px(5.)).h(px(1.)).bg(look.line))
             .children(more)
+            .child(div().my(px(5.)).h(px(1.)).bg(look.line))
+            .child(self.plan_line(cx))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(cx)));
         floating("modes-open", body, cx)
+    }
+
+    /// A plan before the work, whatever is allowed.
+    fn plan_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = theme(cx).clone();
+        let (hover, focus, on) = (look.hover, look.accent_ink, self.desk.plans_first());
+        let line = "Changes nothing until you start the work";
+        div()
+            .id("plan line")
+            .role(Role::MenuItemCheckBox)
+            .named("Plan first")
+            .aria_description(line)
+            .aria_toggled(on.into())
+            .tab_index(0)
+            .min_h(look.space(46.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(look.round(8.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .focus_visible(move |style| style.border_1().border_color(focus))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(relative(1.35))
+                    .child("Plan first")
+                    .child(
+                        div()
+                            .text_size(look.size(12.))
+                            .text_color(look.text_3)
+                            .child(line),
+                    ),
+            )
+            .when(on, |row| row.child(icon("check", look.text)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open = None;
+                this.turn_plan_first(cx);
+                window.focus(&this.field.focus_handle(cx), cx);
+            }))
     }
 
     pub(super) fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {

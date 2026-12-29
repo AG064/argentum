@@ -23,7 +23,7 @@ use argentum_view::{
         imports::{ImportItemView, ImportOrigin, ImportResultView},
         learning::{LearningCase, LearningState},
         memory::{MemoryAuthor, MemoryNote},
-        model_tiers::ModelTierSettings,
+        model_tiers::{ModelTierSettings, PlanModel},
         modules::ModuleSettings,
         run_budget::RunBudget,
         tool_limits::ToolLimitOverrides,
@@ -73,6 +73,7 @@ pub struct Kept {
     run: RunBudget,
     usage: UsageSettings,
     tiers: ModelTierSettings,
+    planner: Option<PlanModel>,
     preset: Option<String>,
     local: BTreeMap<String, String>,
     keys: BTreeMap<String, bool>,
@@ -269,6 +270,7 @@ impl Kept {
                 ..UsageSettings::default()
             },
             tiers: ModelTierSettings::default(),
+            planner: None,
             preset: None,
             local: BTreeMap::new(),
             keys: BTreeMap::from([("deepseek".into(), true), ("anthropic".into(), true)]),
@@ -488,6 +490,10 @@ impl Kept {
             AppCommand::LoadModelTiers => one(self.tiers_event(profiles)),
             AppCommand::SaveModelTiers { settings } => {
                 self.tiers = settings.clone();
+                one(self.tiers_event(profiles))
+            }
+            AppCommand::SetPlanModel { model } => {
+                self.planner.clone_from(model);
                 one(self.tiers_event(profiles))
             }
             AppCommand::LoadLocalPresets => one(self.presets_event()),
@@ -919,6 +925,7 @@ impl Kept {
                 .iter()
                 .find(|profile| profile.selected)
                 .map(|profile| profile.id.clone()),
+            plan_model: self.planner.clone(),
             notice: None,
             refused: false,
         }
