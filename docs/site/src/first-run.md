@@ -1,48 +1,60 @@
-# First run and the project folder
+# Quickstart
 
-On the first start, Argentum asks three things: which folder to work in, which
-provider to use, and which modules to show. Only the folder is required.
+From the first start to a first change in about five minutes. You need a project folder
+and one of these: a ChatGPT plan, a key for a model provider, or a graphics card with
+8 GB of memory or more for a model of your own.
 
-## 1. Choose the project folder
+## 1. Answer the first questions
 
-![Choosing the project folder on first run](images/first-run-project.png)
+Argentum asks one thing at a time. The picture beside the questions fills in as you go.
+Every page after the first can be skipped, and what you skip is offered again when it is
+needed.
 
-Pick one:
+![Choosing a project folder on the first start](images/start-folder.webp)
 
-- **Open a folder you have**, such as a Git checkout of your project.
-- **Start in a new, empty folder.** Argentum creates an `Argentum` folder in
-  Documents.
-- **Type a path.**
+| Page | What to choose |
+| --- | --- |
+| Folder | **Open a project folder**, or **Start in a new folder**, which makes one in your Documents |
+| Model | A ChatGPT plan, a model on this computer, or a provider with a key. See [choose a model](providers.md) |
+| Permissions | What the agent may do without asking. **Guided** asks before each change and is a good start |
+| Other apps | Servers, skills and commands you already have in Claude Code, Codex or OpenCode. The page is left out when there are none |
+| Look | A theme, the text size, and how much the window shows |
 
-Nothing runs and nothing is saved until you choose. The agent never works in the
-folder the app was started from, such as its install folder. File tools stay
-inside the folder you choose.
+The agent works inside the folder you chose. It never uses the folder that Argentum is
+installed in.
 
-To change it later, open Settings > Workspace.
+![Choosing what the agent may do without asking](images/start-permissions.webp)
 
-On Android this step is skipped: the app starts in its own folder. See
-[install on Android](install/android.md) to use a shared folder.
+## 2. Ask for something small
 
-## 2. Choose a provider
+Type into the message box and press Enter, for example:
 
-![Choosing a provider on first run](images/first-run-provider.png)
+```text
+What does this project do, and how do I run its tests?
+```
 
-The short list shows the tested providers, local llama.cpp and a custom server.
-**Show all providers** opens the rest. If the provider needs a key, Argentum asks
-for it next. See [choose and add a provider](providers.md).
+Reading files needs no permission, so the answer comes without a question. While the
+agent works you see each step. Afterwards the steps fold into one line above the answer.
 
-**Continue without a provider** skips this step. You can add one later in
-Settings > Providers.
+## 3. Let it change a file
 
-## 3. Pick modules, or skip
+```text
+Add a test for an empty input file and run it.
+```
 
-New projects start in the Minimal set: a conversation, the model chooser and the
-approval prompt. You can pick a larger set now or go straight to the conversation.
-See [modules](modules.md).
+In Guided, the agent asks before it edits a file and before it runs a command. Read what
+it shows and choose **Allow once**, **Always allow** or **Deny**.
 
-## Send a first message
+![A question before a command runs](images/approval.webp)
 
-Type a request in the composer, for example "Summarize what this project does".
-Reading files inside the folder is allowed by default. When the agent wants to
-change a file or run a command, it asks first. See
-[project policy and approvals](policy-and-approvals.md).
+## 4. Look at the result
+
+Under the answer stands a card with every file that changed. **Review** opens the
+differences, and **Restore** puts a file back. See [review and undo](changes.md).
+
+## Next
+
+- [Find your way around](window.md) the window.
+- [Permissions and approvals](policy-and-approvals.md): fewer questions without giving
+  everything away.
+- To see these pages again: **Settings > General > Set up again**.

@@ -139,9 +139,9 @@ Argentum works in its own private folder by default. Other apps cannot see it.
 
 To work in a folder other apps can also open, such as one under Documents:
 
-1. Open the list of chats, tap the project at the top and tap Open a project folder.
-   The first time, Argentum asks for All files access and opens Android's screen for it.
-   Turn it on and come back.
+1. Tap **Argentum** at the top of the list of chats, then **Open another folder**. The
+   folder under the message box leads there too. The first time, Argentum asks for All
+   files access and opens Android's screen for it. Turn it on and come back.
 2. Pick a folder in the internal storage. Argentum opens it at once.
 
 With All files access on, Android lets the Argentum app read and change every

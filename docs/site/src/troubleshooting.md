@@ -2,80 +2,77 @@
 
 ## Windows warns when I run the installer
 
-The Windows files are not code signed yet. In the SmartScreen dialog, choose
-**More info**, then **Run anyway**. To check the file first, compare
-`Get-FileHash FILE` with `SHA256SUMS.txt` from the same release.
+The Windows files are not signed yet. Choose **More info**, then **Run anyway**. To check
+the file first, compare `Get-FileHash FILE` with the line in `SHA256SUMS.txt` from the same
+release.
 
-## The window is blank
+## A message says that Argentum cannot open its window
 
-The app draws with the CPU by default. If you changed the renderer, or a graphics
-driver misbehaves, set the `SLINT_BACKEND` environment variable to choose another
-renderer, or remove it to go back to the default.
+Update the driver of your graphics card and restart the computer. The command line works
+without a window: `argentum chat`.
 
-## "The local model add-on is not installed"
+## "Argentum is already open"
 
-llama.cpp is selected, but the add-on is not installed. Install it in
-Settings > Providers > Local models, or run `argentum local install-runtime`, or pick another provider. See
-[run a local model](local-models.md).
+Only one Argentum can use the data at a time, and `argentum chat` in a terminal counts too.
+Close the other one and try again.
 
-## Requests stop with `spend_limit_reached`
+## Nothing answers
 
-The provider reached the monthly token limit you set. Raise or clear the limit in
-the Usage panel. See [compaction and budgets](compaction-and-budgets.md).
+The row above the message box says why, with a button that helps:
 
-## Argentum does not know how much this model can hold
+| It says | What to do |
+| --- | --- |
+| Connect a model to start | [Add a provider](providers.md) or get a [local model](local-models.md) |
+| A provider has no key | **Add the key** |
+| A local model is not running | **Start** |
+| The provider did not accept the key | Replace the key in **Settings > Models**, on the page of the provider |
+| The balance is not enough | Top up at the provider, or choose another model |
+| Your monthly limit is reached | Raise **Monthly limit** on the page of the provider |
 
-The warning means no context size is known for the model. Argentum takes the size from
-a built-in table for known models, and from the provider's model list when it reports one.
-If neither gives a size, set it yourself in Settings > Providers > **Budget and context**, or
-with `argentum provider budget PROFILE_ID --limits TOTAL,INPUT,MAX_OUTPUT,REQUESTED_OUTPUT,UNCERTAINTY`.
-A size you set by hand always wins. See [compaction and budgets](compaction-and-budgets.md).
+## Argentum asks how much the model can hold
 
-## The model says the context is full, or replies get worse in a long session
+Neither the provider nor Argentum knows it. The number is in the documentation of the
+model, often as "context window".
 
-Compact the session: Settings > Diagnostics > Context > **Compact**, or `/compact`
-in the terminal. Or start a new session. See
-[compaction and budgets](compaction-and-budgets.md).
+## Answers get worse in a long chat
+
+Press **Summarize now** in the **Context** tab of the side panel, or begin a new chat. See
+[long chats and limits](compaction-and-budgets.md).
 
 ## A goal stopped
 
-The goal card, or `argentum goal status --json`, names the reason, such as
-`goal_budget_exhausted` or `goal_deadline_exceeded`. See [goals](goals.md).
+Its row says why. See [goals](goals.md).
 
-## `approval_required` from `argentum serve`
+## A server or skill does not turn on
 
-The JSONL server cannot approve anything. Approve the action in the app or in
-`argentum chat`. See [the JSONL server](jsonl-server.md).
+Its page in the Marketplace says what is missing, such as Node.js or a key. If its program
+or text changed since you agreed to it, Argentum shows the new one and asks again.
 
-## "Another copy is open"
+## After a crash
 
-Only one Argentum process can use a project's data at a time. Close the other copy.
-If the app did not close cleanly, the next start recovers by itself once it has
-proven the previous copy is gone. It records the interrupted work, retires its
-approvals, pauses goals and replays nothing.
+Argentum looks after itself at the next start: what was interrupted is marked, open
+questions are closed, goals pause, and nothing is repeated by itself. If a file change was
+cut off, the **Changes** tab offers to put the file back.
 
-## On Android, the app opened its own folder instead of mine
+## On Android, it opened its own folder instead of mine
 
-All files access was turned off, or the folder was deleted. Turn All files access
-back on in Android settings and choose the folder again under Settings > Workspace.
+The access to all files was turned off, or the folder is gone. Turn the access on in the
+settings of Android and open the folder again under **Settings > General > Projects**.
 
-## Check the whole setup
-
-From a terminal:
+## Check everything at once
 
 ```powershell
 argentum doctor --workspace $ws --database $db --json
 ```
 
-It is read-only and contacts nothing. Each failed check says what is missing.
+It only reads, contacts nothing, and says what is missing.
 
 ## Report a problem
 
-1. Settings > About > **Export this session** writes the session as JSON, with
-   saved keys and known secret values removed. Read it before you share it.
-2. Open an [issue on GitHub](https://github.com/AG064/argentum/issues), or write to
-   contact@ag064.eu.
+**Settings > General > Help > Report a problem** opens a form on GitHub with the version and
+your system, and nothing else. You send it there. **Export** in the menu of a chat writes
+the chat into a file with keys and known secrets left out. Read it before you share it.
 
-Security problems go through the private process in the
-[security policy](https://github.com/AG064/argentum/blob/development/SECURITY.md),
-not a public issue.
+You can also write to contact@ag064.eu. Security problems go through the private way in the
+[security policy](https://github.com/AG064/argentum/blob/development/SECURITY.md), not a
+public issue.

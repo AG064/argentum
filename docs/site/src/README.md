@@ -2,33 +2,32 @@
 
 Argentum is an AI coding agent that runs on your own computer or phone, with the
 model you choose. It reads your project, edits files and runs commands, and it asks
-before it does anything your project's rules do not allow.
+before it does anything your permissions do not allow.
 
-These pages are short, task-based guides. Each one takes a few minutes and ends
-with something working. The full reference guides stay in the repository, and
-every page here links to the one it builds on.
+Each page here covers one task, takes a few minutes, and ends with something that
+works.
 
-![The Argentum desktop app with a conversation](images/minimal-chat.png)
+![The Argentum window with a chat](images/chat.webp)
 
 ## Start here
 
-1. Install Argentum on [Windows](install/windows.md) or [Android](install/android.md).
-2. [Choose a project folder](first-run.md) on the first run.
-3. [Add a provider](providers.md), or [run a local model](local-models.md).
-4. Read [project policy and approvals](policy-and-approvals.md) so you know what
-   the agent can do without asking.
+1. Install Argentum on [Windows](install/windows.md), [Linux](install/linux.md) or
+   [Android](install/android.md).
+2. Follow the [quickstart](first-run.md) from the first start to a first change.
+3. Read [permissions and approvals](policy-and-approvals.md), so you know what the agent
+   can do without asking.
 
 ## Then
 
-- Give a longer task a [goal](goals.md) with limits.
-- Keep long sessions small with [compaction and budgets](compaction-and-budgets.md).
-- Turn on the [modules](modules.md) you want, such as Git diff or Usage.
-- [Pair your phone](pairing.md) with your computer.
-- Script Argentum with [the command line](cli.md) and [the JSONL server](jsonl-server.md).
+- [Run a model on your own computer](local-models.md), with nothing sent anywhere.
+- Set a [goal](goals.md) for longer work, with limits it cannot pass.
+- Open the [Marketplace](modules.md) for web search, GitHub, voice, skills and themes.
+- Let the agent make [widgets](widgets.md) for what you want to keep an eye on.
+- [Pair your phone](pairing.md), or use [the command line](cli.md) in scripts.
 
 If something goes wrong, see [troubleshooting](troubleshooting.md).
 
 ## This site does not track you
 
-There are no analytics, cookies, web fonts or scripts from other hosts on this
-site. See [about this site](about-this-site.md).
+There are no analytics, cookies, web fonts or scripts from other hosts here. See
+[about this site](about-this-site.md).

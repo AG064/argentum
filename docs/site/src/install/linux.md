@@ -19,28 +19,29 @@ Fedora 36, and an X11 or Wayland desktop.
 
 | File | What it is |
 | --- | --- |
-| `argentum_0.1.10_amd64.deb` | The desktop app (`argentum-desktop`) and the command-line agent (`argentum`), for Debian and Ubuntu |
-| `Argentum-0.1.10-linux-x64.tar.gz` | The desktop app without installing |
-| `argentum-genesis-0.1.10-linux-x64.tar.gz` | Only the command-line agent |
+| `argentum_0.2.0_amd64.deb` | The desktop app (`argentum-desktop`) and the command-line agent (`argentum`), for Debian and Ubuntu |
+| `Argentum-0.2.0-linux-x64.tar.gz` | The desktop app without installing |
+| `argentum-genesis-0.2.0-linux-x64.tar.gz` | Only the command-line agent |
 
 On Debian or Ubuntu:
 
 ```sh
-sudo apt install ./argentum_0.1.10_amd64.deb
+sudo apt install ./argentum_0.2.0_amd64.deb
 ```
 
 Then start Argentum from your app menu, or run `argentum-desktop`. On other
 systems, unpack a tarball and run the program inside it.
 
-Provider keys are kept in the Linux kernel key store, in memory only: a restart
-clears them. Set the provider's key variable, such as `DEEPSEEK_API_KEY`, if you
-want a key kept.
+Keys of providers are kept in the key store of the Linux kernel, in memory only, so a
+restart clears them. Set the variable of the provider, such as `DEEPSEEK_API_KEY`, if you
+want a key to stay.
 
 ## What is different from Windows
 
-The local model add-on, desktop control and installing updates from the app are
-Windows-only for now. The app still tells you when a new version is out, so
-download the new files yourself. The full list is in
+These are there on Windows only for now: models that Argentum runs itself, voice, computer
+use, code checks, MCP servers that run as a program, and frosted or glass panels. A model
+from LM Studio, Ollama or llama-server works. **Check for updates** tells you about a new
+version, and you download it yourself. The full list is in
 [the support matrix](https://github.com/AG064/argentum/blob/development/docs/SUPPORT_MATRIX.md#linux).
 
-Then continue with [first run and the project folder](../first-run.md).
+Then continue with the [quickstart](../first-run.md).

@@ -1,61 +1,67 @@
-# Project policy and approvals
+# Permissions and approvals
 
-Each project has a saved policy. It decides what the agent may do, and it is
-checked on every action. Nothing the model writes, no prompt, tool result or web
-page, and no module can change it or add to it.
+Your permissions decide what the agent may do. They are saved for each project and
+checked on every action. Nothing the model writes, no web page and no module can change
+them or add to them.
 
-## Pick an approval mode
+## Choose a mode
 
-Open Settings > Permissions and choose a mode under **Approval mode**. The current
-mode is also shown next to the model in the composer.
+Click the permissions under the message box, or open **Settings > Permissions**.
 
-![The Permissions page in Settings](images/settings-permissions.png)
+![The permissions of a project](images/permissions.webp)
 
 | Mode | What it does |
 | --- | --- |
-| Observe | Reading and fixed read-only Git operations only |
-| Guided | Asks before every command and every change. The default |
-| Supervised | Asks before risky commands and changes |
-| Automatic | Runs workspace tools without asking. Starting other programs still asks |
-| Verification | Reading, editing and the fixed verification runners you chose. Other programs still ask |
-| Developer | Every tool, and every module you turned on, without asking. File tools stay in the workspace |
-| Full Access | Every tool, and every module you turned on, without folder limits or prompts |
-| Custom | What you get when you turn a tool on yourself. Runs what is on without asking |
+| Observe | Reads, changes nothing |
+| Guided | Asks before each change and each command. The default |
+| Automatic | Changes files in the project without asking. Asks for commands, the network and other apps |
+| Full access | Asks nothing and reaches everything your account can reach |
 
-Only you can choose Full Access, Developer or Custom, in the app or at the local command line. Paired
-devices and scripts cannot. Operating-system permissions still apply.
+**More modes** has three others: Supervised asks when something is risky, Verification
+edits files and runs the checks you approved, and Developer asks nothing but keeps files
+in the project.
 
-## Answer an approval
+Full access and Developer need a second yes, because commands then run without anybody
+looking at them first. Only you can choose a mode, at the computer or phone Argentum runs
+on. Paired devices and scripts cannot.
 
-When the agent wants to do something the mode does not allow on its own, the
-approval prompt opens. It shows the exact action, its target and why it is needed.
+## Answer a question
 
-![An approval prompt](images/approval.png)
+When something needs your yes, the question stands above the message box. It shows
+exactly what will happen: the whole command, the difference in a file, or the address.
 
-1. Read the action and target. For a shell command, the full command is shown, with
-   hidden control characters written out.
-2. Pick how far the approval reaches, for example **Once** or **This session**.
+![A question before a command runs](images/approval.webp)
 
-   ![Approval scopes on a phone](images/phone-approval-scopes.png)
+| Answer | What it covers |
+| --- | --- |
+| Allow once | This one action |
+| Always allow | Exactly this command, website or tool, in this project, from now on |
+| The arrow beside it | Everything of the same kind in this run or in this chat, for example every command |
+| Deny | The action does not run. The agent is told and goes on without it |
 
-3. Press **Approve once** (or **Approve** for a wider scope), or **Reject** to
-   refuse.
+- A changed command, argument or address asks again.
+- The question never takes the keyboard while you type.
+- You can look at another chat first. A chat that waits for you is marked in the sidebar.
 
-An approval covers the exact action it was given for. A changed command, argument
-or path needs a new one. The approval prompt always shows above everything else
-and cannot be hidden or restyled by the agent.
+## See and take back what you allowed
 
-## Take a grant back
+**Settings > Permissions > Always allowed** lists every standing yes by project, with
+when it was last used. Search it, filter it, and revoke one, all of a program, or all of
+a project. **Undo** is offered each time.
 
-Settings > Permissions lists the grants you have given under **Active approvals**.
-Revoke any of them there.
+![What is always allowed](images/always-allowed.webp)
 
-## What stays fixed in every mode
+## Turn a single tool off
 
-- File tools stay inside the project folder. Paths that leave it, or pass through
-  a symbolic link, are refused.
-- The agent has no general network tool. It reaches the network only through
-  the provider you chose.
-- Git has no push, merge, rebase, reset, tag or remote commands.
+**Settings > Permissions > Every tool** has a switch for each tool. Turning one off never
+takes a question away. Turning one on yourself makes a mode of your own, **Custom**, in
+which what is on runs without asking. **Back to Guided** ends it.
 
-See the [security model](security.md) for the full picture.
+## What holds in every mode
+
+- File tools stay inside the project folder, except in Full access.
+- The agent cannot change your permissions, your keys, your limits or your paired
+  devices.
+- Turning on a module gives it no permission. What it does still follows the mode.
+
+More detail is in the [security model](security.md).

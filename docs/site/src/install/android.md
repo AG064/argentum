@@ -7,13 +7,13 @@ distributed as an APK from GitHub, not from Google Play.
 
 1. On the phone, open the
    [latest release](https://github.com/AG064/argentum/releases/latest) and
-   download `Argentum-0.1.10-android-arm64.apk`.
+   download `Argentum-0.2.0-android-arm64.apk`.
 2. Open the file. When Android asks, allow your browser or file manager to install
    apps.
 3. Start Argentum. It opens in its own private folder, so there is no project
    folder to choose.
-4. Pick a provider and paste its key, or pick **OpenAI compatible** to use a model
-   server on your computer. See [choose and add a provider](../providers.md).
+4. Choose a provider and paste its key, or choose **Your own server** to use a model on
+   your computer. See [choose a model](../providers.md).
 
 ![Argentum on a phone](../images/phone-chat.png)
 
@@ -22,7 +22,7 @@ distributed as an APK from GitHub, not from Google Play.
 By default the agent works in the app's own folder, which other apps cannot see.
 To work in a folder such as one under Documents:
 
-1. Open Settings > Workspace and tap **Turn on in Android settings**. Turn on All
+1. Open **Settings > General > Projects** and tap **Turn on in Android settings**. Turn on All
    files access for Argentum and come back.
 2. Tap **Choose folder** and pick a folder under Internal storage, or type a path
    such as `/storage/emulated/0/Documents/my-app`.
@@ -34,8 +34,8 @@ storage and anything under `Android/` are refused.
 
 ## Good to know
 
-- The local model add-on is not in the Android app. Use a hosted provider, or a
-  model server on your computer over your local network.
+- Argentum runs no models on the phone itself. Use a provider, or a model server on your
+  computer in the same network.
 - Shell commands run with the phone's built-in shell, with the same approvals as
   on Windows. Scripts in shared storage run as `sh script.sh`.
 - To check the APK signer, run `apksigner verify --print-certs FILE`.

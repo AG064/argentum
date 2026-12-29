@@ -2,11 +2,9 @@
 <!-- Copyright (C) 2026 AG064 -->
 # Model marketplace
 
-Status: on the development branch for Windows desktop, not released. The
-interface is a minimal first version. The interface revamp is planned for 0.2.0.
+Status: on Windows, in the app and in the terminal.
 
-Settings > Providers has a "Model marketplace (Hugging Face)" section under the
-local model add-on. It finds GGUF models on Hugging Face and downloads one into
+**Search Hugging Face** in the Marketplace finds GGUF models there and downloads one into
 the same model folder the add-on uses, `<data>/models/`. Any GGUF there can be
 chosen as the llama.cpp model, and starting it asks for approval as before.
 
@@ -98,8 +96,8 @@ sends a report itself.
    Nothing else is in it. The repository is known for files downloaded from the
    marketplace (recorded in `<data>/models/marketplace-sources.json`) and for
    the add-on's models. For any other file no report is offered.
-   In the 0.2.0 window this is on the row of the running model under Settings >
-   Models > This computer, and "Share" shows the report. In the terminal it is in the
+   In the window this is on the row of the running model under Settings > Models >
+   Local models, and "Share" shows the report. In the terminal it is in the
    list of models in `argentum chat`.
 4. "Open report on GitHub" opens a prefilled new issue on the Argentum
    repository in your browser. You submit it there, or close the tab. "Close"
