@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use argentum_view::say;
 use argentum_view::{
     domain::{AppCommand, UI_COLOR_TOKENS, UiColor, UiPreferences, widgets::WidgetPlace},
-    palette::{from_hsv, hex, readings, theme as made_of, to_hsv},
+    palette::{from_hsv, hex, readings, theme as made_of, to_hsv, token_label},
     settings::{By, Place, SETTINGS, Value, themes},
 };
 use gpui::{
@@ -42,38 +42,6 @@ const THREE: [(&str, &str, [u32; 6]); 3] = [
         [0xD2202E, 0xC8C8CE, 0x2F8F7B, 0xC4762B, 0x4A78DB, 0x8B66CC],
     ),
 ];
-
-/// What people call each colour.
-fn token_label(token: &str) -> &'static str {
-    match token {
-        "canvas" => tr!("Background"),
-        "sidebar" => tr!("Sidebar"),
-        "surface" => tr!("Panels"),
-        "raised" => tr!("Raised panels"),
-        "overlay" => tr!("Menus"),
-        "code-bg" => tr!("Code background"),
-        "hover" => tr!("Under the pointer"),
-        "pressed" => tr!("Chosen"),
-        "border" => tr!("Lines"),
-        "border-strong" => tr!("Strong lines"),
-        "text" => tr!("Text"),
-        "text-2" => tr!("Second text"),
-        "text-3" => tr!("Quiet text"),
-        "silver" => tr!("Silver"),
-        "accent" => tr!("Accent"),
-        "accent-hover" => tr!("Accent under the pointer"),
-        "accent-text" => tr!("Text on accent"),
-        "accent-ink" => tr!("Links"),
-        "ok" => tr!("Good"),
-        "warn" => tr!("Needs you"),
-        "danger" => tr!("Problem"),
-        "diff-add-text" => tr!("Added text"),
-        "diff-add-bg" => tr!("Added lines"),
-        "diff-del-text" => tr!("Removed text"),
-        "diff-del-bg" => tr!("Removed lines"),
-        _ => tr!("Other"),
-    }
-}
 
 const SETS: [(&str, &[&str]); 3] = [
     (said!("Minimal"), &["reasoning"]),

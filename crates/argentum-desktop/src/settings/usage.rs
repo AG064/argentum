@@ -281,7 +281,7 @@ impl Settings {
                 continue;
             }
             if let Some(balance) = &account.balance {
-                rows.push(self.fact(account.name.clone(), balance.remaining.clone(), cx));
+                rows.push(self.fact(account.name.clone(), say::amount(&balance.remaining), cx));
             }
             for window in &account.windows {
                 let label = format!("{}, {}", account.name, say::allowance(window));

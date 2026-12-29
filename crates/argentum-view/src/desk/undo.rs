@@ -14,7 +14,7 @@ use argentum_domain::{
 };
 
 use super::{trouble::plain, Desk, Order};
-use crate::turn::Problem;
+use crate::{say::of_core, turn::Problem};
 
 #[derive(Default)]
 pub(super) struct Undos {
@@ -95,7 +95,7 @@ impl Desk {
         };
         self.undos.asked.remove(call_id);
         self.notice = Some(Problem {
-            text: plain(&format!("not undone: {why}")),
+            text: tr!("Not undone. {why}", why = of_core(&plain(why))),
             act: None,
         });
         self.dirty.head = true;

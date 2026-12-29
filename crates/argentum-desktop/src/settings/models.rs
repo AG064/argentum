@@ -318,7 +318,7 @@ impl Settings {
                     div()
                         .text_size(theme(cx).size(13.))
                         .text_color(theme(cx).text_2)
-                        .child(balance.remaining),
+                        .child(say::amount(&balance.remaining)),
                     cx,
                 )
                 .into_any_element(),

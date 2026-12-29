@@ -825,7 +825,7 @@ impl Shell {
         }
         if let Some(balance) = left.balance.filter(|one| !one.short.is_empty()) {
             let more = match balance.lines.is_empty() {
-                true => balance.remaining,
+                true => say::amount(&balance.remaining),
                 false => {
                     let lines = balance.lines.iter().map(|line| say::of_account(line));
                     lines.collect::<Vec<_>>().join(", ")
@@ -833,7 +833,7 @@ impl Shell {
             };
             lines.push((
                 tr!("Balance").to_owned(),
-                balance.short,
+                say::amount(&balance.short),
                 String::new(),
                 None,
                 tr!("Balance with {label}: {more}", label = profile.label, more),

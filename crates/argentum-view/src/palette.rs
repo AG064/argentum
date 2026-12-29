@@ -180,6 +180,38 @@ pub fn theme(background: UiColor, text: UiColor, accent: UiColor) -> BTreeMap<St
     all
 }
 
+/// What people call each colour.
+pub fn token_label(token: &str) -> &'static str {
+    match token {
+        "canvas" => tr!("Background"),
+        "sidebar" => tr!("Sidebar"),
+        "surface" => tr!("Panels"),
+        "raised" => tr!("Raised panels"),
+        "overlay" => tr!("Menus"),
+        "code-bg" => tr!("Code background"),
+        "hover" => tr!("Under the pointer"),
+        "pressed" => tr!("Chosen"),
+        "border" => tr!("Lines"),
+        "border-strong" => tr!("Strong lines"),
+        "text" => tr!("Text"),
+        "text-2" => tr!("Second text"),
+        "text-3" => tr!("Quiet text"),
+        "silver" => tr!("Silver"),
+        "accent" => tr!("Accent"),
+        "accent-hover" => tr!("Accent under the pointer"),
+        "accent-text" => tr!("Text on accent"),
+        "accent-ink" => tr!("Links"),
+        "ok" => tr!("Good"),
+        "warn" => tr!("Needs you"),
+        "danger" => tr!("Problem"),
+        "diff-add-text" => tr!("Added text"),
+        "diff-add-bg" => tr!("Added lines"),
+        "diff-del-text" => tr!("Removed text"),
+        "diff-del-bg" => tr!("Removed lines"),
+        _ => tr!("Other"),
+    }
+}
+
 /// How well the three colours read once the theme is worked out.
 pub struct Reading {
     pub label: &'static str,

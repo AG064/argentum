@@ -16,7 +16,7 @@ use argentum_domain::{
 
 use crate::{
     follow::called,
-    say::{self, Said},
+    say::{self, of_step, Said},
     turn::{took, Call, Look, Outcome},
 };
 
@@ -159,7 +159,7 @@ fn named(call: &Call, whole: bool) -> (Sort, String) {
         ),
         Call::Edit(path) => (Sort::Editing, tr!("Edit {what}", what = end(path))),
         Call::Help(title) => (Sort::Other, tr!("Helper: {what}", what = title)),
-        Call::Check(what) => (Sort::Other, what.clone()),
+        Call::Check(what) => (Sort::Other, of_step(what)),
         Call::Other(name, detail) if detail.is_empty() => (Sort::Other, name.clone()),
         Call::Other(name, detail) => (Sort::Other, format!("{name}, {detail}")),
     }

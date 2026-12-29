@@ -11,6 +11,7 @@ use argentum_domain::{
 };
 
 use super::{trouble::plain, Desk, Order, Problem};
+use crate::say::of_core;
 
 /// Where the open chat works, where that is worth a word.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,7 +186,7 @@ impl Desk {
             _ => return false,
         }
         self.notice = Some(Problem {
-            text: plain(why),
+            text: of_core(&plain(why)),
             act: None,
         });
         self.dirty.head = true;

@@ -79,11 +79,11 @@ fn what_stays_as_it_is_says_why() {
     for (why, said) in [
         (
             "it is not the last commit any more",
-            "Not undone: it is not the last commit any more.",
+            "Not undone. It is not the last commit any more.",
         ),
         (
             "Git refused: the branch is checked out",
-            "Not undone: Git refused: the branch is checked out.",
+            "Not undone. Git refused: the branch is checked out.",
         ),
     ] {
         stage.desk.undo(commit.call_id);

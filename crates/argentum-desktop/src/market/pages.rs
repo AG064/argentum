@@ -477,7 +477,9 @@ impl Market {
             .gap_y(px(12.))
             .child(title);
         if small {
-            head.child(tabs).child(find.w_full())
+            let row = div().w_full().flex().items_center().gap(px(6.));
+            head.child(tabs)
+                .child(row.child(find.flex_1()).child(self.adder(true, cx)))
         } else {
             head.child(find.w(px(240.)).h(look.space(33.))).child(tabs)
         }
@@ -530,19 +532,23 @@ impl Market {
             .items_center()
             .gap(px(6.))
             .children(kinds)
-            .child(div().flex_1())
-            .child(
-                if small {
-                    icon_button("add-own", "plus", tr!("Add your own"), cx)
-                } else {
-                    quiet("add-own", tr!("Add your own"), cx)
-                }
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let skill = this.kind == Some(Kind::Skill);
-                    this.open_sheet(Sheet::Add { skill }, window, cx);
-                })),
-            )
+            // Beside the search where the window is narrow.
+            .when(!small, |row| {
+                row.child(div().flex_1()).child(self.adder(false, cx))
+            })
             .into_any_element()
+    }
+
+    fn adder(&self, small: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        if small {
+            icon_button("add-own", "plus", tr!("Add your own"), cx)
+        } else {
+            quiet("add-own", tr!("Add your own"), cx)
+        }
+        .on_click(cx.listener(|this, _, window, cx| {
+            let skill = this.kind == Some(Kind::Skill);
+            this.open_sheet(Sheet::Add { skill }, window, cx);
+        }))
     }
 
     fn discover(&self, small: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
