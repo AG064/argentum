@@ -25,7 +25,7 @@ fn until(desk: &mut Desk, what: &str, is: impl Fn(&mut Desk) -> bool) {
     let began = Instant::now();
     while !is(desk) {
         assert!(
-            began.elapsed() < Duration::from_secs(60),
+            began.elapsed() < Duration::from_secs(180),
             "waited for {what}: {:?}",
             desk.shell(|shell, _, cx| {
                 let said = shell.chat().read(cx).everything();

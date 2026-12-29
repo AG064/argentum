@@ -288,6 +288,11 @@ jobs:
         with:
           workspaces: crates/argentum-desktop
           cache-on-failure: true
+      - name: Start the shell once
+        # The first start on a fresh runner takes over a minute, longer than a widget waits.
+        run: |
+          $first = Measure-Command { powershell.exe -NoProfile -NonInteractive -Command exit; cmd.exe /C exit }
+          "The first start took $([int]$first.TotalSeconds) s"
       - name: Check, lint and test the window
         run: |
           cargo fmt --check
