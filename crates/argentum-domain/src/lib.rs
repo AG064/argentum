@@ -1903,6 +1903,9 @@ pub struct ConversationSnapshot {
     /// What the last step back took, while it can come back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_back: Option<session_work::TakenBack>,
+    /// Where the session stands while its messages make a plan first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<session_work::ChatPlan>,
     /// The session this one goes on from. Its messages come first here, with its id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues: Option<session_work::Continues>,
@@ -3020,6 +3023,12 @@ pub enum AppCommand {
         run_id: RunId,
         left_out: bool,
     },
+    /// Whether messages in this session make a plan first. A run that plans changes
+    /// nothing, whatever the permissions are, and its reply is the plan.
+    SetPlanFirst {
+        session_id: SessionId,
+        on: bool,
+    },
     SelectSession {
         session_id: SessionId,
     },
@@ -3460,6 +3469,11 @@ pub enum AppCommand {
     /// setting; it changes which model answers, never what is allowed.
     SaveModelTiers {
         settings: model_tiers::ModelTierSettings,
+    },
+    /// The model that makes plans in this project, or the chat's own. Unlike a tier it
+    /// can be on another provider, which then reads the chat.
+    SetPlanModel {
+        model: Option<model_tiers::PlanModel>,
     },
     RefreshGitStatus,
     LoadGitFileDiff {
@@ -4039,6 +4053,8 @@ pub enum AppEvent {
         /// The profile runs use now. Only tiers on it apply inside a run.
         #[serde(default)]
         selected_profile_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan_model: Option<model_tiers::PlanModel>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notice: Option<String>,
         #[serde(default)]

@@ -813,6 +813,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             skill,
             images,
             files,
+            plan,
             final_result,
             answer_schema,
             answer_schema_sha256,
@@ -873,6 +874,20 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                 let request_id = "run-1".to_owned();
                 let client = host.client();
                 let owner = host.local_handle();
+                if let Some(plan) = plan {
+                    let session = host
+                        .workspace_snapshot()?
+                        .active_session_id
+                        .ok_or("This project has no session yet.")?;
+                    match plan {
+                        PlanStep::First => owner.plan_first(session, true)?,
+                        PlanStep::Start => {
+                            if !owner.accept_plan(session)? {
+                                return Err("This session has no plan to carry out. Make one with --plan.".into());
+                            }
+                        }
+                    }
+                }
                 let mut events = client.subscribe();
                 if json {
                     let mut stdout = tokio::io::stdout();
@@ -1604,6 +1619,7 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                         | SessionAction::Archive { session_id, .. }
                         | SessionAction::Back { session_id, .. }
                         | SessionAction::BringBack { session_id }
+                        | SessionAction::PlanFirst { session_id, .. }
                         | SessionAction::FromModel { session_id, .. } => *session_id,
                     };
                     if let SessionAction::Work { session_id } = action {
@@ -1653,6 +1669,21 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                                 let count = host.local_handle().bring_back(session_id)?;
                                 if !json {
                                     println!("Brought back {}.", messages(count));
+                                }
+                                host.inspect_session(session_id)?
+                            }
+                            SessionAction::PlanFirst { session_id, on } => {
+                                host.inspect_session(session_id)?;
+                                host.local_handle().plan_first(session_id, on)?;
+                                if !json {
+                                    println!(
+                                        "{}",
+                                        if on {
+                                            "The next messages of this session only plan."
+                                        } else {
+                                            "The next messages of this session start the work."
+                                        }
+                                    );
                                 }
                                 host.inspect_session(session_id)?
                             }
@@ -7842,6 +7873,8 @@ enum Arguments {
         skill: Option<String>,
         images: Vec<std::path::PathBuf>,
         files: Vec<std::path::PathBuf>,
+        /// It only plans, or carries out the plan that is there.
+        plan: Option<PlanStep>,
         final_result: bool,
         answer_schema: Option<String>,
         answer_schema_sha256: Option<argentum_domain::Sha256Digest>,
@@ -8529,8 +8562,19 @@ enum SkillAction {
     Inspect { name: String },
 }
 
+/// What a run has to do with a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlanStep {
+    First,
+    Start,
+}
+
 #[derive(Debug)]
 enum SessionAction {
+    PlanFirst {
+        session_id: argentum_domain::SessionId,
+        on: bool,
+    },
     Inspect {
         session_id: argentum_domain::SessionId,
     },
@@ -8811,6 +8855,7 @@ where
     let mut json = false;
     let mut probe_local = false;
     let mut final_result = false;
+    let mut plan = None;
     let mut prompt = None;
     let mut result_run_id = None;
     let mut skill = None;
@@ -8822,6 +8867,7 @@ where
     let mut session_action = None;
     let mut session_id = None;
     let mut session_target = None;
+    let mut session_plan = None;
     let mut session_title = None;
     let mut session_run: Option<argentum_domain::RunId> = None;
     let mut session_query = String::new();
@@ -9195,6 +9241,16 @@ where
                     &values, index, "--file",
                 )?));
             }
+            step @ ("--plan" | "--start-work") if command == "run" => {
+                if plan.is_some() {
+                    return Err("--plan and --start-work are one choice".into());
+                }
+                plan = Some(if step == "--plan" {
+                    PlanStep::First
+                } else {
+                    PlanStep::Start
+                });
+            }
             "--final-result" if command == "run" => {
                 if final_result {
                     return Err("--final-result may be supplied only once".into());
@@ -9338,6 +9394,7 @@ where
                                 | "bring-back"
                                 | "leave-out"
                                 | "include"
+                                | "plan"
                                 | "ask"
                         )
                     )
@@ -9362,6 +9419,14 @@ where
                     "the message is named by its run ID; argentum session work SESSION_ID lists them"
                         .to_owned()
                 })?);
+            }
+            value @ ("on" | "off")
+                if command == "session"
+                    && session_action.as_deref() == Some("plan")
+                    && session_target.is_some()
+                    && session_plan.is_none() =>
+            {
+                session_plan = Some(value == "on");
             }
             value
                 if command == "session"
@@ -9723,6 +9788,9 @@ where
         "run" if final_result && (associated_goal.is_some() || skill.is_some()) => {
             Err("--final-result supports ordinary tasks only".into())
         }
+        "run" if plan.is_some() && (final_result || associated_goal.is_some()) => {
+            Err("--plan and --start-work cannot be combined with --final-result or --goal".into())
+        }
         "run" if answer_schema.is_some() && !final_result => {
             Err("--answer-schema requires --final-result".into())
         }
@@ -9731,12 +9799,18 @@ where
         }
         "run" => Ok(Arguments::Run {
             options,
-            prompt: prompt.ok_or_else(|| "run requires a prompt".to_owned())?,
+            prompt: prompt
+                .or_else(|| {
+                    let carry_out = argentum_domain::session_work::CARRY_OUT_PLAN;
+                    (plan == Some(PlanStep::Start)).then(|| carry_out.to_owned())
+                })
+                .ok_or_else(|| "run requires a prompt".to_owned())?,
             json,
             goal_id: associated_goal,
             skill,
             images,
             files,
+            plan,
             final_result,
             answer_schema,
             answer_schema_sha256,
@@ -10352,10 +10426,15 @@ where
                         },
                     }
                 }
+                Some("plan") if session_title.is_none() => SessionAction::PlanFirst {
+                    session_id: target,
+                    on: session_plan
+                        .ok_or_else(|| "session plan requires SESSION_ID and on or off".to_owned())?,
+                },
                 Some("bring-back") if session_title.is_none() => SessionAction::BringBack {
                     session_id: target,
                 },
-                _ => return Err("session requires 'select ID', 'inspect ID', 'work ID', 'title ID TITLE', 'pin ID', 'unpin ID', 'archive ID', 'unarchive ID', 'back ID RUN_ID', 'bring-back ID', 'leave-out ID RUN_ID', 'include ID RUN_ID', 'ask ID QUESTION', or 'fork ID --title TITLE'".into()),
+                _ => return Err("session requires 'select ID', 'inspect ID', 'work ID', 'title ID TITLE', 'pin ID', 'unpin ID', 'archive ID', 'unarchive ID', 'back ID RUN_ID', 'bring-back ID', 'leave-out ID RUN_ID', 'include ID RUN_ID', 'plan ID on|off', 'ask ID QUESTION', or 'fork ID --title TITLE'".into()),
             };
             Ok(Arguments::SessionOrganize { options, action, json })
         }
@@ -11611,6 +11690,8 @@ argentum doctor [--probe-local] [OPTIONS]\n  \
 argentum commands [--json]\n  \
 argentum serve [OPTIONS]\n  \
 argentum run [OPTIONS] [--goal GOAL_ID] --prompt TEXT [--skill NAME]\n  \
+argentum run --plan --prompt TEXT [OPTIONS]  (makes a plan and changes nothing)\n  \
+argentum run --start-work [--prompt TEXT] [OPTIONS]  (carries out the plan of the session)\n  \
 argentum run --final-result [--answer-schema RELATIVE_FILE] --prompt TEXT [OPTIONS]\n  \
 argentum result RUN_ID [OPTIONS]\n  \
 argentum diagnostics RUN_ID [--json] [OPTIONS]\n  \
@@ -11662,6 +11743,7 @@ argentum session fork SOURCE_SESSION_ID --title TITLE [--through RUN_ID] [OPTION
 argentum session back SESSION_ID RUN_ID [OPTIONS]  (takes a message and everything after it back)\n  \
 argentum session bring-back SESSION_ID [OPTIONS]  (undoes the last step back)\n  \
 argentum session leave-out|include SESSION_ID RUN_ID [OPTIONS]  (whether the model reads a message)\n  \
+argentum session plan SESSION_ID on|off [OPTIONS]  (whether its messages only plan)\n  \
 argentum session ask SESSION_ID QUESTION [--json] [OPTIONS]  (answers from the session, which stays as it is)\n  \
 argentum session export SESSION_ID [--database PATH] [--out FILE]\n  \
 argentum goal status [OPTIONS]\n  \
@@ -13100,6 +13182,32 @@ mod tests {
                 .expect("a fork at a message"),
             Arguments::SessionFork { through: Some(run), .. } if run.to_string() == run_id
         ));
+        for (word, plans) in [("on", true), ("off", false)] {
+            assert!(matches!(
+                parse_args(["session", "plan", session_id, word]).expect("session plan"),
+                Arguments::SessionOrganize {
+                    action: SessionAction::PlanFirst { on, .. },
+                    ..
+                } if on == plans
+            ));
+        }
+        assert!(parse_args(["session", "plan", session_id]).is_err());
+        assert!(matches!(
+            parse_args(["run", "--plan", "--prompt", "Look"]).expect("a plan"),
+            Arguments::Run {
+                plan: Some(PlanStep::First),
+                ..
+            }
+        ));
+        assert!(parse_args(["run", "--plan"]).is_err());
+        assert!(matches!(
+            parse_args(["run", "--start-work"]).expect("the work"),
+            Arguments::Run { plan: Some(PlanStep::Start), prompt, .. }
+                if prompt == argentum_domain::session_work::CARRY_OUT_PLAN
+        ));
+        for wrong in ["--plan", "--final-result"] {
+            assert!(parse_args(["run", "--start-work", wrong]).is_err());
+        }
         for (action, left_out) in [("leave-out", true), ("include", false)] {
             assert!(matches!(
                 parse_args(["session", action, session_id, run_id]).expect("a message"),

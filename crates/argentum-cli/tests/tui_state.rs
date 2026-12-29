@@ -151,6 +151,7 @@ fn domain_events_render_session_stream_tools_and_approvals() {
     }));
     state.apply_event(AppEvent::ConversationSnapshotLoaded(ConversationSnapshot {
         left_out: Vec::new(),
+        plan: None,
         taken_back: None,
         continues: None,
         compactions: Vec::new(),

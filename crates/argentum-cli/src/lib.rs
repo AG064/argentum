@@ -2962,6 +2962,21 @@ impl LocalCommandHandle {
         session_export::export_from_store(self.runtime.store(), secrets, session)
     }
 
+    /// Whether the next messages of a session only plan. It holds when this returns, so
+    /// a message that is sent after it cannot start the work by mistake.
+    pub fn plan_first(
+        &self,
+        session: argentum_domain::SessionId,
+        on: bool,
+    ) -> Result<(), HostError> {
+        Ok(self.runtime.set_plan_first(session, on)?)
+    }
+
+    /// Ends the planning of a session, if it has a plan that can be carried out.
+    pub fn accept_plan(&self, session: argentum_domain::SessionId) -> Result<bool, HostError> {
+        Ok(self.runtime.accept_plan(session)?)
+    }
+
     /// Takes the message that started `run` back, and everything after it.
     pub fn go_back(
         &self,
@@ -3261,6 +3276,21 @@ impl InProcessClient {
             .compact_context(session, operation, deactivate)
             .await?)
     }
+    /// Whether the next messages of a session only plan. It holds when this returns, so
+    /// a message that is sent after it cannot start the work by mistake.
+    pub fn plan_first(
+        &self,
+        session: argentum_domain::SessionId,
+        on: bool,
+    ) -> Result<(), HostError> {
+        Ok(self.runtime.set_plan_first(session, on)?)
+    }
+
+    /// Ends the planning of a session, if it has a plan that can be carried out.
+    pub fn accept_plan(&self, session: argentum_domain::SessionId) -> Result<bool, HostError> {
+        Ok(self.runtime.accept_plan(session)?)
+    }
+
     pub fn set_compact_percent(&self, percent: u8) -> Result<(), HostError> {
         Ok(self.runtime.set_compact_percent(percent)?)
     }

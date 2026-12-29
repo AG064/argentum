@@ -196,12 +196,14 @@ impl RuntimeService {
             .into_iter()
             .map(|profile| (profile.id, profile.label))
             .collect();
+        let plan_model = self.store.plan_model(self.project_id)?;
         let (notice, refused) =
             notice.map_or((None, false), |(text, refused)| (Some(text), refused));
         self.publish_transient(AppEvent::ModelTiersLoaded {
             settings,
             profiles,
             selected_profile_id,
+            plan_model,
             notice,
             refused,
         });

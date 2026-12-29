@@ -383,7 +383,11 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
   telemetry; nothing installs without your approval, and installing grants
   nothing.
 - **Plan and work models:** one model plans the task and another carries it
-  out, beyond the model tiers in 0.1.5.
+  out, beyond the model tiers in 0.1.5. Done: "Plan first" under the permissions,
+  `/plan on` in `argentum chat` and `argentum run --plan` make messages that only
+  read and answer with a plan. "Start work", `/plan go` or `argentum run --start-work`
+  carries it out. The model for plans can be on another provider, which then receives
+  the conversation. Only the owner can choose it.
 - **Context control:** compact with a note on what to keep, summarize from or up
   to a chosen message, and set where compaction starts for each model.
 - **Recaps:** a short summary of a session without compacting it, and one when

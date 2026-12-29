@@ -367,3 +367,39 @@ async fn what_was_taken_back_or_left_out_reaches_no_request_and_no_summary() {
         assert!(refused.to_string().contains("wait for it first"));
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_with_its_own_model_is_summarized_too() {
+    let session = session(64_000, 1).await;
+    let runtime = &session.runtime;
+    let profile = runtime
+        .store
+        .selected_provider_profile(runtime.project_id)
+        .unwrap()
+        .unwrap();
+    let models = [profile.model.as_str(), "other"].map(|id| DomainProviderModel {
+        id: id.into(),
+        label: id.into(),
+        context_window_tokens: Some(64_000),
+        ..DomainProviderModel::default()
+    });
+    runtime
+        .replace_profile_model_contexts(&profile, &models)
+        .unwrap();
+    runtime.set_compact_percent(50).unwrap();
+    runtime
+        .dispatch(AppCommand::SetSessionModel {
+            session_id: runtime.session_id(),
+            model: Some("other".into()),
+        })
+        .await
+        .unwrap();
+    for turn in 0..60 {
+        say(&session, format!("turn {turn} {}", "context ".repeat(400))).await;
+        assert_eq!(last_request(&session).model, "other");
+        if session.summaries.load(Ordering::SeqCst) > 0 {
+            return;
+        }
+    }
+    panic!("never summarized");
+}

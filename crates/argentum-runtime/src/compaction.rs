@@ -1440,11 +1440,7 @@ impl RuntimeService {
         let mut attempt = 1_u8;
         let mut waited = Duration::ZERO;
         let (text_result, usage, _invalid_usage, accounting) = loop {
-            if self
-                .store
-                .selected_provider_profile(self.project_id)?
-                .as_ref()
-                != Some(profile)
+            if !self.route_is_current(exclude_run, profile, budget)?
                 || self.providers.resolve_capabilities(profile)?.identity
                     != admitted_capabilities.identity
                 || self.context_system_for_policy(
@@ -1861,12 +1857,7 @@ impl RuntimeService {
                 &self.instruction_policy()?,
                 exclude_run.map(|run_id| (session, Some(run_id))),
             )? != base.system.clone().unwrap_or_default()
-                || self
-                    .store
-                    .selected_provider_profile(self.project_id)?
-                    .as_ref()
-                    != Some(profile)
-                || self.store.model_budget(self.project_id, profile)?.as_ref() != Some(budget)
+                || !self.route_is_current(exclude_run, profile, budget)?
             {
                 return Err(RuntimeError::ContextCompaction(
                     "profile, policy or instructions changed",
@@ -1958,8 +1949,7 @@ impl RuntimeService {
                 &self.instruction_policy()?,
                 exclude_run.map(|run_id| (session, Some(run_id))),
             )? != base.system.clone().unwrap_or_default()
-                || self.store.selected_provider_profile(self.project_id)?.as_ref() != Some(profile)
-                || self.store.model_budget(self.project_id, profile)?.as_ref() != Some(budget)
+                || !self.route_is_current(exclude_run, profile, budget)?
             {
                 return Err(RuntimeError::ContextCompaction("profile, policy or instructions changed"));
             }

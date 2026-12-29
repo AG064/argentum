@@ -74,8 +74,9 @@ fn footer_row(state: &TuiState, hint: &str, columns: usize) -> Row {
     } else {
         state.model.as_str()
     };
+    let short = argentum_domain::model_names::short_model_name(model, false);
     let mut left = Row::default();
-    left.push(model, Tone::Muted);
+    left.push(short.as_deref().unwrap_or(model), Tone::Muted);
     left.push(" \u{00b7} ", Tone::Faint);
     let full_access = state.permission_mode.to_ascii_lowercase().contains("full");
     left.push(
@@ -86,6 +87,10 @@ fn footer_row(state: &TuiState, hint: &str, columns: usize) -> Row {
             Tone::Muted
         },
     );
+    if state.plans_first() {
+        left.push(" \u{00b7} ", Tone::Faint);
+        left.push("plan first", Tone::Muted);
+    }
     if let Some((session, used, usable)) = state.context_use {
         if Some(session) == state.active_session_id && usable > 0 {
             left.push(" \u{00b7} ", Tone::Faint);
