@@ -15,7 +15,7 @@ use gpui::{Context, SharedString};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::{
-    chat::Mark,
+    chat::{Mark, ModelName},
     sample::{Script, Stage},
 };
 
@@ -252,7 +252,10 @@ impl Shell {
         let desk = &self.desk;
         let one = |ix: usize| {
             let entry = desk.entries().get(ix)?;
-            let name = SharedString::from(desk.name(&entry.profile, &entry.model));
+            let name = ModelName {
+                short: desk.short_name(&entry.profile, &entry.model, false).into(),
+                full: desk.name(&entry.profile, &entry.model).into(),
+            };
             Some((desk.turn(ix)?, name))
         };
         self.chat.update(cx, |chat, cx| {

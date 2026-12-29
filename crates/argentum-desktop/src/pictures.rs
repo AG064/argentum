@@ -394,6 +394,11 @@ fn planned(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_chat(chat, cx);
 }
 
+/// Where the chat stands, above the message box.
+fn recap(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.recap_for_picture(cx);
+}
+
 /// The message box with nothing in it, with a message, and while the agent works.
 fn box_empty(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_session(1, cx);
@@ -1419,6 +1424,9 @@ const SCENES: &[Scene] = &[
     ),
     scene("box-large", "argentum", 2., (900., 500.), box_empty),
     scene("box-small", "argentum", 1.5, (400., 700.), planned),
+    scene("recap-dark", "argentum", 1., WIDE, recap),
+    scene("recap-light", "silver", 1.5, WIDE, recap),
+    scene("recap-small", "argentum", 1.5, (400., 700.), recap),
     scene("planned-dark", "argentum", 1., WIDE, planned),
     scene("planned-light", "silver", 1., WIDE, planned),
     scene("planned-switch", "argentum", 1.5, WIDE, plan_switch),

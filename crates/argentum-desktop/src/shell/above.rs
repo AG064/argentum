@@ -34,6 +34,7 @@ impl Shell {
         );
         rows.extend(self.elsewhere(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.speaking(&look, cx).map(IntoElement::into_any_element));
+        rows.extend(self.recap(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.goal_row(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.plan(&look, cx).map(IntoElement::into_any_element));
         rows.extend(
@@ -265,6 +266,56 @@ impl Shell {
                             cx.notify();
                         })),
                 ),
+        )
+    }
+
+    /// Where the chat stands, until the next message.
+    fn recap(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let writes = self.desk.writes_recap();
+        let text = self.desk.recap().map(SharedString::from);
+        if !writes && text.is_none() {
+            return None;
+        }
+        let words = text.clone().unwrap_or_else(|| "Writing a recap".into());
+        let line = look.size(13. * 1.45);
+        Some(
+            self.bar(look)
+                .items_start()
+                .py(look.space(9.))
+                .child(
+                    // Beside the first line of the text.
+                    div()
+                        .flex_none()
+                        .h(line)
+                        .flex()
+                        .items_center()
+                        .child(icon("align-left", look.text_2)),
+                )
+                .child(
+                    div()
+                        .id("recap")
+                        .role(Role::Status)
+                        .named("Recap")
+                        .aria_value(words.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .max_h(line * 8.)
+                        .overflow_y_scroll()
+                        .line_height(line)
+                        .when(writes, |body| body.text_color(look.text_2))
+                        .child(words),
+                )
+                .children(text.map(|_| {
+                    div().flex_none().h(line).flex().items_center().child(
+                        icon_button("close recap", "x", "Dismiss", cx).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.desk.close_recap();
+                                this.settle(cx);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                })),
         )
     }
 

@@ -39,6 +39,7 @@ mod moved;
 mod panel;
 mod planning;
 mod reader;
+mod recap;
 mod rewind;
 mod search;
 mod status;

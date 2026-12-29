@@ -25,6 +25,7 @@ use argentum_view::{
         memory::{MemoryAuthor, MemoryNote},
         model_tiers::{ModelTierSettings, PlanModel},
         modules::ModuleSettings,
+        recap::RecapAfter,
         run_budget::RunBudget,
         tool_limits::ToolLimitOverrides,
         usage_settings::{ModelPrice, UsageSettings, UsageSourceConfig},
@@ -74,6 +75,7 @@ pub struct Kept {
     usage: UsageSettings,
     tiers: ModelTierSettings,
     planner: Option<PlanModel>,
+    recap_after: RecapAfter,
     preset: Option<String>,
     local: BTreeMap<String, String>,
     keys: BTreeMap<String, bool>,
@@ -271,6 +273,7 @@ impl Kept {
             },
             tiers: ModelTierSettings::default(),
             planner: None,
+            recap_after: RecapAfter::default(),
             preset: None,
             local: BTreeMap::new(),
             keys: BTreeMap::from([("deepseek".into(), true), ("anthropic".into(), true)]),
@@ -490,6 +493,10 @@ impl Kept {
             AppCommand::LoadModelTiers => one(self.tiers_event(profiles)),
             AppCommand::SaveModelTiers { settings } => {
                 self.tiers = settings.clone();
+                one(self.tiers_event(profiles))
+            }
+            AppCommand::SetRecapAfter { after } => {
+                self.recap_after = *after;
                 one(self.tiers_event(profiles))
             }
             AppCommand::SetPlanModel { model } => {
@@ -926,6 +933,7 @@ impl Kept {
                 .find(|profile| profile.selected)
                 .map(|profile| profile.id.clone()),
             plan_model: self.planner.clone(),
+            recap_after: self.recap_after,
             notice: None,
             refused: false,
         }
