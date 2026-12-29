@@ -10,7 +10,7 @@ use gpui::{MouseButton, Stateful, uniform_list};
 use super::*;
 use crate::{
     field,
-    kit::{Segments, chip, input, ring, segments, tip},
+    kit::{OnPane, Segments, chip, input, ring, segments, tip},
     settings::mode_warning,
 };
 
@@ -60,11 +60,13 @@ impl Shell {
             .relative()
             .w_full()
             .max_w(look.chat_width)
-            .rounded(look.round(16.))
-            .bg(look.metal(look.surface))
+            .stands_on(look.writing(), look.round(16.))
             .border_1()
-            .border_color(look.line_strong)
+            .border_color(look.rim())
             .shadow(look.floating())
+            .block_mouse_except_scroll()
+            // The window does not see a press on what blocks the mouse.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.closed = None))
             .capture_action(cx.listener(|this, _: &field::Up, _, cx| {
                 if this.slash_move(-1, cx) {
                     cx.stop_propagation();
@@ -403,7 +405,7 @@ impl Shell {
                 )
             })
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(cx)));
-        floating("models-open", div().child(body), cx)
+        floating("models-open", body, cx)
     }
 
     fn model_line(&self, ix: usize, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -539,7 +541,7 @@ impl Shell {
             .child(div().my(px(5.)).h(px(1.)).bg(look.line))
             .children(more)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(cx)));
-        floating("modes-open", div().child(body), cx)
+        floating("modes-open", body, cx)
     }
 
     pub(super) fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {

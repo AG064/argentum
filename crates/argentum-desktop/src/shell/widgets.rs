@@ -25,7 +25,7 @@ use gpui::{Bounds, ElementId, Hsla, PathBuilder, Point, Stateful, canvas};
 use super::{ask::press, *};
 use crate::{
     icons::icon_at,
-    kit::{bar, button_for, quiet, tip},
+    kit::{OnPane, bar, button_for, quiet, tip},
     theme::{Theme, trust},
 };
 
@@ -52,10 +52,9 @@ impl Render for Carried {
             .w(px(FLOATS))
             .px(px(14.))
             .py(px(9.))
-            .rounded(look.round(12.))
-            .bg(look.overlay)
+            .stands_on(look.float(), look.round(12.))
             .border_1()
-            .border_color(look.line_strong)
+            .border_color(look.rim())
             .shadow(look.floating())
             .opacity(0.92)
             .font_family(look.ui.clone())
@@ -509,8 +508,7 @@ impl Shell {
                     }
                 }))
             });
-            return floating("widget places", div().child(body.children(places)), cx)
-                .into_any_element();
+            return floating("widget places", body.children(places), cx).into_any_element();
         }
         let before = self
             .desk
@@ -570,7 +568,7 @@ impl Shell {
                     })),
             )
             .children(self.made_in(kept, &look, cx));
-        floating("widget menu", div().child(body), cx).into_any_element()
+        floating("widget menu", body, cx).into_any_element()
     }
 
     /// The chat it was made in, which it opens.
@@ -994,7 +992,13 @@ impl Shell {
                 .w(px(148.))
                 .p(px(8.))
                 .flex()
-                .child(zone.flex_1().bg(look.overlay).shadow(look.floating())),
+                .child(
+                    zone.flex_1()
+                        .stands_on(look.float(), look.round(12.))
+                        .border_1()
+                        .border_color(look.rim())
+                        .shadow(look.floating()),
+                ),
         )
     }
 
@@ -1116,7 +1120,7 @@ impl Shell {
                         }
                     }))
                     .child(self.widget_card(kept, Some(320.), cx));
-                self.over(floating("widget peek", div().child(body), cx))
+                self.over(floating("widget peek", body, cx))
                     .into_any_element()
             });
             let number = self
@@ -1179,17 +1183,18 @@ impl Shell {
         for kept in self.at(WidgetPlace::Floating, cx) {
             let (x, y) = kept.at.unwrap_or((960, 40));
             let (x, y) = (f32::from(x) / 1000., f32::from(y) / 1000.);
-            let card = self
-                .widget_card(&kept, Some(320.), cx)
+            let card = div()
                 .occlude()
                 .w(px(FLOATS))
-                .px(px(14.))
-                .pt(look.space(7.))
-                .pb(look.space(12.))
-                .rounded(look.round(12.))
-                .bg(look.overlay)
+                .stands_on(look.float(), look.round(12.))
+                .child(
+                    self.widget_card(&kept, Some(320.), cx)
+                        .px(px(14.))
+                        .pt(look.space(7.))
+                        .pb(look.space(12.)),
+                )
                 .border_1()
-                .border_color(look.line_strong)
+                .border_color(look.rim())
                 .shadow(look.floating());
             layers.push(
                 div()

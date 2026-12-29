@@ -46,7 +46,8 @@ pub enum MarketEvent {
     /// A module went off with what needs it. It can be taken back.
     Off(SharedString),
     /// Puts on a theme, by name.
-    Wear(SharedString),
+    /// A theme, and its name.
+    Wear(&'static str, SharedString),
     Settings(Place),
     /// Asks how a model of this computer would start, by its file.
     Start(String),
@@ -385,7 +386,9 @@ impl Market {
     }
 
     fn wear(&self, item: &Item, cx: &mut Context<Self>) {
-        cx.emit(MarketEvent::Wear(item.name.clone().into()));
+        if let Some(theme) = item.preset {
+            cx.emit(MarketEvent::Wear(theme, item.name.clone().into()));
+        }
     }
 
     /// Starts a model, or a chat with it once it runs. Without what runs it, that is

@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod behind;
 mod chat;
 mod field;
 mod files;
@@ -73,6 +74,7 @@ fn main() {
     gpui_platform::application()
         .with_assets(icons::Assets)
         .run(move |cx| {
+            behind::is_there();
             prepare(cx, &UiPreferences::default());
             let options = options(cx);
             let opened = cx.open_window(options, |window, cx| {

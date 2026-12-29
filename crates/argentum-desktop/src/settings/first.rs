@@ -235,7 +235,7 @@ impl Settings {
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(48.))
+                    .h(px(crate::shell::HEAD))
                     .pl(px(16.))
                     .flex()
                     .items_center()

@@ -521,3 +521,28 @@ fn the_top_of_a_chat_asks_for_what_stood_before() {
         "{sent:?}"
     );
 }
+
+#[test]
+fn every_setting_stands_on_the_page_that_the_search_names() {
+    use argentum_view::settings::{Book, SETTINGS};
+    let mut desk = Desk::new();
+    let mut places: Vec<Place> = Vec::new();
+    for setting in SETTINGS {
+        if !places.contains(&setting.place) {
+            places.push(setting.place);
+        }
+    }
+    let book = Book::default();
+    for place in places.into_iter().filter(|place| book.has_place(*place)) {
+        desk.page(place);
+    }
+    let missing: Vec<_> = SETTINGS
+        .iter()
+        .filter(|setting| book.is_shown(setting) && book.has_place(setting.place))
+        .map(|setting| setting.id)
+        // It has pictures in place of a row.
+        .filter(|id| *id != "look.theme")
+        .filter(|id| !crate::settings::DRAWN.with_borrow(|drawn| drawn.contains(id)))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}

@@ -25,8 +25,8 @@ use argentum_domain::{
         WRITE_BYTES_MIN,
     },
     usage_settings::MAX_CURRENCY_CHARS,
-    UiDensity, UiPanelSide, UiPatch, UiPreferences, UI_CHAT_WIDTH_RANGE, UI_FONT_PERCENT_RANGE,
-    UI_RADIUS_PERCENT_RANGE,
+    UiBackdrop, UiDensity, UiMaterial, UiPanelSide, UiPanes, UiPatch, UiPreferences, UiPreset,
+    UI_CHAT_WIDTH_RANGE, UI_FONT_PERCENT_RANGE, UI_PRESETS, UI_RADIUS_PERCENT_RANGE,
 };
 
 /// A page, or a page inside one.
@@ -412,11 +412,64 @@ pub const SETTINGS: &[Setting] = &[
         "dark light colors colours",
         Kind::Choice(&[
             ("argentum", "Argentum"),
+            ("silver", "Silver"),
+            ("liquid-glass", "Liquid Glass"),
+            ("liquid-glass-light", "Liquid Glass Light"),
+            ("mica", "Mica"),
+            ("mica-light", "Mica Light"),
             ("obsidian", "Obsidian"),
             ("graphite", "Graphite"),
             ("ember", "Ember"),
-            ("silver", "Silver"),
+            ("catppuccin-mocha", "Catppuccin Mocha"),
+            ("catppuccin-latte", "Catppuccin Latte"),
+            ("tokyo-night", "Tokyo Night"),
+            ("dracula", "Dracula"),
+            ("nord", "Nord"),
+            ("one-dark", "One Dark"),
+            ("gruvbox", "Gruvbox"),
+            ("rose-pine", "Ros\u{e9} Pine"),
+            ("rose-pine-dawn", "Ros\u{e9} Pine Dawn"),
+            ("everforest", "Everforest"),
+            ("kanagawa", "Kanagawa"),
+            ("solarized-dark", "Solarized Dark"),
+            ("solarized-light", "Solarized Light"),
+            ("github-light", "GitHub Light"),
         ]),
+    ),
+    // Only our renderer for Windows can blur, so elsewhere this would do nothing.
+    #[cfg(windows)]
+    setting(
+        "look.panels",
+        Appearance,
+        "Style",
+        "Panels",
+        "material glass frosted blur transparent",
+        Kind::Choice(&[
+            ("solid", "Solid"),
+            ("frosted", "Frosted"),
+            ("glass", "Glass"),
+        ]),
+    ),
+    setting(
+        "look.background",
+        Appearance,
+        "Style",
+        "Background",
+        "backdrop wallpaper mica desktop gradient",
+        Kind::Choice(&[
+            ("plain", "Plain"),
+            ("colors", "Colors"),
+            #[cfg(windows)]
+            ("desktop", "Desktop"),
+        ]),
+    ),
+    setting(
+        "look.panes",
+        Appearance,
+        "Style",
+        "Sidebar and side panel",
+        "floating cards edge layout",
+        Kind::Choice(&[("separate", "Separate"), ("joined", "Edge to edge")]),
     ),
     setting(
         "look.text-size",
@@ -1174,6 +1227,13 @@ pub enum Refused {
     Owner,
 }
 
+/// The themes that can be shown here. Only Windows shows the desktop behind a window.
+pub fn themes() -> impl Iterator<Item = &'static UiPreset> {
+    UI_PRESETS
+        .iter()
+        .filter(|preset| cfg!(windows) || preset.style.backdrop != UiBackdrop::Desktop)
+}
+
 /// The appearance value a setting stands for.
 pub fn read_look(look: &UiPreferences, id: &str) -> Value {
     let amount = |value: u16| Value::Amount(Some(i64::from(value)));
@@ -1190,6 +1250,9 @@ pub fn read_look(look: &UiPreferences, id: &str) -> Value {
             UiPanelSide::Right => "right",
         }),
         "look.bubbles" => Value::On(look.user_bubbles),
+        "look.panels" => Value::is(look.style().material.id()),
+        "look.background" => Value::is(look.style().backdrop.id()),
+        "look.panes" => Value::is(look.style().panes.id()),
         "look.calm" => Value::On(look.reduced_motion),
         _ => Value::is(""),
     }
@@ -1226,6 +1289,9 @@ pub fn look_patch(id: &str, value: &Value) -> Option<UiPatch> {
             })
         }
         "look.bubbles" => patch.user_bubbles = Some(value.on()),
+        "look.panels" => patch.material = Some(UiMaterial::from_id(value.word())?),
+        "look.background" => patch.backdrop = Some(UiBackdrop::from_id(value.word())?),
+        "look.panes" => patch.panes = Some(UiPanes::from_id(value.word())?),
         "look.calm" => patch.reduced_motion = Some(value.on()),
         _ => return None,
     }
@@ -1268,6 +1334,16 @@ pub fn look_change(from: &UiPreferences, to: &UiPreferences) -> Option<UiPatch> 
         user_bubbles,
         reduced_motion,
     );
+    let (was, is) = (from.style(), to.style());
+    if was.material != is.material {
+        patch.material = Some(is.material);
+    }
+    if was.backdrop != is.backdrop {
+        patch.backdrop = Some(is.backdrop);
+    }
+    if was.panes != is.panes {
+        patch.panes = Some(is.panes);
+    }
     (patch != UiPatch::default()).then_some(patch)
 }
 
@@ -1289,9 +1365,45 @@ pub enum By {
 #[derive(Clone, Debug, PartialEq)]
 enum Before {
     Value(&'static str, Value),
-    /// The theme and the colours changed in it.
-    Colors(String, BTreeMap<String, String>),
+    Theme(Worn),
 }
+
+/// The theme, the colours changed in it and the style chosen instead of its own.
+#[derive(Clone, Debug, PartialEq)]
+struct Worn {
+    preset: String,
+    colors: BTreeMap<String, String>,
+    material: Option<UiMaterial>,
+    backdrop: Option<UiBackdrop>,
+    panes: Option<UiPanes>,
+}
+
+impl Worn {
+    fn of(look: &UiPreferences) -> Self {
+        Self {
+            preset: look.preset.clone(),
+            colors: look.colors.clone(),
+            material: look.material,
+            backdrop: look.backdrop,
+            panes: look.panes,
+        }
+    }
+
+    fn patch(self) -> UiPatch {
+        let all = self.colors.into_iter();
+        UiPatch {
+            preset: Some(self.preset),
+            colors: all.map(|(token, color)| (token, Some(color))).collect(),
+            material: self.material,
+            backdrop: self.backdrop,
+            panes: self.panes,
+            ..UiPatch::default()
+        }
+    }
+}
+
+/// The settings a theme brings values for.
+const STYLE: [&str; 3] = ["look.panels", "look.background", "look.panes"];
 
 /// One change, newest last.
 #[derive(Clone, Debug, PartialEq)]
@@ -1313,8 +1425,6 @@ pub struct Book {
     modules: Vec<String>,
     /// Only these pages are there, when it is not empty.
     places: Vec<Place>,
-    /// Themes that were added, with their colours.
-    themes: Vec<(String, BTreeMap<String, String>)>,
     changes: Vec<Change>,
     /// What was read. The first value of a setting is no change.
     read: BTreeSet<&'static str>,
@@ -1343,27 +1453,6 @@ impl Book {
 
     pub fn has_module(&self, id: &str) -> bool {
         self.modules.iter().any(|module| module == id)
-    }
-
-    /// The themes that were added, so that their colours have a name.
-    pub fn set_themes(&mut self, themes: Vec<(String, BTreeMap<String, String>)>) {
-        self.themes = themes;
-    }
-
-    pub fn themes(&self) -> &[(String, BTreeMap<String, String>)] {
-        &self.themes
-    }
-
-    pub fn theme_colors(&self, name: &str) -> Option<&BTreeMap<String, String>> {
-        let theme = self.themes.iter().find(|(known, _)| known == name);
-        theme.map(|(_, colors)| colors)
-    }
-
-    /// The added theme whose colours are in use.
-    pub fn added_theme(&self) -> Option<&str> {
-        let is = |colors: &BTreeMap<String, String>| *colors == self.look.colors;
-        let theme = self.themes.iter().find(|(_, colors)| is(colors));
-        theme.map(|(name, _)| name.as_str())
     }
 
     /// Whether a page is there: some belong to a module.
@@ -1396,11 +1485,14 @@ impl Book {
             if !self.read.insert("look") {
                 if before.preset != look.preset || before.colors != look.colors {
                     let now = self.theme_name();
-                    let before = Before::Colors(before.preset.clone(), before.colors.clone());
-                    self.adopted("Theme", name, now, by, before);
+                    self.adopted("Theme", name, now, by, Before::Theme(Worn::of(&before)));
                 }
+                let other = before.preset != look.preset;
                 let all = SETTINGS.iter().filter(|setting| {
-                    setting.id.starts_with("look.") && setting.id != "look.theme"
+                    setting.id.starts_with("look.")
+                        && setting.id != "look.theme"
+                        // These came with the theme.
+                        && !(other && STYLE.contains(&setting.id))
                 });
                 for setting in all {
                     let old = read_look(&before, setting.id);
@@ -1440,10 +1532,8 @@ impl Book {
                     matches!(before, Before::Value(other, _) if other == *id)
                         && self.get(id) == *value
                 }
-                Before::Colors(preset, colors) => {
-                    matches!(before, Before::Colors(..))
-                        && *preset == self.look.preset
-                        && *colors == self.look.colors
+                Before::Theme(worn) => {
+                    matches!(before, Before::Theme(_)) && *worn == Worn::of(&self.look)
                 }
             });
         match taken_back {
@@ -1499,7 +1589,7 @@ impl Book {
             return Ok(());
         }
         let before = if id == "look.theme" {
-            Before::Colors(self.look.preset.clone(), self.look.colors.clone())
+            Before::Theme(Worn::of(&self.look))
         } else {
             Before::Value(setting.id, old.clone())
         };
@@ -1516,7 +1606,7 @@ impl Book {
 
     /// Changes colours of the theme, all or none.
     pub fn set_colors(&mut self, colors: BTreeMap<String, String>, by: By) -> Result<(), Refused> {
-        let before = Before::Colors(self.look.preset.clone(), self.look.colors.clone());
+        let before = Before::Theme(Worn::of(&self.look));
         let from = self.theme_name();
         self.look = self
             .look
@@ -1551,7 +1641,7 @@ impl Book {
                 theme.show(&Value::is(&self.look.preset))
             })
         } else {
-            self.added_theme().unwrap_or("Yours").to_owned()
+            "Yours".to_owned()
         }
     }
 
@@ -1561,7 +1651,7 @@ impl Book {
             last.by == by
                 && match (&last.before, &before) {
                     (Before::Value(a, _), Before::Value(b, _)) => a == b,
-                    (Before::Colors(..), Before::Colors(..)) => true,
+                    (Before::Theme(_), Before::Theme(_)) => true,
                     _ => false,
                 }
         };
@@ -1573,8 +1663,8 @@ impl Book {
                     last.to = to;
                     self.get(id) == value
                 }
-                Before::Colors(preset, colors) => {
-                    let back = *preset == self.look.preset && *colors == self.look.colors;
+                Before::Theme(worn) => {
+                    let back = *worn == Worn::of(&self.look);
                     last.to = to;
                     back
                 }
@@ -1604,17 +1694,10 @@ impl Book {
             Before::Value(id, value) => {
                 self.put(find(id).ok_or(Refused::Unknown)?, value)?;
             }
-            Before::Colors(preset, colors) => {
+            Before::Theme(worn) => {
                 self.look = self
                     .look
-                    .with_patch(&UiPatch {
-                        preset: Some(preset),
-                        colors: colors
-                            .into_iter()
-                            .map(|(token, color)| (token, Some(color)))
-                            .collect(),
-                        ..UiPatch::default()
-                    })
+                    .with_patch(&worn.patch())
                     .map_err(|_| Refused::Contrast)?;
             }
         }

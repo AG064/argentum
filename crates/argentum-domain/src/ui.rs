@@ -9,6 +9,8 @@
 //! patch from any source cannot make the interface unreadable. Approval prompts
 //! use fixed colors in the Slint source and are out of reach of this module.
 
+mod presets;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -171,17 +173,78 @@ pub const UI_COLOR_TOKENS: &[UiColorToken] = &[
 
 type PresetColors = &'static [(&'static str, &'static str)];
 
+macro_rules! words {
+    ($(#[$about:meta])* $name:ident { $($(#[$each:meta])* $one:ident = $id:literal),+ $(,)? }) => {
+        $(#[$about])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum $name { $($(#[$each])* #[serde(rename = $id)] $one),+ }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$one),+];
+
+            pub const fn id(self) -> &'static str {
+                match self { $(Self::$one => $id),+ }
+            }
+
+            pub fn from_id(id: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|one| one.id() == id)
+            }
+        }
+    };
+}
+
+words! {
+    /// What the panels of the window are made of.
+    UiMaterial {
+        Solid = "solid",
+        /// What floats over other things blurs them.
+        Frosted = "frosted",
+        /// Every panel is a clear pane that bends what is behind its edge.
+        Glass = "glass",
+    }
+}
+
+words! {
+    /// What is behind the panels.
+    UiBackdrop {
+        Plain = "plain",
+        /// Soft fields of color, worked out from the theme.
+        Colors = "colors",
+        /// The desktop, blurred by Windows 11. Elsewhere it is plain.
+        Desktop = "desktop",
+    }
+}
+
+words! {
+    /// How the sidebar and the side panel stand beside the conversation.
+    UiPanes {
+        /// From edge to edge, with a line between them.
+        Joined = "joined",
+        /// As cards of their own.
+        Separate = "separate",
+    }
+}
+
+/// How a theme is built, besides its colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiStyle {
+    pub material: UiMaterial,
+    pub backdrop: UiBackdrop,
+    pub panes: UiPanes,
+}
+
 pub struct UiPreset {
     pub id: &'static str,
     pub label: &'static str,
     pub detail: &'static str,
     pub colors: PresetColors,
+    pub style: UiStyle,
 }
 
 const ARGENTUM_COLORS: PresetColors = &[
     ("canvas", "#0B0B0D"),
-    ("sidebar", "#070708"),
-    ("surface", "#131316"),
+    ("sidebar", "#111114"),
+    ("surface", "#151519"),
     ("raised", "#1A1A1E"),
     ("overlay", "#1E1E23"),
     ("code-bg", "#0E0E11"),
@@ -318,36 +381,181 @@ const SILVER_COLORS: PresetColors = &[
     ("diff-del-bg", "#C41C291A"),
 ];
 
+const fn style(material: UiMaterial, backdrop: UiBackdrop, panes: UiPanes) -> UiStyle {
+    UiStyle {
+        material,
+        backdrop,
+        panes,
+    }
+}
+
+const METAL: UiStyle = style(UiMaterial::Frosted, UiBackdrop::Colors, UiPanes::Separate);
+const RAISED: UiStyle = style(UiMaterial::Frosted, UiBackdrop::Plain, UiPanes::Separate);
+const JOINED: UiStyle = style(UiMaterial::Solid, UiBackdrop::Plain, UiPanes::Joined);
+const GLASS: UiStyle = style(UiMaterial::Glass, UiBackdrop::Colors, UiPanes::Separate);
+const MICA: UiStyle = style(UiMaterial::Frosted, UiBackdrop::Desktop, UiPanes::Separate);
+
 pub const UI_PRESETS: &[UiPreset] = &[
     UiPreset {
         id: DEFAULT_UI_PRESET,
         label: "Argentum",
         detail: "Near-black with the logotype's red.",
         colors: ARGENTUM_COLORS,
-    },
-    UiPreset {
-        id: "obsidian",
-        label: "Obsidian",
-        detail: "True black for OLED screens.",
-        colors: OBSIDIAN_COLORS,
-    },
-    UiPreset {
-        id: "graphite",
-        label: "Graphite",
-        detail: "Softer dark gray.",
-        colors: GRAPHITE_COLORS,
-    },
-    UiPreset {
-        id: "ember",
-        label: "Ember",
-        detail: "Warm black with a brighter red.",
-        colors: EMBER_COLORS,
+        style: METAL,
     },
     UiPreset {
         id: "silver",
         label: "Silver",
         detail: "Light theme.",
         colors: SILVER_COLORS,
+        style: METAL,
+    },
+    UiPreset {
+        id: "liquid-glass",
+        label: "Liquid Glass",
+        detail: "Clear panes that bend what is behind them.",
+        colors: presets::LIQUID_GLASS,
+        style: GLASS,
+    },
+    UiPreset {
+        id: "liquid-glass-light",
+        label: "Liquid Glass Light",
+        detail: "Clear panes on a bright background.",
+        colors: presets::LIQUID_GLASS_LIGHT,
+        style: GLASS,
+    },
+    UiPreset {
+        id: "mica",
+        label: "Mica",
+        detail: "Your desktop shines through.",
+        colors: presets::MICA,
+        style: MICA,
+    },
+    UiPreset {
+        id: "mica-light",
+        label: "Mica Light",
+        detail: "Your desktop shines through, light.",
+        colors: presets::MICA_LIGHT,
+        style: MICA,
+    },
+    UiPreset {
+        id: "obsidian",
+        label: "Obsidian",
+        detail: "True black for OLED screens.",
+        colors: OBSIDIAN_COLORS,
+        style: JOINED,
+    },
+    UiPreset {
+        id: "graphite",
+        label: "Graphite",
+        detail: "Softer dark gray.",
+        colors: GRAPHITE_COLORS,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "ember",
+        label: "Ember",
+        detail: "Warm black with a brighter red.",
+        colors: EMBER_COLORS,
+        style: METAL,
+    },
+    UiPreset {
+        id: "catppuccin-mocha",
+        label: "Catppuccin Mocha",
+        detail: "Soft dark pastels, by Catppuccin.",
+        colors: presets::CATPPUCCIN_MOCHA,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "catppuccin-latte",
+        label: "Catppuccin Latte",
+        detail: "Soft light pastels, by Catppuccin.",
+        colors: presets::CATPPUCCIN_LATTE,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "tokyo-night",
+        label: "Tokyo Night",
+        detail: "Dark blue with neon, by Enkia.",
+        colors: presets::TOKYO_NIGHT,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "dracula",
+        label: "Dracula",
+        detail: "Dark with purple, by Zeno Rocha.",
+        colors: presets::DRACULA,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "nord",
+        label: "Nord",
+        detail: "Cold blue and gray, by Sven Greb.",
+        colors: presets::NORD,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "one-dark",
+        label: "One Dark",
+        detail: "Balanced dark gray, by GitHub for Atom.",
+        colors: presets::ONE_DARK,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "gruvbox",
+        label: "Gruvbox",
+        detail: "Warm and retro, by Pavel Pertsev.",
+        colors: presets::GRUVBOX,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "rose-pine",
+        label: "Ros\u{e9} Pine",
+        detail: "Muted and natural, by Ros\u{e9} Pine.",
+        colors: presets::ROSE_PINE,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "rose-pine-dawn",
+        label: "Ros\u{e9} Pine Dawn",
+        detail: "Muted light, by Ros\u{e9} Pine.",
+        colors: presets::ROSE_PINE_DAWN,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "everforest",
+        label: "Everforest",
+        detail: "Quiet green, by Sainnhe.",
+        colors: presets::EVERFOREST,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "kanagawa",
+        label: "Kanagawa",
+        detail: "Ink and waves, by rebelot.",
+        colors: presets::KANAGAWA,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "solarized-dark",
+        label: "Solarized Dark",
+        detail: "Deep teal, by Ethan Schoonover.",
+        colors: presets::SOLARIZED_DARK,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "solarized-light",
+        label: "Solarized Light",
+        detail: "Warm paper, by Ethan Schoonover.",
+        colors: presets::SOLARIZED_LIGHT,
+        style: RAISED,
+    },
+    UiPreset {
+        id: "github-light",
+        label: "GitHub Light",
+        detail: "Clean white, by GitHub.",
+        colors: presets::GITHUB_LIGHT,
+        style: RAISED,
     },
 ];
 
@@ -371,6 +579,14 @@ pub struct UiPreferences {
     pub user_bubbles: bool,
     pub reduced_motion: bool,
     pub first_run_complete: bool,
+    /// Only what differs from the theme is stored, so versions that do not know these
+    /// can read the rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<UiMaterial>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<UiBackdrop>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panes: Option<UiPanes>,
 }
 
 /// How much reasoning to request from a provider that supports it.
@@ -473,6 +689,9 @@ impl Default for UiPreferences {
             user_bubbles: true,
             reduced_motion: false,
             first_run_complete: false,
+            material: None,
+            backdrop: None,
+            panes: None,
         }
     }
 }
@@ -510,6 +729,12 @@ pub struct UiPatch {
     pub reduced_motion: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_run_complete: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<UiMaterial>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<UiBackdrop>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panes: Option<UiPanes>,
     /// Optional modules to turn on or off, by stable surface ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub modules: BTreeMap<String, bool>,
@@ -650,11 +875,25 @@ fn check_font(field: &'static str, value: &str) -> Result<(), UiPreferencesError
 
 impl UiPreferences {
     /// The effective color of each token, preset first and overrides on top.
-    pub fn resolved_colors(&self) -> BTreeMap<&'static str, UiColor> {
-        let preset = UI_PRESETS
+    fn theme(&self) -> &'static UiPreset {
+        UI_PRESETS
             .iter()
             .find(|preset| preset.id == self.preset)
-            .unwrap_or(&UI_PRESETS[0]);
+            .unwrap_or(&UI_PRESETS[0])
+    }
+
+    /// The style of the theme, with what the owner chose instead.
+    pub fn style(&self) -> UiStyle {
+        let own = self.theme().style;
+        UiStyle {
+            material: self.material.unwrap_or(own.material),
+            backdrop: self.backdrop.unwrap_or(own.backdrop),
+            panes: self.panes.unwrap_or(own.panes),
+        }
+    }
+
+    pub fn resolved_colors(&self) -> BTreeMap<&'static str, UiColor> {
+        let preset = self.theme();
         let mut colors = BTreeMap::new();
         for (token, value) in preset.colors {
             if let Some(color) = UiColor::parse(value) {
@@ -733,6 +972,7 @@ impl UiPreferences {
             next.preset = preset.clone();
             // A new preset starts clean, unless this patch also sets overrides.
             next.colors.clear();
+            (next.material, next.backdrop, next.panes) = (None, None, None);
         }
         for (token, value) in &patch.colors {
             match value {
@@ -763,6 +1003,16 @@ impl UiPreferences {
             reduced_motion,
             first_run_complete,
         );
+        let own = next.theme().style;
+        if let Some(value) = patch.material {
+            next.material = (value != own.material).then_some(value);
+        }
+        if let Some(value) = patch.backdrop {
+            next.backdrop = (value != own.backdrop).then_some(value);
+        }
+        if let Some(value) = patch.panes {
+            next.panes = (value != own.panes).then_some(value);
+        }
         next.version = UI_PREFERENCES_VERSION;
         next.validate()?;
         Ok(next)
@@ -839,6 +1089,15 @@ impl UiPatch {
                 "reduced motion {}",
                 if value { "on" } else { "off" }
             ));
+        }
+        if let Some(value) = self.material {
+            parts.push(format!("panels to {}", value.id()));
+        }
+        if let Some(value) = self.backdrop {
+            parts.push(format!("background to {}", value.id()));
+        }
+        if let Some(value) = self.panes {
+            parts.push(format!("panes to {}", value.id()));
         }
         if parts.is_empty() {
             "no change".to_owned()
@@ -1380,8 +1639,41 @@ mod tests {
     }
 
     #[test]
+    fn a_style_is_stored_only_where_it_differs_from_the_theme() {
+        let start = UiPreferences::default();
+        assert_eq!(start.style().material, UiMaterial::Frosted);
+        let glass = UiPatch {
+            material: Some(UiMaterial::Glass),
+            ..UiPatch::default()
+        };
+        let own = start.with_patch(&glass).expect("a style");
+        assert_eq!(own.style().material, UiMaterial::Glass);
+        assert!(serde_json::to_string(&own).expect("text").contains("glass"));
+        assert_eq!(glass.describe(), "panels to glass");
+        // Back to what the theme has, nothing is stored that older versions refuse.
+        let back = UiPatch {
+            material: Some(UiMaterial::Frosted),
+            ..UiPatch::default()
+        };
+        let back = own.with_patch(&back).expect("a style");
+        assert_eq!(back, start);
+        assert!(!serde_json::to_string(&back)
+            .expect("text")
+            .contains("material"));
+        // Another theme brings its own style.
+        let theme = UiPatch {
+            preset: Some("obsidian".into()),
+            ..UiPatch::default()
+        };
+        let theme = own.with_patch(&theme).expect("a theme");
+        assert_eq!(theme.style().material, UiMaterial::Solid);
+        assert_eq!(theme.style().panes, UiPanes::Joined);
+    }
+
+    #[test]
     fn every_preset_is_complete_and_legible() {
         for preset in UI_PRESETS {
+            assert_eq!(preset.colors.len(), UI_COLOR_TOKENS.len(), "{}", preset.id);
             for token in UI_COLOR_TOKENS {
                 assert!(
                     preset.colors.iter().any(|(id, _)| *id == token.id),

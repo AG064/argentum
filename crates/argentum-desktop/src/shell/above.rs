@@ -9,7 +9,10 @@ use argentum_view::{
 };
 
 use super::*;
-use crate::{kit::quiet, theme::Theme};
+use crate::{
+    kit::{OnPane, quiet},
+    theme::Theme,
+};
 
 /// What is missing before the chosen model can answer.
 enum Lack {
@@ -56,11 +59,11 @@ impl Shell {
                     .w_full()
                     .max_w(look.chat_width)
                     .mb(px(8.))
-                    .rounded(look.round(12.))
-                    .bg(look.metal(look.surface))
+                    .stands_on(look.writing(), look.round(12.))
                     .border_1()
-                    .border_color(look.line)
+                    .border_color(look.rim())
                     .shadow(look.resting())
+                    .block_mouse_except_scroll()
                     .text_size(look.size(13.))
                     .children(rows.into_iter().enumerate().map(|(ix, row)| {
                         div()
@@ -473,11 +476,11 @@ impl Shell {
                 .max_w(look.chat_width)
                 .mb(px(10.))
                 .p(px(15.))
-                .rounded(look.round(14.))
-                .bg(look.metal(look.surface))
+                .stands_on(look.writing(), look.round(14.))
                 .border_1()
-                .border_color(look.line_strong)
+                .border_color(look.rim())
                 .shadow(look.resting())
+                .block_mouse_except_scroll()
                 .child(
                     div()
                         .line_height(relative(1.5))

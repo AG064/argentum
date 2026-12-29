@@ -6,11 +6,9 @@
 use std::collections::BTreeMap;
 
 use argentum_view::{
-    domain::{
-        AppCommand, UI_COLOR_TOKENS, UI_PRESETS, UiColor, UiPreferences, widgets::WidgetPlace,
-    },
+    domain::{AppCommand, UI_COLOR_TOKENS, UiColor, UiPreferences, widgets::WidgetPlace},
     palette::{from_hsv, hex, readings, theme as made_of, to_hsv},
-    settings::{By, Place, SETTINGS, Value},
+    settings::{By, Place, SETTINGS, Value, themes},
 };
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent,
@@ -21,7 +19,7 @@ use gpui::{
 use super::{Drag, Key, Settings, SettingsEvent, rows::Choice};
 use crate::{
     icons::{icon, icon_alone, icon_at},
-    kit::{Named, Segments, below, floating, input, name, panel, remember, row, segments},
+    kit::{Named, Segments, below, floating, input, name, panel, quiet, remember, row, segments},
     theme::{Theme, theme},
 };
 
@@ -113,17 +111,26 @@ pub fn small_window(look: &Theme, round: Pixels, height: Pixels) -> impl IntoEle
         .h(height)
         .w_full()
         .flex()
+        .relative()
         .overflow_hidden()
         .rounded(round)
         .bg(look.canvas)
+        .children(look.backdrop(0.12))
         .child(
             div()
                 .w(relative(0.27))
-                .h_full()
-                .bg(look.sidebar)
-                .border_r_1()
+                .map(|side| {
+                    if look.apart() {
+                        side.my(px(4.))
+                            .ml(px(4.))
+                            .rounded(look.round(5.))
+                            .border_1()
+                    } else {
+                        side.h_full().border_r_1().rounded_l(round)
+                    }
+                })
+                .bg(look.small_pane())
                 .border_color(look.line)
-                .rounded_l(round)
                 .p(px(7.))
                 .flex()
                 .flex_col()
@@ -170,6 +177,7 @@ pub fn small_window(look: &Theme, round: Pixels, height: Pixels) -> impl IntoEle
 impl Settings {
     pub(super) fn appearance(&self, small: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut sections = vec![self.themes(small, cx)];
+        sections.extend(self.group(Place::Appearance, "Style", Vec::new(), cx));
         sections.extend(self.group(Place::Appearance, "Text and space", Vec::new(), cx));
         sections.extend(self.group(Place::Appearance, "Fonts", Vec::new(), cx));
         let shown = self.book.has_place(Place::Shown).then(|| {
@@ -208,15 +216,30 @@ impl Settings {
     pub(super) fn tiles(&self, most: u16, height: f32, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
         let colored = !self.book.look().colors.is_empty();
-        let added = self.book.added_theme();
-        let own = colored && added.is_none();
         let chosen = (!colored).then(|| self.book.look().preset.clone());
         let mut tiles: Vec<AnyElement> = Vec::new();
-        for preset in UI_PRESETS {
+        let mut shown: Vec<_> = themes().collect();
+        // Two rows at first. The chosen theme is always one of them.
+        let room = usize::from(most) * 2;
+        let all = shown.len();
+        let folds = all > room && !self.unfolded.iter().any(|open| open == "themes");
+        if folds {
+            let worn = shown
+                .iter()
+                .position(|one| chosen.as_deref() == Some(one.id));
+            if let Some(ix) = worn.filter(|ix| *ix >= room) {
+                shown.swap(room - 1, ix);
+            }
+            shown.truncate(room);
+        }
+        for preset in shown {
             let id = preset.id;
             let theirs = Theme::new(&UiPreferences {
                 preset: id.to_owned(),
                 colors: BTreeMap::new(),
+                material: None,
+                backdrop: None,
+                panes: None,
                 ..self.book.look().clone()
             });
             tiles.push(
@@ -234,29 +257,7 @@ impl Settings {
                 .into_any_element(),
             );
         }
-        for (name, colors) in self.book.themes() {
-            let theirs = Theme::new(&UiPreferences {
-                colors: colors.clone(),
-                ..self.book.look().clone()
-            });
-            let label = SharedString::from(name.clone());
-            let wanted = label.clone();
-            tiles.push(
-                self.tile(
-                    label.clone(),
-                    label,
-                    added == Some(name),
-                    &theirs,
-                    height,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.wear(&wanted, cx);
-                }))
-                .into_any_element(),
-            );
-        }
-        if own {
+        if colored {
             tiles.push(
                 self.tile("own", "Yours", true, &look, height, cx)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -267,14 +268,27 @@ impl Settings {
         }
         let columns = tiles.len().min(usize::from(most)) as u16;
         div()
-            .id("themes")
-            .role(Role::RadioGroup)
-            .named("Theme")
             .p(px(12.))
-            .grid()
-            .grid_cols(columns)
-            .gap(px(if most == 3 { 10. } else { 8. }))
-            .children(tiles)
+            .child(
+                div()
+                    .id("themes")
+                    .role(Role::RadioGroup)
+                    .named("Theme")
+                    .grid()
+                    .grid_cols(columns)
+                    .gap(px(if most == 3 { 10. } else { 8. }))
+                    .children(tiles),
+            )
+            .when(folds, |themes| {
+                themes.child(div().pt(px(8.)).flex().justify_center().child(
+                    quiet("all themes", format!("Show all {all}"), cx).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.unfolded.push("themes".into());
+                            cx.notify();
+                        },
+                    )),
+                ))
+            })
             .into_any_element()
     }
 

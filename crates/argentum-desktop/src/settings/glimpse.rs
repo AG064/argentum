@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::{
     icons::{icon_at, logo},
-    kit::ring,
+    kit::{OnPane, ring},
     theme::{Theme, arrive, trust},
 };
 
@@ -56,7 +56,9 @@ impl Glimpse {
             .flex()
             .overflow_hidden()
             .rounded(look.round(14.))
+            .relative()
             .bg(look.canvas)
+            .children(look.backdrop(0.5))
             .border_1()
             .border_color(look.line_strong)
             .shadow(look.floating())
@@ -88,16 +90,23 @@ impl Glimpse {
         div()
             .flex_none()
             .w(relative(0.29))
-            .h_full()
             .px(px(10.))
             .py(px(14.))
             .flex()
             .flex_col()
             .gap(px(12.))
-            .bg(look.sidebar)
-            .border_r_1()
             .border_color(look.line)
-            .rounded_l(look.round(14.))
+            .map(|side| match look.apart() {
+                true => side
+                    .m(px(7.))
+                    .stands_on(look.pane(), look.round(10.))
+                    .border_1()
+                    .shadow(look.standing()),
+                false => side
+                    .border_r_1()
+                    .rounded_l(look.round(14.))
+                    .bg(look.sidebar),
+            })
             .child(
                 div()
                     .px(px(4.))
@@ -315,10 +324,9 @@ impl Glimpse {
             .flex()
             .flex_col()
             .gap(px(13.))
-            .rounded(look.round(13.))
-            .bg(look.metal(look.surface))
+            .stands_on(look.writing(), look.round(13.))
             .border_1()
-            .border_color(look.line_strong)
+            .border_color(look.rim())
             .shadow(look.resting())
             .child(self.text(12.5, look.text_3).child("Message Argentum"))
             .child(

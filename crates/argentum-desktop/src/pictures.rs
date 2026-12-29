@@ -83,6 +83,17 @@ fn first(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     });
 }
 
+/// The chat stands in its middle, so it runs under the title and the message box.
+fn middle(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(0, cx);
+    shell.chat().update(cx, |chat, _| {
+        chat.list().scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(150.),
+        });
+    });
+}
+
 fn question(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_question(cx);
 }
@@ -863,6 +874,7 @@ place!(web_search, At::Item("module.web-search".into()));
 place!(github, At::Item("server.github".into()));
 place!(a_skill, At::Item("skill.webapp-testing".into()));
 place!(a_model, At::Item("model.qwen3.5-9b".into()));
+place!(a_glass, At::Item("theme.liquid-glass".into()));
 place!(a_theme, At::Item("theme.rose-pine".into()));
 place!(engine, At::Item("local-models".into()));
 place!(
@@ -1121,6 +1133,7 @@ const SCENES: &[Scene] = &[
     scene("get-skill", "argentum", 1., WIDE, a_skill),
     scene("get-model", "argentum", 1., WIDE, a_model),
     scene("get-theme", "argentum", 1., WIDE, a_theme),
+    scene("get-glass", "argentum", 1., WIDE, a_glass),
     scene("get-engine", "argentum", 1., WIDE, engine),
     scene("get-ask", "argentum", 1., WIDE, turn_on),
     scene("get-ask-light", "silver", 1., WIDE, turn_on),
@@ -1270,6 +1283,53 @@ const SCENES: &[Scene] = &[
     scene("start-none", "argentum", 1., WIDE, no_project),
     scene("start-none-light", "silver", 1., WIDE, no_project),
     scene("start-failed", "argentum", 1., WIDE, not_started),
+    scene("glass-home", "liquid-glass", 1., WIDE, home),
+    scene("glass-chat", "liquid-glass", 1., WIDE, first),
+    scene("glass-title", "liquid-glass", 2., (1000., 600.), middle),
+    scene("glass-menu", "liquid-glass", 1., WIDE, models),
+    scene("glass-panel", "liquid-glass", 1., WIDE, panel_work),
+    scene("glass-settings", "liquid-glass", 1., TALL, appearance),
+    scene("glass-market", "liquid-glass", 1., TALL, get_themes),
+    scene("glass-ask", "liquid-glass", 1., WIDE, question),
+    scene("glass-large", "liquid-glass", 2., (1000., 540.), first),
+    scene("glass-light-home", "liquid-glass-light", 1., WIDE, home),
+    scene("glass-light-chat", "liquid-glass-light", 1., WIDE, first),
+    scene("glass-light-menu", "liquid-glass-light", 1., WIDE, models),
+    scene(
+        "glass-light-panel",
+        "liquid-glass-light",
+        1.,
+        WIDE,
+        panel_work,
+    ),
+    scene(
+        "glass-light-large",
+        "liquid-glass-light",
+        2.,
+        (1000., 600.),
+        middle,
+    ),
+    scene("under-dark", "argentum", 2., (1000., 540.), first),
+    scene("under-light", "silver", 2., (1000., 540.), first),
+    scene("under-solid", "obsidian", 2., (1000., 540.), first),
+    scene("theme-mocha", "catppuccin-mocha", 1., WIDE, chat),
+    scene("theme-latte", "catppuccin-latte", 1., WIDE, chat),
+    scene("theme-tokyo", "tokyo-night", 1., WIDE, chat),
+    scene("theme-dracula", "dracula", 1., WIDE, chat),
+    scene("theme-nord", "nord", 1., WIDE, chat),
+    scene("theme-one", "one-dark", 1., WIDE, chat),
+    scene("theme-gruvbox", "gruvbox", 1., WIDE, chat),
+    scene("theme-rose", "rose-pine", 1., WIDE, chat),
+    scene("theme-dawn", "rose-pine-dawn", 1., WIDE, chat),
+    scene("theme-everforest", "everforest", 1., WIDE, chat),
+    scene("theme-kanagawa", "kanagawa", 1., WIDE, chat),
+    scene("theme-solarized", "solarized-dark", 1., WIDE, chat),
+    scene("theme-solarized-light", "solarized-light", 1., WIDE, chat),
+    scene("theme-github", "github-light", 1., WIDE, chat),
+    scene("theme-obsidian", "obsidian", 1., WIDE, chat),
+    scene("theme-graphite", "graphite", 1., WIDE, chat),
+    scene("theme-ember", "ember", 1., WIDE, chat),
+    scene("theme-mica", "mica", 1., WIDE, chat),
     scene("home-dark", "argentum", 1., WIDE, home),
     scene("home-light", "silver", 1., WIDE, home),
     scene("chat-dark", "argentum", 1., WIDE, chat),

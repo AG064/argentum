@@ -92,7 +92,7 @@ pub fn theme(background: UiColor, text: UiColor, accent: UiColor) -> BTreeMap<St
         (WHITE, BLACK)
     };
     // A middle grey leaves no room for quiet text, so it moves to its nearer end.
-    let canvas = clear_of(background, near, &[far], 13.);
+    let canvas = clear_of(background, near, &[far], 12.);
     let surfaces = if light {
         [
             ("sidebar", mix(canvas, BLACK, 0.04)),

@@ -6,11 +6,81 @@
 
 use std::time::Duration;
 
-use argentum_view::domain::{UiColor, UiPanelSide, UiPreferences};
-use gpui::{
-    Animation, App, Background, BoxShadow, FontWeight, Global, Hsla, Pixels, Rgba, SharedString,
-    ease_out_quint, linear_color_stop, linear_gradient, point, px, rgb,
+use argentum_view::domain::{
+    UiBackdrop, UiColor, UiMaterial, UiPanelSide, UiPanes, UiPreferences, UiStyle,
 };
+use gpui::{
+    Animation, App, Background, Bounds, BoxShadow, Div, FontWeight, Global, Hsla, Pixels, Rgba,
+    SharedString, Window, div, ease_out_quint, fill, hsla, linear_color_stop, linear_gradient,
+    point, prelude::*, px, relative, rgb,
+};
+
+/// Whether the renderer can blur what is behind a panel. Only ours for Windows can.
+pub const BLURS: bool = cfg!(windows);
+
+/// The kinds of glass our renderer draws, told by turns of a gradient's angle. Another
+/// renderer draws the same gradient without blur.
+#[derive(Clone, Copy)]
+pub enum Pane {
+    /// Blurs what is behind it.
+    Frost = 1,
+    /// A thick pane whose edge bends what is behind it.
+    Glass = 2,
+    /// A small clear drop.
+    Drop = 3,
+    /// Blur that sets in from one side to the other.
+    Melt = 4,
+}
+
+fn pane(kind: Pane, first: f32, top: Hsla, bottom: Hsla, last: f32) -> Background {
+    linear_gradient(
+        kind as u8 as f32 * 7200. + 180.,
+        linear_color_stop(top, first),
+        linear_color_stop(bottom, last),
+    )
+}
+
+/// What a panel is made of.
+#[derive(Clone, Copy)]
+pub enum Paper {
+    Flat(Background),
+    Glass(Pane, Hsla, Hsla),
+}
+
+impl Paper {
+    /// For a panel with square corners.
+    pub fn square(self) -> Background {
+        self.fill(0.)
+    }
+
+    /// Draws the panel as one piece. GPUI cuts a round quad into five, and glass that
+    /// looks at what is behind it would see its own other pieces. So a pane is drawn
+    /// without corners, and the last stop tells our renderer how round it is.
+    pub fn draw(self, bounds: Bounds<Pixels>, round: Pixels, window: &mut Window) {
+        let round = round.min(bounds.size.width.min(bounds.size.height) / 2.);
+        let paper = fill(bounds, self.fill(f32::from(round) * window.scale_factor()));
+        window.paint_quad(match self {
+            Self::Flat(_) => paper.corner_radii(round),
+            Self::Glass(..) => paper,
+        });
+    }
+
+    fn fill(self, round: f32) -> Background {
+        match self {
+            Self::Flat(color) => color,
+            // The first stop says how strong the tint is, so a panel that fades in is
+            // told from a thin one.
+            Self::Glass(kind, top, bottom) => {
+                pane(kind, top.a / 100., top, bottom, 1. + round / 1000.)
+            }
+        }
+    }
+}
+
+/// Glass with a tint that is a little stronger at its lower end.
+fn tinted(kind: Pane, color: Hsla, top: f32, bottom: f32) -> Paper {
+    Paper::Glass(kind, color.opacity(top), color.opacity(bottom))
+}
 
 #[derive(Clone)]
 pub struct Theme {
@@ -58,6 +128,9 @@ pub struct Theme {
     /// Four colours for parts of a whole that can be told apart, also without red and
     /// green. They stay the same in every theme, so a colour always means the same.
     pub parts: [Hsla; 4],
+    pub style: UiStyle,
+    /// Soft fields of color behind everything.
+    fields: Option<[Hsla; 4]>,
 }
 
 impl Global for Theme {}
@@ -65,7 +138,7 @@ impl Global for Theme {}
 /// The name people know. Windows knows only its cuts for text and for display.
 const VARIABLE: &str = "Segoe UI Variable";
 
-fn hsla(color: UiColor) -> Hsla {
+fn shown(color: UiColor) -> Hsla {
     Rgba {
         r: f32::from(color.r) / 255.,
         g: f32::from(color.g) / 255.,
@@ -73,6 +146,74 @@ fn hsla(color: UiColor) -> Hsla {
         a: f32::from(color.a) / 255.,
     }
     .into()
+}
+
+fn known(color: Hsla) -> UiColor {
+    let color = Rgba::from(color);
+    let part = |value: f32| (value * 255.).round() as u8;
+    UiColor {
+        r: part(color.r),
+        g: part(color.g),
+        b: part(color.b),
+        a: 255,
+    }
+}
+
+/// How well a text reads.
+pub fn contrast(text: Hsla, under: Hsla) -> f64 {
+    known(text).contrast(known(under))
+}
+
+/// `color` with `other` over it.
+pub fn over(color: Hsla, other: Hsla) -> Hsla {
+    let (under, over) = (Rgba::from(color), Rgba::from(other));
+    let part = |under: f32, above: f32| under + (above - under) * over.a;
+    Rgba {
+        r: part(under.r, over.r),
+        g: part(under.g, over.g),
+        b: part(under.b, over.b),
+        a: 1.,
+    }
+    .into()
+}
+
+/// Four fields of light, as strong as text on them allows. A gray theme gets gray light
+/// with a touch of its accent, every other theme gets colors around its accent.
+fn fields(canvas: Hsla, accent: Hsla, quiet: Hsla) -> [Hsla; 4] {
+    let light = canvas.l > 0.5;
+    let gray = canvas.s < 0.1;
+    let field = |color: Hsla, most: f32| {
+        // Two of them lie over each other in places.
+        let twice = |a: f32| 1. - (1. - a) * (1. - a);
+        let fits = |a: &f32| contrast(quiet, over(canvas, color.opacity(twice(*a)))) >= 3.6;
+        let mut steps = (0..=24).map(|step| most * (1. - step as f32 / 24.));
+        color.opacity(steps.find(fits).unwrap_or(0.))
+    };
+    if gray {
+        let lamp = if light {
+            gpui::white()
+        } else {
+            hsla(0.62, 0.06, 0.6, 1.)
+        };
+        let shade = if light {
+            hsla(0.62, 0.1, 0.72, 1.)
+        } else {
+            lamp
+        };
+        let touch = hsla(accent.h, accent.s, if light { 0.72 } else { 0.4 }, 1.);
+        return [
+            field(lamp, if light { 0.9 } else { 0.16 }),
+            field(shade, if light { 0.34 } else { 0.1 }),
+            field(shade, if light { 0.3 } else { 0.08 }),
+            field(touch, if light { 0.16 } else { 0.2 }),
+        ];
+    }
+    let hue = if accent.s < 0.12 { 0.62 } else { accent.h };
+    let (s, l) = if light { (0.9, 0.72) } else { (0.78, 0.5) };
+    [0., 0.13, -0.1, 0.07].map(|turn| {
+        let color = hsla((hue + turn).rem_euclid(1.), s, l, 1.);
+        field(color, if light { 0.75 } else { 0.62 })
+    })
 }
 
 /// The name the system knows a font by.
@@ -86,7 +227,7 @@ pub fn family(font: &str) -> SharedString {
 impl Theme {
     pub fn new(preferences: &UiPreferences) -> Self {
         let colors = preferences.resolved_colors();
-        let get = |name: &str| colors.get(name).copied().map_or(gpui::white(), hsla);
+        let get = |name: &str| colors.get(name).copied().map_or(gpui::white(), shown);
         let canvas = get("canvas");
         Self {
             canvas,
@@ -142,7 +283,169 @@ impl Theme {
                 [0x4F86C6, 0x4E9A66, 0xA06CC4, 0xBD882B]
             }
             .map(|color| rgb(color).into()),
+            style: preferences.style(),
+            fields: (preferences.style().backdrop == UiBackdrop::Colors)
+                .then(|| fields(canvas, get("accent"), get("text-3"))),
         }
+    }
+
+    fn blurs(&self) -> bool {
+        BLURS && self.style.material != UiMaterial::Solid
+    }
+
+    pub fn is_glass(&self) -> bool {
+        self.style.material == UiMaterial::Glass
+    }
+
+    /// Whether panels stand apart from each other.
+    pub fn apart(&self) -> bool {
+        self.style.panes == UiPanes::Separate
+    }
+
+    pub fn shows_desktop(&self) -> bool {
+        self.style.backdrop == UiBackdrop::Desktop && crate::behind::shows()
+    }
+
+    /// The color of the window itself. The desktop shines through it only where Windows
+    /// has already mixed it with dark or light.
+    pub fn base(&self) -> Hsla {
+        if self.shows_desktop() {
+            self.canvas.opacity(if self.light { 0.62 } else { 0.66 })
+        } else {
+            self.canvas
+        }
+    }
+
+    /// Whether something else than one color is behind the panels.
+    fn sees_through(&self) -> bool {
+        self.is_glass() || self.style.backdrop != UiBackdrop::Plain
+    }
+
+    /// The sidebar and the side panel.
+    pub fn pane(&self) -> Paper {
+        match self.style.material {
+            UiMaterial::Glass => tinted(Pane::Glass, self.sidebar, 0.4, 0.5),
+            UiMaterial::Frosted if self.sees_through() => {
+                tinted(Pane::Frost, self.sidebar, 0.55, 0.62)
+            }
+            _ if self.apart() => Paper::Flat(self.lit(self.sidebar)),
+            _ => Paper::Flat(self.sidebar.into()),
+        }
+    }
+
+    /// The same in a small picture of the window, without blur.
+    pub fn small_pane(&self) -> Hsla {
+        if self.sees_through() {
+            self.sidebar.opacity(0.55)
+        } else {
+            self.sidebar
+        }
+    }
+
+    /// Menus, dialogs and whatever else lies over the page for a moment.
+    pub fn float(&self) -> Paper {
+        match self.style.material {
+            _ if !self.blurs() => Paper::Flat(self.overlay.into()),
+            UiMaterial::Glass => tinted(Pane::Glass, self.overlay, 0.6, 0.68),
+            _ => tinted(Pane::Frost, self.overlay, 0.8, 0.86),
+        }
+    }
+
+    /// The message box and what stands above it.
+    pub fn writing(&self) -> Paper {
+        match self.style.material {
+            _ if !self.blurs() => Paper::Flat(self.lit(self.surface)),
+            UiMaterial::Glass => tinted(Pane::Glass, self.surface, 0.42, 0.52),
+            _ => tinted(Pane::Frost, self.surface, 0.72, 0.8),
+        }
+    }
+
+    /// A small button over the chat.
+    pub fn drop_of(&self) -> Paper {
+        match self.style.material {
+            UiMaterial::Glass if BLURS => tinted(Pane::Drop, self.overlay, 0.35, 0.45),
+            _ => self.float(),
+        }
+    }
+
+    /// Around what floats. Glass has an edge of its own.
+    pub fn rim(&self) -> Hsla {
+        if self.is_glass() && BLURS {
+            self.line_strong.opacity(self.line_strong.a * 0.2)
+        } else {
+            self.line_strong
+        }
+    }
+
+    /// Where the chat runs out of sight, stronger toward the edge of the window.
+    pub fn melt(&self, top: bool) -> Background {
+        let (from, to) = if top { (1., 0.) } else { (0., 1.) };
+        let (from, to) = (self.canvas.opacity(from), self.canvas.opacity(to));
+        if self.blurs() {
+            // The first stop says how much of the canvas is mixed in.
+            let canvas = if self.sees_through() { 0.12 } else { 0.7 };
+            pane(Pane::Melt, canvas, from, to, 1.)
+        } else {
+            linear_gradient(
+                180.,
+                linear_color_stop(from, if top { 0.6 } else { 0. }),
+                linear_color_stop(to, if top { 1. } else { 0.4 }),
+            )
+        }
+    }
+
+    /// The edges of a long text in the side panel, where it can fade into one color.
+    pub fn page_fades(&self) -> Vec<Div> {
+        if self.sees_through() {
+            return Vec::new();
+        }
+        let edge = || div().absolute().left_0().right_0().h(px(22.));
+        let fade = |angle: f32| {
+            linear_gradient(
+                angle,
+                linear_color_stop(self.sidebar, 0.),
+                linear_color_stop(self.sidebar.opacity(0.), 1.),
+            )
+        };
+        vec![
+            edge().top_0().bg(fade(180.)),
+            edge().bottom_0().bg(fade(0.)),
+        ]
+    }
+
+    /// What lies behind everything, drawn at a scale.
+    pub fn backdrop(&self, scale: f32) -> Option<Div> {
+        let colors = self.fields?;
+        // Where each of them is, and how large.
+        let places = [
+            (-0.06, -0.1, 0.36, 0.46),
+            (0.62, -0.18, 0.4, 0.42),
+            (-0.08, 0.66, 0.36, 0.42),
+            (0.6, 0.68, 0.46, 0.44),
+        ];
+        let field = |((x, y, w, h), color): ((f32, f32, f32, f32), Hsla)| {
+            div()
+                .absolute()
+                .left(relative(x))
+                .top(relative(y))
+                .w(relative(w))
+                .h(relative(h))
+                .rounded_full()
+                .shadow(vec![BoxShadow {
+                    color,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(150. * scale),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .children(places.into_iter().zip(colors).map(field)),
+        )
     }
 
     /// A text size at the owner's chosen scale.
@@ -185,8 +488,17 @@ impl Theme {
         self.silver.opacity(if self.light { 0.24 } else { 0.3 })
     }
 
-    /// A surface lit from above.
+    /// A surface that lies on the page. What is behind the page shows through it.
     pub fn metal(&self, color: Hsla) -> Background {
+        if self.sees_through() {
+            self.lit(color.opacity(if self.light { 0.62 } else { 0.55 }))
+        } else {
+            self.lit(color)
+        }
+    }
+
+    /// Lit from above.
+    fn lit(&self, color: Hsla) -> Background {
         let by = if self.light { 0.012 } else { 0.022 };
         let lit = Hsla {
             l: (color.l + by).min(1.),
@@ -201,11 +513,33 @@ impl Theme {
 
     /// For what lies on the canvas.
     pub fn resting(&self) -> Vec<BoxShadow> {
+        if self.sees_through() {
+            // A shadow would show through.
+            return vec![self.edge()];
+        }
         vec![self.drop(1., 3., 0.35, 0.06), self.edge()]
+    }
+
+    /// For the sidebar and the side panel, when they stand apart.
+    pub fn standing(&self) -> Vec<BoxShadow> {
+        if self.is_glass() {
+            return vec![self.drop(6., 24., 0.22, 0.08)];
+        }
+        if self.sees_through() {
+            return vec![self.edge()];
+        }
+        vec![self.drop(2., 10., 0.3, 0.05), self.edge()]
     }
 
     /// For what floats over the conversation.
     pub fn floating(&self) -> Vec<BoxShadow> {
+        if self.is_glass() {
+            // Glass shows the shadow under it, and has a lit edge of its own.
+            return vec![
+                self.drop(10., 30., 0.3, 0.12),
+                self.drop(2., 6., 0.16, 0.05),
+            ];
+        }
         vec![
             self.drop(12., 32., 0.5, 0.14),
             self.drop(2., 6., 0.35, 0.07),
@@ -254,6 +588,109 @@ pub mod trust {
             other: c(0x2C2C33),
             other_hover: c(0x393941),
             mark: c(0xD9B36A),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use argentum_view::{
+        domain::{UI_PRESETS, UiMaterial, UiPreferences},
+        settings::themes,
+    };
+    use gpui::Hsla;
+
+    use super::{Paper, Rgba, Theme, contrast};
+
+    /// What our renderer makes of a pane over one color, as `glass_fragment` does it.
+    fn seen(paper: Paper, behind: Rgba) -> Hsla {
+        let Paper::Glass(_, top, _) = paper else {
+            panic!("this pane is not glass")
+        };
+        let tint = Rgba::from(top);
+        let grey = |color: Rgba| 0.299 * color.r + 0.587 * color.g + 0.114 * color.b;
+        let (dark, light) = (grey(tint) < 0.5, grey(behind));
+        let vivid =
+            |behind: f32| (light + (behind - light) * if dark { 1.55 } else { 1.4 }).max(0.);
+        let all = [vivid(behind.r), vivid(behind.g), vivid(behind.b)];
+        let far = if dark {
+            all.into_iter().fold(0., f32::max)
+        } else {
+            all.into_iter().fold(1., f32::min)
+        };
+        let far = light + (far - light) * 0.6;
+        let one = |behind: f32, tint: f32| {
+            let calm = if dark {
+                vivid(behind) / (1. + 1.6 * far)
+            } else {
+                1. - (1. - vivid(behind)) / (1. + 1.6 * (1. - far))
+            };
+            (calm + (tint - calm) * top.a).clamp(0., 1.)
+        };
+        Rgba {
+            r: one(behind.r, tint.r),
+            g: one(behind.g, tint.g),
+            b: one(behind.b, tint.b),
+            a: 1.,
+        }
+        .into()
+    }
+
+    #[test]
+    fn text_on_glass_can_be_read_whatever_is_behind_it() {
+        let mut poor = Vec::new();
+        for preset in UI_PRESETS.iter() {
+            for material in [UiMaterial::Glass, UiMaterial::Frosted] {
+                let look = Theme::new(&UiPreferences {
+                    preset: preset.id.into(),
+                    material: Some(material),
+                    ..UiPreferences::default()
+                });
+                let panes = [
+                    ("floating", look.float()),
+                    ("writing", look.writing()),
+                    ("drop", look.drop_of()),
+                    ("sidebar", look.pane()),
+                ];
+                for (name, paper) in panes {
+                    if !matches!(paper, Paper::Glass(..)) {
+                        continue;
+                    }
+                    // White paper, black, and the strongest colors a picture can have.
+                    for behind in [0xFFFFFF, 0x000000, 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00] {
+                        let under = seen(paper, gpui::rgb(behind));
+                        for (text, color, needed) in
+                            [("text", look.text, 4.5), ("quiet", look.text_2, 3.)]
+                        {
+                            let has = contrast(color, under);
+                            if has < needed {
+                                poor.push(format!(
+                                    "{} {} {name} {text} over {behind:06X}: {has:.2}",
+                                    preset.id,
+                                    material.id()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            poor.is_empty(),
+            "{} are poor\n{}",
+            poor.len(),
+            poor.join(", ")
+        );
+    }
+
+    #[test]
+    fn every_theme_can_be_worn() {
+        for preset in themes() {
+            let look = Theme::new(&UiPreferences {
+                preset: preset.id.into(),
+                ..UiPreferences::default()
+            });
+            assert!(contrast(look.text, look.canvas) >= 7., "{}", preset.id);
         }
     }
 }

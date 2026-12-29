@@ -3,16 +3,13 @@
 
 //! The pages: what there is, what is here, and one item.
 
-use std::collections::BTreeMap;
-
 use argentum_view::{
     domain::{
-        UiPreferences,
+        DEFAULT_UI_PRESET, UiPreferences,
         added::{AddedProblem, AddedTool},
     },
     jobs::Step,
     market::{Area, By, CHECKED, ENGINE, Entry, Fits, Item, Kind, Shelf, Text, Variant, size},
-    palette,
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, FontWeight, IntoElement, Role, SharedString,
@@ -23,8 +20,8 @@ use super::{Market, MarketEvent, Sheet, Tab, settings_of};
 use crate::{
     icons::{icon, icon_alone, icon_at, known},
     kit::{
-        Named, bar, button, button_for, icon_button, input, live_dot, main_button, name, panel,
-        pressable, quiet, row, section, switch,
+        Named, OnPane, bar, button, button_for, icon_button, input, live_dot, main_button, name,
+        panel, pressable, quiet, row, section, switch,
     },
     settings::small_window,
     shell::narrow,
@@ -61,13 +58,9 @@ pub(super) fn plate(mark: &str, side: f32, cx: &App) -> Div {
 }
 
 fn colors_of(item: &Item) -> Theme {
-    let colors = item
-        .colors
-        .map_or_else(BTreeMap::new, |[back, text, accent]| {
-            palette::theme(back, text, accent)
-        });
+    let preset = item.preset.unwrap_or(DEFAULT_UI_PRESET).to_owned();
     Theme::new(&UiPreferences {
-        colors,
+        preset,
         ..UiPreferences::default()
     })
 }
@@ -104,15 +97,19 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
     let side = div()
         .flex_none()
         .w(px(164.))
-        .h_full()
         .p(px(9.))
         .flex()
         .flex_col()
         .gap(px(2.))
-        .bg(theirs.sidebar)
-        .border_r_1()
         .border_color(theirs.line)
-        .rounded_l(round)
+        .map(|side| match theirs.apart() {
+            true => side
+                .m(px(7.))
+                .stands_on(theirs.pane(), theirs.round(10.))
+                .border_1()
+                .shadow(theirs.standing()),
+            false => side.border_r_1().rounded_l(round).bg(theirs.sidebar),
+        })
         .child(entry("square-pen", "New chat", false))
         .child(entry("boxes", "Marketplace", false))
         .child(
@@ -167,10 +164,10 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
                 .pr(px(7.))
                 .flex()
                 .items_center()
-                .rounded(px(12.))
-                .bg(theirs.surface)
+                .stands_on(theirs.writing(), px(12.))
                 .border_1()
-                .border_color(theirs.line_strong)
+                .border_color(theirs.rim())
+                .shadow(theirs.resting())
                 .text_color(theirs.text_3)
                 .child(div().flex_1().child("Message Argentum"))
                 .child(
@@ -190,7 +187,10 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
         .rounded(round)
         .border_1()
         .border_color(look.line_strong)
+        .relative()
+        .overflow_hidden()
         .bg(theirs.canvas)
+        .children(theirs.backdrop(0.4))
         .text_color(theirs.text)
         .text_size(px(13.))
         .line_height(relative(1.45))
