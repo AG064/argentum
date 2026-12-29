@@ -98,6 +98,9 @@ sends a report itself.
    Nothing else is in it. The repository is known for files downloaded from the
    marketplace (recorded in `<data>/models/marketplace-sources.json`) and for
    the add-on's models. For any other file no report is offered.
+   In the 0.2.0 window this is on the row of the running model under Settings >
+   Models > This computer, and "Share" shows the report. In the terminal it is in the
+   list of models in `argentum chat`.
 4. "Open report on GitHub" opens a prefilled new issue on the Argentum
    repository in your browser. You submit it there, or close the tab. "Close"
    discards the report.

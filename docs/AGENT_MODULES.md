@@ -168,6 +168,28 @@ Argentum's own voice.
 - Windows desktop recognition is less accurate than a current cloud service. Check
   the words before you send them. No cloud service is offered yet.
 
+## Widgets
+
+`widgets` (`module.widgets`) gives the agent one tool, `widgets`, that lists, shows,
+writes and removes small cards in the window. What they are and how to use them is in
+`docs/UI_MODULES.md#widgets`.
+
+- A widget is data: parts, templates and at most one source. It holds no code, no colors
+  and no permission. Text in it loses control characters and marks that turn the
+  direction of writing.
+- Writing and removing a widget asks in the modes that ask. A write says where the
+  widget stands and which file, command or page it reads.
+- A source is read under the rules of `read_text`, `execute_argv` and `web_fetch`.
+  Commands and pages are read only with an "always allow" for exactly that command or
+  host, or in a mode that never asks. An approval for a run or a session does not count.
+- Only the owner at this computer can give that yes. It is bound to the widget and to the
+  command or address that was shown, so a widget that was changed in between is refused.
+  The agent, paired devices and JSONL clients cannot send it.
+- `show` gives the agent the values of a file or a command it could read itself. It does
+  not return the text of a page or the titles of chats.
+- With the module off, no widget is shown or read, and the tool is not offered. Widgets
+  are kept.
+
 ## Learn from corrections
 
 `learn-corrections` (`module.learn-corrections`) turns a correction into a test case
@@ -239,17 +261,24 @@ by default. Turning it on needs local owner authority, as for any module.
   JSONL clients, or paired devices. Adding or removing one needs local owner
   authority, and the authority covers that exact change. The model has no tool
   to add or see hooks.
-- A hook is a program, its arguments, a point, an optional tool id (such as
-  `execution.shell`, as shown by the tool's descriptor), and a timeout from 1 ms
-  to 5 minutes (30 seconds by default). At most 16 hooks per project.
-- A hook runs through the same path as a shell command: the approval prompt
-  shows its exact program and arguments, grants and process limits apply, and
+- A hook is a program, its arguments, a point, an optional tool name (such as
+  `edit_text` or `execute_shell`, the name the model calls it by), and a timeout
+  from 1 ms to 5 minutes (30 seconds by default). At most 16 hooks per project. A
+  tool that does not exist is refused.
+- Adding a hook is the owner's yes to exactly its program and arguments, so a
+  permission mode that asks about commands does not ask again when it runs. Each
+  run records an approval for that one call, and nothing is allowed for longer.
+  Files that the program reads are not covered: a hook that runs a script of the
+  project runs whatever the script holds then.
+- Everything else is the same as for a command: the same process limits apply and
   the execution is audited. Its environment holds `ARGENTUM_HOOK_POINT`,
   `ARGENTUM_HOOK_ID` and, for a tool hook, `ARGENTUM_TOOL`. Nothing from the
   model is passed to it.
+- In a permission mode without commands, such as Observe, no hook runs. One that
+  cannot run counts as failed, so a check that was not made never passes.
 - Hooks at one point run in the order they were added. A before-tool hook runs
   before the policy check of its tool, so it can run for a call the policy then
-  refuses. Each hook still needs its own approval, as any command does.
+  refuses.
 - A before-tool hook that does not exit with status 0 (a nonzero exit, a
   timeout, or a program that cannot start) stops that tool call and the later
   hooks at that point. The tool does not run. The model reads that the owner's
@@ -257,17 +286,18 @@ by default. Turning it on needs local owner authority, as for any module.
 - A run-start hook that fails stops the run before the model is called.
 - An after-tool hook runs after the tool, whatever its outcome. It cannot stop
   anything. Its output is added to the tool result as untrusted text, cut to
-  16 KiB. A hook that needs an approval at that point does not run, and the
-  model is told.
-- A run-stop hook cannot change how the run ended. A hook that needs an approval
-  at that point does not run.
+  16 KiB.
+- A run-stop hook cannot change how the run ended.
 - Tool hooks run for every tool call the runtime executes, including the calls
   of a delegated read-only child run. Run-start and run-stop hooks run for each
   run that starts through the normal task path.
 
+In the window they are under Settings > Agent > Hooks, in the order they run. The CLI
+does the same:
+
 ```powershell
 argentum harness capability module.hooks enable
-argentum harness hook add lint --point before-tool --tool execution.shell --timeout-ms 10000 -- cargo-lint --quiet
+argentum harness hook add lint --point before-tool --tool execute_shell --timeout-ms 10000 -- cargo-lint --quiet
 argentum harness hook list
 argentum harness hook remove lint
 ```

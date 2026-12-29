@@ -177,6 +177,76 @@ session".
 - Both are capabilities you can turn off: **Argentum awareness** and **Argentum
   changes**. Changes are off in Read Only.
 
+## Widgets
+
+A widget is a small card that the agent makes for you, such as test results, a build,
+open issues, or a checklist for a release. Ask for one in a chat: "Show the failing
+tests in the sidebar". The module is off at first. Turn it on in the Marketplace, or
+with `argentum harness capability module.widgets enable`.
+
+The agent does not write code for the window. It describes the widget, and Argentum
+draws it in your theme.
+
+| Part | What it shows |
+| --- | --- |
+| `text`, `value`, `progress` | Words, one figure, or a share of a whole |
+| `list`, `checklist`, `table` | Rows |
+| `chart` | Bars or a line, with one series |
+| `button` | Puts text into the message box, or opens a file of the project or an address |
+
+A button never sends a message, runs a command or changes a setting.
+
+### Where a widget stands
+
+In the sidebar, above the message box, in the side panel, in the status bar, on the new
+chat page, or over the window. The agent proposes a place and you decide: carry a widget
+by its title, or open its menu and choose **Move to**. The menu also refreshes it, shows
+it in every project, removes it, and opens the chat it was made in. A change by the
+agent is shown as a notice with **Undo**. Settings > Appearance > Widgets lists all of
+them.
+
+A project shows up to 24 widgets.
+
+### Where its values come from
+
+| Source | Least time between readings | What it needs |
+| --- | --- | --- |
+| A file of the project | 2 seconds | The same permission as reading that file |
+| A command | 10 seconds | Your yes to exactly that command |
+| A web page | 60 seconds | The Web fetch module, and your yes to its host |
+| Argentum: chats, tokens per day, changed files, goal | 2 seconds | Nothing. The values stay on this computer |
+
+- A widget has no permissions of its own. A command or a page waits in the widget with
+  the exact command or address and how often it is read, until you press **Always
+  allow**. That yes is listed under Settings > Permissions > Always allowed, where you
+  can take it back. In a mode that never asks, it runs without a question.
+- A yes covers what was shown. When the agent changes the command, the widget asks again.
+- A command may take 30 seconds, and a source may give 256 KB. Two commands or pages are
+  read at a time.
+- Only widgets on the screen are read.
+- JSON is read as it is, and `{{tests.passed}}` in a text is replaced by that value.
+  Other output is `{{text}}` and `{{lines}}`, and a command also has `{{exit}}`.
+
+### In the command line
+
+`argentum widgets` lists, prints, moves and removes them, and `argentum widgets set FILE`
+keeps one that you wrote:
+
+```json
+{
+  "id": "tests",
+  "title": "Tests",
+  "place": "sidebar",
+  "source": { "file": "target/tests.json" },
+  "every": 5,
+  "parts": [
+    { "kind": "progress", "label": "Passed", "value": "{{passed}}", "of": "{{all}}" },
+    { "kind": "list", "each": "failed", "items": ["{{.name}}"] },
+    { "kind": "button", "label": "Fix them", "say": "Fix the {{failed}} failing tests." }
+  ]
+}
+```
+
 ## First run
 
 1. On a desktop with no saved project, choose the project folder first: open a

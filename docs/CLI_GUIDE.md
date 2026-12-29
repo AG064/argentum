@@ -163,7 +163,7 @@ approval or widen the policy.
 In chat:
 
 - `/help` lists the session commands: `/new`, `/fork`, `/back [N]`, `/bring-back`,
-  `/btw QUESTION`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
+  `/btw QUESTION`, `/widgets`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
 - `/back` takes your last message and everything after it back and puts its text in the
   composer, so you can change it and send it again. `/back 3` does the same with the third
   last message. Files stay as they are. `/bring-back` undoes it, also after you sent something
@@ -172,6 +172,11 @@ In chat:
   works, but it uses no tools, and neither the question nor the answer becomes part of the
   session. The next `/btw` knows the ones before it. `/btw stop` ends an answer. The tokens
   count like any other request.
+- `/widgets` lists the widgets that the agent or you made, and `/widgets ID` prints what one
+  shows now. A command or a page that a widget wants to read is shown first and runs only
+  after `/widgets allow ID`. `argentum widgets` does the same outside a chat, and
+  `argentum widgets set FILE` keeps one you wrote yourself. See
+  [Widgets](UI_MODULES.md#widgets).
 - `/providers`, `/models`, `/setup`, `/context`, `/tools`, `/verification` and `/sessions`
   open selectable panels. `/changes` reviews recorded changes and verification.
 - `/thinking off`, `/thinking low`, `/thinking high` and `/thinking max` set how much the
@@ -680,6 +685,12 @@ few suggest. Shell completion is not included.
 | `learn compare` | learn | Try a version against the one in use |  |
 | `learn approve` | learn | Use a compared version |  |
 | `learn rollback` | learn | Go back to the version used before |  |
+| `widgets list` | widgets | Show the widgets of the project |  |
+| `widgets show` | widgets | Print what a widget shows now |  |
+| `widgets set` | widgets | Keep a widget from a JSON file |  |
+| `widgets move` | widgets | Put a widget somewhere else |  |
+| `widgets remove` | widgets | Remove a widget |  |
+| `widgets allow` | widgets | Let a widget run its command or read its page |  |
 | `voice listen` | voice | Speak and print the words, recognized on this computer |  |
 | `voice file` | voice | Print the words of a WAV recording |  |
 | `voice say` | voice | Read text aloud |  |
