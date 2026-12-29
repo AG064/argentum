@@ -7,7 +7,7 @@
 //! either exactly this call, or every call that needs the same permission, and the
 //! labels say which.
 
-use crate::say::of_core;
+use crate::say::{of_core, of_step};
 use argentum_domain::{
     code::CODE_TOOL,
     modules::{WEB_FETCH_TOOL, WEB_REQUEST_TOOL, WEB_SEARCH_TOOL},
@@ -119,6 +119,9 @@ impl Ask {
                     notes.insert(0, tr!("Only the start of this command is shown").to_owned());
                 }
             }
+        }
+        if kind == Kind::App {
+            what = what.lines().map(of_step).collect::<Vec<_>>().join("\n");
         }
         let mut reason = details(&request.reason);
         let mut tool = String::new();

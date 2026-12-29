@@ -12,6 +12,7 @@ use argentum_view::{
 };
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, Role, SharedString, Window, div, prelude::*, px,
+    relative,
 };
 
 use super::{Asked, Settings, SettingsEvent, mode_warning};
@@ -178,7 +179,9 @@ impl Settings {
                     .border_t_1()
                     .border_color(look.line)
                     .text_size(look.size(if small { 12. } else { 13.5 }))
-                    .child(area.label())
+                    // A long name takes two lines, never the place of the first mode.
+                    .line_height(relative(1.15))
+                    .child(div().min_w_0().child(area.label()))
             }));
         let modes = Mode::SCALE.map(|mode| {
             let chosen = self.known.mode() == Some(mode);

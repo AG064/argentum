@@ -60,6 +60,151 @@ fn a_number_has_the_form_of_its_language() {
     speak_here(None);
 }
 
+#[test]
+fn money_is_written_as_people_here_do() {
+    let said = |language| {
+        speak_here(Some(language));
+        let texts = ["$18.40", "18.40 USD", "$", "-$3.10", "0.42"];
+        let line = of_account("Key limit remaining: $4.00 of $10.00");
+        speak_here(Some(language));
+        (texts.map(amount), cost("$", 3_100), line)
+    };
+    let (texts, cost, line) = said(Language::English);
+    assert_eq!(texts, ["$18.40", "18.40 USD", "$", "-$3.10", "0.42"]);
+    assert_eq!(
+        (&*cost, &*line),
+        ("$0.0031", "Key limit remaining: $4.00 of $10.00")
+    );
+    let (texts, cost, line) = said(Language::German);
+    assert_eq!(
+        texts,
+        ["18,40\u{a0}$", "18,40 USD", "$", "-3,10\u{a0}$", "0,42"]
+    );
+    assert_eq!(cost, "0,0031\u{a0}$");
+    assert_eq!(
+        line,
+        "Rest des Schl\u{fc}ssellimits: 4,00\u{a0}$ von 10,00\u{a0}$"
+    );
+    speak_here(None);
+}
+
+/// The core words these lines. A new or changed one shows up here as a line that stays
+/// English.
+#[test]
+fn what_the_core_did_is_said_in_every_language() {
+    let mut look = argentum_domain::UiPatch {
+        preset: Some("nord".into()),
+        font_percent: Some(110),
+        radius_percent: Some(50),
+        density: Some(argentum_domain::UiDensity::Compact),
+        font_ui: Some("Inter".into()),
+        font_mono: Some("Consolas".into()),
+        sidebar_width: Some(240),
+        panel_width: Some(420),
+        chat_width: Some(800),
+        panel_side: Some(argentum_domain::UiPanelSide::Left),
+        user_bubbles: Some(true),
+        reduced_motion: Some(false),
+        material: Some(argentum_domain::UiMaterial::Glass),
+        backdrop: Some(argentum_domain::UiBackdrop::Plain),
+        panes: Some(argentum_domain::UiPanes::Joined),
+        language: Some(argentum_domain::UiLanguage::System),
+        reset: true,
+        ..Default::default()
+    };
+    look.colors.insert("accent".into(), Some("#2F8F7B".into()));
+    look.colors.insert("canvas".into(), None);
+    look.modules.insert("reasoning".into(), false);
+    let id = uuid::Uuid::nil();
+    let app = |changes: serde_json::Value| -> argentum_domain::app_control::AppPatch {
+        serde_json::from_value(changes).unwrap()
+    };
+    let apps = [
+        app(serde_json::json!({
+            "capabilities": {"module.web-search": true, "git.write": false},
+            "session_model": "small",
+            "provider": "deepseek",
+            "sessions": [
+                {"title": "Plans", "pinned": true, "archived": true},
+                {"id": id, "title": "Old", "pinned": false, "archived": false},
+            ],
+        })),
+        app(serde_json::json!({"session_model": "default", "model": "large"})),
+        app(serde_json::json!({"sessions": [{"pinned": false, "archived": false}]})),
+        app(serde_json::json!({"sessions": [{"id": id, "pinned": true, "archived": true}]})),
+    ];
+    let call = |paths: &[&str], symbol: Option<&str>| argentum_domain::code::CodeCall {
+        paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        symbol: symbol.map(str::to_owned),
+        line: None,
+    };
+    let mut lines: Vec<String> = look.describe().split(", ").map(str::to_owned).collect();
+    assert_eq!(lines.len(), 20);
+    lines.extend(apps.iter().flat_map(|app| {
+        app.describe()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    }));
+    lines.extend([
+        call(&["a.rs"], None).words(),
+        call(&["a.rs", "b.rs"], None).words(),
+        call(&["a.rs"], Some("Store::open")).words(),
+    ]);
+    let fixed = "Staged all changes|Staged a.rs|Staged a.rs and 2 more|Committed \"One, two\"|\
+        Created the branch next|Switched to main|Created a worktree in ../b|No problems|\
+        3 errors|1 error, 2 warnings|Nothing known of open|Found open|open is used once|\
+        open is used 5 times|gopls is not done yet|Checked code";
+    lines.extend(fixed.split('|').map(str::to_owned));
+
+    for language in [Language::German, Language::Russian] {
+        speak_here(Some(language));
+        for line in &lines {
+            let said = of_step(line);
+            assert_ne!(&said, line, "{language:?}");
+        }
+        for (why, name) in [
+            ("The branch next has new commits.", "next"),
+            ("Git refused: index.lock exists.", "index.lock exists"),
+        ] {
+            let said = of_core(why);
+            assert!(said != why && said.contains(name), "{said}");
+        }
+    }
+    assert_eq!(of_step("Staged a.rs and 2 more"), "\u{412} \u{438}\u{43d}\u{434}\u{435}\u{43a}\u{441} \u{434}\u{43e}\u{431}\u{430}\u{432}\u{43b}\u{435}\u{43d}\u{43e}: a.rs \u{438} \u{435}\u{449}\u{435} 2");
+
+    // The names in it stay, and what nobody knows stays whole.
+    speak_here(Some(Language::German));
+    let both = of_step("Interface: theme to nord, text size to 110%");
+    assert_eq!(both, "Aussehen: Theme: Nord, Textgr\u{f6}\u{df}e: 110%");
+    assert_eq!(
+        of_step("Committed \"Staged {n}, 3 errors\""),
+        "Commit \u{201e}Staged {n}, 3 errors\u{201c}"
+    );
+    for whole in [
+        "Turned the lights on",
+        "a, b",
+        "",
+        "Rename the cat to \"x\"",
+    ] {
+        assert_eq!(of_step(whole), whole);
+    }
+    // In English it says the same, only by the names that the window has.
+    speak_here(Some(Language::English));
+    for line in fixed.split('|') {
+        assert_eq!(of_step(line), line);
+    }
+    assert_eq!(
+        of_step("Turn on module.web-search"),
+        "Turn on \"Search the web\""
+    );
+    assert_eq!(
+        of_step("Turn on module.unknown"),
+        "Turn on \"module.unknown\""
+    );
+    speak_here(None);
+}
+
 /// A text in the code or in a table: the singular, where it is one for a number, and
 /// where it stands.
 #[derive(Clone, Debug, Default)]

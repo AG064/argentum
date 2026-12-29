@@ -146,7 +146,7 @@ impl Known {
                 replies(row.rate_limits.as_ref()?, now)
             })
             .or_else(|| {
-                let left = &report?.balance.as_ref()?.short;
+                let left = say::amount(&report?.balance.as_ref()?.short);
                 (!left.is_empty()).then(|| tr!("{left} left", left))
             })
     }

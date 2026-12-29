@@ -102,7 +102,11 @@ impl Known {
                     name: name.to_owned(),
                     runner: VerificationRunnerId::Project(name.to_owned()),
                     approved: approved.map(|approval| approval.audit_id).collect(),
-                    missing: runner.reason.clone().filter(|_| !runner.available),
+                    missing: runner
+                        .reason
+                        .as_deref()
+                        .filter(|_| !runner.available)
+                        .map(not_here),
                 })
             })
             .collect()
@@ -125,5 +129,15 @@ fn place(approval: &StandingApproval, open: Option<SessionId>) -> Where {
             Where::OtherChat(approval.session_title.clone().unwrap_or_default())
         }
         _ => Where::Project,
+    }
+}
+/// Why a check cannot run.
+fn not_here(reason: &str) -> String {
+    let program = reason
+        .strip_prefix("executable '")
+        .and_then(|reason| reason.strip_suffix("' is unavailable on the trusted PATH"));
+    match program {
+        Some(program) => tr!("{program} is not on this computer", program),
+        None => reason.to_owned(),
     }
 }

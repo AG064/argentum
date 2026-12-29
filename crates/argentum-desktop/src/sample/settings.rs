@@ -171,7 +171,8 @@ fn runner(id: &str, available: bool) -> VerificationRunnerInspection {
         origin: "project".into(),
         available,
         approval_required: true,
-        reason: (!available).then(|| "Its program is not on this computer".into()),
+        reason: (!available)
+            .then(|| format!("executable '{id}' is unavailable on the trusted PATH")),
         definition_sha256: Some(Sha256Digest("1".repeat(64))),
         input_scope: None,
     }
@@ -828,9 +829,9 @@ impl Kept {
                 vec![say(Report::Engine(self.engine.clone())), done(&job)]
             }
             Job::LoadFacts => vec![say(Report::Facts(vec![
-                ("System".into(), "Windows 11".into()),
-                ("Memory in use".into(), "98 MB".into()),
-                ("Graphics".into(), "Direct3D 11".into()),
+                (tr!("System").into(), "Windows 11".into()),
+                (tr!("Memory").into(), "32 GB".into()),
+                (tr!("Graphics").into(), "GeForce RTX 2070, 8 GB".into()),
             ]))],
             Job::LoadVoices => vec![self.own_voice(self.voice), self.voices()],
             Job::GetVoice => {

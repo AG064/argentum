@@ -65,8 +65,10 @@ macro_rules! count {
 }
 
 mod core;
+mod step;
 
 pub use core::{of_account, of_core};
+pub use step::of_step;
 
 /// A language of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,6 +268,27 @@ pub fn cost(currency: &str, millionths: u64) -> String {
     match language() {
         Language::English => format!("{currency}{amount}"),
         Language::German | Language::Russian => format!("{amount}\u{a0}{currency}"),
+    }
+}
+
+/// An amount as a provider wrote it, "$18.40" or "18.40 USD", the way people here do.
+pub fn amount(text: &str) -> String {
+    if language() == Language::English {
+        return text.to_owned();
+    }
+    let sign: String = text.chars().take_while(|c| !c.is_ascii_digit()).collect();
+    let rest = &text[sign.len()..];
+    let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.');
+    let (number, after) = rest.split_at(end.unwrap_or(rest.len()));
+    if number.is_empty() || sign.chars().count() > 3 {
+        return text.to_owned();
+    }
+    let number = number.replace('.', &language().point().to_string());
+    match sign.strip_prefix('-') {
+        None if sign.is_empty() => format!("{number}{after}"),
+        None => format!("{number}\u{a0}{}{after}", sign.trim()),
+        Some("") => format!("-{number}{after}"),
+        Some(sign) => format!("-{number}\u{a0}{}{after}", sign.trim()),
     }
 }
 

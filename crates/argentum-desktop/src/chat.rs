@@ -21,6 +21,7 @@ use argentum_view::{
         undo::{ActionKind, ActionUndo},
     },
     markdown::{Align, Block, Rich, blocks},
+    say,
     turn::{Act, Key, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
 };
 use gpui::{
@@ -158,6 +159,9 @@ fn at_work(step: &Step) -> String {
         Step::Looked(all) => looked_line(all),
         Step::Ran { command, .. } => command.lines().next().unwrap_or_default().to_owned(),
         Step::Edited { path, .. } => path.clone(),
+        Step::Used {
+            code: true, name, ..
+        } => say::of_step(name),
         Step::Used { name, .. } => name.clone(),
         Step::Told(_) | Step::Helped(_) => String::new(),
     }
@@ -1578,7 +1582,7 @@ impl Chat {
                 name,
                 detail,
                 outcome,
-                ..
+                code,
             } => {
                 let failed = *outcome == Outcome::Failed;
                 let detail = (!detail.is_empty()).then(|| {
@@ -1586,7 +1590,10 @@ impl Chat {
                         .min_w_0()
                         .text_size(look.size(13.5))
                         .text_color(look.text_3)
-                        .child(detail.clone())
+                        .child(match code {
+                            true => say::of_step(detail),
+                            false => detail.clone(),
+                        })
                 });
                 let (beside, below) = if failed {
                     (None, detail)
@@ -1602,7 +1609,10 @@ impl Chat {
                             .gap(px(8.))
                             .text_size(look.size(13.5))
                             .text_color(look.text_2)
-                            .child(div().min_w_0().truncate().child(name.clone()))
+                            .child(div().min_w_0().truncate().child(match code {
+                                true => say::of_step(name),
+                                false => name.clone(),
+                            }))
                             .children(beside.map(|detail| detail.truncate()))
                             .children(ending(*outcome, &look)),
                     )
@@ -2350,7 +2360,7 @@ impl Chat {
             quiet_for(
                 SharedString::from(format!("undo {call}")),
                 tr!("Undo"),
-                tr!("Undo: {what}", what = undo.what),
+                tr!("Undo: {what}", what = say::of_step(&undo.what)),
                 cx,
             )
             .when(!can, |button| button.opacity(0.45).cursor_default())
@@ -2373,7 +2383,7 @@ impl Chat {
                     .min_w_0()
                     .line_height(relative(1.45))
                     .when(undo.undone, |words| words.text_color(look.text_3))
-                    .child(undo.what.clone()),
+                    .child(say::of_step(&undo.what)),
             )
             .child(if undo.undone {
                 div()

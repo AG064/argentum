@@ -5,7 +5,7 @@
 //! command line does. What is listed here is shown in the language of the window, and
 //! every other sentence stays as the core said it: nothing it says may go missing.
 
-use super::look;
+use super::{amount as amount_of, look, step::of_refusal};
 
 pub(super) const KNOWN: &[&str] = &[
     // The first use of other apps
@@ -80,6 +80,25 @@ pub(super) const KNOWN: &[&str] = &[
     said!("Token pass left"),
     // Limits
     said!("Token pass"),
+    // Why something was not taken back or not done
+    said!("This action cannot be taken back."),
+    said!("This was taken back already."),
+    said!("Wait until the agent has finished."),
+    said!("Changes in Git are turned off in the permissions."),
+    said!("It was changed again since then."),
+    said!("Something else was committed since then."),
+    said!("Something else was staged since then."),
+    said!("Another branch is checked out now."),
+    said!("It is not the last commit any more."),
+    said!("The commit was pushed already."),
+    said!("The worktree is gone."),
+    said!("The worktree has files that are in no commit."),
+    said!("It is being made right now."),
+    said!("Wait for it first."),
+    said!("This chat is still working."),
+    said!("Another chat is working in the project."),
+    said!("Try again when it is done."),
+    said!("There is nothing to take back."),
 ];
 
 /// A line about an account: "Granted: $2.40" or a sentence.
@@ -87,8 +106,12 @@ pub fn of_account(line: &str) -> String {
     match line.split_once(": ") {
         Some((name, amount)) if KNOWN.contains(&name) => {
             let amount = match amount.split_once(" of ") {
-                Some((left, whole)) => tr!("{left} of {whole}", left, whole),
-                None => amount.to_owned(),
+                Some((left, whole)) => tr!(
+                    "{left} of {whole}",
+                    left = amount_of(left),
+                    whole = amount_of(whole)
+                ),
+                None => amount_of(amount),
             };
             format!("{}: {amount}", look(name))
         }
@@ -122,5 +145,5 @@ fn one(sentence: &str) -> String {
     if let Some(code) = between("The server answered with status ") {
         return tr!("The server answered with status {code}.", code);
     }
-    sentence.to_owned()
+    of_refusal(sentence).unwrap_or_else(|| sentence.to_owned())
 }
