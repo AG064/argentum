@@ -567,6 +567,7 @@ impl RuntimeService {
                 if !matches!(left, Ok(Some(files)) if files.is_empty()) {
                     return Err(refused("the worktree has files that are in no commit"));
                 }
+                self.code_servers.stop_in(std::path::Path::new(path)).await;
                 self.carry_out(GitTakeBack::RemoveWorktree(path)).await?;
                 match branch {
                     Some((name, _)) => self.carry_out(GitTakeBack::DropBranch(name)).await,

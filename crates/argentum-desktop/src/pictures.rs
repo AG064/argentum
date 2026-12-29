@@ -18,6 +18,7 @@ use argentum_view::{
     domain::{
         AppEvent, ApprovalRequest, ApprovalScope, Capability, Goal, GoalCompletionReport,
         GoalReportStatus, Sha256Digest, TaskLifecycle, UiPreferences, VerificationRunnerId,
+        code::{CODE_TOOL, IDLE_MINUTES, RUST},
     },
     goal::Aim,
     jobs::{FoundModel, Report, Step},
@@ -665,6 +666,30 @@ fn asks_back(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
 }
 
+fn asks_for_code(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    let run_id = shell.desk().working().expect("a run that works");
+    let question = ApprovalRequest {
+        id: Uuid::new_v4(),
+        run_id,
+        tool_id: CODE_TOOL.into(),
+        action: "Check code".into(),
+        target: RUST.server.into(),
+        binding: Sha256Digest(String::new()),
+        reason: format!(
+            "Argentum requested permission to check code. {}. It has the access of your account and ends after {IDLE_MINUTES} minutes without a question. A longer approval allows {} only, for this tool.",
+            RUST.does, RUST.server
+        ),
+        capabilities: vec![Capability::ExternalProcess],
+        scope: ApprovalScope::Once,
+        expires_at: None,
+    };
+    let lifecycle = TaskLifecycle::WaitingForApproval;
+    event(shell, AppEvent::RunStatusChanged { run_id, lifecycle }, cx);
+    event(shell, AppEvent::ApprovalRequested(question), cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
 fn asks_for_tool(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_live(cx);
     let run_id = shell.desk().working().expect("a run that works");
@@ -981,6 +1006,7 @@ place!(installed, At::Home, |market, _, cx| market
     .show_installed(cx));
 place!(web_search, At::Item("module.web-search".into()));
 place!(github, At::Item("server.github".into()));
+place!(code, At::Item("module.code-checks".into()));
 place!(a_skill, At::Item("skill.webapp-testing".into()));
 place!(a_model, At::Item("model.qwen3.5-9b".into()));
 place!(a_glass, At::Item("theme.liquid-glass".into()));
@@ -1193,6 +1219,9 @@ fn view_code(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
 }
 
 const SCENES: &[Scene] = &[
+    scene("code", "argentum", 1., TALL, code),
+    scene("code-light", "silver", 1.5, (1100., 900.), code),
+    scene("code-small", "argentum", 1., (520., 900.), code),
     scene("helpers", "argentum", 1., WIDE, helpers),
     scene("helpers-light", "silver", 1., WIDE, helpers),
     scene("helpers-open", "argentum", 1., TALL, helpers_open),
@@ -1377,6 +1406,8 @@ const SCENES: &[Scene] = &[
     scene("plan-light", "silver", 1., WIDE, plan),
     scene("tool-dark", "argentum", 1., WIDE, asks_for_tool),
     scene("tool-light", "silver", 1., WIDE, asks_for_tool),
+    scene("code-asks", "argentum", 1., WIDE, asks_for_code),
+    scene("code-asks-light", "silver", 1., WIDE, asks_for_code),
     scene("asks-dark", "argentum", 1., WIDE, asks_back),
     scene("asks-light", "silver", 1., WIDE, asks_back),
     scene("failed-dark", "argentum", 1., WIDE, failed),

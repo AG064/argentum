@@ -370,6 +370,61 @@ fn an_old_reply_keeps_its_calls_and_its_answer() {
     assert_eq!(turn.answer(), Some(2));
 }
 
+/// What was checked stands first, and then what was found, whether it worked or not.
+#[test]
+fn a_code_check_says_what_it_looked_at_and_what_it_found() {
+    use ToolResultState::{Failed, Succeeded};
+    let mut run = Run::default();
+    let check = |run: &mut Run, server: &str, after: &str, result| {
+        let id = Uuid::new_v4();
+        run.think(&tool_mark(0, &id.to_string()));
+        // The runtime says what is asked just before it starts.
+        let what = after.split_once("\n\n").unwrap().0;
+        run.follow.described(id, what);
+        let start = trace(id, CODE_TOOL, server, ToolResultState::Running);
+        run.follow.started(&mut run.turn, &start);
+        let end = trace(id, CODE_TOOL, after, result);
+        run.follow.finished(&mut run.turn, &end);
+        run.traces.push(end);
+        run.check();
+    };
+    let found = "Checked src/a.rs\n\n1 problem\nsrc/a.rs:3:5 error: no such name";
+    check(&mut run, "rust-analyzer", found, Succeeded);
+    let missing = "Looked for uses of Row\n\nThis computer has no gopls.";
+    check(&mut run, "gopls", missing, Failed);
+    let turn = run.compare();
+    let steps: Vec<_> = turn
+        .steps()
+        .iter()
+        .filter_map(|(_, step)| match step {
+            Step::Used {
+                code,
+                name,
+                detail,
+                outcome,
+            } => Some((*code, name.as_str(), detail.as_str(), *outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (
+                true,
+                "Checked src/a.rs",
+                "1 problem\nsrc/a.rs:3:5 error: no such name",
+                Outcome::Done
+            ),
+            (
+                true,
+                "Looked for uses of Row",
+                "This computer has no gopls.",
+                Outcome::Failed
+            ),
+        ]
+    );
+}
+
 /// Two helpers work side by side. Each holds its own calls, watched or opened later.
 #[test]
 fn helpers_hold_what_they_did_and_what_they_answered() {

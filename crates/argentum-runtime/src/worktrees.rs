@@ -577,6 +577,8 @@ impl RuntimeService {
         self.ensure_quiet(session, false)?;
         let mut place = self.made_place(session)?;
         let stop = self.shutdown_cancellation.child_token();
+        // One that works there would hold the folder.
+        self.code_servers.stop_in(&place.top).await;
         let branch = put_worktree_away(self.home(), &place.top, &stop)
             .await
             .map_err(refused)?;

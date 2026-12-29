@@ -16,6 +16,7 @@ use std::time::Duration;
 const WATCHDOG: Duration = Duration::from_secs(20);
 
 struct Script {
+    tool: &'static str,
     call: Arc<Mutex<Option<Value>>>,
     requests: Arc<Mutex<Vec<ModelRequest>>>,
 }
@@ -39,7 +40,7 @@ impl ModelProvider for Script {
         let event = match call {
             Some(arguments) => ProviderEvent::ToolCall(ModelToolCall {
                 id: format!("widgets-{}", Uuid::new_v4()),
-                name: "widgets".into(),
+                name: self.tool.into(),
                 arguments: arguments.to_string(),
             }),
             None => ProviderEvent::Delta("done".into()),
@@ -64,6 +65,11 @@ pub(super) struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with("widgets").await
+    }
+
+    /// The agent calls this tool.
+    pub(super) async fn with(tool: &'static str) -> Self {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
             root.path().join("tests.json"),
@@ -76,6 +82,7 @@ impl Fixture {
         let (call, requests) = (Arc::default(), Arc::default());
         let mut providers = ProviderRegistry::default();
         providers.register(Script {
+            tool,
             call: Arc::clone(&call),
             requests: Arc::clone(&requests),
         });
@@ -127,7 +134,7 @@ impl Fixture {
             .unwrap_or_else(|error| panic!("{said}: {error}"));
     }
 
-    fn heard(&self) -> Vec<AppEvent> {
+    pub(super) fn heard(&self) -> Vec<AppEvent> {
         drain_events(&mut self.events.lock().unwrap())
     }
 
@@ -170,6 +177,13 @@ impl Fixture {
         .await
         .expect("run watchdog");
         asked
+    }
+
+    /// The tools that the model was offered last.
+    pub(super) fn offered(&self) -> Vec<String> {
+        let requests = self.requests.lock().unwrap();
+        let last = requests.last().expect("a request");
+        last.tools.iter().map(|tool| tool.name.clone()).collect()
     }
 
     /// What the model got back for its call.

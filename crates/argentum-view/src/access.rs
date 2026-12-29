@@ -246,6 +246,12 @@ pub const TOOLS: &[Tool] = &[
         COMMANDS,
         Area::Commands,
     ),
+    module(
+        "module.code-checks",
+        "Use language servers",
+        COMMANDS,
+        Area::Commands,
+    ),
     module("module.hooks", "Hooks", COMMANDS, Area::Commands),
     tool("git.read", "See history and changes", GIT, Area::Read),
     tool(

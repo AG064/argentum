@@ -570,6 +570,7 @@ version = "0.1.10"
 dependencies = [
  "argentum-browser",
  "argentum-domain",
+ "argentum-execution",
  "argentum-security",
  "argentum-tools",
  "argentum-workspaces",
@@ -578,6 +579,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "url",
 ]
 
 [[package]]

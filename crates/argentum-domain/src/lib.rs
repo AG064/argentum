@@ -16,6 +16,7 @@ pub mod added;
 pub mod app_control;
 pub mod attachments;
 mod authority;
+pub mod code;
 pub mod context_budget;
 pub mod context_summary;
 pub mod desktop;
@@ -2177,6 +2178,10 @@ impl ToolInput {
                         .unwrap_or("")
                 )
             ),
+            Self::Module { tool, arguments } if tool == code::CODE_TOOL => {
+                code::CodeCall::read(arguments)
+                    .map_or_else(|_| "Checked code".to_owned(), |call| path(&call.words()))
+            }
             _ => "Used a tool".to_owned(),
         }
     }
@@ -3287,6 +3292,9 @@ pub enum AppCommand {
     },
     /// Read the owner hooks of this project. Publishes `AgentHooksSnapshot`.
     ListAgentHooks,
+    /// Look which language servers are on this computer. Starts none and publishes
+    /// `CodeServersLoaded`.
+    ListCodeServers,
     ListApprovalGrants,
     RevokeApprovalGrant {
         grant_id: GrantId,
@@ -3933,6 +3941,9 @@ pub enum AppEvent {
     StandingApprovalsLoaded {
         approvals: Vec<StandingApproval>,
     },
+    CodeServersLoaded {
+        servers: Vec<code::CodeServer>,
+    },
     AgentHooksSnapshot {
         hooks: Vec<hooks::AgentHook>,
     },
@@ -4250,6 +4261,7 @@ impl AppEvent {
             Self::ApprovalGrantRevoked { .. } => "approval_grant_revoked",
             Self::ApprovalGrantsSnapshot { .. } => "approval_grants_snapshot",
             Self::StandingApprovalsLoaded { .. } => "standing_approvals_loaded",
+            Self::CodeServersLoaded { .. } => "code_servers_loaded",
             Self::AgentHooksSnapshot { .. } => "agent_hooks_snapshot",
             Self::ExecutionAuditRecorded(_) => "execution_audit_recorded",
             Self::ExecutionAuditSnapshot { .. } => "execution_audit_snapshot",

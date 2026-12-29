@@ -31,6 +31,7 @@ use crate::{
 mod adds;
 mod aside;
 mod chats;
+mod code;
 mod composer;
 mod first;
 mod goal;
@@ -179,7 +180,14 @@ impl Desk {
     }
 
     fn click(&mut self, name: &str) {
-        // What stands below the window is scrolled to first.
+        // What stands above or below the window is scrolled to first.
+        if let Some(spot) = self.spot(name).filter(|spot| spot.center().y < px(0.)) {
+            self.event(ScrollEvent {
+                position: point(px(760.), px(500.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(120.) - spot.center().y)),
+                ..ScrollEvent::default()
+            });
+        }
         for _ in 0..12 {
             if self
                 .spot(name)

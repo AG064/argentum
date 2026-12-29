@@ -7,6 +7,7 @@
 //! here, so a chat looks the same in both. Tests compare the two.
 
 use argentum_domain::{
+    code::CODE_TOOL,
     helpers::HELPER_TOOL,
     modules::{WEB_FETCH_TOOL, WEB_REQUEST_TOOL, WEB_SEARCH_TOOL},
     reply_steps::{reply_steps, REASONING_STEP_ANCHOR, REASONING_STEP_MARK},
@@ -455,6 +456,12 @@ fn call(trace: &ToolTrace, described: Option<&str>) -> Call {
         ),
         "execute_shell" | "execute_argv" => Call::Run(command(&trace.summary)),
         HELPER_TOOL => Call::Help(target.to_owned()),
+        // While it works, its summary is only the server that is asked.
+        CODE_TOOL => {
+            let ended = trace.summary.contains("\n\n").then_some(target);
+            let what = described.or(ended).unwrap_or("Checked code");
+            Call::Check(what.to_owned())
+        }
         tool if EDITS.contains(&tool) => {
             let first = files(&trace.summary).into_iter().next();
             Call::Edit(first.unwrap_or_else(|| target.to_owned()))
@@ -573,6 +580,10 @@ fn finish(turn: &mut Turn, trace: &ToolTrace) {
         // What it does stands first, and then what came of it.
         if let Some((_, answer)) = trace.summary.split_once("\n\n") {
             turn.apply(Change::Answered(key.clone(), answer.trim().to_owned()));
+        }
+    } else if trace.tool_id == CODE_TOOL {
+        if let Some((_, found)) = trace.summary.split_once("\n\n") {
+            turn.apply(Change::CallNote(key.clone(), found.trim().to_owned()));
         }
     } else if outcome == Outcome::Failed {
         if let Some(why) = why(trace) {

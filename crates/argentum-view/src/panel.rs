@@ -145,6 +145,7 @@ fn named(call: &Call) -> (Sort, &'static str, String) {
         ),
         Call::Edit(path) => (Sort::Editing, "Edit", path.clone()),
         Call::Help(title) => (Sort::Other, "Helper:", title.clone()),
+        Call::Check(what) => (Sort::Other, "", what.clone()),
         Call::Other(name, detail) if detail.is_empty() => (Sort::Other, "", name.clone()),
         Call::Other(name, detail) => (Sort::Other, "", format!("{name}, {detail}")),
     }

@@ -111,6 +111,12 @@ impl ManagedIpcProcess {
     }
 
     pub async fn terminate_and_wait(&mut self) -> Result<(), ProcessError> {
+        self.terminate_and_tell().await.map(|_| ())
+    }
+
+    /// Ends it and gives back what it wrote to its error stream, which can say why it
+    /// stopped by itself.
+    pub async fn terminate_and_tell(&mut self) -> Result<String, ProcessError> {
         let close = super::terminate_and_close_containment(&mut self.containment);
         let reap = super::kill_and_reap_child(&mut self.child).await;
         let capture = if let Some(mut stderr) = self.stderr.take() {
@@ -119,7 +125,9 @@ impl ManagedIpcProcess {
                     .map_err(|_| {
                         ProcessError::Output(std::io::Error::other("IPC stderr capture failed"))
                     })
-                    .and_then(|capture| capture.map(|_| ())),
+                    .and_then(|capture| {
+                        capture.map(|capture| String::from_utf8_lossy(&capture.captured).into())
+                    }),
                 Err(_) => {
                     stderr.abort();
                     let _ = stderr.await;
@@ -129,7 +137,7 @@ impl ManagedIpcProcess {
                 }
             }
         } else {
-            Ok(())
+            Ok(String::new())
         };
         close.map_err(ProcessError::Containment)?;
         reap?;

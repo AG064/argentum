@@ -47,7 +47,7 @@ impl StandingApproval {
     pub fn kind(&self) -> StandingKind {
         if let GrantSubject::Action { tool_id, .. } = &self.subject {
             return match tool_id.as_str() {
-                "execute_shell" | "execute_argv" => StandingKind::Command,
+                "execute_shell" | "execute_argv" | crate::code::CODE_TOOL => StandingKind::Command,
                 WEB_FETCH_TOOL | WEB_SEARCH_TOOL | WEB_REQUEST_TOOL => StandingKind::Website,
                 _ if self.has(Capability::WriteFiles) => StandingKind::Files,
                 _ => StandingKind::Other,

@@ -29,7 +29,7 @@ pub const fn follows(point: HookPoint) -> &'static str {
 
 /// The tools a command can wait for: the name the agent calls it by, and what people
 /// read.
-pub const TOOLS: [(&str, &str); 15] = [
+pub const TOOLS: [(&str, &str); 16] = [
     ("edit_text", "Edits"),
     ("apply_patch", "Edits of several files"),
     ("write_text", "Written files"),
@@ -40,6 +40,7 @@ pub const TOOLS: [(&str, &str); 15] = [
     ("execute_shell", "Shell commands"),
     ("execute_argv", "Programs"),
     ("verify", "Checks"),
+    ("inspect_code", "Code checks"),
     ("git_write", "Commits and branches"),
     ("web_search", "Web searches"),
     ("web_fetch", "Web pages"),

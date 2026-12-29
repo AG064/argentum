@@ -18,6 +18,7 @@ use argentum_view::{
         SessionId, Sha256Digest, StandingApproval, UsageDayRow, UsageReport, UsageWindow,
         UsageWindowKind, VerificationRunnerId, VerificationRunnerInspection,
         VerificationRunnerReview,
+        code::{CODE_CAPABILITY, CodeServer, LANGUAGES},
         goal_supervision::VerificationInputScope,
         hooks::{AgentHook, HookPoint},
         imports::{ImportItemView, ImportOrigin, ImportResultView},
@@ -220,6 +221,7 @@ impl Kept {
             "module.learn-corrections",
             "module.widgets",
             "module.helpers",
+            CODE_CAPABILITY,
             "module.hooks",
             EXTENSIONS,
         ] {
@@ -569,6 +571,18 @@ impl Kept {
                 one(self.memory_event())
             }
             AppCommand::ListAgentHooks => one(self.hooks_event()),
+            AppCommand::ListCodeServers => {
+                let servers = LANGUAGES.iter().map(|language| CodeServer {
+                    language: language.label.into(),
+                    server: language.server.into(),
+                    home: language.home.into(),
+                    found: !["python", "go"].contains(&language.id),
+                    running: false,
+                });
+                one(AppEvent::CodeServersLoaded {
+                    servers: servers.collect(),
+                })
+            }
             AppCommand::AddAgentHook { hook } => {
                 self.hooks.push(hook.clone());
                 one(self.hooks_event())

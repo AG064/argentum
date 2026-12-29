@@ -135,6 +135,13 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/code",
+        "Which language servers the code checks can use here",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/btw",
         "Ask something about this conversation without adding to it: /btw QUESTION",
         "conversation",

@@ -297,6 +297,9 @@ impl Shell {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.desk.came_back(now_ms());
+                    if this.in_market {
+                        this.market.update(cx, Market::came_back);
+                    }
                     this.settle(cx);
                 }
             }),

@@ -163,7 +163,7 @@ approval or widen the policy.
 In chat:
 
 - `/help` lists the session commands: `/new`, `/fork`, `/back [N]`, `/bring-back`,
-  `/btw QUESTION`, `/plan`, `/recap`, `/undo`, `/worktree`, `/widgets`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
+  `/btw QUESTION`, `/plan`, `/recap`, `/undo`, `/worktree`, `/widgets`, `/code`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
 - `/back` takes your last message and everything after it back and puts its text in the
   composer, so you can change it and send it again. `/back 3` does the same with the third
   last message. Files stay as they are. `/bring-back` undoes it, also after you sent something
@@ -286,6 +286,25 @@ A run can start eight helpers. A helper that reads can make 16 requests and 40 t
 calls, one that works 32 and 80, and each can use 400,000 tokens. At a limit it answers
 with what it has and says what is missing. Every request counts for your usage and
 limits, and stopping the run stops its helpers. A helper cannot start helpers.
+
+### Code checks
+
+With the Code checks module the agent asks a language server what an editor would show you:
+errors, warnings, types, and where a name is used. That is quicker than a build. It is off at
+first, and Windows only so far.
+
+```powershell
+argentum harness module code-checks enable
+argentum harness code-servers
+```
+
+The second command lists the languages (Rust, TypeScript and JavaScript, Python, Go, C and
+C++), and for each one whether its server is on this computer or where to get it. In
+`argentum chat`, `/code` shows the same list. Argentum installs none of them.
+
+A language server is a program with the access of your account. rust-analyzer, for example,
+builds the project and runs its build scripts. So each one asks before it starts. It then
+stays for the next question and ends after 15 minutes without one.
 
 ### Sessions in a worktree
 
@@ -740,6 +759,7 @@ few suggest. Shell completion is not included.
 | `harness capability` | harness | Enable or disable a capability |  |
 | `harness module-setting` | harness | Set an agent module setting as KEY=VALUE |  |
 | `harness hook` | harness | List, add or remove owner hooks before and after tool calls and at run start and stop |  |
+| `harness code-servers` | harness | List the language servers that the code checks can use on this computer |  |
 | `harness backend` | harness | Enable or disable a local backend |  |
 | `harness module` | harness | Install, enable, disable or remove a module |  |
 | `harness trajectory` | harness | Inspect a session trajectory |  |

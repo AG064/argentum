@@ -96,7 +96,7 @@ impl TuiState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use argentum_domain::widgets::DrawnPart;
+    use argentum_domain::{widgets::DrawnPart, AppEvent};
     use serde_json::json;
 
     fn branch(program: &str) -> KeptWidget {
@@ -115,6 +115,32 @@ mod tests {
             state,
             missing: Vec::new(),
         }
+    }
+
+    /// Another window that asks for the list writes nothing here.
+    #[test]
+    fn the_language_servers_show_where_they_were_asked_for() {
+        let mut state = TuiState::new(std::path::PathBuf::from("."), true);
+        let servers = vec![argentum_domain::code::CodeServer {
+            language: "Rust".into(),
+            server: "rust-analyzer".into(),
+            home: "https://rust-analyzer.github.io/".into(),
+            found: true,
+            running: false,
+        }];
+        let loaded = || AppEvent::CodeServersLoaded {
+            servers: servers.clone(),
+        };
+        state.apply_event(loaded());
+        assert!(!state.render(100).contains("rust-analyzer"));
+        assert!(matches!(
+            state.handle_slash_command("/code"),
+            TuiAction::Dispatch(AppCommand::ListCodeServers)
+        ));
+        state.apply_event(loaded());
+        assert!(state
+            .render(100)
+            .contains("rust-analyzer  on this computer"));
     }
 
     #[test]

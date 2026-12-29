@@ -54,6 +54,7 @@ icons![
     "chevron-left",
     "chevron-right",
     "clock",
+    "code",
     "copy",
     "cpu",
     "database",

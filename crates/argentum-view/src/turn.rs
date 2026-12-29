@@ -85,6 +85,8 @@ pub enum Step {
     Helped(Box<Turn>),
     /// Any other tool.
     Used {
+        /// Whether it asked a language server.
+        code: bool,
         name: String,
         detail: String,
         outcome: Outcome,
@@ -97,6 +99,8 @@ pub enum Call {
     Run(String),
     Edit(String),
     Help(String),
+    /// What a language server was asked.
+    Check(String),
     Other(String, String),
 }
 
@@ -476,7 +480,14 @@ impl Turn {
                 prompt: title,
                 ..Self::default()
             })),
+            Call::Check(name) => Step::Used {
+                code: true,
+                name,
+                detail: String::new(),
+                outcome: Outcome::Running,
+            },
             Call::Other(name, detail) => Step::Used {
+                code: false,
                 name,
                 detail,
                 outcome: Outcome::Running,

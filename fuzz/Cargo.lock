@@ -306,11 +306,14 @@ version = "0.1.10"
 dependencies = [
  "argentum-browser",
  "argentum-domain",
+ "argentum-execution",
  "argentum-security",
  "argentum-tools",
  "async-trait",
  "serde_json",
  "tokio",
+ "tokio-util",
+ "url",
 ]
 
 [[package]]

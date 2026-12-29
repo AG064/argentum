@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use argentum_domain::{
+    code::CodeServer,
     context_budget::ModelBudget,
     helpers::{SETTING_AT_ONCE, SETTING_MODEL},
     hooks::AgentHook,
@@ -142,6 +143,8 @@ pub struct Known {
     pub memory: Vec<MemoryNote>,
     pub widgets: Vec<KeptWidget>,
     pub hooks: Vec<AgentHook>,
+    /// The language servers, and which of them are on this computer.
+    pub code_servers: Vec<CodeServer>,
     pub learning: Option<Learning>,
     runners: Vec<VerificationRunnerInspection>,
     pub review: Option<VerificationRunnerReview>,
@@ -533,6 +536,9 @@ impl Known {
             }
             AppEvent::VerificationRunnerReviewSnapshot { review } => {
                 self.shown(|known| put(&mut known.review, Some(review.clone())))
+            }
+            AppEvent::CodeServersLoaded { servers } => {
+                self.shown(|known| put(&mut known.code_servers, servers.clone()))
             }
             AppEvent::StandingApprovalsLoaded { approvals } => {
                 self.shown(|known| put(&mut known.standing, approvals.clone()))

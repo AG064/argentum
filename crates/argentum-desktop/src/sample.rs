@@ -33,6 +33,7 @@ use argentum_view::{
         TaskLifecycle, ThinkingMode, ToolResultState, ToolTrace, UiChangeSource, UiPreferences,
         UnifiedDiffSnapshot, WorkspaceSnapshot,
         attachments::MessageAttachment,
+        code::CODE_TOOL,
         drafts::ComposerDrafts,
         recap::Recap,
         reply_steps::{step_start, thought_mark, tool_mark},
@@ -69,6 +70,8 @@ enum Beat {
     Edit(&'static [Edit]),
     /// The command, what it writes, and how long it works.
     Run(&'static str, &'static str, u64),
+    /// What a language server was asked, and what it found.
+    Check(&'static str, &'static str),
     /// Helpers that work side by side.
     Help(&'static [help::Part]),
     /// The next request to the model.
@@ -135,6 +138,8 @@ const SECOND_RUN: &[Beat] = &[
         0,
         "@@ -0,0 +1,4 @@\n+#[test]\n+fn progress_never_goes_back() {\n+    let seen = import_in(&[1, 700, 3]);\n+}",
     )]),
+    Beat::Next,
+    Beat::Check("Checked 3 files", "No problems"),
     Beat::Next,
     Beat::Run(
         "cargo test -p argentum-store import",
@@ -547,6 +552,7 @@ impl Stage {
                     ("edit_text", lines.join("\n"), 480, 900)
                 }
                 Beat::Run(command, _, took) => ("execute_shell", command.to_owned(), 1_900, took),
+                Beat::Check(..) => (CODE_TOOL, "rust-analyzer".to_owned(), 700, 1_400),
             };
             let call = Uuid::new_v4();
             think(
@@ -577,7 +583,20 @@ impl Stage {
                 out.push((0, AppEvent::ApprovalRequested(question(id, run, command))));
                 held = Some((id, out.len()));
             }
-            out.push((90, AppEvent::ToolStarted(trace.clone())));
+            if let Beat::Check(what, found) = beat {
+                out.push((
+                    0,
+                    AppEvent::ToolActivity {
+                        run_id: run,
+                        tool_call_id: call,
+                        text: (*what).into(),
+                    },
+                ));
+                out.push((90, AppEvent::ToolStarted(trace.clone())));
+                trace.summary = format!("{what}\n\n{found}");
+            } else {
+                out.push((90, AppEvent::ToolStarted(trace.clone())));
+            }
             if let Beat::Edit(edits) = beat {
                 for &(path, additions, removals, diff) in *edits {
                     let id = Uuid::new_v4();

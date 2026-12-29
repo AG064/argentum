@@ -1500,6 +1500,7 @@ impl Chat {
             Step::Ran { .. } => "terminal",
             Step::Edited { .. } => "file-diff",
             Step::Helped(_) => "users",
+            Step::Used { code: true, .. } => "code",
             Step::Used { .. } => "boxes",
         };
         let failed = matches!(step, Step::Helped(helper) if helper.phase == Phase::Ended(Outcome::Failed))
@@ -1571,22 +1572,37 @@ impl Chat {
                 name,
                 detail,
                 outcome,
-            } => div()
-                .h(look.space(28.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(look.size(13.5))
-                .text_color(look.text_2)
-                .child(div().flex_none().child(name.clone()))
-                .child(
+                ..
+            } => {
+                let failed = *outcome == Outcome::Failed;
+                let detail = (!detail.is_empty()).then(|| {
                     div()
                         .min_w_0()
+                        .text_size(look.size(13.5))
                         .text_color(look.text_3)
-                        .truncate()
-                        .child(detail.clone()),
-                )
-                .children(ending(*outcome, &look)),
+                        .child(detail.clone())
+                });
+                let (beside, below) = if failed {
+                    (None, detail)
+                } else {
+                    (detail, None)
+                };
+                div()
+                    .child(
+                        div()
+                            .h(look.space(28.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(look.size(13.5))
+                            .text_color(look.text_2)
+                            .child(div().min_w_0().truncate().child(name.clone()))
+                            .children(beside.map(|detail| detail.truncate()))
+                            .children(ending(*outcome, &look)),
+                    )
+                    // Why it failed can take a sentence, and is there to be read.
+                    .children(below)
+            }
         };
         div()
             .w_full()
