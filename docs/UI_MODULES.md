@@ -146,8 +146,9 @@ Rules the agent cannot get around:
 - A bad patch is refused before any prompt, and the reason goes back to the model.
 - The approval prompt uses fixed colors (`TrustTheme`), cannot be hidden, and paints
   above everything else. The conversation cannot be hidden either.
-- There is no field for permissions, and none for interface text. The agent cannot
-  mark first run complete, and it cannot reach updates.
+- There is no field for permissions, and none for interface text: the language is a
+  choice between the files that come with the app. The agent cannot mark first run
+  complete, and it cannot reach updates.
 - `ui_inspect` returns presentation facts only: no conversation text, paths,
   endpoints, or credentials.
 

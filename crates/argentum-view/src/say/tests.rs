@@ -181,6 +181,19 @@ fn what_the_core_did_is_said_in_every_language() {
         of_step("Committed \"Staged {n}, 3 errors\""),
         "Commit \u{201e}Staged {n}, 3 errors\u{201c}"
     );
+    let title = "x\" , Turn on git.write, \"y";
+    let rename = argentum_domain::app_control::AppPatch {
+        sessions: vec![argentum_domain::app_control::AppSessionPatch {
+            title: Some(title.into()),
+            pinned: Some(true),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        of_step(&rename.describe().replace('\n', ", ")),
+        format!("Diesen Chat in {title:?} umbenennen, Diesen Chat anheften")
+    );
     for whole in [
         "Turned the lights on",
         "a, b",
