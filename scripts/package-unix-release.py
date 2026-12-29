@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tarfile
@@ -27,6 +28,27 @@ PLATFORMS = {
     "linux-x64": {"target": "x86_64-unknown-linux-gnu", "deb_arch": "amd64"},
 }
 CLI_DOCS = ("CLI_GUIDE.md", "CHATGPT_SIGN_IN.md", "SUPPORT_MATRIX.md", "NATIVE_DELIVERY.md")
+# The packages of Debian and Ubuntu that have the libraries our programs link to.
+LIBRARIES = {
+    "ld-linux-x86-64.so.2": "libc6 (>= 2.35)",
+    "libc.so.6": "libc6 (>= 2.35)",
+    "libdl.so.2": "libc6 (>= 2.35)",
+    "libm.so.6": "libc6 (>= 2.35)",
+    "libpthread.so.0": "libc6 (>= 2.35)",
+    "librt.so.1": "libc6 (>= 2.35)",
+    "libfontconfig.so.1": "libfontconfig1",
+    "libfreetype.so.6": "libfreetype6",
+    "libgcc_s.so.1": "libgcc-s1",
+    "libstdc++.so.6": "libstdc++6",
+    "libwayland-client.so.0": "libwayland-client0",
+    "libX11-xcb.so.1": "libx11-xcb1",
+    "libX11.so.6": "libx11-6",
+    "libxcb.so.1": "libxcb1",
+    "libxkbcommon-x11.so.0": "libxkbcommon-x11-0",
+    "libxkbcommon.so.0": "libxkbcommon0",
+}
+# What the window loads by itself when it is there: Wayland, and Vulkan or OpenGL.
+LOADED = "git, libegl1, libvulkan1, libwayland-client0, mesa-vulkan-drivers"
 NOTICE_FILES = ("LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md")
 
 
@@ -72,6 +94,17 @@ def desktop_entry():
             "Categories=Development;IDE;\n")
 
 
+def needed_packages(*binaries):
+    """What the programs link to, read from the programs themselves."""
+    found = set()
+    for binary in binaries:
+        for library in re.findall(r"\(NEEDED\).*\[(.+)\]", run("readelf", "-d", str(binary))):
+            if library not in LIBRARIES:
+                raise SystemExit(f"Name the Debian package of {library} in LIBRARIES")
+            found.add(LIBRARIES[library])
+    return ", ".join(sorted(found))
+
+
 def build_deb(output, version, arch, desktop_binary, cli_binary, notices, mtime):
     with tempfile.TemporaryDirectory() as temporary:
         root = pathlib.Path(temporary) / "root"
@@ -97,8 +130,8 @@ def build_deb(output, version, arch, desktop_binary, cli_binary, notices, mtime)
             f"Package: argentum\nVersion: {version}\nArchitecture: {arch}\n"
             "Maintainer: AG064 <contact@ag064.eu>\nSection: devel\nPriority: optional\n"
             f"Installed-Size: {size_kib}\nHomepage: https://github.com/AG064/argentum\n"
-            "Depends: libc6 (>= 2.35), libfontconfig1, libxkbcommon0\n"
-            "Recommends: libxkbcommon-x11-0, libwayland-client0, git\n"
+            f"Depends: {needed_packages(desktop_binary, cli_binary)}\n"
+            f"Recommends: {LOADED}\n"
             "Description: Native workbench and CLI for an AI coding agent\n"
             " Argentum runs a coding agent on your own machine under a persisted\n"
             " workspace policy. This package has the desktop app (argentum-desktop)\n"

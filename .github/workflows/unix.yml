@@ -85,7 +85,7 @@ jobs:
       - name: Install the Linux desktop libraries
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev mesa-vulkan-drivers libvulkan1 xvfb x11-apps imagemagick
+          sudo apt-get install -yq --no-install-recommends libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev mesa-vulkan-drivers libvulkan1 xvfb x11-apps imagemagick sway swaybg grim
       - name: Lint
         run: cargo clippy --all-targets --features pictures --locked -- -D warnings
       - name: Tests
@@ -115,6 +115,38 @@ jobs:
           fi
           echo 'The desktop app is running after 20 seconds'
           xwd -root -silent -display :99 | convert xwd:- "$RUNNER_TEMP/desktop-start/linux-x64.png" || echo 'No screenshot'
+          kill "$app"
+          wait "$app" || true
+      # With Wayland the app draws the frame of its window itself.
+      - name: Start the desktop app on Wayland
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          export ARGENTUM_DATA_DIR="$RUNNER_TEMP/argentum-wayland"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland"
+          mkdir -p "$ARGENTUM_DATA_DIR" "$RUNNER_TEMP/desktop-start"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          log="$RUNNER_TEMP/desktop-start/wayland.log"
+          printf '%s\n' \
+            'output HEADLESS-1 resolution 1440x960' \
+            'output HEADLESS-1 background #56657a solid_color' \
+            'for_window [app_id="eu.ag064.argentum"] floating enable, border csd' > "$RUNNER_TEMP/sway.conf"
+          WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+            sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/desktop-start/sway.log" 2>&1 &
+          sleep 3
+          WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-? | head -1)")
+          export WAYLAND_DISPLAY
+          unset DISPLAY
+          "$RUNNER_TEMP/argentum-desktop" > "$log" 2>&1 &
+          app=$!
+          sleep 20
+          if ! kill -0 "$app" 2> /dev/null; then
+            echo 'The desktop app exited within 20 seconds' >&2
+            cat "$log" >&2
+            exit 1
+          fi
+          echo 'The desktop app is running on Wayland after 20 seconds'
+          grim "$RUNNER_TEMP/desktop-start/linux-x64-wayland.png" || echo 'No screenshot'
           kill "$app"
           wait "$app" || true
       - name: Keep the desktop start evidence
