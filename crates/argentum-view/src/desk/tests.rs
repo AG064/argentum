@@ -26,7 +26,7 @@ pub(super) fn at(ms: i64) -> OffsetDateTime {
 pub(super) struct Stage {
     pub desk: Desk,
     project: Project,
-    chats: [SessionId; 2],
+    pub(super) chats: [SessionId; 2],
     pub now: i64,
 }
 
@@ -107,6 +107,7 @@ impl Stage {
             left_out: Vec::new(),
             plan: None,
             taken_back: None,
+            recap: None,
             continues: None,
             compactions: Vec::new(),
             project_id: self.project.id,
@@ -756,6 +757,7 @@ fn older_messages_come_in_front() {
         left_out: Vec::new(),
         plan: None,
         taken_back: None,
+        recap: None,
         continues: None,
         compactions: Vec::new(),
         project_id: stage.project.id,
@@ -936,6 +938,7 @@ fn stored_files_come_with_their_message_and_are_read_once() {
         left_out: Vec::new(),
         plan: None,
         taken_back: None,
+        recap: None,
         continues: None,
         compactions: Vec::new(),
         project_id: stage.project.id,

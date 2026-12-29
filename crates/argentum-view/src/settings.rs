@@ -736,6 +736,20 @@ pub const SETTINGS: &[Setting] = &[
     .note("One extra request for each chat")
     .project(),
     setting(
+        "models.recaps",
+        Models,
+        "Chats",
+        "Recap after time away",
+        "summary catch up come back where it stands",
+        Kind::Choice(&[
+            ("0", "Off"),
+            ("1", "1 hour"),
+            ("4", "4 hours"),
+            ("24", "1 day"),
+        ]),
+    )
+    .note("One extra request each time"),
+    setting(
         "models.compact",
         Models,
         "Chats",
@@ -1029,6 +1043,7 @@ impl Setting {
         match self.id {
             "models.thinking" => Value::is("high"),
             "models.chat" => Value::is(""),
+            "models.recaps" => Value::is("4"),
             "models.compact" => amount(i64::from(DEFAULT_COMPACT_PERCENT)),
             "usage.run-tokens" => amount(DEFAULT_MAX_TOKENS as i64),
             "usage.run-minutes" => amount((DEFAULT_MAX_SECONDS / 60) as i64),

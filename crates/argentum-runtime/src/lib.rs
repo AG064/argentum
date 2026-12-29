@@ -76,6 +76,7 @@ mod goal_supervision;
 pub mod instructions;
 mod plan;
 mod planning;
+mod recaps;
 mod retry;
 mod submission;
 mod token_calibration;
@@ -169,6 +170,8 @@ pub enum RuntimeError {
     /// A question on the side got no answer.
     #[error("{0}")]
     Aside(&'static str),
+    #[error("{0}")]
+    Recap(&'static str),
     #[error(
         "context_budget_invalid: {0}; set model limits in Settings > Providers or with 'argentum provider budget'"
     )]
@@ -649,6 +652,7 @@ pub struct RuntimeService {
     runs_so_far: aside::RunsSoFar,
     /// Runs that only make a plan now; see `planning`.
     planning: planning::Planning,
+    recaps: recaps::Recaps,
     /// Pictures attached to a run's prompt, by run. Held only while the run
     /// lasts and never written to the store.
     prompt_images: Arc<Mutex<BTreeMap<RunId, Vec<argentum_providers::ModelImage>>>>,
@@ -1157,6 +1161,7 @@ impl RuntimeService {
             session_models: Arc::new(Mutex::new(BTreeMap::new())),
             runs_so_far: aside::RunsSoFar::default(),
             planning: planning::Planning::default(),
+            recaps: recaps::Recaps::default(),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
             approval_responder: Arc::new(Mutex::new(None)),
@@ -1235,6 +1240,7 @@ impl RuntimeService {
             session_models: Arc::new(Mutex::new(BTreeMap::new())),
             runs_so_far: aside::RunsSoFar::default(),
             planning: planning::Planning::default(),
+            recaps: recaps::Recaps::default(),
             provider_model_catalog_sources: Arc::new(Mutex::new(BTreeMap::new())),
             pending_approvals: Arc::new(Mutex::new(BTreeMap::new())),
             approval_responder: Arc::new(Mutex::new(None)),
@@ -2789,6 +2795,10 @@ impl RuntimeService {
                 left_out,
             } => self.keep_from_model(session_id, run_id, left_out),
             AppCommand::SetPlanFirst { session_id, on } => self.set_plan_first(session_id, on),
+            AppCommand::MakeRecap { session_id, asked } => {
+                self.recap_command(session_id, asked).await
+            }
+            AppCommand::CloseRecap { session_id } => self.close_recap(session_id),
             AppCommand::SelectSession { session_id } => {
                 let _organization_guard = self
                     .session_organization_admission
@@ -3439,6 +3449,7 @@ impl RuntimeService {
             AppCommand::LoadModelTiers => self.publish_model_tiers(None),
             AppCommand::SaveModelTiers { settings } => self.save_model_tiers(settings),
             AppCommand::SetPlanModel { model } => self.set_plan_model(model),
+            AppCommand::SetRecapAfter { after } => self.set_recap_after(after),
             AppCommand::SetRunBudget { budget } => {
                 self.store.set_run_budget(self.project_id, &budget)?;
                 Ok(())
@@ -11992,7 +12003,9 @@ The reply stream broke. Retrying (attempt {} of {}).
             | AppCommand::GoBack { session_id, .. }
             | AppCommand::BringBack { session_id }
             | AppCommand::KeepFromModel { session_id, .. }
-            | AppCommand::SetPlanFirst { session_id, .. } => {
+            | AppCommand::SetPlanFirst { session_id, .. }
+            | AppCommand::MakeRecap { session_id, .. }
+            | AppCommand::CloseRecap { session_id } => {
                 if !self
                     .store
                     .session_belongs_to_project(self.project_id, *session_id)?
@@ -15303,6 +15316,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::UiPreferencesLoaded { .. }
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
+        | AppEvent::RecapChanged { .. }
         | AppEvent::UsageSettingsLoaded { .. }
         | AppEvent::LimitsLoaded { .. }
         | AppEvent::SessionModelChanged { .. }
@@ -15480,6 +15494,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::UiPreferencesLoaded { .. }
         | AppEvent::ProviderUsageLoaded { .. }
         | AppEvent::ModelTiersLoaded { .. }
+        | AppEvent::RecapChanged { .. }
         | AppEvent::UsageSettingsLoaded { .. }
         | AppEvent::LimitsLoaded { .. }
         | AppEvent::SessionModelChanged { .. }
@@ -15514,6 +15529,7 @@ mod tests {
     mod module_tests;
     mod parallel_read_tests;
     mod planning_tests;
+    mod recap_tests;
     mod request_refresh_tests;
     mod review_tests;
     mod routed_model_tests;

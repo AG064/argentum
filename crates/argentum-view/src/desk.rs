@@ -40,6 +40,7 @@ mod ask;
 mod goal;
 mod planning;
 mod reader;
+mod recap;
 mod rewind;
 mod side;
 mod trouble;
@@ -334,6 +335,7 @@ pub struct Desk {
     unsettled: HashSet<RunId>,
     rewinding: rewind::Rewinding,
     planning: planning::Planning,
+    recaps: recap::Recaps,
     goals: goal::Goals,
     profiles: Vec<ProviderProfile>,
     lists: HashMap<String, Vec<ProviderModel>>,
@@ -792,6 +794,7 @@ impl Desk {
     fn leave(&mut self) {
         self.leave_rewinding();
         self.leave_planning();
+        self.leave_recap();
         self.making = None;
         self.entries.clear();
         self.has_older = false;
@@ -1319,6 +1322,7 @@ impl Desk {
                 }
                 self.rewinding_failed(&order);
                 self.planning_failed(&order);
+                self.recap_failed(&order);
                 if matches!(
                     *order,
                     AppCommand::ListSkillCatalog
@@ -1710,6 +1714,7 @@ impl Desk {
         self.add_marks(&snapshot.compactions);
         self.rewound(snapshot);
         self.planned(snapshot.plan.as_ref());
+        self.recapped(snapshot.recap.as_ref());
         // Nothing on screen moves when the last report only confirms what was seen.
         let same = loaded
             && self.entries.len() == known.len()
@@ -1791,7 +1796,18 @@ impl Desk {
         self.widget_event(event);
         match event {
             AppEvent::WorkspaceStateLoaded(snapshot) => self.workspace(snapshot),
-            AppEvent::ConversationSnapshotLoaded(snapshot) => self.conversation(snapshot),
+            AppEvent::ConversationSnapshotLoaded(snapshot) => {
+                let opens = self.loading && self.open == Some(snapshot.session_id);
+                self.conversation(snapshot);
+                if opens {
+                    self.came_back(now);
+                }
+            }
+            AppEvent::RecapChanged {
+                session_id,
+                recap,
+                problem,
+            } => self.recap_changed(*session_id, recap.as_ref(), problem.as_deref()),
             AppEvent::SessionForked(fork) => self.went_on(fork),
             AppEvent::SessionMetadataChanged {
                 session_id,

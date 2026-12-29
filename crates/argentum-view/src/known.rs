@@ -17,6 +17,7 @@ use argentum_domain::{
     is_supported_hosted_credential_provider_id,
     learning::LearningState,
     memory::MemoryNote,
+    model_names::short_model_name_among,
     model_tiers::{ModelStep, ModelTier, ModelTierSettings, PlanModel},
     modules::ModuleSettings,
     modules::{
@@ -25,6 +26,7 @@ use argentum_domain::{
         SETTING_SEARCH_ADDRESS, SETTING_VOICE, SETTING_VOICE_PITCH, SETTING_VOICE_SPEED, WEB_FETCH,
         WEB_REQUEST, WEB_SEARCH,
     },
+    recap::RecapAfter,
     run_budget::RunBudget,
     tool_limits::ToolLimitOverrides,
     usage_settings::{StatusBarItem, UsageSettings, UsageSourceReading},
@@ -107,6 +109,7 @@ pub struct Known {
     tiers: Option<ModelTierSettings>,
     /// The model that makes plans, once it is known.
     planner: Option<Option<PlanModel>>,
+    recap_after: Option<RecapAfter>,
     limits: Option<Limits>,
     usage: Option<UsageSettings>,
     local: Option<BTreeMap<String, String>>,
@@ -373,10 +376,12 @@ impl Known {
             AppEvent::ModelTiersLoaded {
                 settings,
                 plan_model,
+                recap_after,
                 ..
             } => self.values(|known| {
                 put(&mut known.tiers, Some(settings.clone()))
                     | put(&mut known.planner, Some(plan_model.clone()))
+                    | put(&mut known.recap_after, Some(*recap_after))
             }),
             AppEvent::LimitsLoaded {
                 tool_limits,
@@ -691,9 +696,9 @@ impl Known {
             | AppCommand::SelectExecutionProfile { .. }
             | AppCommand::SetHarnessCapabilityEnabled { .. } => AppCommand::ListHarnessState,
             AppCommand::SetModuleSetting { .. } => AppCommand::LoadModuleSettings,
-            AppCommand::SaveModelTiers { .. } | AppCommand::SetPlanModel { .. } => {
-                AppCommand::LoadModelTiers
-            }
+            AppCommand::SaveModelTiers { .. }
+            | AppCommand::SetPlanModel { .. }
+            | AppCommand::SetRecapAfter { .. } => AppCommand::LoadModelTiers,
             AppCommand::SaveLimits { .. } => AppCommand::LoadLimits,
             AppCommand::SaveUsageSettings { .. } => AppCommand::LoadUsageSettings,
             AppCommand::SetLocalPreset { .. } => AppCommand::LoadLocalPresets,
@@ -756,6 +761,7 @@ impl Known {
             Order::App(AppCommand::LoadModelTiers) => {
                 self.tiers = None;
                 self.planner = None;
+                self.recap_after = None;
             }
             Order::App(AppCommand::LoadLimits) => self.limits = None,
             Order::App(AppCommand::LoadUsageSettings) => self.usage = None,
@@ -823,6 +829,7 @@ impl Known {
                 let model = planner.map(|one| choice(&one.profile_id, &one.model));
                 Some(Value::Is(model.unwrap_or_default()))
             }
+            "models.recaps" => Some(Value::Is(self.recap_after?.get().to_string())),
             "models.name-chats" => Some(Value::On(self.tiers.as_ref()?.session_titles)),
             "models.compact" => amount(Some(i64::from(limits()?.run.compact_percent))),
             "usage.run-tokens" => amount(number(limits()?.run.max_tokens)),
@@ -987,6 +994,14 @@ impl Known {
             if wanted != *stored {
                 stored.clone_from(&wanted);
                 out.push(Order::App(AppCommand::SetPlanModel { model: wanted }));
+            }
+        }
+        if let Some(stored) = &mut self.recap_after {
+            let hours = book.get("models.recaps").word().parse().ok();
+            let wanted = hours.and_then(RecapAfter::hours);
+            if let Some(after) = wanted.filter(|after| after != stored) {
+                *stored = after;
+                out.push(Order::App(AppCommand::SetRecapAfter { after }));
             }
         }
         let Some(stored) = &mut self.tiers else {
@@ -1272,6 +1287,15 @@ impl Known {
                 || model.trim_end_matches(".gguf").to_owned(),
                 |known| known.name.clone(),
             )
+    }
+
+    /// The name where there is little room. Two models of a provider never share one.
+    pub fn short_model_name(&self, provider: &str, model: &str) -> String {
+        let one = self.providers.iter().find(|one| one.id == provider);
+        let others = one.into_iter().flat_map(|one| &one.models);
+        let others = others.filter(|known| known.id != model);
+        let others = others.map(|known| known.name.as_str());
+        short_model_name_among(&self.model_name(provider, model), false, others)
     }
 
     /// The models a setting can use, by their value, with their name and their provider.

@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use argentum_domain::model_tiers::ModelStep;
 use argentum_domain::session_work::SideWork;
-use argentum_domain::{goal_accounting::ObservedUsage, AppEvent, ProviderKind, RunId, SessionId};
+use argentum_domain::{
+    goal_accounting::ObservedUsage, AppEvent, ProviderKind, ProviderProfile, RunId, SessionId,
+};
 use argentum_providers::{
     ModelMessage, ModelMessageRole, ModelProvider, ModelRequest, ModelToolExchange,
     PreparedProviderRequest, ProviderEvent, ProviderRequestValidation, ProviderRetryClass,
@@ -189,8 +191,29 @@ impl RuntimeService {
             }
         }
 
-        let prepared = Arc::new(prepared);
-        // It is no run. The number only tells the records of one question apart.
+        self.side_answer(
+            (session_id, SideWork::Aside),
+            &profile,
+            provider,
+            (Arc::new(prepared), validation),
+            cancellation,
+            &mut tell,
+        )
+        .await
+    }
+
+    /// Sends a request that is no part of a run, and counts what it used. A connection
+    /// that breaks is tried again.
+    pub(super) async fn side_answer(
+        &self,
+        (session_id, purpose): (SessionId, SideWork),
+        profile: &ProviderProfile,
+        provider: Arc<dyn ModelProvider>,
+        (prepared, validation): (Arc<PreparedProviderRequest>, ProviderRequestValidation),
+        cancellation: &CancellationToken,
+        tell: &mut (impl FnMut(AsideNews<'_>) + Send),
+    ) -> Result<AsideAnswer, RuntimeError> {
+        // It is no run. The number only tells the records of one answer apart.
         let number = RunId::new_v4();
         let mut attempt: u8 = 1;
         let mut waited = Duration::ZERO;
@@ -201,7 +224,7 @@ impl RuntimeService {
                     prepared.clone(),
                     validation.clone(),
                     cancellation,
-                    &mut tell,
+                    tell,
                 )
                 .await;
             if let (Some(usage), false) = (heard.usage.as_ref(), heard.bad_usage) {
@@ -212,7 +235,7 @@ impl RuntimeService {
                         profile_id: profile.id.clone(),
                         model: profile.model.clone(),
                         usage: usage.clone(),
-                        purpose: SideWork::Aside,
+                        purpose,
                     },
                     Some(session_id),
                     None,

@@ -465,6 +465,7 @@ impl Bar {
             Some(SideWork::Title) => "Title",
             Some(SideWork::Learning) => "Learning",
             Some(SideWork::Aside) => "Side question",
+            Some(SideWork::Recap) => "Recap",
         })
     }
 }

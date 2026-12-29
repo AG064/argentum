@@ -37,6 +37,7 @@ use argentum_runtime::{SubmissionTarget, TaskSubmission, TaskSubmissionResult};
 mod aside;
 mod attach;
 mod credential_input;
+mod recap;
 pub use attach::{AttachMessage, AttachRequest};
 mod local_text;
 pub use credential_input::prompt_provider_secret;
@@ -266,6 +267,7 @@ pub struct TuiState {
     tier_profile: Option<String>,
     /// The model that makes plans, if it is not the session's own.
     plan_model: Option<argentum_domain::model_tiers::PlanModel>,
+    recaps: recap::Recaps,
     /// How this session plans before it works.
     plan: Option<(
         argentum_domain::SessionId,
@@ -374,6 +376,7 @@ impl TuiState {
             model_tiers: Default::default(),
             tier_profile: None,
             plan_model: None,
+            recaps: recap::Recaps::default(),
             plan: None,
             tiers_listing: false,
             next_skill: None,
@@ -790,6 +793,9 @@ impl TuiState {
                     return;
                 }
                 self.show_chat_plan(snapshot.session_id, snapshot.plan);
+                let last = snapshot.messages.last();
+                let last = last.map(|message| message.created_at.unix_timestamp());
+                self.recap_stored(snapshot.session_id, snapshot.recap, last);
                 // After a restart the context meter has no request yet, so it
                 // starts from the usage the newest stored reply reported.
                 if !self
@@ -1095,13 +1101,20 @@ impl TuiState {
             }
             AppEvent::WidgetsLoaded { widgets, change } => self.widgets_loaded(widgets, change),
             AppEvent::WidgetRead(reading) => self.widget_read(&reading),
+            AppEvent::RecapChanged {
+                session_id,
+                recap,
+                problem,
+            } => self.recap_changed(session_id, recap, problem),
             AppEvent::ModelTiersLoaded {
                 settings,
                 selected_profile_id,
                 plan_model,
+                recap_after,
                 notice,
                 ..
             } => {
+                self.recaps.after = recap_after;
                 self.model_tiers = settings;
                 self.plan_model = plan_model;
                 self.tier_profile = selected_profile_id;
@@ -1109,7 +1122,11 @@ impl TuiState {
                     self.append_system(&notice);
                 }
                 if std::mem::take(&mut self.tiers_listing) {
-                    self.append_system(&tiers_listing(&self.model_tiers, self.plan_model.as_ref()));
+                    self.append_system(&tiers_listing(
+                        &self.model_tiers,
+                        self.plan_model.as_ref(),
+                        self.recaps.after,
+                    ));
                 }
             }
             AppEvent::PlanUpdated { run_id, steps } => {
@@ -2072,7 +2089,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /recap [off|1|4|24] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -2095,6 +2112,7 @@ impl TuiState {
             }
             "/back" => self.go_back(parts.next()),
             "/plan" => self.plan_command(parts.next()),
+            "/recap" => self.recap_command(parts.next()),
             "/bring-back" => match self.active_session_id {
                 Some(session_id) if self.active_run_id.is_none() => {
                     self.jump_latest();
@@ -3355,6 +3373,9 @@ where
                     render(state)?;
                     return Ok(());
                 };
+                if let Some(command) = state.typed(argentum_domain::now().unix_timestamp()) {
+                    dispatch_tui_action(state, local, command_tasks, TuiAction::Dispatch(command));
+                }
                 if matches!(input,InputEvent::Enter) && state.overlay.is_none(){settings::refresh_preflight(state,local).await?;}
                 let action = state.apply_input(input);
                 let drives_queue = matches!(&action, TuiAction::Submit(_))
@@ -3838,6 +3859,9 @@ fn dispatch_ready(
     if let Some(command) = state.take_ready_cancel() {
         dispatch_tui_action(state, local, commands, TuiAction::Dispatch(command));
     }
+    if let Some(command) = state.take_recap_command(argentum_domain::now().unix_timestamp()) {
+        dispatch_tui_action(state, local, commands, TuiAction::Dispatch(command));
+    }
     if let Some(submission) = state.take_ready_submission() {
         dispatch_tui_action(
             state,
@@ -4202,6 +4226,7 @@ fn memory_listing(notes: &[argentum_domain::memory::MemoryNote]) -> String {
 fn tiers_listing(
     settings: &argentum_domain::model_tiers::ModelTierSettings,
     plans: Option<&argentum_domain::model_tiers::PlanModel>,
+    recaps: argentum_domain::recap::RecapAfter,
 ) -> String {
     use argentum_domain::model_tiers::ModelStep;
     let mut text = String::from("Model per task. A tier only picks the model; permissions stay the same. Only tiers on the provider runs use now apply, so a step never sends the conversation to another provider. The model for plans can be on another one, which then reads the conversation while it plans.");
@@ -4231,6 +4256,7 @@ fn tiers_listing(
         )),
         None => text.push_str("\nplans: the model of the session"),
     }
+    text.push_str(&format!("\nrecaps: {}", recap::when(recaps)));
     text.push_str(if settings.session_titles {
         "
 session titles: written by a model after the first reply (/tier titles off to stop)"
@@ -4282,8 +4308,11 @@ mod tests {
             panic!("titles off saves the tiers");
         };
         assert!(!settings.session_titles);
-        assert!(tiers_listing(&settings, None).contains("session titles: from the first prompt"));
-        assert!(tiers_listing(&settings, None).contains("titles: selected model"));
+        assert!(tiers_listing(&settings, None, Default::default())
+            .contains("session titles: from the first prompt"));
+        assert!(
+            tiers_listing(&settings, None, Default::default()).contains("titles: selected model")
+        );
     }
 
     #[test]
@@ -4348,7 +4377,7 @@ mod tests {
         let other = chosen("/tier plans big openrouter").expect("a model");
         assert_eq!((&*other.model, &*other.profile_id), ("big", "openrouter"));
         assert!(chosen("/tier plans selected").is_none());
-        let listing = tiers_listing(&state.model_tiers, Some(&other));
+        let listing = tiers_listing(&state.model_tiers, Some(&other), Default::default());
         assert!(listing.contains("plans: big on openrouter"));
     }
 
