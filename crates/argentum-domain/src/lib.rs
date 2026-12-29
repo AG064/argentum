@@ -37,6 +37,7 @@ pub mod model_tiers;
 pub mod module_cards;
 pub mod modules;
 pub mod process_job_contract;
+pub mod recap;
 pub mod recovery;
 pub mod run_budget;
 pub mod secret_mask;
@@ -1906,6 +1907,10 @@ pub struct ConversationSnapshot {
     /// Where the session stands while its messages make a plan first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<session_work::ChatPlan>,
+    /// Where the session stands, in a few sentences, while nothing was said since. It is
+    /// for the owner. The model does not read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<recap::Recap>,
     /// The session this one goes on from. Its messages come first here, with its id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues: Option<session_work::Continues>,
@@ -3029,6 +3034,17 @@ pub enum AppCommand {
         session_id: SessionId,
         on: bool,
     },
+    /// Has a model sum up where a session stands. Without `asked` it is made only if
+    /// nothing was said for as long as the owner chose, and nothing is told otherwise.
+    MakeRecap {
+        session_id: SessionId,
+        #[serde(default)]
+        asked: bool,
+    },
+    /// The owner has read the recap.
+    CloseRecap {
+        session_id: SessionId,
+    },
     SelectSession {
         session_id: SessionId,
     },
@@ -3475,6 +3491,10 @@ pub enum AppCommand {
     SetPlanModel {
         model: Option<model_tiers::PlanModel>,
     },
+    /// After how long the owner gets a recap on coming back to a session.
+    SetRecapAfter {
+        after: recap::RecapAfter,
+    },
     RefreshGitStatus,
     LoadGitFileDiff {
         path: String,
@@ -3696,6 +3716,14 @@ pub enum AppEvent {
     PlatformAuthorityChanged(PlatformAuthoritySnapshot),
     WorkspaceStateLoaded(WorkspaceSnapshot),
     ConversationSnapshotLoaded(ConversationSnapshot),
+    /// The recap of a session was made or closed, or one that was asked for failed.
+    RecapChanged {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recap: Option<recap::Recap>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+    },
     GoalSnapshotLoaded {
         session_id: SessionId,
         goal: Option<Box<Goal>>,
@@ -4055,6 +4083,8 @@ pub enum AppEvent {
         selected_profile_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan_model: Option<model_tiers::PlanModel>,
+        #[serde(default)]
+        recap_after: recap::RecapAfter,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notice: Option<String>,
         #[serde(default)]
@@ -4113,6 +4143,7 @@ impl AppEvent {
             Self::PlatformAuthorityChanged(_) => "platform_authority_changed",
             Self::WorkspaceStateLoaded(_) => "workspace_state_loaded",
             Self::ConversationSnapshotLoaded(_) => "conversation_snapshot_loaded",
+            Self::RecapChanged { .. } => "recap_changed",
             Self::GoalSnapshotLoaded { .. } => "goal_snapshot_loaded",
             Self::GoalInvocationSnapshot { .. } => "goal_invocation_snapshot",
             Self::ToolCatalogSnapshot { .. } => "tool_catalog_snapshot",

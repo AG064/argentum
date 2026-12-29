@@ -521,6 +521,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "session",
+        &["session", "recap"],
+        "Sum up in a few sentences where a session stands",
+        Gate::None,
+        true,
+    ),
+    cmd(
+        "session",
         &["session", "plan"],
         "Choose whether a session plans before it works",
         Gate::None,

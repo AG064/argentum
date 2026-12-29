@@ -114,6 +114,13 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/recap",
+        "Where this conversation stands: /recap writes it, /recap off|1|4|24 sets after how many hours one comes by itself",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/btw",
         "Ask something about this conversation without adding to it: /btw QUESTION",
         "conversation",

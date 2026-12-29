@@ -88,6 +88,7 @@ mod context_summary;
 mod goal_accounting;
 mod goal_supervision;
 mod plans;
+mod recaps;
 mod recovery;
 mod working_context;
 pub use command_identity::{
@@ -2204,6 +2205,9 @@ impl Store {
             }),
             None => None,
         };
+        // A page of older messages does not end where the session does.
+        let last = selected.last().filter(|_| before.is_none());
+        let last = last.map(|message| message.run_id);
         Ok(ConversationSnapshot {
             project_id,
             session_id,
@@ -2215,6 +2219,7 @@ impl Store {
             left_out: run_places::left_out_on(&connection, session_id)?,
             taken_back: run_places::taken_back_on(&connection, session_id)?,
             plan: plans::chat_plan_on(&connection, session_id)?,
+            recap: recaps::recap_on(&connection, session_id, last)?,
             continues,
             usage_totals,
             has_older,
@@ -4393,6 +4398,7 @@ impl Store {
         compaction_marks::migrate(&additive)?;
         run_places::migrate(&additive)?;
         plans::migrate(&additive)?;
+        recaps::migrate(&additive)?;
         session_forks::migrate(&additive)?;
         local_runtime_settings::migrate(&additive)?;
         widgets::migrate(&additive)?;
@@ -6655,7 +6661,7 @@ mod tests {
         // the servers and skills the owner added one. The marks of summarized
         // messages are a table with an index by session, and so are the runs that were
         // taken back or are kept from the model. The widgets are one table.
-        assert_eq!((tables, indexes), (57, 34));
+        assert_eq!((tables, indexes), (59, 34));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

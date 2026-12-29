@@ -431,6 +431,7 @@ fn a_steering_note_stays_in_the_transcript_and_in_reloaded_history() {
             left_out: Vec::new(),
             plan: None,
             taken_back: None,
+            recap: None,
             continues: None,
             compactions: Vec::new(),
             project_id: target.project_id,

@@ -1722,6 +1722,16 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             })
             .await?;
         }
+        Arguments::SessionRecap {
+            options,
+            session_id,
+            json,
+        } => {
+            with_one_shot_host(options.host_config()?, move |host| {
+                Box::pin(print_recap(host, session_id, json))
+            })
+            .await?;
+        }
         Arguments::SessionFork {
             options,
             source_session_id,
@@ -7302,6 +7312,30 @@ async fn ask_aside(
     Ok(())
 }
 
+/// Prints where a session stands.
+async fn print_recap(
+    host: &CommandHost,
+    session_id: argentum_domain::SessionId,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    host.inspect_session(session_id)
+        .map_err(|error| missing_record("session", session_id, error))?;
+    let stop = tokio_util::sync::CancellationToken::new();
+    let recap = host.local_handle().make_recap(session_id, &stop).await?;
+    if json {
+        let recap = serde_json::json!({
+            "session_id": session_id,
+            "recap": recap.text,
+            "after_run": recap.after,
+            "model": recap.model,
+        });
+        println!("{recap}");
+    } else {
+        println!("{}", for_terminal(&recap.text));
+    }
+    Ok(())
+}
+
 /// What the time and the tokens of a session went to, run by run.
 async fn print_session_work(
     host: &CommandHost,
@@ -8025,6 +8059,11 @@ enum Arguments {
         options: CommonOptions,
         session_id: argentum_domain::SessionId,
         question: String,
+        json: bool,
+    },
+    SessionRecap {
+        options: CommonOptions,
+        session_id: argentum_domain::SessionId,
         json: bool,
     },
     SessionFork {
@@ -9395,6 +9434,7 @@ where
                                 | "leave-out"
                                 | "include"
                                 | "plan"
+                                | "recap"
                                 | "ask"
                         )
                     )
@@ -10371,6 +10411,13 @@ where
                     json,
                 });
             }
+            if session_action.as_deref() == Some("recap") && session_title.is_none() {
+                return Ok(Arguments::SessionRecap {
+                    options,
+                    session_id: target,
+                    json,
+                });
+            }
             if session_action.as_deref() == Some("fork") {
                 return Ok(Arguments::SessionFork {
                     options,
@@ -10434,7 +10481,7 @@ where
                 Some("bring-back") if session_title.is_none() => SessionAction::BringBack {
                     session_id: target,
                 },
-                _ => return Err("session requires 'select ID', 'inspect ID', 'work ID', 'title ID TITLE', 'pin ID', 'unpin ID', 'archive ID', 'unarchive ID', 'back ID RUN_ID', 'bring-back ID', 'leave-out ID RUN_ID', 'include ID RUN_ID', 'plan ID on|off', 'ask ID QUESTION', or 'fork ID --title TITLE'".into()),
+                _ => return Err("session requires 'select ID', 'inspect ID', 'work ID', 'title ID TITLE', 'pin ID', 'unpin ID', 'archive ID', 'unarchive ID', 'back ID RUN_ID', 'bring-back ID', 'leave-out ID RUN_ID', 'include ID RUN_ID', 'plan ID on|off', 'recap ID', 'ask ID QUESTION', or 'fork ID --title TITLE'".into()),
             };
             Ok(Arguments::SessionOrganize { options, action, json })
         }
@@ -11744,6 +11791,7 @@ argentum session back SESSION_ID RUN_ID [OPTIONS]  (takes a message and everythi
 argentum session bring-back SESSION_ID [OPTIONS]  (undoes the last step back)\n  \
 argentum session leave-out|include SESSION_ID RUN_ID [OPTIONS]  (whether the model reads a message)\n  \
 argentum session plan SESSION_ID on|off [OPTIONS]  (whether its messages only plan)\n  \
+argentum session recap SESSION_ID [--json] [OPTIONS]  (sums up where it stands)\n  \
 argentum session ask SESSION_ID QUESTION [--json] [OPTIONS]  (answers from the session, which stays as it is)\n  \
 argentum session export SESSION_ID [--database PATH] [--out FILE]\n  \
 argentum goal status [OPTIONS]\n  \
@@ -13240,6 +13288,11 @@ mod tests {
             Arguments::SessionAsk { question, json: true, .. } if question == "Why that file?"
         ));
         assert!(parse_args(["session", "ask", session_id]).is_err());
+        assert!(matches!(
+            parse_args(["session", "recap", session_id, "--json"]).expect("a recap"),
+            Arguments::SessionRecap { json: true, .. }
+        ));
+        assert!(parse_args(["session", "recap"]).is_err());
         assert!(parse_args(["session", "ask", session_id, " "]).is_err());
         assert!(parse_args(["version", "extra"]).is_err());
         assert!(parse_args(["session", "select", "invalid"]).is_err());

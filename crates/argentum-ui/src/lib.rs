@@ -809,6 +809,8 @@ impl UiHandle {
             AppEvent::SessionTitleKept { .. } => {}
             // The new window marks the place in the chat.
             AppEvent::SessionCompacted(_) => {}
+            // The new window shows it above the message box.
+            AppEvent::RecapChanged { .. } => {}
             AppEvent::ModelTiersLoaded {
                 settings,
                 profiles,
@@ -2764,7 +2766,8 @@ impl UiHandle {
         match command {
             AppCommand::LoadModelTiers
             | AppCommand::SaveModelTiers { .. }
-            | AppCommand::SetPlanModel { .. } => {
+            | AppCommand::SetPlanModel { .. }
+            | AppCommand::SetRecapAfter { .. } => {
                 tiers::failed(&self.window, &present_error(message));
             }
             AppCommand::SteerRun { run_id, .. } => {
@@ -9753,6 +9756,7 @@ mod tests {
                 left_out: Vec::new(),
                 plan: None,
                 taken_back: None,
+                recap: None,
                 continues: None,
                 compactions: Vec::new(),
                 project_id,
@@ -10528,6 +10532,7 @@ mod tests {
                 left_out: Vec::new(),
                 plan: None,
                 taken_back: None,
+                recap: None,
                 continues: None,
                 compactions: Vec::new(),
                 project_id,
@@ -10748,6 +10753,7 @@ mod tests {
                 left_out: Vec::new(),
                 plan: None,
                 taken_back: None,
+                recap: None,
                 continues: None,
                 compactions: Vec::new(),
                 project_id,
@@ -11102,6 +11108,7 @@ mod tests {
             notice: None,
             refused: false,
             plan_model: None,
+            recap_after: Default::default(),
         };
 
         // Nothing can be saved before the stored tiers arrive.
@@ -11722,6 +11729,7 @@ mod tests {
             left_out: Vec::new(),
             plan: None,
             taken_back: None,
+            recap: None,
             continues: None,
             compactions: Vec::new(),
             project_id,
@@ -13194,6 +13202,7 @@ Second grows
                 left_out: Vec::new(),
                 plan: None,
                 taken_back: None,
+                recap: None,
                 continues: None,
                 compactions: Vec::new(),
                 project_id,
