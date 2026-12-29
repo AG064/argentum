@@ -48,17 +48,17 @@ Lists that you fill yourself are described in the guides: [providers](providers.
 | Chat: Search and commands | On, Off | On |
 | Chat: Thinking and steps | On, Off | On |
 | Chat: Context ring | On, Off | On |
-| Chat: Goal | On, Off | Off |
-| Side panel: Plan | On, Off | Off |
-| Side panel: Work | On, Off | Off |
-| Side panel: Changed files | On, Off | Off |
-| Side panel: Git changes | On, Off | Off |
-| Side panel: Files | On, Off | Off |
-| Side panel: Usage | On, Off | Off |
-| Side panel: Model requests | On, Off | Off |
-| Side panel: Session record | On, Off | Off |
+| Chat: Goal | On, Off | On |
+| Side panel: Plan | On, Off | On |
+| Side panel: Work | On, Off | On |
+| Side panel: Changed files | On, Off | On |
+| Side panel: Git changes | On, Off | On |
+| Side panel: Files | On, Off | On |
+| Side panel: Usage | On, Off | On |
+| Side panel: Model requests | On, Off | On |
+| Side panel: Session record | On, Off | On |
 | Status bar | On, Off | Off |
-| Status bar: Context left | On, Off. While Status bar is on | Off |
+| Status bar: Context left | On, Off. While Status bar is on | On |
 | Status bar: Chat cost | On, Off. While Status bar is on | Off |
 | Status bar: Provider limits | On, Off. While Status bar is on | Off |
 | Status bar: Cache hits | On, Off. While Status bar is on | Off |
@@ -79,7 +79,7 @@ Lists that you fill yourself are described in the guides: [providers](providers.
 | Chats: Name chats with a model | On, Off. One extra request for each chat | Off |
 | Chats: Recap after time away | Off, 1 hour, 4 hours, 1 day. One extra request each time | 4 hours |
 | Chats: Summarize older messages at | 20% to 95% | 80% |
-| Chats: Other models that read images | Text. With Images from the Marketplace | None |
+| Chats: Other models that read images | Names of models. With Images from the Marketplace | None |
 
 ## Models > Local models
 
@@ -88,23 +88,23 @@ Lists that you fill yourself are described in the guides: [providers](providers.
 | Engine: Graphics memory | Automatic, Processor only, 8 GB, 12 to 16 GB, 24 GB or more. With Local models from the Marketplace | Automatic |
 | Fine tuning: Context cache | Automatic, Full, Smaller. With Local models from the Marketplace | Automatic |
 | Fine tuning: Flash attention | Automatic, On, Off. With Local models from the Marketplace | Automatic |
-| Fine tuning: Temperature | Text. With Local models from the Marketplace | From the model |
-| Fine tuning: Top P | Text. With Local models from the Marketplace | From the model |
-| Fine tuning: Top K | Text. With Local models from the Marketplace | From the model |
-| Fine tuning: Repeat penalty | Text. With Local models from the Marketplace | From the model |
+| Fine tuning: Temperature | A number. With Local models from the Marketplace | From the model |
+| Fine tuning: Top P | A number. With Local models from the Marketplace | From the model |
+| Fine tuning: Top K | A number. With Local models from the Marketplace | From the model |
+| Fine tuning: Repeat penalty | A number. With Local models from the Marketplace | From the model |
 
 ## Agent
 
 | Setting | What you can choose | At first |
 | --- | --- | --- |
-| Web: Search server | Text. Receives the words that are searched for. With Web search from the Marketplace | None |
+| Web: Search server | An address. Receives the words that are searched for. With Web search from the Marketplace | None |
 | Web: Reach local addresses | On, Off. With Web pages from the Marketplace | Off |
 
 ## Agent > Voice
 
 | Setting | What you can choose | At first |
 | --- | --- | --- |
-| Speaking: Voice | One from the list. With Read aloud from the Marketplace | None |
+| Speaking: Voice | One of the voices of this computer. With Read aloud from the Marketplace | The voice of the system |
 | Speaking: Speed | −10 to +10. With Read aloud from the Marketplace | Normal |
 | Speaking: Pitch | −10 to +10. With Read aloud from the Marketplace | Normal |
 | Speaking: Read every reply | On, Off. With Read aloud from the Marketplace | Off |
@@ -115,7 +115,7 @@ Lists that you fill yourself are described in the guides: [providers](providers.
 | --- | --- | --- |
 | A run stops at: Tokens | 1,000 to 1,000 million | 10 million |
 | A run stops at: Time | 1 min to 7 d | 2 h |
-| Costs: Currency | Text | $ |
+| Costs: Currency | A sign, such as $ | $ |
 | Costs: Read provider limits | After a run, 5 min, 15 min, 1 h | 15 min |
 
 ## Usage and limits > Tool limits
