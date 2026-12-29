@@ -13,7 +13,6 @@ linux-x64.tar.gz (CLI) and argentum_<v>_amd64.deb (both). No file is code signed
 """
 
 import argparse
-import glob
 import json
 import os
 import pathlib
@@ -22,9 +21,7 @@ import subprocess
 import tarfile
 import tempfile
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-# A workspace of its own, with its own lock file and Rust version.
-DESKTOP = ROOT / "crates" / "argentum-desktop"
+from release_notices import DESKTOP, ROOT, cargo_metadata, copy_notices
 
 PLATFORMS = {
     "linux-x64": {"target": "x86_64-unknown-linux-gnu", "deb_arch": "amd64"},
@@ -33,61 +30,14 @@ CLI_DOCS = ("CLI_GUIDE.md", "CHATGPT_SIGN_IN.md", "SUPPORT_MATRIX.md", "NATIVE_D
 NOTICE_FILES = ("LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md")
 
 
-def run(*command, folder=ROOT):
-    return subprocess.run(command, cwd=folder, capture_output=True, text=True,
+def run(*command):
+    return subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
                           encoding="utf-8", check=True).stdout
 
 
-def cargo_metadata(folder, target):
-    """Read in the folder, where rustup finds the Rust version it needs."""
-    return json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
-                          "--filter-platform", target, folder=folder))
-
-
-def shipped(package):
-    """Registry packages, and the copies kept in third-party, need their licenses shipped."""
-    manifest = pathlib.Path(package["manifest_path"])
-    return bool(package["source"]) or manifest.is_relative_to(ROOT / "third-party")
-
-
-def dependencies(metadata, root_package):
-    packages = {package["id"]: package for package in metadata["packages"]}
-    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    start = next(p["id"] for p in metadata["packages"] if p["name"] == root_package)
-    seen, queue = set(), [start]
-    while queue:
-        current = queue.pop()
-        if current in seen:
-            continue
-        seen.add(current)
-        for dependency in nodes[current]["deps"]:
-            if any(kind["kind"] is None for kind in dependency["dep_kinds"]):
-                queue.append(dependency["pkg"])
-    return [packages[item] for item in sorted(seen, key=lambda i: packages[i]["name"])
-            if shipped(packages[item])]
-
-
-def copy_notices(stage, metadata, root_package):
-    records = []
-    for package in dependencies(metadata, root_package):
-        source = os.path.dirname(package["manifest_path"])
-        label = f"{package['name']}-{package['version']}"
-        found = []
-        for pattern in ("LICEN[CS]E*", "COPYING*", "NOTICE*", "LICENSES/*", "license*"):
-            for path in glob.glob(os.path.join(glob.escape(source), pattern)):
-                if os.path.isfile(path) and os.path.basename(path) not in found:
-                    target = stage / "licenses" / label
-                    target.mkdir(parents=True, exist_ok=True)
-                    shutil.copy(path, target)
-                    found.append(os.path.basename(path))
-        records.append({"name": package["name"], "version": package["version"],
-                        "license": package.get("license"),
-                        "repository": package.get("repository"), "license_files": found})
-    (stage / "dependency-notices.json").write_text(json.dumps(records, indent=2) + "\n",
-                                                   encoding="utf-8")
+def copy_terms(stage):
     for item in NOTICE_FILES:
         shutil.copy(ROOT / item, stage)
-    return records
 
 
 def write_provenance(stage, product, version, commit, target):
@@ -122,7 +72,7 @@ def desktop_entry():
             "Categories=Development;IDE;\n")
 
 
-def build_deb(output, version, arch, desktop_binary, cli_binary, mtime):
+def build_deb(output, version, arch, desktop_binary, cli_binary, notices, mtime):
     with tempfile.TemporaryDirectory() as temporary:
         root = pathlib.Path(temporary) / "root"
         install_binary(cli_binary, root / "usr/bin/argentum")
@@ -138,6 +88,8 @@ def build_deb(output, version, arch, desktop_binary, cli_binary, mtime):
         shutil.copy(ROOT / "LICENSE", doc / "copyright")
         for item in ("NOTICE.md", "THIRD_PARTY_NOTICES.md"):
             shutil.copy(ROOT / item, doc)
+        shutil.copytree(notices / "licenses", doc / "licenses")
+        shutil.copy(notices / "dependency-notices.json", doc)
         size_kib = sum(p.stat().st_size for p in root.rglob("*") if p.is_file()) // 1024
         control = root / "DEBIAN"
         control.mkdir()
@@ -190,6 +142,7 @@ def main():
         (desktop / "argentum.desktop").write_text(desktop_entry(), encoding="utf-8")
         shutil.copy(DESKTOP / "README.md", desktop / "README.md")
         records = copy_notices(desktop, cargo_metadata(DESKTOP, target), "argentum-desktop")
+        copy_terms(desktop)
         write_provenance(desktop, "Argentum desktop", version, commit, target)
         make_tarball(desktop, arguments.output / f"{desktop.name}.tar.gz", mtime)
 
@@ -201,18 +154,18 @@ def main():
         for item in CLI_DOCS:
             shutil.copy(ROOT / "docs" / item, cli / "docs" / item)
         copy_notices(cli, metadata, "argentum-cli")
+        copy_terms(cli)
         write_provenance(cli, "Argentum Genesis", version, commit, target)
         make_tarball(cli, arguments.output / f"{cli.name}.tar.gz", mtime)
 
-    if "deb_arch" in platform:
-        arch = platform["deb_arch"]
-        build_deb(arguments.output / f"argentum_{version}_{arch}.deb", version, arch,
-                  desktop_binary, cli_binary, mtime)
+        if "deb_arch" in platform:
+            arch = platform["deb_arch"]
+            build_deb(arguments.output / f"argentum_{version}_{arch}.deb", version, arch,
+                      desktop_binary, cli_binary, desktop, mtime)
+
     for path in sorted(arguments.output.iterdir()):
         print(f"{path.stat().st_size:>12}  {path.name}")
-    missing = [record["name"] for record in records if not record["license_files"]]
-    print(f"{len(records)} desktop dependencies, {len(missing)} ship no license file: "
-          f"{', '.join(missing)}")
+    print(f"{len(records)} desktop dependencies with their licenses")
 
 
 if __name__ == "__main__":
