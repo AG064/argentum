@@ -9,6 +9,7 @@ members = [
     "crates/argentum-browser",
     "crates/argentum-gitview",
     "crates/argentum-host",
+    "crates/argentum-phone",
     "crates/argentum-sample",
     "crates/argentum-update",
     "crates/argentum-changes",
@@ -71,6 +72,7 @@ realfft = "3"
 argentum-browser = { path = "crates/argentum-browser" }
 argentum-gitview = { path = "crates/argentum-gitview" }
 argentum-host = { path = "crates/argentum-host" }
+argentum-phone = { path = "crates/argentum-phone" }
 argentum-sample = { path = "crates/argentum-sample" }
 argentum-update = { path = "crates/argentum-update" }
 argentum-view = { path = "crates/argentum-view" }

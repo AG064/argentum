@@ -242,6 +242,7 @@ fn wanted() -> All {
         "../argentum-desktop/src",
         "../argentum-host/src",
         "../argentum-phone/src",
+        "../argentum-phone/src",
     ] {
         sources(&here.join(root), &mut files);
     }
