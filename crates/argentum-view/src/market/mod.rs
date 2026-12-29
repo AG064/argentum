@@ -12,6 +12,7 @@ mod shelf;
 
 use std::borrow::Cow;
 
+use crate::say;
 pub use crate::settings::By;
 
 pub use catalog::{catalog, offered, CHECKED, ENGINE, EXTENSIONS, PROGRAMS};
@@ -39,22 +40,22 @@ impl Kind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Module => "Modules",
-            Self::Server => "MCP servers",
-            Self::Skill => "Skills",
-            Self::Model => "Models",
-            Self::Theme => "Themes",
+            Self::Module => tr!("Modules"),
+            Self::Server => tr!("MCP servers"),
+            Self::Skill => tr!("Skills"),
+            Self::Model => tr!("Models"),
+            Self::Theme => tr!("Themes"),
         }
     }
 
     /// What one of them is called.
-    pub const fn one(self) -> &'static str {
+    pub fn one(self) -> &'static str {
         match self {
-            Self::Module => "Module",
-            Self::Server => "MCP server",
-            Self::Skill => "Skill",
-            Self::Model => "Model",
-            Self::Theme => "Theme",
+            Self::Module => tr!("Module"),
+            Self::Server => tr!("MCP server"),
+            Self::Skill => tr!("Skill"),
+            Self::Model => tr!("Model"),
+            Self::Theme => tr!("Theme"),
         }
     }
 }
@@ -82,16 +83,21 @@ impl Area {
         Self::Tools,
     ];
 
-    pub fn label(self) -> &'static str {
+    /// The word that is kept with what was agreed to. It is the same in every language.
+    pub const fn kept(self) -> &'static str {
         match self {
-            Self::Sites => "Websites",
-            Self::Files => "Files",
-            Self::Programs => "Programs",
-            Self::Device => "This computer",
-            Self::Sends => "Sends",
-            Self::Keys => "Keys",
-            Self::Tools => "Tools",
+            Self::Sites => said!("Websites"),
+            Self::Files => said!("Files"),
+            Self::Programs => said!("Programs"),
+            Self::Device => said!("This computer"),
+            Self::Sends => said!("Sends"),
+            Self::Keys => said!("Keys"),
+            Self::Tools => said!("Tools"),
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        say::look(self.kept())
     }
 }
 
@@ -101,6 +107,24 @@ pub struct Entry {
     pub what: Text,
     /// Each use waits for a yes, unless the owner's mode says otherwise.
     pub asks: bool,
+}
+
+impl Entry {
+    /// What it reaches, in the language of the window. The list keeps the English words,
+    /// and those were agreed to.
+    pub fn shown(&self) -> String {
+        say::look(&self.what).to_owned()
+    }
+
+    /// The whole line, for someone who hears it.
+    pub fn in_words(&self) -> String {
+        let (area, what) = (self.area.label(), self.shown());
+        if self.asks {
+            tr!("{area}: {what}, asks first", area, what)
+        } else {
+            format!("{area}: {what}")
+        }
+    }
 }
 
 /// What changes between the access that was agreed to and another one.
@@ -167,10 +191,10 @@ pub enum Fits {
 impl Fits {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Graphics => "Fits in graphics memory",
-            Self::Split => "Partly in main memory, slower",
-            Self::Processor => "On the processor, slow",
-            Self::TooLarge => "Too large for this computer",
+            Self::Graphics => tr!("Fits in graphics memory"),
+            Self::Split => tr!("Partly in main memory, slower"),
+            Self::Processor => tr!("On the processor, slow"),
+            Self::TooLarge => tr!("Too large for this computer"),
         }
     }
 }
@@ -281,6 +305,15 @@ pub struct Item {
 }
 
 impl Item {
+    /// Its name in the language of the window. Names of products have only one.
+    pub fn title(&self) -> Text {
+        match self.kind {
+            // "Silver" is one theme in every language.
+            Kind::Theme => self.name.clone(),
+            _ => say::listed(&self.name),
+        }
+    }
+
     pub fn variant(&self, id: &str) -> Option<&Variant> {
         self.variants.iter().find(|variant| variant.id == id)
     }
@@ -389,12 +422,12 @@ fn host(address: &str) -> Option<String> {
 /// A size as people read it.
 pub fn size(bytes: u64) -> String {
     let (value, unit) = match bytes {
-        0..1_000_000 => (bytes as f64 / 1e3, "KB"),
-        1_000_000..1_000_000_000 => (bytes as f64 / 1e6, "MB"),
-        _ => (bytes as f64 / 1e9, "GB"),
+        0..1_000_000 => (bytes as f64 / 1e3, tr!("KB")),
+        1_000_000..1_000_000_000 => (bytes as f64 / 1e6, tr!("MB")),
+        _ => (bytes as f64 / 1e9, tr!("GB")),
     };
-    if value < 100. && unit != "KB" {
-        format!("{value:.1} {unit}")
+    if value < 100. && bytes >= 1_000_000 {
+        format!("{} {unit}", say::decimal(value, 1))
     } else {
         format!("{value:.0} {unit}")
     }

@@ -7,6 +7,7 @@ use argentum_view::{
     access::{Access, Area, Mode, TOOLS},
     approvals::{Allowed, Filter, Kind, Line, ago, groups},
     domain::AuditId,
+    say::Said,
     settings::Place,
 };
 use gpui::{
@@ -50,8 +51,8 @@ impl Settings {
                 "",
                 vec![
                     row(
-                        name("Custom", Some(detail.into()), cx),
-                        self.press("leave-custom", "Back to Guided", cx, |this, _, cx| {
+                        name(tr!("Custom"), Some(detail.into()), cx),
+                        self.press("leave-custom", tr!("Back to Guided"), cx, |this, _, cx| {
                             this.set_mode(Mode::Guided, cx)
                         }),
                         cx,
@@ -65,11 +66,11 @@ impl Settings {
         let more = self.unfolded.iter().any(|name| name == folded)
             || now.is_some_and(|now| Mode::MORE.contains(&now));
         let mut modes = vec![
-            self.pressable("More modes".into(), cx, move |this, _, cx| {
+            self.pressable(tr!("More modes").into(), cx, move |this, _, cx| {
                 this.fold(folded, cx)
             })
             .aria_expanded(more)
-            .child(div().flex_1().child("More modes"))
+            .child(div().flex_1().child(tr!("More modes")))
             .child(icon_at(
                 if more {
                     "chevron-down"
@@ -107,9 +108,9 @@ impl Settings {
             vec![
                 self.go(
                     None,
-                    "Always allowed",
+                    tr!("Always allowed"),
                     Some(if allowed == 0 {
-                        "None".into()
+                        tr!("None").into()
                     } else {
                         allowed.to_string().into()
                     }),
@@ -118,7 +119,7 @@ impl Settings {
                 ),
                 self.go(
                     None,
-                    "Every tool",
+                    tr!("Every tool"),
                     Some(self.tools_count().into()),
                     Place::Tools,
                     cx,
@@ -133,13 +134,13 @@ impl Settings {
         self.asks(
             Question {
                 title: match mode {
-                    Mode::Developer => "Turn on Developer?".into(),
-                    _ => "Turn on Full access?".into(),
+                    Mode::Developer => tr!("Turn on Developer?").into(),
+                    _ => tr!("Turn on Full access?").into(),
                 },
                 command: None,
                 facts: Vec::new(),
                 text: mode_warning(mode).into(),
-                yes: "Turn on",
+                yes: tr!("Turn on"),
             },
             cx,
             move |this, cx| this.set_mode(mode, cx),
@@ -243,7 +244,7 @@ impl Settings {
         div()
             .id("modes")
             .role(Role::RadioGroup)
-            .named("Mode")
+            .named(tr!("Mode"))
             .flex()
             .child(labels)
             .children(modes)
@@ -366,7 +367,7 @@ impl Settings {
                                 button("yes", yes, true)
                                     .on_click(cx.listener(move |this, _, _, cx| act(this, cx))),
                             )
-                            .child(button("no", "Cancel", false).on_click(cx.listener(
+                            .child(button("no", tr!("Cancel"), false).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.asked = None;
                                     this.known.review = None;
@@ -383,7 +384,7 @@ impl Settings {
 
     pub(super) fn tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
-        let mut names: Vec<&'static str> = Vec::new();
+        let mut names: Vec<Said> = Vec::new();
         for tool in self.tools_here() {
             if !names.contains(&tool.group) {
                 names.push(tool.group);
@@ -403,7 +404,7 @@ impl Settings {
                         let access = mode.access(tool.area);
                         let says = on && mode != Mode::Custom && access != Access::Off;
                         row(
-                            name(tool.label, None, cx),
+                            name(tool.label.now(), None, cx),
                             div()
                                 .flex()
                                 .items_center()
@@ -420,7 +421,7 @@ impl Settings {
                                             .child(access.label()),
                                     )
                                 })
-                                .child(switch(id, tool.label, on, moved, cx).on_click(
+                                .child(switch(id, tool.label.now(), on, moved, cx).on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         this.moved = Some(id.into());
                                         if !on && mode.frees(tool) {
@@ -436,21 +437,23 @@ impl Settings {
                         .into_any_element()
                     })
                     .collect();
-                self.section(group, rows, cx)
+                self.section(group.now(), rows, cx)
             })
             .collect();
         if let Some(Asked::Tool(id)) = self.asked {
             let label = TOOLS.iter().find(|tool| tool.id == id);
-            let label = label.map_or("", |tool| tool.label);
+            let label = label.map_or("", |tool| tool.label.now());
             let asks = self.asks(
                 Question {
-                    title: format!("Turn on {label}?").into(),
+                    title: tr!("Turn on {label}?", label).into(),
                     command: None,
                     facts: Vec::new(),
-                    text: "Every tool that is on then runs without asking. Files stay in the \
+                    text: tr!(
+                        "Every tool that is on then runs without asking. Files stay in the \
                            project."
-                        .into(),
-                    yes: "Turn on",
+                    )
+                    .into(),
+                    yes: tr!("Turn on"),
                 },
                 cx,
                 move |this, cx| this.switch_tool(id, true, cx),
@@ -476,9 +479,12 @@ impl Settings {
         let text = if let [id] = ids {
             let all = self.standing();
             let one = all.iter().find(|one| one.id == *id);
-            format!("{} asks again", one.map_or("", |one| one.what.as_str()))
+            tr!(
+                "{name} asks again",
+                name = one.map_or("", |one| one.what.as_str())
+            )
         } else {
-            format!("{} ask again", ids.len())
+            count!(ids.len(), "{n} asks again", "{n} ask again")
         };
         self.revoke(ids, text, cx);
     }
@@ -495,7 +501,7 @@ impl Settings {
         let look = theme(cx).clone();
         let all = self.standing();
         if all.is_empty() {
-            return vec![self.nothing("Everything asks first", cx)];
+            return vec![self.nothing(tr!("Everything asks first"), cx)];
         }
         let wanted = self.narrow.read(cx).text().trim().to_owned();
         let found = groups(&all, self.filter, &wanted);
@@ -533,7 +539,7 @@ impl Settings {
                 .into_any_element(),
         ];
         if found.is_empty() {
-            sections.push(self.nothing("Nothing found", cx));
+            sections.push(self.nothing(tr!("Nothing found"), cx));
             return sections;
         }
         for group in found {
@@ -580,7 +586,7 @@ impl Settings {
                     )
                     .child(self.quiet(
                         format!("all of {}", group.label),
-                        "Revoke all",
+                        tr!("Revoke all"),
                         cx,
                         move |this, _, cx| this.take_away(&ids, cx),
                     ))
@@ -610,7 +616,7 @@ impl Settings {
             );
         }
         if narrowed && shown.len() > 1 {
-            let label = format!("Revoke these {}", shown.len());
+            let label = tr!("Revoke these {shown}", shown = shown.len());
             sections.push(
                 div()
                     .pt(look.space(14.))
@@ -692,7 +698,7 @@ impl Settings {
                 icon_button(
                     SharedString::from(format!("no {name}")),
                     "x",
-                    format!("Revoke all of {name}"),
+                    tr!("Revoke all of {name}", name),
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.take_away(&ids, cx))),
@@ -710,9 +716,13 @@ impl Settings {
             Kind::Other => "sliders-horizontal",
         };
         let used = match one.uses {
-            0 => "Not used yet".to_owned(),
-            1 => format!("{}, once", ago(one.days)),
-            uses => format!("{}, {uses} times", ago(one.days)),
+            0 => tr!("Not used yet").to_owned(),
+            uses => count!(
+                uses,
+                "{when}, once",
+                "{when}, {n} times",
+                when = ago(one.days)
+            ),
         };
         div()
             .min_h(look.space(44.))
@@ -750,7 +760,7 @@ impl Settings {
                 icon_button(
                     SharedString::from(format!("revoke {id}")),
                     "x",
-                    format!("Revoke {}", one.what),
+                    tr!("Revoke {what}", what = one.what),
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.take_away(&[id], cx))),

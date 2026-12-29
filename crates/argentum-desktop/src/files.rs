@@ -79,7 +79,7 @@ pub fn tile(
     cx: &mut App,
 ) -> Stateful<Div> {
     let kind = file.map_or(AttachmentKind::Text, |file| file.meta.kind);
-    let line = file.map_or("Reading".into(), |file| about(&file.meta).into());
+    let line = file.map_or(tr!("Reading").into(), |file| about(&file.meta).into());
     let mark = match file {
         Some(_) => thumb(small, kind, cx),
         None => {

@@ -3,6 +3,7 @@
 
 //! The pages: what there is, what is here, and one item.
 
+use argentum_view::say::{self, inside, listed};
 use argentum_view::{
     domain::{
         DEFAULT_UI_PRESET, UiPreferences,
@@ -110,8 +111,8 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
                 .shadow(theirs.standing()),
             false => side.border_r_1().rounded_l(round).bg(theirs.sidebar),
         })
-        .child(entry("square-pen", "New chat", false))
-        .child(entry("boxes", "Marketplace", false))
+        .child(entry("square-pen", tr!("New chat"), false))
+        .child(entry("boxes", tr!("Marketplace"), false))
         .child(
             div()
                 .pt(px(12.))
@@ -119,10 +120,10 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
                 .px(px(9.))
                 .text_size(px(11.5))
                 .text_color(theirs.text_3)
-                .child("Today"),
+                .child(tr!("Today")),
         )
-        .child(entry("message-circle", "Slow import", true))
-        .child(entry("message-circle", "Release notes", false));
+        .child(entry("message-circle", tr!("Slow import"), true))
+        .child(entry("message-circle", tr!("Release notes"), false));
     let talk = div()
         .flex_1()
         .min_w_0()
@@ -137,10 +138,10 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
                     .py(px(8.))
                     .rounded(px(12.))
                     .bg(theirs.raised)
-                    .child("Why is the import slow?"),
+                    .child(tr!("Why is the import slow?")),
             ),
         )
-        .child("Every file was read twice. Now it is read once.")
+        .child(tr!("Every file was read twice. Now it is read once."))
         .child(
             div()
                 .px(px(12.))
@@ -169,7 +170,7 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
                 .border_color(theirs.rim())
                 .shadow(theirs.resting())
                 .text_color(theirs.text_3)
-                .child(div().flex_1().child("Message Argentum"))
+                .child(div().flex_1().child(tr!("Message Argentum")))
                 .child(
                     div()
                         .size(px(28.))
@@ -233,7 +234,12 @@ fn how_much(shelf: &Shelf, item: &Item) -> Option<Progress> {
         part,
         step,
         text: match part {
-            Some(_) => format!("{} of {}", size(loading.done), size(loading.total)).into(),
+            Some(_) => tr!(
+                "{done} of {total}",
+                done = size(loading.done),
+                total = size(loading.total)
+            )
+            .into(),
             None => step.into(),
         },
         can_stop: loading.step != Step::Removing,
@@ -246,15 +252,15 @@ fn trouble(shelf: &Shelf, item: &Item) -> Option<SharedString> {
         let need = shelf.chosen(item).need.as_ref();
         return Some(match problem {
             AddedProblem::NoKey => {
-                let need = need.map_or_else(|| "key".into(), |need| lower(&need.name));
-                format!("Needs a {need}").into()
+                let need = need.map_or_else(|| inside(said!("Key")), |need| inside(&need.name));
+                tr!("Needs a {name}", name = need).into()
             }
-            AddedProblem::Changed => "Changed".into(),
-            AddedProblem::Missing => "Missing".into(),
-            AddedProblem::ReadOnly => "Not in this mode".into(),
+            AddedProblem::Changed => tr!("Changed").into(),
+            AddedProblem::Missing => tr!("Missing").into(),
+            AddedProblem::ReadOnly => tr!("Not in this mode").into(),
         });
     }
-    shelf.failed(&item.id).map(|_| "Failed".into())
+    shelf.failed(&item.id).map(|_| tr!("Failed").into())
 }
 
 /// The first words of a text that somebody else wrote.
@@ -271,6 +277,49 @@ fn brief(text: &str) -> String {
     format!("{}\u{2026}", whole.trim_end_matches([',', '.', ':', ';']))
 }
 
+/// What a switch that is on or off does when it is pressed.
+fn turn(name: &str, on: bool) -> String {
+    if on {
+        tr!("Turn {name} off", name)
+    } else {
+        tr!("Turn {name} on", name)
+    }
+}
+
+/// The one thing a button does with an item.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Use,
+    Get,
+    Chat,
+    Start,
+    Switch,
+    TurnOn,
+}
+
+impl Act {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Use => tr!("Use"),
+            Self::Get => tr!("Get"),
+            Self::Chat => tr!(in "start", "Chat"),
+            Self::Start => tr!("Start"),
+            Self::Switch => tr!("Switch"),
+            Self::TurnOn => tr!("Turn on"),
+        }
+    }
+
+    /// The same with what it is done to, for a button in a list.
+    fn of(self, name: &str) -> String {
+        match self {
+            Self::Use => tr!("Use {name}", name),
+            Self::Get => tr!("Get {name}", name),
+            Self::TurnOn => tr!("Turn on {name}", name),
+            _ => format!("{}: {name}", self.label()),
+        }
+    }
+}
+
 impl Market {
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
@@ -284,8 +333,8 @@ impl Market {
         let width = if item.is_some() { 760. } else { 900. };
         let title = item
             .as_ref()
-            .map_or(SharedString::from("Marketplace"), |item| {
-                item.name.clone().into()
+            .map_or(SharedString::from(tr!("Marketplace")), |item| {
+                item.title().into()
             });
         let body = match &item {
             Some(item) => self.item_page(item, small, cx),
@@ -336,8 +385,7 @@ impl Market {
             let (text, focus) = (look.text, look.accent_ink);
             let named = match count {
                 0 => SharedString::from(label),
-                1 => format!("{label}, 1 update").into(),
-                many => format!("{label}, {many} updates").into(),
+                many => count!(many, "{label}, {n} update", "{label}, {n} updates", label).into(),
             };
             div()
                 .id(id)
@@ -380,7 +428,7 @@ impl Market {
         let tabs = div()
             .id("tabs")
             .role(Role::TabList)
-            .named("Marketplace")
+            .named(tr!("Marketplace"))
             .flex_none()
             .flex()
             .gap(px(2.))
@@ -388,29 +436,29 @@ impl Market {
             .rounded(look.round(9.))
             .bg(look.hover)
             .child(
-                tab("discover", "Discover", Tab::Discover, 0)
+                tab("discover", tr!("Discover"), Tab::Discover, 0)
                     .on_click(cx.listener(|this, _, _, cx| this.show_tab(Tab::Discover, cx))),
             )
             .child(
-                tab("installed", "Installed", Tab::Installed, updates)
+                tab("installed", tr!("Installed"), Tab::Installed, updates)
                     .on_click(cx.listener(|this, _, _, cx| this.show_tab(Tab::Installed, cx))),
             );
         let title = div()
             .id("title")
             .role(Role::Heading)
-            .named("Marketplace")
+            .named(tr!("Marketplace"))
             .flex_1()
             .font_family(look.display.clone())
             .font_weight(FontWeight(350.))
             .text_size(look.size(28.))
             .line_height(relative(1.3))
-            .child("Marketplace");
+            .child(tr!("Marketplace"));
         let find = input(&look)
             .child(icon_at("search", px(15.), look.text_3))
             .child(div().flex_1().min_w_0().child(self.find.clone()))
             .when(!self.find.read(cx).text().is_empty(), |row| {
                 row.child(
-                    icon_button("clear", "x", "Clear", cx)
+                    icon_button("clear", "x", tr!("Clear"), cx)
                         .size(px(22.))
                         .mr(px(-5.))
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -470,7 +518,7 @@ impl Market {
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_kind(kind, cx)))
         };
-        let kinds: Vec<Stateful<Div>> = std::iter::once((None, "All"))
+        let kinds: Vec<Stateful<Div>> = std::iter::once((None, tr!("All")))
             .chain(Kind::ALL.map(|kind| (Some(kind), kind.label())))
             .enumerate()
             .map(|(ix, (kind, label))| one(ix, label, kind, cx))
@@ -485,9 +533,9 @@ impl Market {
             .child(div().flex_1())
             .child(
                 if small {
-                    icon_button("add-own", "plus", "Add your own", cx)
+                    icon_button("add-own", "plus", tr!("Add your own"), cx)
                 } else {
-                    quiet("add-own", "Add your own", cx)
+                    quiet("add-own", tr!("Add your own"), cx)
                 }
                 .on_click(cx.listener(|this, _, window, cx| {
                     let skill = this.kind == Some(Kind::Skill);
@@ -509,7 +557,7 @@ impl Market {
                 .collect();
             shown.extend(suited.iter().map(|(item, _)| item.id.clone()));
             if !suited.is_empty() {
-                sections.push(("For this project".into(), Kind::Server, suited));
+                sections.push((tr!("For this project").into(), Kind::Server, suited));
             }
         }
         for kind in Kind::ALL {
@@ -596,8 +644,8 @@ impl Market {
         div()
             .id(SharedString::from(format!("item {}", item.id)))
             .role(Role::Button)
-            .named(item.name.clone())
-            .aria_description(item.line.clone())
+            .named(item.title())
+            .aria_description(listed(&item.line))
             .tab_index(0)
             .min_w_0()
             .h(look.space(60.))
@@ -621,14 +669,16 @@ impl Market {
                             .truncate()
                             .text_size(look.size(13.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(SharedString::from(item.name.clone())),
+                            .child(SharedString::from(item.title())),
                     )
                     .child(
                         div()
                             .truncate()
                             .text_size(look.size(12.5))
                             .text_color(look.text_2)
-                            .child(SharedString::from(why.unwrap_or_else(|| item.line.clone()))),
+                            .child(SharedString::from(listed(
+                                why.as_ref().unwrap_or(&item.line),
+                            ))),
                     ),
             )
             .child(self.short(item, cx))
@@ -643,24 +693,20 @@ impl Market {
         let best = self.shelf.read(cx).chosen(item).clone();
         let fits = best.fits.filter(|_| !small);
         let id = item.id.clone();
-        pressable(item.name.clone(), cx)
+        pressable(item.title(), cx)
             .pl(px(12.))
             .child(plate(&item.mark, 34., cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .child(SharedString::from(item.name.clone())),
-                    )
+                    .child(div().truncate().child(SharedString::from(item.title())))
                     .child(
                         div()
                             .truncate()
                             .text_size(look.size(12.5))
                             .text_color(look.text_2)
-                            .child(SharedString::from(item.line.clone())),
+                            .child(SharedString::from(listed(&item.line))),
                     ),
             )
             .children(fits.map(|fits| quietly(fits.label(), cx)))
@@ -694,7 +740,7 @@ impl Market {
         div()
             .id(SharedString::from(format!("item {}", item.id)))
             .role(Role::Button)
-            .named(item.name.clone())
+            .named(item.title())
             .tab_index(0)
             .min_w_0()
             .cursor_pointer()
@@ -714,7 +760,7 @@ impl Market {
                             .min_w_0()
                             .truncate()
                             .text_size(look.size(13.))
-                            .child(SharedString::from(item.name.clone())),
+                            .child(SharedString::from(item.title())),
                     )
                     .child(self.short(item, cx)),
             )
@@ -732,12 +778,19 @@ impl Market {
         }
         let have = shelf.have(&item.id);
         let best = shelf.chosen(item).clone();
-        let label = match item.kind {
-            Kind::Theme if self.worn == item.name.as_ref() => return quietly("In use", cx),
-            Kind::Theme => "Use",
+        let act = match item.kind {
+            Kind::Theme if self.worn == item.name.as_ref() => return quietly(tr!("In use"), cx),
+            Kind::Theme => Act::Use,
             Kind::Model if have.is_some() => {
                 let runs = best.file().is_some_and(|file| shelf.is_running(file));
-                return quietly(if runs { "Running" } else { "Installed" }, cx);
+                return quietly(
+                    if runs {
+                        tr!("Running")
+                    } else {
+                        tr!("Installed")
+                    },
+                    cx,
+                );
             }
             // Its sizes are read when it is opened.
             Kind::Model if item.unread().is_some() => {
@@ -745,29 +798,29 @@ impl Market {
                 return mark.into_any_element();
             }
             Kind::Model if best.fits == Some(Fits::TooLarge) => {
-                return quietly("Too large", cx);
+                return quietly(tr!("Too large"), cx);
             }
-            _ if item.id == ENGINE && have.is_some() => return quietly("Installed", cx),
+            _ if item.id == ENGINE && have.is_some() => return quietly(tr!("Installed"), cx),
             _ => match have {
-                Some(have) if have.on => return quietly("On", cx),
-                Some(_) if !item.comes_along() => return quietly("Off", cx),
-                _ if best.bytes.is_some() => "Get",
-                _ => "Turn on",
+                Some(have) if have.on => return quietly(tr!("On"), cx),
+                Some(_) if !item.comes_along() => return quietly(tr!("Off"), cx),
+                _ if best.bytes.is_some() => Act::Get,
+                _ => Act::TurnOn,
             },
         };
-        let (item, called) = (item.clone(), format!("{label} {}", item.name));
+        let (item, called) = (item.clone(), act.of(&item.title()));
         button_for(
             SharedString::from(format!("do {}", item.id)),
-            label,
+            act.label(),
             called,
             cx,
         )
         .h(theme(cx).space(28.))
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            match label {
-                "Use" => this.wear(&item, cx),
-                "Get" => this.get(&item.id, &best.id, cx),
+            match act {
+                Act::Use => this.wear(&item, cx),
+                Act::Get => this.get(&item.id, &best.id, cx),
                 _ => this.turn_on(&item.id, &best.id, window, cx),
             }
         }))
@@ -791,7 +844,7 @@ impl Market {
         let works = div()
             .id(SharedString::from(format!("part {id}")))
             .role(Role::ProgressIndicator)
-            .named(format!("{step} {}", item.name))
+            .named(tr!("{step} {name}", step, name = item.title()))
             .aria_value(text.clone());
         let works = match part {
             Some(part) => works.w(px(if long { 130. } else { 52. })).child(bar(
@@ -820,7 +873,7 @@ impl Market {
                     icon_button(
                         SharedString::from(format!("cancel {id}")),
                         "x",
-                        format!("Cancel {}", item.name),
+                        tr!("Cancel {name}", name = item.title()),
                         cx,
                     )
                     .size(look.space(26.))
@@ -849,7 +902,7 @@ impl Market {
             }
         }
         if found.is_empty() && self.shelf.read(cx).hub().is_none() {
-            sections.push(self.nothing("Nothing found", cx));
+            sections.push(self.nothing(tr!("Nothing found"), cx));
         }
         // Without what runs models there is nothing to look for.
         let runs = self.shelf.read(cx).find(ENGINE).is_some();
@@ -912,24 +965,24 @@ impl Market {
         let look = theme(cx).clone();
         let hub = self.shelf.read(cx).hub().cloned();
         let Some(hub) = hub else {
-            let ask = pressable("Search Hugging Face", cx)
+            let ask = pressable(tr!("Search Hugging Face"), cx)
                 .child(icon("search", look.text_2))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(format!("Search Hugging Face for \u{201c}{text}\u{201d}")),
+                        .child(tr!("Search Hugging Face for \u{201c}{text}\u{201d}", text)),
                 )
                 .child(icon_at("chevron-right", px(14.), look.text_3))
                 .on_click(cx.listener(|this, _, _, cx| this.ask_hub(cx)));
             return section("", None, panel(vec![ask.into_any_element()], cx), cx);
         };
         let body = match &hub.found {
-            None => self.nothing("Searching", cx),
-            Some(Ok(found)) if found.is_empty() => self.nothing("Nothing found", cx),
+            None => self.nothing(tr!("Searching"), cx),
+            Some(Ok(found)) if found.is_empty() => self.nothing(tr!("Nothing found"), cx),
             Some(Err(why)) => {
-                let again = button("hub-again", "Try again", cx)
+                let again = button("hub-again", tr!("Try again"), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.ask_hub(cx)));
                 self.notice(why.clone(), Some(again.into_any_element()), cx)
             }
@@ -942,7 +995,7 @@ impl Market {
                 self.shape(Kind::Model, &items, small, cx)
             }
         };
-        section("On Hugging Face", None, body, cx)
+        section(tr!("On Hugging Face"), None, body, cx)
     }
 
     // What is here
@@ -958,7 +1011,7 @@ impl Market {
         let wanted = text.to_lowercase();
         let is_wanted = |item: &Item| {
             self.kind.is_none_or(|kind| kind == item.kind)
-                && (wanted.is_empty() || item.name.to_lowercase().contains(&wanted))
+                && (wanted.is_empty() || item.title().to_lowercase().contains(&wanted))
         };
         let updates: Vec<Item> = shelf
             .updates()
@@ -992,7 +1045,7 @@ impl Market {
         if !updates.is_empty() {
             let plain = self.plain_updates(cx);
             let all = (plain.len() > 1).then(|| {
-                quiet("update-all", "Update all", cx)
+                quiet("update-all", tr!("Update all"), cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         for id in this.plain_updates(cx) {
                             this.update(&id, window, cx);
@@ -1004,7 +1057,7 @@ impl Market {
                 .iter()
                 .map(|item| self.update_row(item, cx))
                 .collect();
-            sections.push(section("Updates", all, panel(rows, cx), cx));
+            sections.push(section(tr!("Updates"), all, panel(rows, cx), cx));
         }
         for (kind, items) in groups {
             let right = (kind == Kind::Model && used > 0).then(|| quietly(size(used), cx));
@@ -1017,9 +1070,9 @@ impl Market {
         if sections.is_empty() {
             sections.push(self.nothing(
                 if wanted.is_empty() {
-                    "Nothing here yet"
+                    tr!("Nothing here yet")
                 } else {
-                    "Nothing found"
+                    tr!("Nothing found")
                 },
                 cx,
             ));
@@ -1038,44 +1091,29 @@ impl Market {
         let control = if let Some(progress) = how_much(shelf, item) {
             self.progress(item, progress, false, cx)
         } else {
-            let label = if plain { "Update" } else { "Review" };
+            let (label, named) = if plain {
+                (tr!("Update"), tr!("Update {name}", name = item.title()))
+            } else {
+                (tr!("Review"), tr!("Review {name}", name = item.title()))
+            };
             let id = item.id.clone();
-            button_for(
-                SharedString::from(format!("update {id}")),
-                label,
-                format!("{label} {}", item.name),
-                cx,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.update(&id, window, cx);
-            }))
-            .into_any_element()
+            button_for(SharedString::from(format!("update {id}")), label, named, cx)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.update(&id, window, cx);
+                }))
+                .into_any_element()
         };
         let id = item.id.clone();
-        pressable(format!("{}, update", item.name), cx)
+        pressable(tr!("{name}, update", name = item.title()), cx)
             .pl(px(12.))
             .child(plate(&item.mark, 34., cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .child(SharedString::from(item.name.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(look.size(12.5))
-                            .text_color(look.text_2)
-                            .child(SharedString::from(old))
-                            .child(div().text_color(look.text_3).child("to"))
-                            .child(SharedString::from(new)),
-                    ),
+                    .child(div().truncate().child(SharedString::from(item.title())))
+                    .child(quietly(tr!("{old} to {new}", old, new), cx)),
             )
             .when(!plain, |row| {
                 row.child(
@@ -1083,7 +1121,7 @@ impl Market {
                         .flex_none()
                         .text_size(look.size(12.5))
                         .text_color(look.warn)
-                        .child("New access"),
+                        .child(tr!("New access")),
                 )
             })
             .child(control)
@@ -1098,9 +1136,9 @@ impl Market {
         let shelf = self.shelf.read(cx);
         let variant = shelf.chosen(item).clone();
         let detail = match item.kind {
-            Kind::Model => variant.name.clone(),
-            _ if item.variants.len() > 1 => variant.name.clone(),
-            _ => item.line.clone(),
+            Kind::Model => listed(&variant.name),
+            _ if item.variants.len() > 1 => listed(&variant.name),
+            _ => listed(&item.line),
         };
         let trouble = trouble(shelf, item).filter(|_| !small).map(|why| {
             div()
@@ -1110,18 +1148,14 @@ impl Market {
                 .child(why)
         });
         let id = item.id.clone();
-        pressable(item.name.clone(), cx)
+        pressable(item.title(), cx)
             .pl(px(12.))
             .child(plate(&item.mark, 34., cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .child(SharedString::from(item.name.clone())),
-                    )
+                    .child(div().truncate().child(SharedString::from(item.title())))
                     .when(!detail.is_empty(), |text| {
                         text.child(
                             div()
@@ -1162,7 +1196,7 @@ impl Market {
         let moved = self.moved.as_ref() == Some(&id);
         switch(
             SharedString::from(format!("switch {id}")),
-            format!("Turn {} {}", item.name, if on { "off" } else { "on" }),
+            turn(&item.title(), on),
             on,
             moved,
             cx,
@@ -1191,8 +1225,8 @@ impl Market {
             .clone();
         let text = look.text;
         let from = match self.tab {
-            Tab::Discover => "Marketplace",
-            Tab::Installed => "Installed",
+            Tab::Discover => tr!("Marketplace"),
+            Tab::Installed => tr!("Installed"),
         };
         let mut page = vec![
             div()
@@ -1201,7 +1235,7 @@ impl Market {
                     div()
                         .id("to-list")
                         .role(Role::Button)
-                        .named(format!("Back to {from}"))
+                        .named(tr!("Back to {from}", from))
                         .tab_index(0)
                         .ml(px(-4.))
                         .mb(look.space(14.))
@@ -1229,7 +1263,7 @@ impl Market {
                     .text_size(look.size(14.))
                     .line_height(relative(1.6))
                     .text_color(look.text_2)
-                    .child(SharedString::from(item.about.clone()))
+                    .child(SharedString::from(listed(&item.about)))
                     .into_any_element(),
             );
         }
@@ -1248,7 +1282,7 @@ impl Market {
                 .enumerate()
                 .map(|(ix, one)| self.variant_row(item, one, one.id == variant.id, ix, small, cx))
                 .collect();
-            let title = SharedString::from(item.choice.clone());
+            let title = SharedString::from(listed(&item.choice));
             page.push(section(title, None, panel(rows, cx), cx));
         }
         page.extend(self.saved(item, &variant, cx));
@@ -1256,7 +1290,7 @@ impl Market {
         page.extend(self.languages(item, cx));
         if !variant.access.is_empty() {
             page.push(section(
-                "Can reach",
+                tr!("Can reach"),
                 None,
                 panel(self.reaches(&variant.access, cx), cx),
                 cx,
@@ -1264,8 +1298,8 @@ impl Market {
         }
         let place = settings_of(&item.id).filter(|_| self.shelf.read(cx).is_on(&item.id));
         if let Some(place) = place {
-            let open = pressable("Settings", cx)
-                .child(div().flex_1().child("Settings"))
+            let open = pressable(tr!("Settings"), cx)
+                .child(div().flex_1().child(tr!("Settings")))
                 .child(icon_at("chevron-right", px(14.), look.text_3))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(MarketEvent::Settings(place))));
             page.push(section(
@@ -1276,7 +1310,7 @@ impl Market {
             ));
         }
         page.push(section(
-            "Details",
+            tr!("Details"),
             None,
             panel(self.details(item, &variant, cx), cx),
             cx,
@@ -1288,10 +1322,10 @@ impl Market {
         if there && !waits && shelf.can_remove(&item.id) {
             let (gone, which) = (item.clone(), variant.clone());
             let danger = look.danger;
-            let remove = pressable(format!("Remove {}", item.name), cx)
+            let remove = pressable(tr!("Remove {name}", name = item.title()), cx)
                 .text_color(danger)
                 .child(icon("trash", danger))
-                .child("Remove")
+                .child(tr!("Remove"))
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.remove(&gone, &which, window, cx)),
                 );
@@ -1330,13 +1364,13 @@ impl Market {
                         div()
                             .id("title")
                             .role(Role::Heading)
-                            .named(item.name.clone())
+                            .named(item.title())
                             .truncate()
                             .font_family(look.display.clone())
                             .font_weight(FontWeight(350.))
                             .text_size(look.size(26.))
                             .line_height(relative(1.25))
-                            .child(SharedString::from(item.name.clone())),
+                            .child(SharedString::from(item.title())),
                     )
                     .child(
                         div()
@@ -1344,9 +1378,13 @@ impl Market {
                             .text_size(look.size(13.))
                             .text_color(look.text_3)
                             .child(if item.own {
-                                format!("{}, {}", item.kind.one(), lower(&item.publisher))
+                                format!("{}, {}", item.kind.one(), inside(&item.publisher))
                             } else {
-                                format!("{} by {}", item.kind.one(), item.publisher)
+                                tr!(
+                                    "{kind} by {publisher}",
+                                    kind = item.kind.one(),
+                                    publisher = listed(&item.publisher)
+                                )
                             }),
                     ),
             )
@@ -1367,7 +1405,11 @@ impl Market {
         if have.is_some_and(|have| have.update.is_some()) && is_it {
             let plain = shelf.is_plain_update(&item.id);
             let id = item.id.clone();
-            let label = if plain { "Update" } else { "Review update" };
+            let label = if plain {
+                tr!("Update")
+            } else {
+                tr!("Review update")
+            };
             return div()
                 .flex_none()
                 .flex()
@@ -1381,30 +1423,30 @@ impl Market {
                 .when(item.has_switch(), |row| row.child(self.turns(item, cx)))
                 .into_any_element();
         }
-        let label = match item.kind {
-            Kind::Theme if self.worn == item.name.as_ref() => return quietly("In use", cx),
-            Kind::Theme => "Use",
+        let act = match item.kind {
+            Kind::Theme if self.worn == item.name.as_ref() => return quietly(tr!("In use"), cx),
+            Kind::Theme => Act::Use,
             Kind::Model if ready && variant.file().is_some_and(|file| shelf.is_running(file)) => {
-                "Chat"
+                Act::Chat
             }
-            Kind::Model if ready => "Start",
+            Kind::Model if ready => Act::Start,
             Kind::Model if item.unread().is_some() => return div().into_any_element(),
             Kind::Model if variant.fits == Some(Fits::TooLarge) => {
                 return quietly(Fits::TooLarge.label(), cx);
             }
-            Kind::Model => "Get",
-            _ if item.id == ENGINE && have.is_some() => return quietly("Installed", cx),
+            Kind::Model => Act::Get,
+            _ if item.id == ENGINE && have.is_some() => return quietly(tr!("Installed"), cx),
             _ if is_it && (on || !item.comes_along()) => return self.turns(item, cx),
-            _ if variant.bytes.is_some() && !ready => "Get",
-            _ if on => "Switch",
-            _ => "Turn on",
+            _ if variant.bytes.is_some() && !ready => Act::Get,
+            _ if on => Act::Switch,
+            _ => Act::TurnOn,
         };
         let (item, variant) = (item.clone(), variant.clone());
-        main_button("main", label, cx)
-            .on_click(cx.listener(move |this, _, window, cx| match label {
-                "Use" => this.wear(&item, cx),
-                "Chat" | "Start" => this.use_model(&variant, window, cx),
-                "Get" => this.get(&item.id, &variant.id, cx),
+        main_button("main", act.label(), cx)
+            .on_click(cx.listener(move |this, _, window, cx| match act {
+                Act::Use => this.wear(&item, cx),
+                Act::Chat | Act::Start => this.use_model(&variant, window, cx),
+                Act::Get => this.get(&item.id, &variant.id, cx),
                 _ => this.turn_on(&item.id, &variant.id, window, cx),
             }))
             .into_any_element()
@@ -1422,17 +1464,17 @@ impl Market {
         let look = theme(cx).clone();
         let shelf = self.shelf.read(cx);
         let state = match shelf.have(&item.id) {
-            Some(have) if have.variant == variant.id && have.on => "In use",
-            Some(have) if have.variant == variant.id => "Installed",
+            Some(have) if have.variant == variant.id && have.on => tr!("In use"),
+            Some(have) if have.variant == variant.id => tr!("Installed"),
             Some(_) if variant.bytes.is_some() && shelf.is_ready(&item.id, &variant.id) => {
-                "Installed"
+                tr!("Installed")
             }
             _ => "",
         };
         let mut notes: Vec<SharedString> = Vec::new();
-        notes.extend(variant.cost.clone().map(Into::into));
+        notes.extend(variant.cost.as_ref().map(|cost| listed(cost).into()));
         if item.kind == Kind::Model && !item.found && item.best().id == variant.id {
-            notes.push("Recommended".into());
+            notes.push(tr!("Recommended").into());
         }
         if item.kind != Kind::Model {
             notes.extend(variant.bytes.map(|bytes| size(bytes).into()));
@@ -1440,7 +1482,7 @@ impl Market {
         let fits = variant.fits.filter(|_| !small);
         let id = variant.id.clone();
         let note = (!notes.is_empty()).then(|| SharedString::from(notes.join(". ")));
-        pressable(variant.name.clone(), cx)
+        pressable(listed(&variant.name), cx)
             .id(("variant", ix))
             .role(Role::RadioButton)
             .aria_toggled(chosen.into())
@@ -1458,7 +1500,7 @@ impl Market {
                         ring.child(div().size(px(8.)).rounded_full().bg(look.silver))
                     }),
             )
-            .child(div().flex_1().child(name(variant.name.clone(), note, cx)))
+            .child(div().flex_1().child(name(listed(&variant.name), note, cx)))
             .when(!state.is_empty(), |row| row.child(quietly(state, cx)))
             .children(fits.map(|fits| {
                 div()
@@ -1499,30 +1541,32 @@ impl Market {
         if !self.shelf.read(cx).is_answered(&item.id, &variant.id) {
             return None;
         }
-        let (id, which, called) = (item.id.clone(), variant.id.clone(), need.name.clone());
+        let (id, which, called) = (item.id.clone(), variant.id.clone(), listed(&need.name));
+        let forget = tr!("Remove the {name}", name = inside(&need.name));
         let (gone, gone_which) = (id.clone(), which.clone());
         let control = div()
             .flex()
             .gap(px(6.))
-            .child(button("replace", "Replace", cx).on_click(cx.listener(
+            .child(button("replace", tr!("Replace"), cx).on_click(cx.listener(
                 move |this, _, window, cx| {
                     let sheet = Sheet::Key(id.clone(), which.clone(), need.clone());
                     this.open_sheet(sheet, window, cx);
                 },
             )))
             .child(
-                icon_button(
-                    "forget",
-                    "trash",
-                    format!("Remove the {}", lower(&called)),
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let _ = this.act(cx, |shelf| shelf.forget_key(&gone, &gone_which, By::Owner));
-                    this.moved = Some(gone.clone());
-                })),
+                icon_button("forget", "trash", forget, cx).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let _ =
+                            this.act(cx, |shelf| shelf.forget_key(&gone, &gone_which, By::Owner));
+                        this.moved = Some(gone.clone());
+                    },
+                )),
             );
-        let saved = row(name(called.clone(), Some("Saved".into()), cx), control, cx);
+        let saved = row(
+            name(called.clone(), Some(tr!("Saved").into()), cx),
+            control,
+            cx,
+        );
         Some(section(
             "",
             None,
@@ -1557,7 +1601,7 @@ impl Market {
             let why = why.to_owned();
             let again = read.then(|| {
                 let id = id.clone();
-                button("notice-act", "Try again", cx)
+                button("notice-act", tr!("Try again"), cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let orders = this.change(cx, |shelf| shelf.look_at(&id));
                         this.send(orders, cx);
@@ -1569,26 +1613,26 @@ impl Market {
             match problem {
                 AddedProblem::NoKey => {
                     let need = variant.need.clone()?;
-                    let text = format!("The {} is missing", lower(&need.name));
+                    let text = tr!("The {name} is missing", name = inside(&need.name));
                     let sheet = Sheet::Key(id.clone(), variant.id.clone(), need);
-                    (text, Some(act("Add it", cx, Some(sheet))))
+                    (text, Some(act(tr!("Add it"), cx, Some(sheet))))
                 }
                 AddedProblem::Changed if item.kind == Kind::Skill => (
-                    "Its text changed since you turned it on".to_owned(),
-                    review.map(|sheet| act("Review", cx, Some(sheet))),
+                    tr!("Its text changed since you turned it on").to_owned(),
+                    review.map(|sheet| act(tr!("Review"), cx, Some(sheet))),
                 ),
                 AddedProblem::Changed => (
-                    "Its program changed since you turned it on".to_owned(),
-                    review.map(|sheet| act("Review", cx, Some(sheet))),
+                    tr!("Its program changed since you turned it on").to_owned(),
+                    review.map(|sheet| act(tr!("Review"), cx, Some(sheet))),
                 ),
                 AddedProblem::Missing if item.kind == Kind::Skill => {
                     let again = variant.bytes.is_some();
-                    let again = again.then(|| act("Get it again", cx, None));
-                    ("Its files are no longer there".to_owned(), again)
+                    let again = again.then(|| act(tr!("Get it again"), cx, None));
+                    (tr!("Its files are no longer there").to_owned(), again)
                 }
-                AddedProblem::Missing => ("Its program is no longer there".to_owned(), None),
+                AddedProblem::Missing => (tr!("Its program is no longer there").to_owned(), None),
                 AddedProblem::ReadOnly => (
-                    "It does not run while Argentum may only read".to_owned(),
+                    tr!("It does not run while Argentum may only read").to_owned(),
                     None,
                 ),
             }
@@ -1596,7 +1640,7 @@ impl Market {
             let reads = div()
                 .id("reads")
                 .role(Role::Status)
-                .named("Looking at its files")
+                .named(tr!("Looking at its files"))
                 .pt(look.space(22.))
                 .flex()
                 .items_center()
@@ -1604,7 +1648,7 @@ impl Market {
                 .text_size(look.size(13.))
                 .text_color(look.text_2)
                 .child(live_dot("reading", cx))
-                .child("Looking at its files");
+                .child(tr!("Looking at its files"));
             return Some(reads.into_any_element());
         } else {
             return None;
@@ -1624,12 +1668,13 @@ impl Market {
             return None;
         }
         let on = tools.iter().filter(|tool| tool.on).count();
-        let some = (on < tools.len()).then(|| quietly(format!("{on} of {}", tools.len()), cx));
+        let some =
+            (on < tools.len()).then(|| quietly(tr!("{on} of {all}", on, all = tools.len()), cx));
         let rows = tools
             .into_iter()
             .map(|tool| self.tool_row(&item.id, tool, cx))
             .collect();
-        Some(section("Tools", some, panel(rows, cx), cx))
+        Some(section(tr!("Tools"), some, panel(rows, cx), cx))
     }
 
     /// The languages that the agent can check, and where to get what is missing.
@@ -1651,14 +1696,14 @@ impl Market {
                     .child(server)
             } else {
                 let id = SharedString::from(format!("get {server}"));
-                button(id, format!("Get {server}"), cx)
+                button(id, tr!("Get {server}", server), cx)
                     .child(icon_at("external-link", px(13.), look.text_3))
                     .on_click(move |_, _, cx| cx.open_url(&home))
             };
             row(name(one.language.clone(), None, cx), state, cx).into_any_element()
         });
         let rows = rows.collect();
-        Some(section("Languages", None, panel(rows, cx), cx))
+        Some(section(tr!("Languages"), None, panel(rows, cx), cx))
     }
 
     fn tool_row(&self, item: &Text, tool: AddedTool, cx: &mut Context<Self>) -> AnyElement {
@@ -1667,7 +1712,7 @@ impl Market {
         let (item, called, on) = (item.clone(), tool.name, tool.on);
         let control = switch(
             SharedString::from(format!("tool {called}")),
-            format!("Turn {called} {}", if on { "off" } else { "on" }),
+            turn(&called, on),
             on,
             self.moved.as_deref() == Some(&*called),
             cx,
@@ -1690,12 +1735,11 @@ impl Market {
             .map(|area| {
                 let entries = access.iter().filter(|entry| entry.area == area);
                 let lines = entries.map(|entry| {
-                    let what = SharedString::from(entry.what.clone());
-                    let asks = if entry.asks { ", asks first" } else { "" };
+                    let what = SharedString::from(entry.shown());
                     div()
                         .id(SharedString::from(format!("{area:?} {what}")))
                         .role(Role::Label)
-                        .aria_value(format!("{}: {what}{asks}", area.label()))
+                        .aria_value(entry.in_words())
                         .flex()
                         .items_start()
                         .gap(px(12.))
@@ -1708,7 +1752,7 @@ impl Market {
                                     // As high as the first line beside it.
                                     .line_height(look.size(13.5 * 1.45))
                                     .text_color(look.text_3)
-                                    .child("Asks first"),
+                                    .child(tr!("Asks first")),
                             )
                         })
                 });
@@ -1764,18 +1808,18 @@ impl Market {
             .filter(|have| have.variant == variant.id)
             .map_or_else(|| variant.version.clone(), |have| have.version.clone());
         if item.comes_along() {
-            facts.push(fact("Version", "Part of Argentum".into()));
+            facts.push(fact(tr!("Version"), tr!("Part of Argentum").into()));
         } else if !version.is_empty() {
-            facts.push(fact("Version", version.into()));
+            facts.push(fact(tr!("Version"), version.into()));
         }
         if let Some(requires) = &variant.requires {
-            facts.push(fact("Needs", requires.clone().into()));
+            facts.push(fact(tr!("Needs"), listed(requires).into()));
         }
         if let Some(bytes) = variant.bytes.filter(|_| item.kind != Kind::Model) {
-            facts.push(fact("Download", size(bytes).into()));
+            facts.push(fact(tr!("Download"), size(bytes).into()));
         }
         if !item.license.is_empty() && !item.comes_along() {
-            facts.push(fact("License", item.license.clone().into()));
+            facts.push(fact(tr!("License"), item.license.clone().into()));
         }
         if let Some(sum) = variant.sha256.clone() {
             let shown = format!("{}\u{2026}{}", &sum[..8], &sum[sum.len() - 8..]);
@@ -1799,12 +1843,12 @@ impl Market {
                                 .child(shown),
                         )
                         .child(
-                            icon_button("copy-sum", "copy", "Copy SHA-256", cx).on_click(
+                            icon_button("copy-sum", "copy", tr!("Copy SHA-256"), cx).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         sum.to_string(),
                                     ));
-                                    this.say("Copied", cx);
+                                    this.say(tr!("Copied"), cx);
                                 }),
                             ),
                         ),
@@ -1814,13 +1858,13 @@ impl Market {
             );
         }
         if variant.cost.is_some() {
-            facts.push(fact("Prices checked", CHECKED.into()));
+            facts.push(fact(tr!("Prices checked"), say::day(CHECKED).into()));
         }
         if let Some(source) = item.source.clone() {
             let shown = source.trim_start_matches("https://").to_owned();
             facts.push(
-                pressable(format!("Open {shown}"), cx)
-                    .child(div().flex_none().child("Source"))
+                pressable(tr!("Open {shown}", shown), cx)
+                    .child(div().flex_none().child(tr!("Source")))
                     .child(
                         div()
                             .flex_1()
@@ -1837,20 +1881,8 @@ impl Market {
             );
         }
         if facts.is_empty() {
-            facts.push(fact("Publisher", item.publisher.clone().into()));
+            facts.push(fact(tr!("Publisher"), listed(&item.publisher).into()));
         }
         facts
-    }
-}
-
-/// A name inside a sentence: "GitHub token" keeps its capital, "Server address" does
-/// not.
-pub(super) fn lower(text: &str) -> String {
-    let plain = ["Server", "Key", "Added", "In", "On"];
-    let first = text.split(' ').next().unwrap_or_default();
-    if plain.contains(&first) {
-        first.to_lowercase() + &text[first.len()..]
-    } else {
-        text.to_owned()
     }
 }

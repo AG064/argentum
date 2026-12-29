@@ -35,6 +35,7 @@ use argentum_providers::{
 };
 use argentum_security::SecretValue;
 use argentum_update::{Release, addon::Layout, hub::HubToken};
+use argentum_view::say;
 use argentum_view::{
     desk::{News, problem},
     domain::{
@@ -197,7 +198,7 @@ pub(super) async fn apart<T: Send + 'static>(
 ) -> Result<T, String> {
     tokio::task::spawn_blocking(work)
         .await
-        .unwrap_or_else(|_| Err("Something went wrong.".to_owned()))
+        .unwrap_or_else(|_| Err(tr!("Something went wrong.").to_owned()))
 }
 
 /// A usage source is called after the server that answers.
@@ -305,7 +306,7 @@ impl Desk {
             }
             Job::SaveToken { token } => {
                 if HubToken::new(token.reveal()).is_none() {
-                    return Err("That does not look like a token.".to_owned());
+                    return Err(tr!("That does not look like a token.").to_owned());
                 }
                 let secrets = self.tools.secrets.clone();
                 apart(move || {
@@ -402,7 +403,7 @@ impl Desk {
             }
             Job::InstallUpdate => {
                 let update = self.tools.state().update.clone();
-                let installed = apart(move || install(update.ok_or("Download it first.")?));
+                let installed = apart(move || install(update.ok_or(tr!("Download it first."))?));
                 match installed.await {
                     Ok(()) => {
                         self.tools.updated.store(true, Ordering::SeqCst);
@@ -441,7 +442,7 @@ impl Desk {
             }
             Job::KeepDevice { name } => {
                 let met = self.tools.state().met.take();
-                let met = met.ok_or("The device is gone. Pair again.")?;
+                let met = met.ok_or(tr!("The device is gone. Pair again."))?;
                 let desk = self.clone();
                 apart(move || {
                     let device = pairing::record(&met, &name);
@@ -502,7 +503,7 @@ impl Desk {
 
     async fn add_preset(self: &Arc<Self>, preset: &str) -> Result<(), String> {
         let info = PROVIDER_CATALOG.iter().find(|info| info.id == preset);
-        let info = info.ok_or("That provider is not known.")?;
+        let info = info.ok_or(tr!("That provider is not known."))?;
         let profiles = self.local.provider_profiles().map_err(plain)?;
         let command = if self.has_answering(profiles).await {
             // The chat stays with its model.
@@ -540,7 +541,7 @@ impl Desk {
 
     async fn sign_in(self: &Arc<Self>, provider: &str) -> Result<(), String> {
         if provider != PLAN {
-            return Err("That provider has no sign-in.".to_owned());
+            return Err(tr!("That provider has no sign-in.").to_owned());
         }
         let auth = self.local.chatgpt_auth().map_err(plain)?;
         let cancel = CancellationToken::new();
@@ -712,13 +713,13 @@ impl Desk {
         self: &Arc<Self>,
         name: &str,
     ) -> Result<(PreparedLocalRuntime, Vec<(&'static str, String)>), String> {
-        let layout = self.tools.layout().ok_or("There is no engine here.")?;
+        let layout = self.tools.layout().ok_or(tr!("There is no engine here."))?;
         let (desk, wanted) = (self.clone(), name.to_owned());
         let (model, start) = apart(move || {
             let memory = local_setup::memory_facts(&argentum_platform::detect_hardware());
             let mut models = local_model_files(&layout.models_dir).into_iter();
             let model = models.find(|model| model.name == wanted);
-            let model = model.ok_or("The file of the model is gone.")?;
+            let model = model.ok_or(tr!("The file of the model is gone."))?;
             let start = desk.start_of(&model, &memory);
             Ok((model, start))
         })
@@ -729,25 +730,28 @@ impl Desk {
         let prepared = self.local.prepare_local_model(name.to_owned()).await;
         let prepared = prepared.map_err(plain)?;
         let plan = prepared.plan();
-        let size = local_setup::size_text;
+        let size = |bytes| say::own_point(local_setup::size_text(bytes));
         let facts = vec![
-            ("Model", size(model.size_bytes)),
+            (tr!("Model"), size(model.size_bytes)),
             (
-                "Memory",
-                format!("Up to {}", size(plan.managed_job_memory_bytes)),
+                tr!("Memory"),
+                tr!("Up to {size}", size = size(plan.managed_job_memory_bytes)),
             ),
-            ("Runs", fit(start.fit).label().to_owned()),
+            (tr!(in "a model", "Runs"), fit(start.fit).label().to_owned()),
             (
-                "Context size",
-                format!("{}K tokens", plan.context_tokens / 1_024),
+                tr!("Context size"),
+                tr!("{number}K tokens", number = plan.context_tokens / 1_024),
             ),
-            ("Engine", format!("llama.cpp {}", plan.runtime_version)),
-            ("Program", plan.program.display().to_string()),
+            (tr!("Engine"), format!("llama.cpp {}", plan.runtime_version)),
+            (tr!("Program"), plan.program.display().to_string()),
             (
-                "Address",
-                format!("{}:{}, only this computer", plan.host, plan.port),
+                tr!("Address"),
+                tr!(
+                    "{address}, only this computer",
+                    address = format!("{}:{}", plan.host, plan.port)
+                ),
             ),
-            ("SHA-256 of the model", plan.model_sha256.clone()),
+            (tr!("SHA-256 of the model"), plan.model_sha256.clone()),
         ];
         Ok((prepared, facts))
     }
@@ -832,11 +836,17 @@ impl Desk {
         });
         let report = report.await?.map(|report| SpeedReport {
             facts: vec![
-                ("Model", report.repo.clone()),
-                ("Size", report.quant.clone()),
-                ("Graphics card", report.gpu.clone()),
-                ("Memory", format!("{} GB", report.ram_gb)),
-                ("Speed", format!("{:.1} tokens/s", report.tokens_per_second)),
+                (tr!("Model"), report.repo.clone()),
+                (tr!("Size"), report.quant.clone()),
+                (tr!("Graphics card"), report.gpu.clone()),
+                (tr!("Memory"), tr!("{amount} GB", amount = report.ram_gb)),
+                (
+                    tr!("Speed"),
+                    tr!(
+                        "{speed} tokens/s",
+                        speed = say::decimal(report.tokens_per_second, 1)
+                    ),
+                ),
             ],
             address: report.issue_url(),
         });
@@ -851,7 +861,7 @@ impl Desk {
     }
 
     async fn delete_model(self: &Arc<Self>, name: String) -> Result<(), String> {
-        let layout = self.tools.layout().ok_or("There is no engine here.")?;
+        let layout = self.tools.layout().ok_or(tr!("There is no engine here."))?;
         if self.running().await.as_deref() == Some(name.as_str()) {
             self.leave_speed();
             self.local.unload_local_model().await.map_err(plain)?;
@@ -874,7 +884,7 @@ impl Desk {
             && running.is_some_and(|running| release.executable_for(&running).is_some());
         let by_hand = match blocked {
             Some(why) => Some(why.to_owned()),
-            None => (!has_file).then(|| "It has no file for this computer".to_owned()),
+            None => (!has_file).then(|| tr!("It has no file for this computer").to_owned()),
         };
         let found = Update::Found {
             version: release.version.clone(),
@@ -887,10 +897,12 @@ impl Desk {
 
     async fn get_update(&self) -> Result<Update, String> {
         let release = self.tools.state().release.clone();
-        let release = release.ok_or("Look for updates first.")?;
+        let release = release.ok_or(tr!("Look for updates first."))?;
         let running = std::env::current_exe().map_err(plain)?;
         let data = self.tools.data.as_ref();
-        let folder = data.ok_or("There is no place for it.")?.join("updates");
+        let folder = data
+            .ok_or(tr!("There is no place for it."))?
+            .join("updates");
         self.report(Report::Update(Update::Loading(0)));
         let mut last = 0;
         let loaded =
@@ -933,7 +945,7 @@ impl Desk {
         }
         let paired = self.paired_keys()?;
         if paired.is_empty() {
-            return Err("Pair a device first.".to_owned());
+            return Err(tr!("Pair a device first.").to_owned());
         }
         let host = RemoteHost {
             client: self.tools.client.clone(),
@@ -1011,20 +1023,23 @@ fn facts(data: Option<PathBuf>) -> Vec<(String, String)> {
         "linux" => "Linux",
         other => other,
     };
-    let size = local_setup::size_text;
+    let size = |bytes| say::own_point(local_setup::size_text(bytes));
     let mut facts = vec![(
-        "System".to_owned(),
+        tr!("System").to_owned(),
         format!("{system}, {}", std::env::consts::ARCH),
     )];
     if hardware.system_memory_bytes > 0 {
-        facts.push(("Memory".to_owned(), size(hardware.system_memory_bytes)));
+        facts.push((tr!("Memory").to_owned(), size(hardware.system_memory_bytes)));
     }
     if let Some(gpu) = hardware.main_gpu() {
         let memory = size(gpu.dedicated_memory_bytes);
-        facts.push(("Graphics".to_owned(), format!("{}, {memory}", gpu.name)));
+        facts.push((
+            tr!("Graphics").to_owned(),
+            format!("{}, {memory}", gpu.name),
+        ));
     }
     if let Some(data) = data {
-        facts.push(("Data".to_owned(), data.display().to_string()));
+        facts.push((tr!("Data").to_owned(), data.display().to_string()));
     }
     facts
 }

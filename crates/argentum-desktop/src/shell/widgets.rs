@@ -11,6 +11,7 @@ use std::{
     rc::Rc,
 };
 
+use argentum_view::say;
 use argentum_view::{
     desk::{WIDGETS, in_short},
     domain::widgets::{
@@ -128,25 +129,17 @@ fn number(text: &str) -> f32 {
 /// "Every 30 seconds": how often something runs that is asked about.
 fn often(kept: &KeptWidget) -> SharedString {
     let every = kept.widget.reads_every().map(|seconds| match seconds {
-        1 => "every second".to_owned(),
-        seconds if seconds % 3600 == 0 && seconds > 3600 => {
-            format!("every {} hours", seconds / 3600)
-        }
-        3600 => "every hour".to_owned(),
-        60 => "every minute".to_owned(),
-        seconds if seconds % 60 == 0 => format!("every {} minutes", seconds / 60),
-        seconds => format!("every {seconds} seconds"),
+        seconds if seconds % 3600 == 0 => count!(seconds / 3600, "every hour", "every {n} hours"),
+        seconds if seconds % 60 == 0 => count!(seconds / 60, "every minute", "every {n} minutes"),
+        seconds => count!(seconds, "every second", "every {n} seconds"),
     });
-    let after = kept
-        .widget
-        .after_reply
-        .then(|| "after each reply".to_owned());
-    let words = [Some("When it opens".to_owned()), after, every];
-    let words = words.into_iter().flatten().collect::<Vec<_>>();
-    match words.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")).into(),
-        _ => words.concat().into(),
-    }
+    let words = match (kept.widget.after_reply, every) {
+        (true, Some(every)) => tr!("When it opens, after each reply and {every}", every),
+        (true, None) => tr!("When it opens and after each reply").to_owned(),
+        (false, Some(every)) => tr!("When it opens and {every}", every),
+        (false, None) => tr!("When it opens").to_owned(),
+    };
+    words.into()
 }
 
 impl Shell {
@@ -197,16 +190,16 @@ impl Shell {
     /// Reads what is due, and tells what the agent changed. Says whether to look again.
     pub(super) fn follow_widgets(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(change) = self.desk.take_widget_change() {
-            let word = match (&change.before, change.gone) {
-                (_, true) => "removed",
-                (Some(_), _) => "changed",
-                (None, _) => "added",
+            let name = &change.title;
+            let words = match (&change.before, change.gone) {
+                (_, true) => tr!("{name} removed", name),
+                (Some(_), _) => tr!("{name} changed", name),
+                (None, _) => tr!("{name} added", name),
             };
             self.widgets.back = Some(match change.before {
                 Some(before) => Back::Save(before),
                 None => Back::Remove(change.id),
             });
-            let words = format!("{} {word}", change.title);
             self.say(words.into(), Some(Undo::Widget), cx);
         }
         let seen = self.seen_widgets(cx);
@@ -383,7 +376,7 @@ impl Shell {
         Some(
             div()
                 .id(named("zone", place.id()))
-                .named(format!("Move to: {}", place.label()))
+                .named(tr!("Move to: {label}", label = say::widget_place(place)))
                 .min_h(look.space(40.))
                 .px(px(12.))
                 .flex()
@@ -399,7 +392,7 @@ impl Shell {
                 .on_drop(cx.listener(move |this, held: &Held, _, cx| {
                     this.move_widget(&held.id.clone(), place, None, None, cx);
                 }))
-                .child(place.label()),
+                .child(say::widget_place(place)),
         )
     }
 
@@ -454,7 +447,7 @@ impl Shell {
     fn widget_button(&self, kept: &KeptWidget, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = kept.widget.id.clone();
         let open = Open::Widget(key(&id));
-        let label = format!("{}: more", kept.widget.title);
+        let label = tr!("{name}: more", name = kept.widget.title);
         let menu = (self.open == Some(open)).then(|| {
             deferred(
                 anchored()
@@ -496,7 +489,7 @@ impl Shell {
                 self.choice(
                     place.id(),
                     if here { "check" } else { "" },
-                    place.label(),
+                    say::widget_place(place),
                     cx,
                 )
                 .aria_selected(here)
@@ -521,7 +514,7 @@ impl Shell {
         let (moved, read, spread, gone) = (id.clone(), id.clone(), id.clone(), id);
         let body = body
             .child(
-                self.choice("widget move", "arrow-right-left", "Move to", cx)
+                self.choice("widget move", "arrow-right-left", tr!("Move to"), cx)
                     .child(div().flex_1())
                     .child(icon_at("chevron-right", px(14.), look.text_3))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -530,14 +523,14 @@ impl Shell {
                     })),
             )
             .children(before.map(|before| {
-                self.choice("widget up", "arrow-up", "Move up", cx)
+                self.choice("widget up", "arrow-up", tr!("Move up"), cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.move_widget(&moved, place, Some(&before), None, cx);
                     }))
             }))
             .when(widget.source.is_some(), |menu| {
                 menu.child(
-                    self.choice("widget read", "refresh", "Refresh", cx)
+                    self.choice("widget read", "refresh", tr!("Refresh"), cx)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open = None;
                             this.desk.read_widget(&read, now_ms());
@@ -547,7 +540,7 @@ impl Shell {
                 )
             })
             .child(
-                self.choice("widget spread", "folder", "Show in every project", cx)
+                self.choice("widget spread", "folder", tr!("Show in every project"), cx)
                     .aria_selected(everywhere)
                     .when(everywhere, |row| {
                         row.child(div().flex_1())
@@ -561,7 +554,7 @@ impl Shell {
                     })),
             )
             .child(
-                self.choice("widget remove", "trash", "Remove", cx)
+                self.choice("widget remove", "trash", tr!("Remove"), cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open = None;
                         this.take_away(&gone, cx);
@@ -591,7 +584,7 @@ impl Shell {
                     div()
                         .id("widget chat")
                         .role(Role::MenuItem)
-                        .named(format!("Made in {name}"))
+                        .named(tr!("Made in {name}", name))
                         .tab_index(0)
                         .h(look.space(31.))
                         .px(px(9.))
@@ -603,7 +596,12 @@ impl Shell {
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover))
                         .focus_visible(move |style| style.border_1().border_color(focus))
-                        .child(div().min_w_0().truncate().child(format!("Made in {name}")))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(tr!("Made in {name}", name)),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open = None;
                             this.leave_place();
@@ -615,7 +613,7 @@ impl Shell {
 
     pub(super) fn take_away(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(kept) = self.desk.remove_widget(id) {
-            let words = format!("{} removed", kept.widget.title);
+            let words = tr!("{name} removed", name = kept.widget.title);
             self.widgets.back = Some(Back::Save(Box::new(kept)));
             self.say(words.into(), Some(Undo::Widget), cx);
         }
@@ -734,8 +732,8 @@ impl Shell {
             WidgetState::Asks => self.widget_asks(kept, cx).into_any_element(),
             WidgetState::Off(why) => words(why.clone()).into_any_element(),
             WidgetState::Failed(why) => {
-                let name = format!("{}: try again", kept.widget.title);
-                let button = quiet(named("widget again", &id), "Try again", cx)
+                let name = tr!("{name}: try again", name = kept.widget.title);
+                let button = quiet(named("widget again", &id), tr!("Try again"), cx)
                     .aria_label(name)
                     .ml(px(-9.))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -755,10 +753,10 @@ impl Shell {
                     .gap(look.space(9.))
                     .children(self.widget_parts(kept, &reading.parts, &look, cx))
                     .when(reading.parts.is_empty(), |body| {
-                        body.child(words("Nothing to show".to_owned()))
+                        body.child(words(tr!("Nothing to show").to_owned()))
                     })
                     .when(!missing.is_empty(), |body| {
-                        body.child(words(format!("Not found: {missing}")))
+                        body.child(words(tr!("Not found: {missing}", missing)))
                     })
                     .into_any_element()
             }
@@ -771,8 +769,8 @@ impl Shell {
         let look = theme(cx);
         let id = kept.widget.id.clone();
         let (what, code) = match &kept.widget.source {
-            Some(source @ WidgetSource::Command(_)) => ("Runs a command", source.words()),
-            Some(source) => ("Reads a page", source.words()),
+            Some(source @ WidgetSource::Command(_)) => (tr!("Runs a command"), source.words()),
+            Some(source) => (tr!("Reads a page"), source.words()),
             None => ("", String::new()),
         };
         // A yes for a page counts for its whole host, as everywhere else. The address
@@ -780,15 +778,15 @@ impl Shell {
         let site = match &kept.widget.source {
             Some(WidgetSource::Page(address)) => {
                 let host = host(address).unwrap_or(address.as_str());
-                Some(format!("Allows every page of {host} in this project"))
+                Some(tr!("Allows every page of {host} in this project", host))
             }
             _ => None,
         };
         let covers: SharedString = match &site {
             Some(site) => site.clone().into(),
-            None => "Exactly this command in this project".into(),
+            None => tr!("Exactly this command in this project").into(),
         };
-        let name = format!("{}: always allow", kept.widget.title);
+        let name = tr!("{name}: always allow", name = kept.widget.title);
         div()
             .rounded(px(10.))
             .bg(trust.surface)
@@ -823,7 +821,7 @@ impl Shell {
                 press(named("widget allow", &id), &name, true, &trust)
                     .h(px(30.))
                     .rounded(px(8.))
-                    .child("Always allow")
+                    .child(tr!("Always allow"))
                     .aria_description(covers.clone())
                     .tooltip(tip(covers))
                     .on_click(cx.listener(move |this, _, _, cx| {

@@ -76,7 +76,7 @@ impl Shell {
             out.push(Leaf {
                 depth,
                 path: folder.to_owned(),
-                name: "More files are not shown".to_owned(),
+                name: tr!("More files are not shown").to_owned(),
                 folder: false,
                 open: false,
                 changed: false,
@@ -96,7 +96,7 @@ impl Shell {
         );
         let body = match self.desk.side().found() {
             Some(found) if found.files.is_empty() => {
-                nothing("No file has this in its name", look).into_any_element()
+                nothing(tr!("No file has this in its name"), look).into_any_element()
             }
             Some(found) => {
                 let files = std::rc::Rc::new((found.files.clone(), found.more));
@@ -114,7 +114,7 @@ impl Shell {
                 .into_any_element()
             }
             None if self.desk.folder().is_none() && self.desk.project().is_some() => {
-                let gone = "The folder was removed. The next message makes it again";
+                let gone = tr!("The folder was removed. The next message makes it again");
                 nothing(gone, look).into_any_element()
             }
             None if self.desk.side().folder("").is_none() => {
@@ -123,7 +123,7 @@ impl Shell {
             None => {
                 let leaves = std::rc::Rc::new(self.leaves());
                 if leaves.is_empty() {
-                    nothing("This folder is empty", look).into_any_element()
+                    nothing(tr!("This folder is empty"), look).into_any_element()
                 } else {
                     uniform_list(
                         "tree",
@@ -169,7 +169,7 @@ impl Shell {
             .items_center()
             .gap(px(4.))
             .child(
-                icon_button("back to files", "chevron-left", "All files", cx).on_click(
+                icon_button("back to files", "chevron-left", tr!("All files"), cx).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.desk.look_into(None);
                         this.settle(cx);
@@ -180,29 +180,29 @@ impl Shell {
             .child(div().flex_1().min_w_0().child(file_name(&file.path, look)))
             .children(page.map(|page| {
                 let text = page.text.clone();
-                icon_button("copy panel file", "copy", "Copy text", cx).on_click(cx.listener(
+                icon_button("copy panel file", "copy", tr!("Copy text"), cx).on_click(cx.listener(
                     move |this, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
-                        this.say("Copied".into(), None, cx);
+                        this.say(tr!("Copied").into(), None, cx);
                     },
                 ))
             }))
             .children(adds.map(|path| {
-                icon_button("add panel file", "paperclip", "Add to message", cx).on_click(
+                icon_button("add panel file", "paperclip", tr!("Add to message"), cx).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.attach(vec![Raw::File(path.clone())], cx);
                     }),
                 )
             }))
             .children(shows.map(|path| {
-                icon_button("show in folder", "folder", "Show in folder", cx)
+                icon_button("show in folder", "folder", tr!("Show in folder"), cx)
                     .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path)))
             }));
         let body = match (&file.text, page) {
             (None, _) | (Some(Ok(_)), None) => waits("reads file", cx).into_any_element(),
             (Some(Err(why)), _) => nothing(why.clone(), look).into_any_element(),
             (Some(Ok(_)), Some(page)) if page.len() == 0 => {
-                nothing("This file is empty", look).into_any_element()
+                nothing(tr!("This file is empty"), look).into_any_element()
             }
             (Some(Ok(_)), Some(page)) => as_code(div(), look)
                 .size_full()
@@ -264,7 +264,7 @@ fn found_line(ix: usize, path: Option<&String>, cx: &mut Context<Shell>) -> AnyE
             .flex()
             .items_center()
             .text_color(look.text_3)
-            .child("More files match")
+            .child(tr!("More files match"))
             .into_any_element();
     };
     line(format!("found {ix}").into(), path.clone(), &look)
@@ -293,7 +293,7 @@ fn leaf_line(ix: usize, leaf: &Leaf, cx: &mut Context<Shell>) -> AnyElement {
     }
     let (path, folder, open) = (leaf.path.clone(), leaf.folder, leaf.open);
     let said = if leaf.changed {
-        format!("{}, changed", leaf.name)
+        tr!("{name}, changed", name = leaf.name)
     } else {
         leaf.name.clone()
     };
@@ -329,7 +329,7 @@ fn leaf_line(ix: usize, leaf: &Leaf, cx: &mut Context<Shell>) -> AnyElement {
                     .flex_none()
                     .text_size(look.size(12.))
                     .text_color(look.text_3)
-                    .child("Changed"),
+                    .child(tr!("Changed")),
             )
         })
         .on_click(cx.listener(move |this, _, _, cx| {

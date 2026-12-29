@@ -18,7 +18,7 @@ use crate::{kit::Named, theme::theme};
 impl Settings {
     pub(super) fn hooks(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
-        let adding = self.adding(Form::Hook, "Add a command", cx);
+        let adding = self.adding(Form::Hook, tr!("Add a command"), cx);
         let mut sections = vec![self.section("", adding, cx)];
         for point in HookPoint::ALL {
             let hooks = self.known.hooks.iter().filter(|hook| hook.point == point);
@@ -43,7 +43,7 @@ impl Settings {
         let look = theme(cx).clone();
         let line = SharedString::from(hook.line());
         let limit = (hook.timeout_ms != DEFAULT_HOOK_TIMEOUT_MS)
-            .then(|| format!("At most {}", time(hook.timeout_ms)));
+            .then(|| tr!("At most {time}", time = time(hook.timeout_ms)));
         let about = hook.tool.as_deref().map(|id| tool(id).to_owned());
         let about = [about, limit].into_iter().flatten().collect::<Vec<_>>();
         let gone = hook.clone();
@@ -77,11 +77,11 @@ impl Settings {
             )
             .child(self.bin(
                 format!("remove hook {}", hook.id),
-                format!("Remove {line}"),
+                tr!("Remove {line}", line),
                 cx,
                 move |this, _, cx| {
                     this.remove(
-                        "Command removed",
+                        tr!("Command removed"),
                         AppCommand::RemoveAgentHook {
                             hook_id: gone.id.clone(),
                         },

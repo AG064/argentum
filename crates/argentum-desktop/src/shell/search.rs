@@ -124,7 +124,7 @@ impl Shell {
                 let Some(setting) = find(id) else { return };
                 self.show_settings(Some(setting.place), window, cx);
                 self.settings.update(cx, |settings, cx| {
-                    settings.look_for(setting.label, window, cx);
+                    settings.look_for(setting.label.now(), window, cx);
                 });
             }
             Go::Item(id) => self.show_market(At::Item(id.into()), window, cx),
@@ -319,7 +319,7 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .text_color(look.text_3)
-                    .child("Nothing found")
+                    .child(tr!("Nothing found"))
                     .into_any_element(),
             );
         }
@@ -329,7 +329,7 @@ impl Shell {
         let body = div()
             .id("search panel")
             .role(Role::Dialog)
-            .named("Search")
+            .named(tr!("Search"))
             .w(size.width.min(px(664.)) - px(24.))
             .flex()
             .flex_col()
@@ -369,7 +369,7 @@ impl Shell {
                 div()
                     .id("search results")
                     .role(Role::ListBox)
-                    .named("Results")
+                    .named(tr!("Results"))
                     .max_h((size.height - top - px(110.)).min(px(456.)))
                     .overflow_y_scroll()
                     .track_scroll(&self.seek_scroll)

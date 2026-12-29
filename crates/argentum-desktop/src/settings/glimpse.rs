@@ -117,7 +117,7 @@ impl Glimpse {
                     .child(
                         self.text(12., look.text)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Argentum"),
+                            .child(tr!("Argentum")),
                     ),
             )
             .child(
@@ -144,8 +144,8 @@ impl Glimpse {
                         None => blank(62., look).into_any_element(),
                     }),
             )
-            .child(entry("square-pen", "New chat"))
-            .child(entry("boxes", "Marketplace"))
+            .child(entry("square-pen", tr!("New chat")))
+            .child(entry("boxes", tr!("Marketplace")))
             .when(self.chats, |side| {
                 side.child(
                     div()
@@ -154,7 +154,7 @@ impl Glimpse {
                         .flex()
                         .flex_col()
                         .gap(px(12.))
-                        .child(self.text(10.5, look.text_3).child("Today"))
+                        .child(self.text(10.5, look.text_3).child(tr!("Today")))
                         .children([88., 66., 104., 74.].map(|width| blank(width, look))),
                 )
             })
@@ -210,8 +210,8 @@ impl Glimpse {
                 div()
                     .flex()
                     .gap(px(6.))
-                    .child(button("Allow once", true))
-                    .child(button("Deny", false)),
+                    .child(button(tr!("Allow once"), true))
+                    .child(button(tr!("Deny"), false)),
             )
     }
 
@@ -249,11 +249,11 @@ impl Glimpse {
                 .children([230., 268., 184.].map(|width| blank(width, look)));
         };
         let runs = |area| mode.access(area) == Access::Runs;
-        let mut rows = vec![self.did("file", "Read parser.rs", None)];
+        let mut rows = vec![self.did("file", tr!("Read parser.rs"), None)];
         if mode.access(Area::Change) == Access::Off {
             rows.push(
                 self.text(12.5, look.text)
-                    .child("Add this test to parser_tests.rs:"),
+                    .child(tr!("Add this test to parser_tests.rs:")),
             );
             rows.push(
                 div()
@@ -268,17 +268,17 @@ impl Glimpse {
                     .children([128., 196., 92.].map(|width| blank(width, look))),
             );
         } else if !runs(Area::Change) {
-            rows.push(self.asks("Edit parser_tests.rs?"));
+            rows.push(self.asks(tr!("Edit parser_tests.rs?")));
         } else {
-            rows.push(self.did("file-diff", "Edited parser_tests.rs", Some("+24")));
+            rows.push(self.did("file-diff", tr!("Edited parser_tests.rs"), Some("+24")));
             if runs(Area::Commands) {
-                rows.push(self.did("terminal", "Ran cargo test", None));
+                rows.push(self.did("terminal", tr!("Ran cargo test"), None));
                 rows.push(
                     self.text(12.5, look.text)
-                        .child("The new test passes, and so do the others."),
+                        .child(tr!("The new test passes, and so do the others.")),
                 );
             } else {
-                rows.push(self.asks("Run cargo test?"));
+                rows.push(self.asks(tr!("Run cargo test?")));
             }
         }
         column
@@ -286,7 +286,7 @@ impl Glimpse {
                 div().flex().justify_end().child(
                     bubble().child(
                         self.text(12.5, look.text)
-                            .child("Add a test for an empty file."),
+                            .child(tr!("Add a test for an empty file.")),
                     ),
                 ),
             )
@@ -328,7 +328,7 @@ impl Glimpse {
             .border_1()
             .border_color(look.rim())
             .shadow(look.resting())
-            .child(self.text(12.5, look.text_3).child("Message Argentum"))
+            .child(self.text(12.5, look.text_3).child(tr!("Message Argentum")))
             .child(
                 div()
                     .flex()

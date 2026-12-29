@@ -14,8 +14,8 @@ use argentum_view::{
 use gpui::{
     AnyWindowHandle, AppContext, Bounds, ClipboardItem, EntityInputHandler, Focusable,
     HeadlessAppContext, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, WindowHandle, point, px,
-    size,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformTextSystem, Point, ScrollDelta, ScrollEvent,
+    WindowHandle, point, px, size,
 };
 
 use crate::{
@@ -36,6 +36,7 @@ mod composer;
 mod first;
 mod goal;
 mod help;
+mod languages;
 mod market;
 mod moved;
 mod panel;
@@ -62,7 +63,10 @@ impl Desk {
     }
 
     fn with(source: Source) -> Self {
-        let text = gpui_platform::current_platform(true).text_system();
+        Self::writing(source, gpui_platform::current_platform(true).text_system())
+    }
+
+    fn writing(source: Source, text: Arc<dyn PlatformTextSystem>) -> Self {
         let mut cx = HeadlessAppContext::with_asset_source(text, Arc::new(icons::Assets));
         cx.update(|cx| {
             prepare(cx, &Default::default());

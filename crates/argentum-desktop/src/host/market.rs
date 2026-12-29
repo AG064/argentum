@@ -94,12 +94,12 @@ impl Tools {
 
     fn market(&self) -> Result<Market, String> {
         let market = self.market.clone();
-        market.ok_or("There is no place for it.".to_owned())
+        market.ok_or(tr!("There is no place for it.").to_owned())
     }
 
     fn models(&self) -> Result<Layout, String> {
         let layout = self.layout();
-        layout.ok_or("Models on this computer need Windows.".to_owned())
+        layout.ok_or(tr!("Models on this computer need Windows.").to_owned())
     }
 }
 
@@ -195,7 +195,7 @@ impl Desk {
             }
             // It was stopped when it was asked for.
             Job::LeaveItem { .. } => Ok(()),
-            _ => Err("That is not known.".to_owned()),
+            _ => Err(tr!("That is not known.").to_owned()),
         }
     }
 

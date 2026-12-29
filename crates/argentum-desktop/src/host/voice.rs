@@ -145,21 +145,24 @@ impl Tools {
 
 fn trouble(error: SpeechError) -> Trouble {
     let (text, fix) = match error {
-        SpeechError::Unsupported => ("Voice needs Windows for now", None),
+        SpeechError::Unsupported => (tr!("Voice needs Windows for now"), None),
         SpeechError::NoRecognizer => (
-            "Windows has no speech recognition installed",
+            tr!("Windows has no speech recognition installed"),
             Some(Fix::Speech),
         ),
-        SpeechError::NoMicrophone => ("The microphone could not be opened", Some(Fix::Microphone)),
-        SpeechError::NoVoice => ("Windows has no voice installed", Some(Fix::Speech)),
+        SpeechError::NoMicrophone => (
+            tr!("The microphone could not be opened"),
+            Some(Fix::Microphone),
+        ),
+        SpeechError::NoVoice => (tr!("Windows has no voice installed"), Some(Fix::Speech)),
         SpeechError::Voice => (
-            "The voice could not be started. Remove it and get it again",
+            tr!("The voice could not be started. Remove it and get it again"),
             Some(Fix::Voice),
         ),
-        SpeechError::NoSpeakers => ("The speakers could not be opened", None),
-        SpeechError::NothingHeard => ("Nothing was heard", None),
-        SpeechError::BadRecording => ("The recording could not be read", None),
-        SpeechError::Engine => ("Speech stopped working. Try again", None),
+        SpeechError::NoSpeakers => (tr!("The speakers could not be opened"), None),
+        SpeechError::NothingHeard => (tr!("Nothing was heard"), None),
+        SpeechError::BadRecording => (tr!("The recording could not be read"), None),
+        SpeechError::Engine => (tr!("Speech stopped working. Try again"), None),
         SpeechError::Phone(why) => (why, None),
     };
     Trouble {
@@ -279,7 +282,7 @@ impl Desk {
             Err(error) => Some(trouble(error)),
             Ok(()) if live.stop.is_stopped() => None,
             Ok(()) => Some(Trouble {
-                text: "Live talk ended after five minutes without a word".to_owned(),
+                text: tr!("Live talk ended after five minutes without a word").to_owned(),
                 fix: None,
             }),
         }
@@ -310,7 +313,7 @@ impl Desk {
         let folder = self
             .tools
             .voice_folder()
-            .ok_or("This voice needs Windows.")?;
+            .ok_or(tr!("This voice needs Windows."))?;
         let stop = self.tools.closing.child_token();
         {
             let mut state = self.tools.state();
@@ -360,7 +363,7 @@ impl Desk {
         let folder = self
             .tools
             .voice_folder()
-            .ok_or("This voice needs Windows.")?;
+            .ok_or(tr!("This voice needs Windows."))?;
         self.tools.state().sounds.close_mouth();
         let removed = {
             // Its files cannot go while it speaks.

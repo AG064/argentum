@@ -36,7 +36,7 @@ impl Secret {
 
 impl fmt::Debug for Secret {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Secret")
+        formatter.write_str(tr!("Secret"))
     }
 }
 
@@ -282,21 +282,21 @@ impl Job {
     }
 
     /// What the job says when it worked and there is something to say.
-    pub const fn done(&self) -> Option<&'static str> {
+    pub fn done(&self) -> Option<&'static str> {
         match self {
-            Self::SaveKey { .. } => Some("Key saved"),
-            Self::RemoveKey { .. } => Some("Key removed"),
-            Self::SignOut { .. } => Some("Signed out"),
-            Self::AddProvider { .. } => Some("Provider added"),
-            Self::RemoveProvider { .. } => Some("Provider removed"),
-            Self::AddSource { .. } => Some("Source added"),
-            Self::RemoveSource { .. } => Some("Source removed"),
-            Self::SaveToken { .. } => Some("Token saved"),
-            Self::RemoveToken => Some("Token removed"),
-            Self::RemoveItemKey { .. } | Self::RemoveSearchKey { .. } => Some("Key removed"),
-            Self::SaveSearchKey { .. } => Some("Key saved"),
-            Self::KeepDevice { .. } => Some("Paired"),
-            Self::ForgetDevice { .. } => Some("Forgotten"),
+            Self::SaveKey { .. } => Some(tr!("Key saved")),
+            Self::RemoveKey { .. } => Some(tr!("Key removed")),
+            Self::SignOut { .. } => Some(tr!("Signed out")),
+            Self::AddProvider { .. } => Some(tr!("Provider added")),
+            Self::RemoveProvider { .. } => Some(tr!("Provider removed")),
+            Self::AddSource { .. } => Some(tr!("Source added")),
+            Self::RemoveSource { .. } => Some(tr!("Source removed")),
+            Self::SaveToken { .. } => Some(tr!("Token saved")),
+            Self::RemoveToken => Some(tr!("Token removed")),
+            Self::RemoveItemKey { .. } | Self::RemoveSearchKey { .. } => Some(tr!("Key removed")),
+            Self::SaveSearchKey { .. } => Some(tr!("Key saved")),
+            Self::KeepDevice { .. } => Some(tr!("Paired")),
+            Self::ForgetDevice { .. } => Some(tr!("Forgotten")),
             _ => None,
         }
     }
@@ -312,12 +312,12 @@ pub enum Fit {
 }
 
 impl Fit {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Graphics => "Fits the graphics memory",
-            Self::Shared => "Partly on the processor",
-            Self::Processor => "On the processor",
-            Self::TooLarge => "Too large for this computer",
+            Self::Graphics => tr!("Fits the graphics memory"),
+            Self::Shared => tr!("Partly on the processor"),
+            Self::Processor => tr!("On the processor"),
+            Self::TooLarge => tr!("Too large for this computer"),
         }
     }
 }
@@ -380,13 +380,13 @@ pub enum Step {
 }
 
 impl Step {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Adding => "Adding",
-            Self::Downloading => "Downloading",
-            Self::Checking => "Checking",
-            Self::Starting => "Starting",
-            Self::Removing => "Removing",
+            Self::Adding => tr!("Adding"),
+            Self::Downloading => tr!("Downloading"),
+            Self::Checking => tr!("Checking"),
+            Self::Starting => tr!("Starting"),
+            Self::Removing => tr!("Removing"),
         }
     }
 }

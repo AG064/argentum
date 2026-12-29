@@ -54,8 +54,8 @@ impl Shell {
         let open = self.goal_open;
         let (hover, focus) = (look.hover, look.accent_ink);
         let end = match shown.stand {
-            Stand::Paused => Some("Paused".to_owned()),
-            Stand::Reached => Some("Reached".to_owned()),
+            Stand::Paused => Some(tr!("Paused").to_owned()),
+            Stand::Reached => Some(tr!("Reached").to_owned()),
             _ => shown.used.clone(),
         };
         let said = shown.word.as_ref().map(said);
@@ -70,7 +70,7 @@ impl Shell {
             .bar(look)
             .id("goal")
             .role(Role::Button)
-            .named(format!("Goal. {}", named.join(", ")))
+            .named(tr!("Goal. {facts}", facts = named.join(", ")))
             .aria_expanded(open)
             .tab_index(0)
             .flex_1()
@@ -178,7 +178,7 @@ impl Shell {
     /// The buttons that answer what was said about the goal.
     fn goal_answers(&self, shown: &Shown, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let go_on = |cx: &mut Context<Self>| {
-            button("goal on", "Continue", cx)
+            button("goal on", tr!("Continue"), cx)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.desk.go_on(now_ms());
                     this.chat.update(cx, |chat, cx| chat.go_to_end(cx));
@@ -194,20 +194,20 @@ impl Shell {
         };
         match (&shown.word, shown.stand) {
             (Some(Word::Reached(_) | Word::Passes), _) => vec![
-                button("goal yes", "Confirm", cx)
+                button("goal yes", tr!("Confirm"), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.answer_goal(true, cx)))
                     .into_any_element(),
-                quiet("goal no", "Not yet", cx)
+                quiet("goal no", tr!("Not yet"), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.answer_goal(false, cx)))
                     .into_any_element(),
             ],
-            (Some(Word::Asks(_)), _) => vec![close("Dismiss", cx)],
+            (Some(Word::Asks(_)), _) => vec![close(tr!("Dismiss"), cx)],
             (Some(Word::Left(_) | Word::Stopped(_)), _) => {
-                vec![go_on(cx), close("Dismiss", cx)]
+                vec![go_on(cx), close(tr!("Dismiss"), cx)]
             }
             (None, Stand::Waits | Stand::Paused) => vec![go_on(cx)],
             (None, Stand::Reached) => vec![
-                icon_button("goal close", "x", "Remove goal", cx)
+                icon_button("goal close", "x", tr!("Remove goal"), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.remove_goal(cx)))
                     .into_any_element(),
             ],
@@ -240,8 +240,8 @@ impl Shell {
         let checks = self.desk.goal_checks();
         let checks = checks.into_iter().enumerate().map(|(ix, check)| {
             let (mark, state) = match check.passes {
-                Some(true) => (icon("check", look.text_2).into_any_element(), "Passed"),
-                Some(false) => (icon("x", look.danger).into_any_element(), "Failed"),
+                Some(true) => (icon("check", look.text_2).into_any_element(), tr!("Passed")),
+                Some(false) => (icon("x", look.danger).into_any_element(), tr!("Failed")),
                 None => (
                     div()
                         .size(px(16.))
@@ -250,7 +250,7 @@ impl Shell {
                         .justify_center()
                         .child(dot(look.line_strong))
                         .into_any_element(),
-                    "Not run yet",
+                    tr!("Not run yet"),
                 ),
             };
             div()
@@ -288,7 +288,7 @@ impl Shell {
                     div()
                         .id("goal checks")
                         .role(Role::List)
-                        .named("Checks")
+                        .named(tr!("Checks"))
                         .flex()
                         .flex_wrap()
                         .gap_x(px(20.))
@@ -303,7 +303,7 @@ impl Shell {
                     .items_center()
                     .gap(px(4.))
                     .when(pauses, |row| {
-                        row.child(quiet("goal pause", "Pause", cx).on_click(cx.listener(
+                        row.child(quiet("goal pause", tr!("Pause"), cx).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.desk.pause_goal();
                                 this.settle(cx);
@@ -313,11 +313,11 @@ impl Shell {
                     })
                     // While a run works for it, a goal stays as it is.
                     .when(!works, |row| {
-                        row.child(quiet("goal edit", "Edit", cx).on_click(
+                        row.child(quiet("goal edit", tr!("Edit"), cx).on_click(
                             cx.listener(|this, _, window, cx| this.write_goal(window, cx)),
                         ))
                         .child(
-                            quiet("goal remove", "Remove", cx)
+                            quiet("goal remove", tr!("Remove"), cx)
                                 .on_click(cx.listener(|this, _, _, cx| this.remove_goal(cx))),
                         )
                     }),
@@ -339,15 +339,22 @@ impl Shell {
         self.open = None;
         let aim = self.desk.goal().map(Aim::of).unwrap_or_default();
         let from = window.focused(cx);
-        let text = cx.new(|cx| Field::new("Goal", "What should be true at the end?", 6, cx));
+        let text = cx.new(|cx| {
+            Field::new(
+                said!("Goal"),
+                said!("What should be true at the end?"),
+                6,
+                cx,
+            )
+        });
         text.update(cx, |field, cx| field.put(&aim.text, window, cx));
         let amounts = AMOUNTS.iter().enumerate().map(|(ix, amount)| {
             let label = if amount.of_run {
-                format!("{} of one run", amount.name)
+                tr!("{name} of one run", name = amount.name.now())
             } else {
-                amount.name.to_owned()
+                amount.name.now().to_owned()
             };
-            let field = cx.new(|cx| Field::new(label, "No limit", 1, cx));
+            let field = cx.new(|cx| Field::new(label, said!("No limit"), 1, cx));
             if let Some(value) = aim.amount(ix) {
                 field.update(cx, |field, cx| field.put(&amount.show(value), window, cx));
             }
@@ -483,7 +490,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(look.space(8.))
-                    .child(label("Done when"))
+                    .child(label(tr!("Done when")))
                     .child(self.goal_ends(aiming, &look, cx)),
             )
             .when(has, |body| {
@@ -493,11 +500,11 @@ impl Shell {
                         .items_center()
                         .justify_between()
                         .gap(px(12.))
-                        .child("I confirm it myself")
+                        .child(tr!("I confirm it myself"))
                         .child(
                             switch(
                                 "goal confirm",
-                                "I confirm it myself",
+                                tr!("I confirm it myself"),
                                 aiming.confirm,
                                 aiming.moved,
                                 cx,
@@ -514,7 +521,7 @@ impl Shell {
             })
             .child(amounts(0, 2, cx))
             .child(
-                quiet("goal limits", "More limits", cx)
+                quiet("goal limits", tr!("More limits"), cx)
                     .ml(px(-9.))
                     .self_start()
                     .gap(px(4.))
@@ -537,7 +544,7 @@ impl Shell {
             )
             .when(aiming.more, |body| {
                 body.child(amounts(2, 5, cx))
-                    .child(label("Each run"))
+                    .child(label(tr!("Each run")))
                     .child(amounts(5, AMOUNTS.len(), cx))
             });
         let inside = aiming.focus.clone();
@@ -546,7 +553,7 @@ impl Shell {
         let card = div()
             .id("goal dialog")
             .role(Role::Dialog)
-            .named("Goal")
+            .named(tr!("Goal"))
             .track_focus(&aiming.focus)
             .on_action(move |_: &NextControl, window, cx| {
                 step_inside(true, &inside, &first, window, cx);
@@ -576,7 +583,7 @@ impl Shell {
                     .text_size(look.size(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(icon_alone("target", px(18.), look.text_2))
-                    .child("Goal"),
+                    .child(tr!("Goal")),
             )
             .child(body)
             .child(
@@ -587,14 +594,14 @@ impl Shell {
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        button("goal cancel", "Cancel", cx)
+                        button("goal cancel", tr!("Cancel"), cx)
                             .h(look.space(34.))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_goal(window, cx)),
                             ),
                     )
                     .child(
-                        main_button("goal start", "Start", cx)
+                        main_button("goal start", tr!("Start"), cx)
                             .when(empty, |start| start.opacity(0.45).cursor_default())
                             .on_click(cx.listener(|this, _, window, cx| this.set_goal(window, cx))),
                     ),
@@ -618,7 +625,7 @@ impl Shell {
                 div()
                     .text_size(look.size(12.5))
                     .text_color(look.text_2)
-                    .child(AMOUNTS[ix].name),
+                    .child(AMOUNTS[ix].name.now()),
             )
             .child(
                 input(look)
@@ -699,7 +706,7 @@ impl Shell {
             .child(
                 part(
                     "goal agent".into(),
-                    "The agent says so",
+                    tr!("The agent says so"),
                     aiming.checks.is_empty(),
                     look,
                 )
@@ -714,7 +721,7 @@ impl Shell {
             .when(waiting, |row| {
                 // Checks the project brings run only after somebody looked at them.
                 row.child(
-                    quiet("goal review", "Review checks", cx).on_click(cx.listener(
+                    quiet("goal review", tr!("Review checks"), cx).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.show_settings(Some(Place::Checks), window, cx);
                         },
@@ -789,10 +796,10 @@ impl Shell {
 
 fn said(word: &Word) -> String {
     match word {
-        Word::Reached(text) => format!("The agent says it is done. {text}"),
-        Word::Left(text) => format!("Not done yet. {text}"),
+        Word::Reached(text) => tr!("The agent says it is done. {text}", text),
+        Word::Left(text) => tr!("Not done yet. {text}", text),
         Word::Asks(text) => text.clone(),
-        Word::Passes => "Every check passes.".to_owned(),
+        Word::Passes => tr!("Every check passes.").to_owned(),
         Word::Stopped(why) => why.clone(),
     }
 }

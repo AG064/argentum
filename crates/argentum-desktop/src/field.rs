@@ -4,7 +4,9 @@
 //! A text field: several lines, selection with mouse and keyboard, undo, and the
 //! system's input methods.
 
-use std::{ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Cow, ops::Range, rc::Rc, time::Duration};
+
+use argentum_view::say::listed;
 
 use gpui::{
     App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, Element, ElementId,
@@ -110,10 +112,52 @@ struct Before {
     typing: bool,
 }
 
+/// What a field is called. It stays while the language of the window changes, so a text
+/// of Argentum is kept in English, as [`said!`] marks it, and translated when it is drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phrase {
+    Ours(Cow<'static, str>),
+    /// What somebody else wrote, or a text that is put together.
+    Other(SharedString),
+}
+
+impl Phrase {
+    fn now(&self) -> SharedString {
+        match self {
+            Self::Ours(text) => listed(text).into_owned().into(),
+            Self::Other(text) => text.clone(),
+        }
+    }
+}
+
+impl From<&'static str> for Phrase {
+    fn from(text: &'static str) -> Self {
+        Self::Ours(text.into())
+    }
+}
+
+impl From<Cow<'static, str>> for Phrase {
+    fn from(text: Cow<'static, str>) -> Self {
+        Self::Ours(text)
+    }
+}
+
+impl From<String> for Phrase {
+    fn from(text: String) -> Self {
+        Self::Other(text.into())
+    }
+}
+
+impl From<SharedString> for Phrase {
+    fn from(text: SharedString) -> Self {
+        Self::Other(text)
+    }
+}
+
 pub struct Field {
     focus: FocusHandle,
-    label: SharedString,
-    placeholder: SharedString,
+    label: Phrase,
+    placeholder: Phrase,
     text: String,
     selected: Range<usize>,
     reversed: bool,
@@ -151,8 +195,8 @@ impl Focusable for Field {
 
 impl Field {
     pub fn new(
-        label: impl Into<SharedString>,
-        placeholder: impl Into<SharedString>,
+        label: impl Into<Phrase>,
+        placeholder: impl Into<Phrase>,
         max_lines: usize,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -223,7 +267,7 @@ impl Field {
     }
 
     pub fn label(&self) -> SharedString {
-        self.label.clone()
+        self.label.now()
     }
 
     pub fn text(&self) -> &str {
@@ -276,7 +320,7 @@ impl Field {
         }
     }
 
-    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_placeholder(&mut self, text: impl Into<Phrase>, cx: &mut Context<Self>) {
         let text = text.into();
         if self.placeholder != text {
             self.placeholder = text;
@@ -726,13 +770,14 @@ struct Prepared {
 fn runs(field: &Field, window: &Window, cx: &App) -> (SharedString, Vec<TextRun>) {
     let style = window.text_style();
     if field.text.is_empty() {
-        let mut run = style.to_run(field.placeholder.len());
+        let text = field.placeholder.now();
+        let mut run = style.to_run(text.len());
         run.color = if field.asking {
             trust::colors().text_2.opacity(0.75)
         } else {
             theme(cx).text_3
         };
-        return (field.placeholder.clone(), vec![run]);
+        return (text, vec![run]);
     }
     let marked = field.marked.clone().unwrap_or(0..0);
     let marked = field.to_shown(marked.start)..field.to_shown(marked.end);
@@ -958,9 +1003,9 @@ impl Render for Field {
                 (_, 1) => Role::TextInput,
                 _ => Role::MultilineTextInput,
             })
-            .aria_label(self.label.clone())
+            .aria_label(self.label())
             .aria_value(self.shown())
-            .aria_placeholder(self.placeholder.clone())
+            .aria_placeholder(self.placeholder.now())
             .w_full()
             .cursor(CursorStyle::IBeam);
         on!(base, cx,

@@ -10,6 +10,7 @@ use crate::{
     desk::{ago, Desk, READER},
     market::Shelf,
     panel::Tab,
+    say::Said,
     settings::{self, Book, Hit, Place},
     words::{rank, terms},
 };
@@ -79,57 +80,61 @@ impl Deed {
         Self::Settings,
     ];
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::NewChat => "New chat",
-            Self::Attach => "Attach files",
-            Self::Model => "Choose a model",
-            Self::Permissions => "Change permissions",
-            Self::Dictate => "Dictate",
-            Self::Goal => "Goal",
-            Self::Plan => "Plan first",
-            Self::Panel(tab) => tab.label(),
-            Self::Recap => "Recap",
-            Self::SumUp => "Summarize earlier messages",
-            Self::GoOn => "Continue in a new chat",
-            Self::Aside => "Side question",
-            Self::Export => "Export this chat",
-            Self::Folder => "Open a folder",
-            Self::Sidebar => "Show or hide the sidebar",
-            Self::Market => "Marketplace",
-            Self::Settings => "Settings",
-            Self::Update => "Check for updates",
-            Self::Report => "Report a problem",
-        }
+    pub fn label(self) -> &'static str {
+        self.name().now()
     }
 
-    const fn words(self) -> &'static str {
-        match self {
-            Self::NewChat => "start session conversation",
-            Self::Attach => "add file picture image pdf photo",
-            Self::Model => "switch provider llm thinking",
-            Self::Permissions => "mode approvals access full ask",
-            Self::Dictate => "voice speak microphone record",
-            Self::Goal => "target objective until done autonomous limits checks",
-            Self::Plan => "planning mode read only before work architect",
-            Self::Panel(Tab::Work) => "side panel plan steps activity timeline",
-            Self::Panel(Tab::Changes) => "side panel diff git edited files review",
-            Self::Panel(Tab::Files) => "side panel folder tree browse open",
-            Self::Panel(Tab::Context) => "side panel tokens usage window requests",
-            Self::Panel(Tab::Reader) => "side panel web page browser url address site open",
-            Self::Panel(Tab::Widgets) => "side panel dashboard",
-            Self::Recap => "where it stands catch up summary status",
-            Self::SumUp => "compact context shorten tokens summary",
-            Self::GoOn => "fork branch copy duplicate session",
-            Self::Export => "save file json download backup session",
-            Self::Aside => "ask quick btw explain clarify separate",
-            Self::Folder => "project workspace switch",
-            Self::Sidebar => "panel chats list",
-            Self::Market => "modules plugins skills servers mcp themes models store",
-            Self::Settings => "preferences options configure",
-            Self::Update => "version upgrade new",
-            Self::Report => "bug issue github feedback help",
-        }
+    const fn name(self) -> Said {
+        Said::new(match self {
+            Self::NewChat => said!("New chat"),
+            Self::Attach => said!("Attach files"),
+            Self::Model => said!("Choose a model"),
+            Self::Permissions => said!("Change permissions"),
+            Self::Dictate => said!("Dictate"),
+            Self::Goal => said!("Goal"),
+            Self::Plan => said!("Plan first"),
+            Self::Panel(tab) => tab.name().english(),
+            Self::Recap => said!("Recap"),
+            Self::SumUp => said!("Summarize earlier messages"),
+            Self::GoOn => said!("Continue in a new chat"),
+            Self::Aside => said!("Side question"),
+            Self::Export => said!("Export this chat"),
+            Self::Folder => said!("Open a folder"),
+            Self::Sidebar => said!("Show or hide the sidebar"),
+            Self::Market => said!("Marketplace"),
+            Self::Settings => said!("Settings"),
+            Self::Update => said!("Check for updates"),
+            Self::Report => said!("Report a problem"),
+        })
+    }
+
+    const fn words(self) -> Said {
+        Said::new(match self {
+            Self::NewChat => said!("start session conversation"),
+            Self::Attach => said!("add file picture image pdf photo"),
+            Self::Model => said!("switch provider llm thinking"),
+            Self::Permissions => said!("mode approvals access full ask"),
+            Self::Dictate => said!("voice speak microphone record"),
+            Self::Goal => said!("target objective until done autonomous limits checks"),
+            Self::Plan => said!("planning mode read only before work architect"),
+            Self::Panel(Tab::Work) => said!("side panel plan steps activity timeline"),
+            Self::Panel(Tab::Changes) => said!("side panel diff git edited files review"),
+            Self::Panel(Tab::Files) => said!("side panel folder tree browse open"),
+            Self::Panel(Tab::Context) => said!("side panel tokens usage window requests"),
+            Self::Panel(Tab::Reader) => said!("side panel web page browser url address site open"),
+            Self::Panel(Tab::Widgets) => said!("side panel dashboard"),
+            Self::Recap => said!("where it stands catch up summary status"),
+            Self::SumUp => said!("compact context shorten tokens summary"),
+            Self::GoOn => said!("fork branch copy duplicate session"),
+            Self::Export => said!("save file json download backup session"),
+            Self::Aside => said!("ask quick btw explain clarify separate"),
+            Self::Folder => said!("project workspace switch"),
+            Self::Sidebar => said!("panel chats list"),
+            Self::Market => said!("modules plugins skills servers mcp themes models store"),
+            Self::Settings => said!("preferences options configure"),
+            Self::Update => said!("version upgrade new"),
+            Self::Report => said!("bug issue github feedback help"),
+        })
     }
 
     pub const fn icon(self) -> &'static str {
@@ -161,13 +166,13 @@ impl Deed {
         }
     }
 
-    pub const fn keys(self) -> Option<&'static str> {
+    pub fn keys(self) -> Option<&'static str> {
         match self {
-            Self::NewChat => Some("Ctrl N"),
-            Self::Dictate => Some("Ctrl Shift D"),
-            Self::Aside => Some("Ctrl ;"),
-            Self::Sidebar => Some("Ctrl B"),
-            Self::Settings => Some("Ctrl ,"),
+            Self::NewChat => Some(tr!("Ctrl N")),
+            Self::Dictate => Some(tr!("Ctrl Shift D")),
+            Self::Aside => Some(tr!("Ctrl ;")),
+            Self::Sidebar => Some(tr!("Ctrl B")),
+            Self::Settings => Some(tr!("Ctrl ,")),
             _ => None,
         }
     }
@@ -264,7 +269,7 @@ impl Around<'_> {
             go: Go::Chat(chat.id),
             name: chat.name().to_owned(),
             note: if chat.archived {
-                "Archived".to_owned()
+                tr!("Archived").to_owned()
             } else {
                 ago(chat.updated, self.now, self.offset)
             },
@@ -279,11 +284,11 @@ impl Around<'_> {
         let chats = chats.into_iter().filter(|row| Some(row.id) != open);
         vec![
             Group {
-                title: "Recent",
+                title: tr!("Recent"),
                 rows: chats.take(MOST).map(|row| self.chat(row)).collect(),
             },
             Group {
-                title: "Actions",
+                title: tr!("Actions"),
                 rows: Deed::FIRST
                     .into_iter()
                     .filter(|deed| self.has(*deed))
@@ -301,8 +306,11 @@ impl Around<'_> {
 
     fn deeds(&self, terms: &[String]) -> Vec<Ranked> {
         let all = Deed::ALL.into_iter().filter(|deed| self.has(*deed));
-        all.filter_map(|deed| Some((rank(terms, deed.label(), deed.words())?, Self::deed(deed))))
-            .collect()
+        all.filter_map(|deed| {
+            let around = format!("{} {}", deed.name().both(), deed.words().both());
+            Some((rank(terms, deed.label(), &around)?, Self::deed(deed)))
+        })
+        .collect()
     }
 
     fn settings(&self, text: &str, terms: &[String]) -> Vec<Ranked> {
@@ -324,10 +332,10 @@ impl Around<'_> {
                     },
                 ),
                 Hit::Setting(setting) => (
-                    fit(setting.label),
+                    fit(setting.label.now()),
                     Row {
                         go: Go::Setting(setting.id),
-                        name: setting.label.to_owned(),
+                        name: setting.label.now().to_owned(),
                         note: setting.place.label().to_owned(),
                         quotes: false,
                     },
@@ -340,10 +348,10 @@ impl Around<'_> {
         let fit = |name: &str| rank(terms, name, "").unwrap_or(1 + 10 * terms.len());
         let row = |item: &crate::market::Item| {
             (
-                fit(&item.name),
+                fit(&item.title()),
                 Row {
                     go: Go::Item(item.id.to_string()),
-                    name: item.name.to_string(),
+                    name: item.title().into_owned(),
                     note: item.kind.one().to_owned(),
                     quotes: false,
                 },
@@ -395,12 +403,12 @@ impl Around<'_> {
             self.start()
         } else {
             let mut found = [
-                ("Chats", self.chats(&terms)),
-                ("Actions", self.deeds(&terms)),
-                ("Settings", self.settings(text, &terms)),
-                ("Marketplace", self.items(text, &terms)),
-                ("Skills", self.skills(&terms)),
-                ("Projects", self.projects(&terms)),
+                (tr!("Chats"), self.chats(&terms)),
+                (tr!("Actions"), self.deeds(&terms)),
+                (tr!("Settings"), self.settings(text, &terms)),
+                (tr!("Marketplace"), self.items(text, &terms)),
+                (tr!("Skills"), self.skills(&terms)),
+                (tr!("Projects"), self.projects(&terms)),
             ];
             for (_, rows) in &mut found {
                 rows.sort_by_key(|(rank, _)| *rank);
@@ -436,7 +444,7 @@ impl Around<'_> {
             .take(MOST)
             .collect();
         groups.push(Group {
-            title: "In messages",
+            title: tr!("In messages"),
             rows: messages,
         });
         groups.retain(|group| !group.rows.is_empty());

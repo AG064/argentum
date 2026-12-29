@@ -73,7 +73,7 @@ impl Shell {
                 Some(why) => self.say(why.clone().into(), None, cx),
                 None => {
                     self.exported = Some(path.clone());
-                    self.say("Exported".into(), Some(Undo::Exported), cx);
+                    self.say(tr!("Exported").into(), Some(Undo::Exported), cx);
                 }
             },
             News::Report(Report::Update(Update::Installed)) => self.leave_for_newer(cx),
@@ -309,10 +309,10 @@ impl Shell {
             let summary = &mark.summary;
             let about = Some(summary.objective.clone()).filter(|about| !about.is_empty());
             let parts = [
-                ("About", words(about.as_slice())),
-                ("Decided", words(&summary.decisions)),
-                ("Done", words(&summary.done)),
-                ("Still open", words(&summary.open)),
+                (tr!(in "a recap", "About"), words(about.as_slice())),
+                (tr!("Decided"), words(&summary.decisions)),
+                (tr!("Done"), words(&summary.done)),
+                (tr!("Still open"), words(&summary.open)),
             ];
             Mark {
                 id: mark.id,

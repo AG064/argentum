@@ -4,6 +4,7 @@
 //! What is added to a list by filling something in. A key is typed hidden and goes
 //! nowhere but into the order that stores it.
 
+use argentum_view::say;
 use argentum_view::{
     desk::Order,
     domain::{
@@ -50,37 +51,45 @@ struct Blank(&'static str, &'static str, bool);
 impl Form {
     fn blanks(&self) -> &'static [Blank] {
         match self {
-            Self::Provider(_) => &[Blank("API key", "Paste the key", true)],
+            Self::Provider(_) => &[Blank(said!("API key"), said!("Paste the key"), true)],
             Self::Server => &[
-                Blank("Address", "http://127.0.0.1:8000/v1", false),
-                Blank("Model", "qwen3-coder-30b", false),
-                Blank("Context size", "32,768 tokens", false),
+                Blank(said!("Address"), "http://127.0.0.1:8000/v1", false),
+                Blank(said!("Model"), "qwen3-coder-30b", false),
+                Blank(said!("Context size"), said!("32,768 tokens"), false),
             ],
-            Self::Memory => &[Blank("Memory", "Use tabs in this project", false)],
+            Self::Memory => &[Blank(
+                said!("Memory"),
+                said!("Use tabs in this project"),
+                false,
+            )],
             Self::Correction => &[
                 Blank(
-                    "What should it have done?",
-                    "Run only the changed tests",
+                    said!("What should it have done?"),
+                    said!("Run only the changed tests"),
                     false,
                 ),
-                Blank("The right command", "cargo test -p store", false),
+                Blank(said!("The right command"), "cargo test -p store", false),
             ],
             Self::Hook => &[
-                Blank("Command", "cargo fmt", false),
-                Blank("Time limit", "30 seconds", false),
+                Blank(said!("Command"), "cargo fmt", false),
+                Blank(said!("Time limit"), said!("30 seconds"), false),
             ],
             Self::Source => &[
-                Blank("Address", "https://limits.example.com/you", false),
-                Blank("Key, if it needs one", "Paste the key", true),
+                Blank(said!("Address"), "https://limits.example.com/you", false),
+                Blank(said!("Key, if it needs one"), said!("Paste the key"), true),
             ],
-            Self::Pair => &[Blank("Address of the other device", "192.168.1.20", false)],
+            Self::Pair => &[Blank(
+                said!("Address of the other device"),
+                "192.168.1.20",
+                false,
+            )],
         }
     }
 
     fn act(&self) -> &'static str {
         match self {
-            Self::Pair => "Connect",
-            _ => "Add",
+            Self::Pair => tr!("Connect"),
+            _ => tr!("Add"),
         }
     }
 
@@ -242,20 +251,20 @@ impl Settings {
         };
         Ok(match form {
             Form::Provider(preset) => {
-                needed(0, "Paste a key first")?;
+                needed(0, tr!("Paste a key first"))?;
                 vec![Order::Job(Job::AddProvider {
                     preset: preset.to_string(),
                     key: secret(0),
                 })]
             }
             Form::Server => {
-                let address = needed(0, "Type an address first")?;
-                let model = needed(1, "Type the model's name first")?;
-                let size = needed(2, "How much can the model hold?")?;
-                let size = tokens(&size).ok_or((2, "From 1,024 to 100 million tokens"))?;
+                let address = needed(0, tr!("Type an address first"))?;
+                let model = needed(1, tr!("Type the model's name first"))?;
+                let size = needed(2, tr!("How much can the model hold?"))?;
+                let size = tokens(&size).ok_or((2, tr!("From 1,024 to 100 million tokens")))?;
                 let taken = |id: &str| self.known.profile(id).is_some();
                 let profile = own_server(&address, &model, taken, !self.known.can_answer())
-                    .ok_or((0, "Starts with http:// or https://"))?;
+                    .ok_or((0, tr!("Starts with http:// or https://")))?;
                 let profile_id = profile.id.clone();
                 vec![
                     Order::App(AppCommand::SaveProviderProfile { profile }),
@@ -266,34 +275,34 @@ impl Settings {
                 ]
             }
             Form::Memory => vec![Order::App(AppCommand::AddMemoryNote {
-                text: needed(0, "Type something first")?,
+                text: needed(0, tr!("Type something first"))?,
             })],
             Form::Correction => vec![Order::App(AppCommand::AddCorrection {
-                correction: needed(0, "Type something first")?,
-                expected: vec![needed(1, "Type the command first")?],
+                correction: needed(0, tr!("Type something first"))?,
+                expected: vec![needed(1, tr!("Type the command first"))?],
             })],
             Form::Hook => {
-                let line = needed(0, "Type a command first")?;
+                let line = needed(0, tr!("Type a command first"))?;
                 let time = time_limit(texts.get(1).map_or("", String::as_str))
-                    .ok_or((1, "From 1 second to 5 minutes"))?;
+                    .ok_or((1, tr!("From 1 second to 5 minutes")))?;
                 let open = self.form.as_ref();
                 let (point, tool) =
                     open.map_or((HookPoint::AfterTool, None), |open| open.hook.clone());
                 let taken = |id: &str| self.known.hooks.iter().any(|hook| hook.id == id);
                 let hook = AgentHook::typed(&line, point, tool.as_deref(), time, taken)
-                    .map_err(|_| (0, "This is too long, or there are too many already"))?;
+                    .map_err(|_| (0, tr!("This is too long, or there are too many already")))?;
                 vec![Order::App(AppCommand::AddAgentHook { hook })]
             }
             Form::Source => {
-                let address = needed(0, "Type an address first")?;
-                validate_source_url(&address).map_err(|_| (0, "Starts with https://"))?;
+                let address = needed(0, tr!("Type an address first"))?;
+                validate_source_url(&address).map_err(|_| (0, tr!("Starts with https://")))?;
                 vec![Order::Job(Job::AddSource {
                     address,
                     key: secret(1),
                 })]
             }
             Form::Pair => vec![Order::Job(Job::FindDevice {
-                address: needed(0, "Type an address first")?,
+                address: needed(0, tr!("Type an address first"))?,
             })],
         })
     }
@@ -307,11 +316,13 @@ impl Settings {
         for (ix, (field, Blank(label, ..))) in
             open.fields.iter().zip(open.form.blanks()).enumerate()
         {
+            let label = say::look(label);
             let refused = open.refused.as_ref().filter(|(at, _)| *at == ix);
             // Said here, since nobody is asked when it runs.
-            let note = (open.form == Form::Hook && ix == 0).then(|| "Runs without asking".into());
+            let note =
+                (open.form == Form::Hook && ix == 0).then(|| tr!("Runs without asking").into());
             let line = row(
-                name(*label, note, cx),
+                name(label, note, cx),
                 input(&look).w(px(320.)).max_w_full().child(field.clone()),
                 cx,
             );
@@ -334,10 +345,12 @@ impl Settings {
                 .justify_end()
                 .items_center()
                 .gap(px(8.))
-                .child(self.quiet("leave-form", "Cancel", cx, |this, window, cx| {
-                    this.close_form(cx);
-                    window.focus(&this.focus, cx);
-                }))
+                .child(
+                    self.quiet("leave-form", tr!("Cancel"), cx, |this, window, cx| {
+                        this.close_form(cx);
+                        window.focus(&this.focus, cx);
+                    }),
+                )
                 .child(act)
                 .into_any_element(),
         );
@@ -357,7 +370,7 @@ impl Settings {
         let points = HookPoint::ALL.map(|point| labeled(point.as_str(), when(point)));
         let points = self.pick(
             Key::HookPoint,
-            "When it runs",
+            tr!("When it runs"),
             when(point),
             (false, point.as_str().into()),
             Vec::from(points),
@@ -369,10 +382,10 @@ impl Settings {
                 cx.notify();
             },
         );
-        let mut rows = vec![row(name("When", None, cx), points, cx).into_any_element()];
+        let mut rows = vec![row(name(tr!("When"), None, cx), points, cx).into_any_element()];
         if point.is_tool_point() {
             let chosen = chosen.unwrap_or_default();
-            let every = "Every tool";
+            let every = tr!("Every tool");
             let mut list = vec![labeled("", every)];
             list.extend(TOOLS.map(|(id, label)| labeled(id, label)));
             let shown = match chosen.as_ref() {
@@ -381,7 +394,7 @@ impl Settings {
             };
             let tools = self.pick(
                 Key::HookTool,
-                "For which tool",
+                tr!("For which tool"),
                 shown,
                 (false, chosen),
                 list,
@@ -393,7 +406,7 @@ impl Settings {
                     cx.notify();
                 },
             );
-            rows.push(row(name("For", None, cx), tools, cx).into_any_element());
+            rows.push(row(name(tr!("For"), None, cx), tools, cx).into_any_element());
         }
         rows
     }

@@ -55,7 +55,7 @@ impl Shell {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach".into()),
+            prompt: Some(tr!("Attach").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(files))) = chosen.await {
@@ -113,7 +113,7 @@ impl Shell {
                     .border_color(look.silver)
                     .text_size(look.size(15.))
                     .child(icon("paperclip", look.text_2))
-                    .child("Drop to attach"),
+                    .child(tr!("Drop to attach")),
             )
     }
 
@@ -164,11 +164,17 @@ impl Shell {
                 .relative()
                 .group("skill")
                 .child(
-                    tile_with("skill", mark.into_any_element(), name, "Skill".into(), cx)
-                        .role(Role::Group),
+                    tile_with(
+                        "skill",
+                        mark.into_any_element(),
+                        name,
+                        tr!("Skill").into(),
+                        cx,
+                    )
+                    .role(Role::Group),
                 )
                 .child(
-                    self.take_out("remove skill", "Remove the skill", "skill", cx)
+                    self.take_out("remove skill", tr!("Remove the skill"), "skill", cx)
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.desk.compose.choose_skill(None);
@@ -209,7 +215,7 @@ impl Shell {
                 .child(
                     self.take_out(
                         ("remove file", id),
-                        format!("Remove {}", file.name),
+                        tr!("Remove {name}", name = file.name),
                         group,
                         cx,
                     )
@@ -257,12 +263,12 @@ impl Shell {
                         .child(why),
                 )
                 .child(
-                    icon_button("close file trouble", "x", "Dismiss", cx).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    icon_button("close file trouble", "x", tr!("Dismiss"), cx).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.desk.compose.close_trouble();
                             cx.notify();
-                        },
-                    )),
+                        }),
+                    ),
                 ),
         )
     }
@@ -274,7 +280,7 @@ impl Shell {
         }
         let book = self.settings.read(cx).book();
         if !book.has_module(PICTURES) {
-            return Some(("Pictures in messages are off".to_owned(), true));
+            return Some((tr!("Pictures in messages are off").to_owned(), true));
         }
         let model = self.desk.model()?;
         let listed = book.get("models.images");
@@ -283,7 +289,7 @@ impl Shell {
             return None;
         }
         let name = self.desk.model_name().unwrap_or_default();
-        Some((format!("{name} does not read pictures"), false))
+        Some((tr!("{name} does not read pictures", name), false))
     }
 
     pub(super) fn no_pictures(
@@ -293,21 +299,23 @@ impl Shell {
     ) -> Option<impl IntoElement> {
         let (why, module) = self.blind(cx)?;
         let button = if module {
-            button("pictures on", "Turn on", cx).on_click(cx.listener(|this, _, window, cx| {
-                // What it does is agreed to in the Marketplace, once.
-                if !this.shelf.read(cx).is_agreed(PICTURES) {
-                    this.show_market(At::Item(PICTURES.into()), window, cx);
-                }
-                let shelf = this.shelf.read(cx);
-                let variant = shelf.find(PICTURES).map(|one| shelf.chosen(one).id.clone());
-                if let Some(variant) = variant {
-                    this.market.update(cx, |market, cx| {
-                        market.turn_on(PICTURES, &variant, window, cx);
-                    });
-                }
-            }))
+            button("pictures on", tr!("Turn on"), cx).on_click(cx.listener(
+                |this, _, window, cx| {
+                    // What it does is agreed to in the Marketplace, once.
+                    if !this.shelf.read(cx).is_agreed(PICTURES) {
+                        this.show_market(At::Item(PICTURES.into()), window, cx);
+                    }
+                    let shelf = this.shelf.read(cx);
+                    let variant = shelf.find(PICTURES).map(|one| shelf.chosen(one).id.clone());
+                    if let Some(variant) = variant {
+                        this.market.update(cx, |market, cx| {
+                            market.turn_on(PICTURES, &variant, window, cx);
+                        });
+                    }
+                },
+            ))
         } else {
-            button("other model", "Choose a model", cx).on_click(
+            button("other model", tr!("Choose a model"), cx).on_click(
                 cx.listener(|this, _, window, cx| this.show_open(Open::Models, window, cx)),
             )
         };
@@ -334,7 +342,7 @@ impl Shell {
         div()
             .relative()
             .child(
-                icon_button("add", "plus", "Add files and more", cx).on_click(cx.listener(
+                icon_button("add", "plus", tr!("Add files and more"), cx).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.adding = Adding::Start;
                         this.toggle(Open::Add, window, cx);
@@ -365,11 +373,11 @@ impl Shell {
             Adding::Start => {
                 body.w(px(210.))
                     .child(
-                        self.choice("add files", "paperclip", "Files", cx)
+                        self.choice("add files", "paperclip", tr!("Files"), cx)
                             .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))),
                     )
                     .child(
-                        more(self.choice("add skill", "book-open", "Skills", cx)).on_click(
+                        more(self.choice("add skill", "book-open", tr!("Skills"), cx)).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.adding = Adding::Skills;
                                 this.desk.want_skills();
@@ -379,14 +387,14 @@ impl Shell {
                         ),
                     )
                     .when(self.takes_goal(cx), |menu| {
-                        menu.child(self.choice("add goal", "target", "Goal", cx).on_click(
+                        menu.child(self.choice("add goal", "target", tr!("Goal"), cx).on_click(
                             cx.listener(|this, _, window, cx| this.write_goal(window, cx)),
                         ))
                     })
                     .when(self.desk.can_ask_aside(), |menu| {
                         let icon = "message-circle-question";
                         menu.child(
-                            self.choice("add aside", icon, "Side question", cx)
+                            self.choice("add aside", icon, tr!("Side question"), cx)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_aside(None, window, cx);
                                 })),
@@ -394,7 +402,7 @@ impl Shell {
                     })
                     .when(!self.desk.compose.earlier().is_empty(), |menu| {
                         menu.child(
-                            more(self.choice("add earlier", "clock", "Earlier drafts", cx))
+                            more(self.choice("add earlier", "clock", tr!("Earlier drafts"), cx))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.adding = Adding::Earlier;
                                     cx.notify();
@@ -425,7 +433,7 @@ impl Shell {
             .border_t_1()
             .border_color(look.line)
             .child(
-                self.choice("more skills", "boxes", "Get skills", cx)
+                self.choice("more skills", "boxes", tr!("Get skills"), cx)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show_market(At::Kind(Kind::Skill), window, cx);
                     })),
@@ -479,7 +487,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .text_color(look.text_3)
-                .child("No skills yet")
+                .child(tr!("No skills yet"))
                 .into_any_element();
         }
         let rows = skills.iter().enumerate().map(|(ix, skill)| {
@@ -573,7 +581,7 @@ impl Shell {
         let body = div()
             .id("slash menu")
             .role(Role::Menu)
-            .named("Skills")
+            .named(tr!("Skills"))
             .w(px(420.))
             .p(px(5.))
             .text_size(look.size(13.5))

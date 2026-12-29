@@ -123,7 +123,7 @@ impl Shell {
                     )
                 }))
                 .child(
-                    icon_button("close notice", "x", "Dismiss", cx).on_click(cx.listener(
+                    icon_button("close notice", "x", tr!("Dismiss"), cx).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.desk.close_notice();
                             this.settle(cx);
@@ -151,15 +151,20 @@ impl Shell {
                 text = match loading.part() {
                     Some(_) => {
                         let (done, total) = (size(loading.done), size(loading.total));
-                        format!("{} is on its way, {done} of {total}", item.name)
+                        tr!(
+                            "{name} is on its way, {done} of {total}",
+                            name = item.title(),
+                            done,
+                            total
+                        )
                     }
-                    None => format!("{}: {}", item.name, loading.step.label()),
+                    None => format!("{}: {}", item.title(), loading.step.label()),
                 };
             } else if starts {
-                text = format!("{} is starting", item.name);
+                text = tr!("{name} is starting", name = item.title());
             } else if let Some(file) = variant.file().filter(|_| shelf.have(&item.id).is_some()) {
-                text = format!("{} is not running", item.name);
-                act = Some(("Start", Lack::Start(file.to_owned())));
+                text = tr!("{name} is not running", name = item.title());
+                act = Some((tr!("Start"), Lack::Start(file.to_owned())));
             }
         }
         if text.is_empty() {
@@ -167,13 +172,13 @@ impl Shell {
             (text, act) = if missing {
                 let provider = profile.id.clone().into();
                 (
-                    format!("{} has no key", profile.label),
-                    Some(("Add the key", Lack::Key(provider))),
+                    tr!("{name} has no key", name = profile.label),
+                    Some((tr!("Add the key"), Lack::Key(provider))),
                 )
             } else {
                 (
-                    "Connect a model to start".to_owned(),
-                    Some(("Connect", Lack::Model)),
+                    tr!("Connect a model to start").to_owned(),
+                    Some((tr!("Connect"), Lack::Model)),
                 )
             };
         }
@@ -228,10 +233,10 @@ impl Shell {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(format!("{name} needs you")),
+                        .child(tr!("{name} needs you", name)),
                 )
                 .child(
-                    button("elsewhere", "Open", cx)
+                    button("elsewhere", tr!("Open"), cx)
                         .on_click(cx.listener(move |this, _, _, cx| this.show_chat(chat, cx))),
                 ),
         )
@@ -249,13 +254,13 @@ impl Shell {
                     div()
                         .id("plan ready")
                         .role(Role::Status)
-                        .named("Plan ready")
+                        .named(tr!("Plan ready"))
                         .flex_1()
                         .min_w_0()
-                        .child("Plan ready"),
+                        .child(tr!("Plan ready")),
                 )
                 .child(
-                    main_button("start work", "Start work", cx)
+                    main_button("start work", tr!("Start work"), cx)
                         .h(look.space(28.))
                         .px(px(13.))
                         .text_size(look.size(13.))
@@ -276,7 +281,9 @@ impl Shell {
         if !writes && text.is_none() {
             return None;
         }
-        let words = text.clone().unwrap_or_else(|| "Writing a recap".into());
+        let words = text
+            .clone()
+            .unwrap_or_else(|| tr!("Writing a recap").into());
         let line = look.size(13. * 1.45);
         Some(
             self.bar(look)
@@ -295,7 +302,7 @@ impl Shell {
                     div()
                         .id("recap")
                         .role(Role::Status)
-                        .named("Recap")
+                        .named(tr!("Recap"))
                         .aria_value(words.clone())
                         .flex_1()
                         .min_w_0()
@@ -307,7 +314,7 @@ impl Shell {
                 )
                 .children(text.map(|_| {
                     div().flex_none().h(line).flex().items_center().child(
-                        icon_button("close recap", "x", "Dismiss", cx).on_click(cx.listener(
+                        icon_button("close recap", "x", tr!("Dismiss"), cx).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.desk.close_recap();
                                 this.settle(cx);
@@ -339,10 +346,10 @@ impl Shell {
                 .role(Role::ListItem)
                 .aria_value(step.title.clone())
                 .aria_description(match (step.complete, step.blocked) {
-                    (true, _) => "Done",
-                    (_, true) => "Blocked",
-                    _ if here => "Now",
-                    _ => "Later",
+                    (true, _) => tr!("Done"),
+                    (_, true) => tr!("Blocked"),
+                    _ if here => tr!("Now"),
+                    _ => tr!("Later"),
                 })
                 .flex()
                 .gap(px(10.))
@@ -386,7 +393,12 @@ impl Shell {
             return None;
         }
         let open = self.unfolded;
-        let words = format!("Step {} of {}: {}", now + 1, plan.len(), plan[now].title);
+        let words = tr!(
+            "Step {now} of {plan}: {title}",
+            now = now + 1,
+            plan = plan.len(),
+            title = plan[now].title
+        );
         let hover = look.hover;
         Some(
             div()
@@ -395,7 +407,7 @@ impl Shell {
                     self.bar(look)
                         .id("plan")
                         .role(Role::Button)
-                        .named(format!("Plan. {words}"))
+                        .named(tr!("Plan. {words}", words))
                         .aria_expanded(open)
                         .tab_index(0)
                         .pr(px(13.))
@@ -404,7 +416,7 @@ impl Shell {
                         .hover(move |style| style.bg(hover))
                         .child(icon("list-checks", look.text_2))
                         .child(div().flex_1().min_w_0().truncate().child(if open {
-                            "Plan".to_owned()
+                            tr!("Plan").to_owned()
                         } else {
                             words
                         }))
@@ -480,10 +492,7 @@ impl Shell {
                 row.child(
                     div()
                         .id(("note files", ix))
-                        .named(match count {
-                            1 => "1 file".to_owned(),
-                            _ => format!("{count} files"),
-                        })
+                        .named(count!(count, "{n} file", "{n} files"))
                         .flex_none()
                         .flex()
                         .items_center()
@@ -501,28 +510,30 @@ impl Shell {
                     .text_color(look.text_3)
                     .when(!ours, |word| word.pr(px(7.)))
                     .child(if joins {
-                        "At the next step"
+                        tr!("At the next step")
                     } else {
-                        "After this run"
+                        tr!("After this run")
                     }),
             )
             .when(!joins && first && !self.live(), |row| {
-                row.child(quiet("send note", "Send now", cx).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.desk.send_waiting(now_ms());
-                        this.chat.update(cx, |chat, cx| chat.go_to_end(cx));
-                        this.settle(cx);
-                    },
-                )))
+                row.child(
+                    quiet("send note", tr!("Send now"), cx).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.desk.send_waiting(now_ms());
+                            this.chat.update(cx, |chat, cx| chat.go_to_end(cx));
+                            this.settle(cx);
+                        },
+                    )),
+                )
             })
             .when(ours, |row| {
                 row.child(
-                    icon_button(("edit note", ix), "pencil", "Edit", cx).on_click(cx.listener(
-                        move |this, _, window, cx| {
+                    icon_button(("edit note", ix), "pencil", tr!("Edit"), cx).on_click(
+                        cx.listener(move |this, _, window, cx| {
                             // Files cannot be kept among the earlier drafts.
                             if !this.desk.compose.files().is_empty() {
                                 this.say(
-                                    "Send or remove the attached files first".into(),
+                                    tr!("Send or remove the attached files first").into(),
                                     None,
                                     cx,
                                 );
@@ -533,11 +544,11 @@ impl Shell {
                                 window.focus(&this.field.focus_handle(cx), cx);
                             }
                             this.settle(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .child(
-                    icon_button(("remove note", ix), "x", "Remove", cx).on_click(cx.listener(
+                    icon_button(("remove note", ix), "x", tr!("Remove"), cx).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.desk.take_note(id);
                             this.settle(cx);

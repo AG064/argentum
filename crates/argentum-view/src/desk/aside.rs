@@ -11,11 +11,12 @@ use argentum_domain::SessionId;
 use super::{seconds, trouble, Desk, Order};
 use crate::{
     jobs::Job,
+    say,
     turn::{Act, Change, Key, Outcome, Problem, Step, Turn},
 };
 
 /// What a quoted part is asked about when nothing else is written.
-pub const EXPLAIN: &str = "Explain this part";
+pub const EXPLAIN: &str = said!("Explain this part");
 /// The longest question the runtime takes, with what it quotes.
 const LONGEST: usize = 16 * 1024;
 
@@ -192,23 +193,23 @@ impl Desk {
         let model = self.model_name();
         let count = self.asides.count + 1;
         let Some((chat, model)) = self.open.zip(model) else {
-            return Err("No model is chosen.");
+            return Err(tr!("No model is chosen."));
         };
         let Some(talk) = self.asides.talks.get_mut(&chat) else {
             return Err("");
         };
         if talk.works() {
-            return Err("Wait for the answer, or stop it.");
+            return Err(tr!("Wait for the answer, or stop it."));
         }
         let text = text.trim();
         let question = match &talk.quote {
-            Some(quote) if text.is_empty() => format!("{}\n{EXPLAIN}", quoted(quote)),
+            Some(quote) if text.is_empty() => format!("{}\n{}", quoted(quote), say::look(EXPLAIN)),
             Some(quote) => format!("{}\n{text}", quoted(quote)),
             None if text.is_empty() => return Err(""),
             None => text.to_owned(),
         };
         if question.len() > LONGEST {
-            return Err("This is too long for a side question.");
+            return Err(tr!("This is too long for a side question."));
         }
         talk.quote = None;
         let earlier = talk.earlier();

@@ -7,6 +7,7 @@
 //! either exactly this call, or every call that needs the same permission, and the
 //! labels say which.
 
+use crate::say::of_core;
 use argentum_domain::{
     code::CODE_TOOL,
     modules::{WEB_FETCH_TOOL, WEB_REQUEST_TOOL, WEB_SEARCH_TOOL},
@@ -51,6 +52,8 @@ pub struct Ask {
     pub always: Option<Offer>,
     /// Wider answers, from the smallest to the largest.
     pub wider: Vec<Offer>,
+    /// What was asked for, to be put into words again.
+    request: ApprovalRequest,
 }
 
 impl Ask {
@@ -67,27 +70,37 @@ impl Ask {
             _ => Kind::Other,
         };
         let title = match (kind, request.tool_id.as_str()) {
-            (Kind::Command, _) => "Run this command?".to_owned(),
-            (Kind::Files, "delete_file") => "Delete this file?".to_owned(),
-            (Kind::Files, _) => "Change these files?".to_owned(),
-            (Kind::Web, WEB_SEARCH_TOOL) => "Search the web?".to_owned(),
-            (Kind::Web, WEB_REQUEST_TOOL) => "Send this web request?".to_owned(),
-            (Kind::Web, _) => "Open this website?".to_owned(),
+            (Kind::Command, _) => tr!("Run this command?").to_owned(),
+            (Kind::Files, "delete_file") => tr!("Delete this file?").to_owned(),
+            (Kind::Files, _) => tr!("Change these files?").to_owned(),
+            (Kind::Web, WEB_SEARCH_TOOL) => tr!("Search the web?").to_owned(),
+            (Kind::Web, WEB_REQUEST_TOOL) => tr!("Send this web request?").to_owned(),
+            (Kind::Web, _) => tr!("Open this website?").to_owned(),
             (Kind::Computer, "desktop_look" | "desktop_list_windows" | "desktop_inspect") => {
-                "Look at your open windows?".to_owned()
+                tr!("Look at your open windows?").to_owned()
             }
-            (Kind::Computer, "desktop_screenshot") => "Take a picture of a window?".to_owned(),
-            (Kind::Computer, _) => "Use this app?".to_owned(),
+            (Kind::Computer, "desktop_screenshot") => tr!("Take a picture of a window?").to_owned(),
+            (Kind::Computer, _) => tr!("Use this app?").to_owned(),
             (Kind::App, "argentum_inspect" | "ui_inspect") => {
-                "Read Argentum's settings?".to_owned()
+                tr!("Read Argentum's settings?").to_owned()
             }
-            (Kind::App, _) => "Change Argentum's settings?".to_owned(),
+            (Kind::App, _) => tr!("Change Argentum's settings?").to_owned(),
             (Kind::Server, _) => match request.target.split_once(": ") {
-                Some((server, _)) => format!("Use {server}?"),
-                None => "Use a connected server?".to_owned(),
+                Some((server, _)) => tr!("Use {server}?", server),
+                None => tr!("Use a connected server?").to_owned(),
             },
-            (Kind::Code, _) => "Use this language server?".to_owned(),
-            (Kind::Other, _) => format!("{}?", request.action.trim_end_matches(['.', '?'])),
+            (Kind::Code, _) => tr!("Use this language server?").to_owned(),
+            (Kind::Other, _) => match request.action.as_str() {
+                "Change local Git state" => tr!("Make this change in Git?").to_owned(),
+                "Run an owner-approved registered verification command" => {
+                    tr!("Run this check?").to_owned()
+                }
+                "Start fixed verification" => tr!("Run these checks?").to_owned(),
+                "Run isolated supplemental Rust assertions" => {
+                    tr!("Run a Rust check that the agent wrote?").to_owned()
+                }
+                action => format!("{}?", action.trim_end_matches(['.', '?'])),
+            },
         };
         let mut notes = Vec::new();
         let mut what = request.target.clone();
@@ -103,7 +116,7 @@ impl Ask {
                 if what[cut..].ends_with(" more bytes not shown]") {
                     what.truncate(cut);
                     whole = false;
-                    notes.insert(0, "Only the start of this command is shown".to_owned());
+                    notes.insert(0, tr!("Only the start of this command is shown").to_owned());
                 }
             }
         }
@@ -123,41 +136,55 @@ impl Ask {
                 }
             }
         }
-        notes.extend(reason);
-        let every = |scope: ApprovalScope, label, place: &str| {
+        notes.extend(reason.iter().map(|line| match kind {
+            Kind::Web => of_the_web(line),
+            _ => of_core(line),
+        }));
+        let every = |scope: ApprovalScope| {
             let what = match kind {
-                Kind::Command => "Every command",
-                Kind::Files => "Every change to files",
-                Kind::Computer => "Every use of other apps",
-                Kind::Server => "Every tool of every server",
-                _ => "Everything that needs the same permission",
+                Kind::Command => tr!("Every command"),
+                Kind::Files => tr!("Every change to files"),
+                Kind::Computer => tr!("Every use of other apps"),
+                Kind::Server => tr!("Every tool of every server"),
+                _ => tr!("Everything that needs the same permission"),
+            };
+            let (label, covers) = if scope == ApprovalScope::Run {
+                (
+                    tr!("Allow in this run"),
+                    tr!("{what} in this run, without asking again", what),
+                )
+            } else {
+                (
+                    tr!("Allow in this chat"),
+                    tr!("{what} in this chat, without asking again", what),
+                )
             };
             Offer {
                 label,
-                covers: format!("{what} in this {place}, without asking again"),
+                covers,
                 scope,
             }
         };
         let always = match kind {
             // Nobody allows for good what they could not read.
             Kind::Command if whole => Some(Offer {
-                label: "Always allow",
-                covers: "Exactly this command in this project".to_owned(),
+                label: tr!("Always allow"),
+                covers: tr!("Exactly this command in this project").to_owned(),
                 scope: ApprovalScope::Action,
             }),
             Kind::Web => Some(Offer {
-                label: "Always allow",
-                covers: format!("{} in this project", request.target),
+                label: tr!("Always allow"),
+                covers: tr!("{target} in this project", target = request.target),
                 scope: ApprovalScope::Action,
             }),
             Kind::Server if !tool.is_empty() => Some(Offer {
-                label: "Always allow",
-                covers: format!("{tool} in this project, with any input"),
+                label: tr!("Always allow"),
+                covers: tr!("{tool} in this project, with any input", tool),
                 scope: ApprovalScope::Action,
             }),
             Kind::Code => Some(Offer {
-                label: "Always allow",
-                covers: format!("{} in this project", request.target),
+                label: tr!("Always allow"),
+                covers: tr!("{target} in this project", target = request.target),
                 scope: ApprovalScope::Action,
             }),
             // The same edit does not come twice, so a lasting answer would do nothing.
@@ -166,10 +193,9 @@ impl Ask {
         let wider = match kind {
             // Without a permission there is nothing that a longer answer could keep.
             Kind::Other if request.capabilities.is_empty() => Vec::new(),
-            Kind::Command | Kind::Files | Kind::Computer | Kind::Server | Kind::Other => vec![
-                every(ApprovalScope::Run, "Allow in this run", "run"),
-                every(ApprovalScope::Session, "Allow in this chat", "chat"),
-            ],
+            Kind::Command | Kind::Files | Kind::Computer | Kind::Server | Kind::Other => {
+                vec![every(ApprovalScope::Run), every(ApprovalScope::Session)]
+            }
             // The runtime narrows a longer answer for the web to this address, and each
             // change to the settings is asked for on its own. What starts a language
             // server for a chat would allow every program with it.
@@ -185,8 +211,28 @@ impl Ask {
             notes,
             always,
             wider,
+            request: request.clone(),
         }
     }
+
+    /// The same question in the language that is spoken now.
+    pub(super) fn anew(&self) -> Self {
+        Self::new(&self.request, self.chat)
+    }
+}
+
+/// What a tool of the web says it does, with the whole address or the words.
+fn of_the_web(line: &str) -> String {
+    if let Some(address) = line.strip_prefix("Read ") {
+        return tr!("Read {what}", what = address.trim_end_matches('.'));
+    }
+    if let Some(words) = line.strip_prefix("Search for ") {
+        return tr!(
+            "Search the web for {what}",
+            what = words.trim_end_matches('.')
+        );
+    }
+    line.to_owned()
 }
 
 /// What the runtime puts before the input of a server's tool, on a line of its own.
@@ -216,16 +262,16 @@ fn limits_as_words(limits: &str) -> Vec<String> {
     let mut parts = limits.split("; ");
     match parts.next() {
         Some(folder) if !matches!(folder, "workspace root" | "." | "") => {
-            notes.push(format!("In {folder}"));
+            notes.push(tr!("In {folder}", folder));
         }
         _ => {}
     }
     for part in parts {
         if part.starts_with("keeps running") {
-            notes.push("Keeps running in the background, up to 30 minutes".to_owned());
+            notes.push(tr!("Keeps running in the background, up to 30 minutes").to_owned());
         } else if let Some(names) = part.strip_prefix("environment ") {
             if names != "none" {
-                notes.push(format!("Sets {names}"));
+                notes.push(tr!("Sets {names}", names));
             }
         } else if !part.starts_with("timeout ") {
             // Nothing the runtime adds later may go missing.

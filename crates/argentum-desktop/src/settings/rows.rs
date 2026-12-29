@@ -6,6 +6,7 @@
 use argentum_view::domain::{AppCommand, usage_settings::parse_price};
 use argentum_view::jobs::{Job, Secret};
 use argentum_view::known::room;
+use argentum_view::say::{self, Said};
 use argentum_view::settings::{Kind, Place, Reach, Refused, SETTINGS, Setting, Unit, Value, find};
 use gpui::{
     AnyElement, App, Context, Div, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
@@ -29,13 +30,17 @@ use crate::{
 pub fn why(id: &str, refused: Refused) -> String {
     match (refused, find(id).map(|setting| setting.kind)) {
         (Refused::OutOfRange { min, max }, Some(Kind::Amount { unit, .. })) => {
-            format!("From {} to {}", unit.show(min), unit.show(max))
+            tr!(
+                "From {least} to {most}",
+                least = unit.show(min),
+                most = unit.show(max)
+            )
         }
-        (Refused::NotANumber, _) => "Not a number".to_owned(),
-        (Refused::Letters { min: 0, max }, _) => format!("Up to {max} characters"),
-        (Refused::Letters { min, max }, _) => format!("From {min} to {max} characters"),
-        (Refused::Contrast, _) => "Text would be hard to read".to_owned(),
-        _ => "Does not fit here".to_owned(),
+        (Refused::NotANumber, _) => tr!("Not a number").to_owned(),
+        (Refused::Letters { min: 0, max }, _) => tr!("Up to {max} characters", max),
+        (Refused::Letters { min, max }, _) => tr!("From {min} to {max} characters", min, max),
+        (Refused::Contrast, _) => tr!("Text would be hard to read").to_owned(),
+        _ => tr!("Does not fit here").to_owned(),
     }
 }
 
@@ -162,7 +167,7 @@ impl Settings {
                 .child(icon("triangle-alert", look.danger))
                 .child(div().flex_1().min_w_0().child(why))
                 .child(
-                    icon_button("hide-trouble", "x", "Dismiss", cx)
+                    icon_button("hide-trouble", "x", tr!("Dismiss"), cx)
                         .size(px(26.))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.failed = None;
@@ -175,7 +180,7 @@ impl Settings {
 
     /// All settings of a page, by group.
     pub fn groups(&self, place: Place, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut names: Vec<&'static str> = Vec::new();
+        let mut names: Vec<Said> = Vec::new();
         for setting in SETTINGS.iter().filter(|setting| setting.place == place) {
             if !names.contains(&setting.group) {
                 names.push(setting.group);
@@ -183,7 +188,7 @@ impl Settings {
         }
         names
             .into_iter()
-            .filter_map(|group| self.group(place, group, Vec::new(), cx))
+            .filter_map(|group| self.group(place, group.english(), Vec::new(), cx))
             .collect()
     }
 
@@ -198,7 +203,9 @@ impl Settings {
         let shown: Vec<&'static Setting> = SETTINGS
             .iter()
             .filter(|setting| {
-                setting.place == place && setting.group == group && self.book.is_shown(setting)
+                setting.place == place
+                    && setting.group.english() == group
+                    && self.book.is_shown(setting)
             })
             .collect();
         if shown.is_empty() && more.is_empty() {
@@ -212,7 +219,7 @@ impl Settings {
             .collect();
         rows.extend(more);
         let right = here.then(|| self.only_here(cx));
-        Some(self.section_with(group, right, rows, cx))
+        Some(self.section_with(say::text(group), right, rows, cx))
     }
 
     pub fn one(&self, setting: &'static Setting, cx: &mut Context<Self>) -> AnyElement {
@@ -225,7 +232,7 @@ impl Settings {
         let control = match setting.kind {
             Kind::Switch => {
                 let moved = self.moved.as_deref() == Some(id);
-                switch(id, setting.label, value.on(), moved, cx)
+                switch(id, setting.label.now(), value.on(), moved, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let on = this.book.get(id).on();
                         this.moved = Some(id.into());
@@ -234,10 +241,13 @@ impl Settings {
                     .into_any_element()
             }
             Kind::Choice(choices) => {
-                let long: usize = choices.iter().map(|(_, label)| label.len() + 4).sum();
+                let long: usize = choices
+                    .iter()
+                    .map(|(_, label)| say::look(label).chars().count() + 4)
+                    .sum();
                 if long <= 46 {
                     let labels: Vec<&'static str> =
-                        choices.iter().map(|(_, label)| *label).collect();
+                        choices.iter().map(|(_, label)| say::look(label)).collect();
                     let chosen = choices
                         .iter()
                         .position(|(word, _)| *word == value.word())
@@ -257,7 +267,7 @@ impl Settings {
                         .iter()
                         .map(|(word, label)| Choice {
                             value: (*word).into(),
-                            label: (*label).into(),
+                            label: say::look(label).into(),
                             detail: "".into(),
                         })
                         .collect();
@@ -276,13 +286,13 @@ impl Settings {
             Kind::Text { example } => {
                 let empty = value.word().is_empty();
                 let shown = if empty {
-                    SharedString::from(example)
+                    SharedString::from(say::look(example))
                 } else {
                     value.word().to_owned().into()
                 };
                 self.text_value(
                     key.clone(),
-                    setting.label,
+                    setting.label.now(),
                     shown,
                     empty,
                     Stands::Text(px(260.)),
@@ -290,9 +300,11 @@ impl Settings {
                 )
             }
         };
-        let note = (!setting.note.is_empty()).then(|| SharedString::from(setting.note));
+        let note = Some(setting.note.now())
+            .filter(|note| !note.is_empty())
+            .map(SharedString::from);
         let note = note.or_else(|| self.known.told(setting.id).map(SharedString::from));
-        let label = name(setting.label, note, cx);
+        let label = name(setting.label.now(), note, cx);
         self.with_refusal(&key, row(label, control, cx), cx)
     }
 
@@ -317,34 +329,41 @@ impl Settings {
         let part = |amount: i64| (amount - min) as f32 / (max - min) as f32;
         let usual = setting.default().amount().map(part);
         let shown: SharedString = setting.show(&Value::Amount(Some(amount))).into();
-        let bar = slider(id, setting.label, part(amount), usual, &self.places, cx)
-            .aria_numeric_value(amount as f64)
-            .aria_min_numeric_value(min as f64)
-            .aria_max_numeric_value(max as f64)
-            .aria_value(shown.clone())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    let track = this.places.borrow().get(id).copied();
-                    if let Some(track) = track {
-                        this.drag = Some(Drag::Slider(id, track));
-                        this.slide(id, part_at(event.position.x, track), cx);
-                    }
-                }),
-            )
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                let steps = match event.keystroke.key.as_str() {
-                    "left" | "down" => -1,
-                    "right" | "up" => 1,
-                    "pagedown" => -5,
-                    "pageup" => 5,
-                    "home" => i64::MIN,
-                    "end" => i64::MAX,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.step(id, steps, cx);
-            }));
+        let bar = slider(
+            id,
+            setting.label.now(),
+            part(amount),
+            usual,
+            &self.places,
+            cx,
+        )
+        .aria_numeric_value(amount as f64)
+        .aria_min_numeric_value(min as f64)
+        .aria_max_numeric_value(max as f64)
+        .aria_value(shown.clone())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                let track = this.places.borrow().get(id).copied();
+                if let Some(track) = track {
+                    this.drag = Some(Drag::Slider(id, track));
+                    this.slide(id, part_at(event.position.x, track), cx);
+                }
+            }),
+        )
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            let steps = match event.keystroke.key.as_str() {
+                "left" | "down" => -1,
+                "right" | "up" => 1,
+                "pagedown" => -5,
+                "pageup" => 5,
+                "home" => i64::MIN,
+                "end" => i64::MAX,
+                _ => return,
+            };
+            cx.stop_propagation();
+            this.step(id, steps, cx);
+        }));
         div()
             .flex()
             .items_center()
@@ -352,7 +371,7 @@ impl Settings {
             .child(bar)
             .child(self.text_value(
                 Key::Setting(id),
-                setting.label,
+                setting.label.now(),
                 shown,
                 false,
                 Stands::End(px(72.)),
@@ -406,7 +425,7 @@ impl Settings {
                 icon_button(
                     SharedString::from(format!("{id} {name}")),
                     icon,
-                    format!("{label}: {}", setting.label),
+                    format!("{label}: {}", setting.label.now()),
                     cx,
                 )
                 .size(look.space(28.))
@@ -419,16 +438,16 @@ impl Settings {
             .p(px(1.))
             .rounded(look.round(8.))
             .bg(look.hover)
-            .child(one("less", "minus", "Less", -1, cx))
+            .child(one("less", "minus", tr!("Less"), -1, cx))
             .child(self.text_value(
                 Key::Setting(id),
-                setting.label,
+                setting.label.now(),
                 shown,
                 value.amount().is_none(),
                 Stands::Middle(px(112.)),
                 cx,
             ))
-            .child(one("more", "plus", "More", 1, cx))
+            .child(one("more", "plus", tr!("More"), 1, cx))
             .into_any_element()
     }
 
@@ -505,8 +524,8 @@ impl Settings {
                 };
                 let value = self.book.get(id);
                 let example = match setting.kind {
-                    Kind::Text { example } => example,
-                    Kind::Amount { empty, .. } => empty.unwrap_or(""),
+                    Kind::Text { example } => say::text(example),
+                    Kind::Amount { empty, .. } => empty.map_or("", say::text),
                     _ => "",
                 };
                 let text = match (&value, value.amount()) {
@@ -521,43 +540,51 @@ impl Settings {
                     }
                     _ => value.word().to_owned(),
                 };
-                plain(setting.label, example, text)
+                plain(setting.label.now(), example, text)
             }
             Key::Three(_) | Key::Token(_) => plain(
-                "Color",
+                tr!("Color"),
                 "#D2202E",
                 argentum_view::palette::hex(self.picked()),
             ),
-            Key::Secret(_) => plain("API key", "Paste the key", String::new()),
-            Key::HuggingFace => plain("Hugging Face token", "Paste the token", String::new()),
+            Key::Secret(_) => plain(tr!("API key"), tr!("Paste the key"), String::new()),
+            Key::HuggingFace => plain(
+                tr!("Hugging Face token"),
+                tr!("Paste the token"),
+                String::new(),
+            ),
             Key::MonthLimit(id) => {
                 let row = self.known.rows.iter().find(|row| row.profile_id == **id);
                 let limit = row.and_then(|row| row.monthly_limit);
                 let text = limit.map_or_else(String::new, |limit| shown_tokens(limit).to_string());
-                plain("Monthly limit", "No limit", text)
+                plain(tr!("Monthly limit"), tr!("No limit"), text)
             }
             Key::Room(id) => {
                 let room = self.known.budgets.get(id.as_ref());
                 let text = room.map_or_else(String::new, |room| {
                     shown_tokens(room.usable_context_tokens).to_string()
                 });
-                plain("Context size", "32,768", text)
+                plain(tr!("Context size"), "32,768", text)
             }
             Key::Memory(id) => {
                 let note = self.known.memory.iter().find(|note| note.id == *id);
                 plain(
-                    "Memory",
+                    tr!("Memory"),
                     "",
                     note.map_or_else(String::new, |note| note.text.clone()),
                 )
             }
             Key::Price(model, part) => plain(
-                "Price",
-                "0.00",
+                tr!("Price"),
+                &say::decimal(0., 2),
                 self.price(model, *part)
                     .map_or_else(String::new, |price| price.to_string()),
             ),
-            Key::Steps => plain("Steps", "1. Look at the changed files", self.steps()),
+            Key::Steps => plain(
+                tr!("Steps"),
+                tr!("1. Look at the changed files"),
+                self.steps(),
+            ),
             // Chosen from a list.
             Key::Widget(_) | Key::HookPoint | Key::HookTool => plain("", "", String::new()),
         }
@@ -573,7 +600,7 @@ impl Settings {
         match key {
             Key::Setting(id) => {
                 let id = *id;
-                let setting = find(id).ok_or("Does not fit here")?;
+                let setting = find(id).ok_or(tr!("Does not fit here"))?;
                 let value = setting.read(text).map_err(|refused| why(id, refused))?;
                 self.set(id, value, cx);
                 match self.refused.take() {
@@ -584,7 +611,7 @@ impl Settings {
             Key::Three(_) | Key::Token(_) => self.accept_color(text, cx),
             Key::Secret(provider) => {
                 if text.is_empty() {
-                    return Err("Paste a key first".into());
+                    return Err(tr!("Paste a key first").into());
                 }
                 let provider = provider.to_string();
                 let key = Secret::new(text.to_owned());
@@ -593,7 +620,7 @@ impl Settings {
             }
             Key::HuggingFace => {
                 if text.is_empty() {
-                    return Err("Paste a token first".into());
+                    return Err(tr!("Paste a token first").into());
                 }
                 let token = Secret::new(text.to_owned());
                 self.job(Job::SaveToken { token }, cx);
@@ -607,7 +634,7 @@ impl Settings {
                     Some(
                         limit
                             .and_then(|limit| u64::try_from(limit).ok())
-                            .ok_or("At least 1,000 tokens")?,
+                            .ok_or(tr!("At least 1,000 tokens"))?,
                     )
                 };
                 let profile_id = id.to_string();
@@ -621,7 +648,7 @@ impl Settings {
                 Ok(())
             }
             Key::Room(id) => {
-                let size = tokens(text).ok_or("From 1,024 to 100 million tokens")?;
+                let size = tokens(text).ok_or(tr!("From 1,024 to 100 million tokens"))?;
                 let (profile_id, limits) = (id.to_string(), room(size));
                 self.command(AppCommand::SaveProviderBudget { profile_id, limits }, cx);
                 Ok(())
@@ -638,7 +665,7 @@ impl Settings {
                 let price = if text.is_empty() {
                     None
                 } else {
-                    parse_price(&text.replace(',', ".")).map_err(|_| "Not a price")?
+                    parse_price(&text.replace(',', ".")).map_err(|_| tr!("Not a price"))?
                 };
                 self.set_price(model, *part, price, cx);
                 Ok(())
@@ -661,7 +688,7 @@ impl Settings {
             _ if setting.is_font() => {
                 let default = setting.default();
                 let best = Choice {
-                    label: "Recommended".into(),
+                    label: tr!("Recommended").into(),
                     ..Choice::new(default.word(), default.word())
                 };
                 let others = self.fonts.iter().filter(|font| **font != best.value);
@@ -689,7 +716,7 @@ impl Settings {
                 0,
                 Choice {
                     value: "".into(),
-                    label: empty.into(),
+                    label: say::look(empty).into(),
                     detail: "".into(),
                 },
             );
@@ -745,7 +772,7 @@ impl Settings {
         let chosen = value.word().to_owned();
         self.pick(
             Key::Setting(id),
-            setting.label,
+            setting.label.now(),
             shown,
             (setting.is_font(), chosen.into()),
             list,
@@ -889,7 +916,7 @@ impl Settings {
                     .flex()
                     .items_center()
                     .text_color(look.text_3)
-                    .child("Nothing found")
+                    .child(tr!("Nothing found"))
                     .into_any_element()
             } else if long {
                 uniform_list(

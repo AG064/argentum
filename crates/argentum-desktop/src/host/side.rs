@@ -62,7 +62,7 @@ impl Desk {
                     let export = local.export_session(chat, secrets.as_ref());
                     let json = export.map_err(plain)?.json;
                     std::fs::write(&file, json)
-                        .map_err(|error| format!("The file could not be written. {error}"))
+                        .map_err(|error| tr!("The file could not be written. {error}", error))
                 });
                 Report::Exported {
                     path,
@@ -89,9 +89,11 @@ impl Desk {
                 let why = match done {
                     Ok(result) => match result.status {
                         CompactionStatus::Success | CompactionStatus::Deactivated => None,
-                        CompactionStatus::NoOp => Some("There is nothing to summarize yet.".into()),
+                        CompactionStatus::NoOp => {
+                            Some(tr!("There is nothing to summarize yet.").into())
+                        }
                         CompactionStatus::Failed => {
-                            Some("The older messages could not be summarized.".into())
+                            Some(tr!("The older messages could not be summarized.").into())
                         }
                     },
                     Err(error) => Some(problem(&error.to_string()).text),
@@ -168,7 +170,7 @@ impl Desk {
         let done = apart(move || {
             let files = put_back(&local, back.files);
             let why = match files.left.first() {
-                Some((path, why)) => format!("Nothing was sent. {path}: {why}"),
+                Some((path, why)) => tr!("Nothing was sent. {path}: {why}", path, why),
                 None => match local.go_back(chat, back.run) {
                     Ok(_) => return Ok(Ok(files)),
                     Err(error) => error.to_string(),

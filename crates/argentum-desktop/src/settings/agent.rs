@@ -37,17 +37,23 @@ impl Settings {
         let mut rows = vec![
             self.go(
                 None,
-                "Instructions",
+                tr!("Instructions"),
                 count(known.instructions.len()),
                 Place::Instructions,
                 cx,
             ),
-            self.go(None, "Memory", count(known.memory.len()), Place::Memory, cx),
+            self.go(
+                None,
+                tr!("Memory"),
+                count(known.memory.len()),
+                Place::Memory,
+                cx,
+            ),
         ];
         if self.book.has_place(Place::Corrections) {
             rows.push(self.go(
                 None,
-                "Corrections",
+                tr!("Corrections"),
                 count(self.corrected().count()),
                 Place::Corrections,
                 cx,
@@ -55,26 +61,32 @@ impl Settings {
         }
         rows.push(self.go(
             None,
-            "Checks",
+            tr!("Checks"),
             count(known.checks().len()),
             Place::Checks,
             cx,
         ));
         if self.book.has_place(Place::Hooks) {
-            rows.push(self.go(None, "Hooks", count(known.hooks.len()), Place::Hooks, cx));
+            rows.push(self.go(
+                None,
+                tr!("Hooks"),
+                count(known.hooks.len()),
+                Place::Hooks,
+                cx,
+            ));
         }
         if self.book.has_place(Place::Voice) {
             let voice = self.book.get("voice.name").word().to_owned();
             rows.push(self.go(
                 None,
-                "Voice",
+                tr!("Voice"),
                 (!voice.is_empty()).then(|| voice.into()),
                 Place::Voice,
                 cx,
             ));
         }
         let mut sections = vec![self.section("", rows, cx)];
-        sections.extend(self.group(Place::Agent, "Web", Vec::new(), cx));
+        sections.extend(self.group(Place::Agent, said!("Web"), Vec::new(), cx));
         sections
     }
 
@@ -86,7 +98,7 @@ impl Settings {
 
     pub(super) fn instructions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.known.instructions.is_empty() {
-            return vec![self.nothing("No AGENTS.md in this project", cx)];
+            return vec![self.nothing(tr!("No AGENTS.md in this project"), cx)];
         }
         let here = self.here();
         let rows = self
@@ -101,7 +113,7 @@ impl Settings {
                 let folder = (!folder.is_empty()).then(|| folder.into());
                 row(
                     name(file, folder, cx),
-                    self.press(format!("open {ix}"), "Open", cx, move |_, _, cx| {
+                    self.press(format!("open {ix}"), tr!("Open"), cx, move |_, _, cx| {
                         cx.open_with_system(&path);
                     }),
                     cx,
@@ -114,7 +126,7 @@ impl Settings {
 
     pub(super) fn memory(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
-        let mut rows = self.adding(Form::Memory, "Add a memory", cx);
+        let mut rows = self.adding(Form::Memory, tr!("Add a memory"), cx);
         for note in &self.known.memory {
             let key = Key::Memory(note.id);
             if let Some(field) = self.is_typing(&key) {
@@ -138,10 +150,10 @@ impl Settings {
             let text = &note.text;
             rows.push(
                 self.line(text.clone().into(), cx)
-                    .child(self.pen(key, format!("Edit: {text}"), cx))
+                    .child(self.pen(key, tr!("Edit: {text}", text), cx))
                     .child(self.bin(
                         format!("memory {}", note.id),
-                        format!("Forget: {text}"),
+                        tr!("Forget: {text}", text),
                         cx,
                         {
                             let note = note.clone();
@@ -156,7 +168,7 @@ impl Settings {
 
     pub fn forget(&mut self, note: MemoryNote, cx: &mut Context<Self>) {
         self.remove(
-            "Forgotten",
+            tr!("Forgotten"),
             AppCommand::DeleteMemoryNote { id: note.id },
             AppCommand::AddMemoryNote { text: note.text },
             cx,
@@ -207,7 +219,7 @@ impl Settings {
 
     pub(super) fn corrections(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
-        let mut rows = self.adding(Form::Correction, "Add a correction", cx);
+        let mut rows = self.adding(Form::Correction, tr!("Add a correction"), cx);
         for case in self.corrected() {
             let (id, correction, expected) =
                 (case.id, case.correction.clone(), case.expected.clone());
@@ -217,11 +229,11 @@ impl Settings {
                     text,
                     self.bin(
                         format!("correction {id}"),
-                        format!("Remove: {correction}"),
+                        tr!("Remove: {correction}", correction),
                         cx,
                         move |this, _, cx| {
                             this.remove(
-                                "Correction removed",
+                                tr!("Correction removed"),
                                 AppCommand::RemoveCorrection { case_id: id },
                                 AppCommand::AddCorrection {
                                     correction: correction.clone(),
@@ -263,9 +275,9 @@ impl Settings {
                         .items_center()
                         .gap(px(10.))
                         .child(live_dot("learning", cx))
-                        .child(name(format!("{model} is working"), None, cx))
+                        .child(name(tr!("{model} is working", model), None, cx))
                         .into_any_element(),
-                    self.press("stop-learning", "Stop", cx, move |this, _, cx| {
+                    self.press("stop-learning", tr!("Stop"), cx, move |this, _, cx| {
                         this.command(AppCommand::CancelRun { run_id: run }, cx);
                     }),
                     cx,
@@ -277,8 +289,8 @@ impl Settings {
             if can {
                 learned.push(
                     row(
-                        name("Write better steps from these", Some(model.into()), cx),
-                        self.press("write", "Write", cx, |this, _, cx| {
+                        name(tr!("Write better steps from these"), Some(model.into()), cx),
+                        self.press("write", tr!("Write"), cx, |this, _, cx| {
                             this.command(AppCommand::DraftWorkflow { text: None }, cx);
                         }),
                         cx,
@@ -294,19 +306,20 @@ impl Settings {
         if self.is_typing(&Key::Steps).is_none() {
             let own = state.current.is_none();
             let label = match state.current {
-                Some(id) => format!("Steps, version {id}"),
-                None => "Argentum's own steps".to_owned(),
+                Some(id) => tr!("Steps, version {id}", id),
+                None => tr!("Argentum's own steps").to_owned(),
             };
             let mut end = div().flex().items_center().gap(px(6.));
             if !own {
-                end = end.child(self.pen(Key::Steps, "Edit the steps", cx));
+                end = end.child(self.pen(Key::Steps, tr!("Edit the steps"), cx));
             }
             if !state.history.is_empty() && !busy {
-                end = end.child(self.press("older", "Go back", cx, |this, _, cx| {
+                end = end.child(self.press("older", tr!("Go back"), cx, |this, _, cx| {
                     this.command(AppCommand::RollBackWorkflow, cx);
                 }));
             }
-            learned.push(row(name(label, Some("In use".into()), cx), end, cx).into_any_element());
+            learned
+                .push(row(name(label, Some(tr!("In use").into()), cx), end, cx).into_any_element());
         }
         if let Some(field) = self.is_typing(&Key::Steps) {
             learned.push(
@@ -323,7 +336,7 @@ impl Settings {
                     .into_any_element(),
             );
         }
-        sections.push(self.section("Steps", learned, cx));
+        sections.push(self.section(tr!("Steps"), learned, cx));
         sections
     }
 
@@ -348,12 +361,16 @@ impl Settings {
             .as_ref()
             .filter(|comparison| comparison.baseline == current);
         let detail = match compared {
-            Some(comparison) => format!(
-                "{} better, {} worse",
-                comparison.improved(),
-                comparison.regressed()
+            Some(comparison) => tr!(
+                "{better} better, {worse} worse",
+                better = comparison.improved(),
+                worse = comparison.regressed()
             ),
-            None => format!("Comparing takes up to {} requests", learning.most_requests),
+            None => count!(
+                learning.most_requests,
+                "Comparing takes up to {n} request",
+                "Comparing takes up to {n} requests"
+            ),
         };
         let mark = SharedString::from(format!("steps {id}"));
         let open = self.unfolded.contains(&mark);
@@ -361,7 +378,7 @@ impl Settings {
             div().into_any_element()
         } else if let Some(comparison) = compared {
             let worse = comparison.regressed() > 0;
-            let label = if worse { "Use anyway" } else { "Use" };
+            let label = if worse { tr!("Use anyway") } else { tr!("Use") };
             self.press(format!("use {id}"), label, cx, move |this, _, cx| {
                 this.command(
                     AppCommand::ApproveWorkflow {
@@ -374,14 +391,14 @@ impl Settings {
         } else {
             self.press(
                 format!("compare {id}"),
-                "Compare",
+                tr!("Compare"),
                 cx,
                 move |this, _, cx| {
                     this.command(AppCommand::CompareWorkflow { revision_id: id }, cx);
                 },
             )
         };
-        let label = format!("Version {id}");
+        let label = tr!("Version {id}", id);
         let mut rows = vec![
             div()
                 .flex()
@@ -423,7 +440,7 @@ impl Settings {
         let mut sections = Vec::new();
         let checks = self.known.checks();
         if checks.is_empty() {
-            return vec![self.nothing("No checks in this project", cx)];
+            return vec![self.nothing(tr!("No checks in this project"), cx)];
         }
         let rows = checks
             .into_iter()
@@ -438,10 +455,10 @@ impl Settings {
                     .into_any_element();
                 let control = if !check.approved.is_empty() {
                     let approved = check.approved.clone();
-                    let gone = format!("{id} asks again");
+                    let gone = tr!("{name} asks again", name = id);
                     self.bin(
                         format!("check {id}"),
-                        format!("Remove {id}"),
+                        tr!("Remove {id}", id),
                         cx,
                         move |this, _, cx| this.revoke(&approved, gone.clone(), cx),
                     )
@@ -449,10 +466,15 @@ impl Settings {
                     div().into_any_element()
                 } else {
                     let runner = check.runner.clone();
-                    self.press(format!("approve {id}"), "Review", cx, move |this, _, cx| {
-                        let runner = runner.clone();
-                        this.command(AppCommand::ReviewProjectVerification { runner }, cx);
-                    })
+                    self.press(
+                        format!("approve {id}"),
+                        tr!("Review"),
+                        cx,
+                        move |this, _, cx| {
+                            let runner = runner.clone();
+                            this.command(AppCommand::ReviewProjectVerification { runner }, cx);
+                        },
+                    )
                 };
                 row(label, control, cx).into_any_element()
             })
@@ -465,11 +487,11 @@ impl Settings {
                 .join(" ");
             sections.push(self.asks(
                 Question {
-                    title: "Use this check?".into(),
+                    title: tr!("Use this check?").into(),
                     command: Some(command.into()),
                     facts: Vec::new(),
-                    text: format!("Runs in {} without asking again", review.cwd).into(),
-                    yes: "Use it",
+                    text: tr!("Runs in {cwd} without asking again", cwd = review.cwd).into(),
+                    yes: tr!("Use it"),
                 },
                 cx,
                 move |this, cx| {

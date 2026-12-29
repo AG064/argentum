@@ -117,7 +117,7 @@ impl Shell {
                 })
         };
         let act = if loads {
-            icon_button("stop page", "x", "Stop loading", cx).on_click(cx.listener(
+            icon_button("stop page", "x", tr!("Stop loading"), cx).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.desk.stop_page();
                     this.show_address(cx);
@@ -125,7 +125,7 @@ impl Shell {
                 },
             ))
         } else {
-            icon_button("load again", "refresh", "Load again", cx).on_click(cx.listener(
+            icon_button("load again", "refresh", tr!("Load again"), cx).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.desk.read_page_again();
                     this.settle(cx);
@@ -143,8 +143,8 @@ impl Shell {
             .items_center()
             .gap(px(2.))
             .when(there, |head| {
-                head.child(turn(true, "Page before", "chevron-left", cx))
-                    .child(turn(false, "Next page", "chevron-right", cx))
+                head.child(turn(true, tr!("Page before"), "chevron-left", cx))
+                    .child(turn(false, tr!("Next page"), "chevron-right", cx))
                     .child(act)
             })
             .child(
@@ -157,9 +157,14 @@ impl Shell {
             )
             .children(sheet.as_ref().map(|sheet| {
                 let address = sheet.address.clone();
-                icon_button("in browser", "external-link", "Open in the browser", cx)
-                    .ml(px(4.))
-                    .on_click(move |_, _, cx| cx.open_url(&address))
+                icon_button(
+                    "in browser",
+                    "external-link",
+                    tr!("Open in the browser"),
+                    cx,
+                )
+                .ml(px(4.))
+                .on_click(move |_, _, cx| cx.open_url(&address))
             }));
         let body = match sheet {
             Some(sheet) => match &sheet.trouble {
@@ -168,7 +173,7 @@ impl Shell {
             },
             None if loads => div().into_any_element(),
             None => nothing(
-                "Pages open as text, without pictures, scripts or cookies",
+                tr!("Pages open as text, without pictures, scripts or cookies"),
                 look,
             )
             .into_any_element(),

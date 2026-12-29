@@ -14,9 +14,10 @@ use std::collections::BTreeMap;
 
 use argentum_domain::{
     AppCommand, AppEvent, BrowserPage, BrowserPageState, GitDiffSnapshot, GitStatusSnapshot,
-    GitViewState, SessionId, SurfaceId, UiBackdrop, UiChangeSource, UiMaterial, UiPanelSide,
-    UiPanes, UiPatch, UiPreferences, UI_CHAT_WIDTH_RANGE, UI_COLOR_TOKENS, UI_FONT_PERCENT_RANGE,
-    UI_PANEL_WIDTH_RANGE, UI_PRESETS, UI_RADIUS_PERCENT_RANGE, UI_SIDEBAR_WIDTH_RANGE,
+    GitViewState, SessionId, SurfaceId, UiBackdrop, UiChangeSource, UiLanguage, UiMaterial,
+    UiPanelSide, UiPanes, UiPatch, UiPreferences, UI_CHAT_WIDTH_RANGE, UI_COLOR_TOKENS,
+    UI_FONT_PERCENT_RANGE, UI_PANEL_WIDTH_RANGE, UI_PRESETS, UI_RADIUS_PERCENT_RANGE,
+    UI_SIDEBAR_WIDTH_RANGE,
 };
 
 use super::{RuntimeError, RuntimeService};
@@ -42,8 +43,8 @@ pub(super) fn ui_update_schema() -> serde_json::Value {
             "font_percent": { "type": "integer", "minimum": UI_FONT_PERCENT_RANGE.0, "maximum": UI_FONT_PERCENT_RANGE.1 },
             "radius_percent": { "type": "integer", "minimum": UI_RADIUS_PERCENT_RANGE.0, "maximum": UI_RADIUS_PERCENT_RANGE.1 },
             "density": { "type": "string", "enum": ["compact", "comfortable", "spacious"] },
-            "font_ui": { "type": "string", "maxLength": 64 },
-            "font_mono": { "type": "string", "maxLength": 64 },
+            "font_ui": { "type": "string" },
+            "font_mono": { "type": "string" },
             "sidebar_width": { "type": "integer", "minimum": UI_SIDEBAR_WIDTH_RANGE.0, "maximum": UI_SIDEBAR_WIDTH_RANGE.1 },
             "panel_width": { "type": "integer", "minimum": UI_PANEL_WIDTH_RANGE.0, "maximum": UI_PANEL_WIDTH_RANGE.1 },
             "chat_width": { "type": "integer", "minimum": UI_CHAT_WIDTH_RANGE.0, "maximum": UI_CHAT_WIDTH_RANGE.1 },
@@ -53,13 +54,14 @@ pub(super) fn ui_update_schema() -> serde_json::Value {
             "material": { "type": "string", "enum": words(UiMaterial::ALL, UiMaterial::id) },
             "backdrop": { "type": "string", "enum": words(UiBackdrop::ALL, UiBackdrop::id) },
             "panes": { "type": "string", "enum": words(UiPanes::ALL, UiPanes::id) },
+            "language": { "type": "string", "enum": words(UiLanguage::ALL, UiLanguage::id) },
             "modules": {
                 "type": "object",
-                "description": "Module IDs from ui_inspect mapped to on or off.",
+                "description": "IDs from ui_inspect to on or off.",
                 "additionalProperties": { "type": "boolean" }
             },
             "module_profile": { "type": "string", "enum": ["focused", "standard", "review", "trace", "full"] },
-            "reset": { "type": "boolean", "description": "Return appearance to defaults first." }
+            "reset": { "type": "boolean", "description": "Back to defaults first." }
         },
         "additionalProperties": false
     })
@@ -131,6 +133,8 @@ fn inverse_patch(previous: &UiPreferences, next: &UiPreferences) -> UiPatch {
         material: changed(&previous.style().material, &next.style().material),
         backdrop: changed(&previous.style().backdrop, &next.style().backdrop),
         panes: changed(&previous.style().panes, &next.style().panes),
+        language: changed(&previous.language, &next.language)
+            .map(|language| language.unwrap_or(UiLanguage::System)),
         ..UiPatch::default()
     }
 }
@@ -305,6 +309,7 @@ impl RuntimeService {
                 "panel_width": preferences.panel_width,
                 "chat_width": preferences.chat_width,
             },
+            "language": preferences.language.unwrap_or(UiLanguage::System).id(),
             "modules": modules,
             "module_profile": snapshot.selected_profile_id,
             "module_profiles": profiles,
@@ -327,7 +332,7 @@ impl RuntimeService {
                 "Colors must stay legible. Text below 4.5:1 contrast on its background is rejected, and nothing changes.",
                 "The approval prompt uses fixed colors and cannot be hidden, moved, or restyled.",
                 "Modules change what is shown. They never grant permissions, and this tool cannot change permissions.",
-                "Interface text cannot be changed.",
+                "The language of the interface can be chosen. Its text cannot be changed.",
             ],
         }))
     }

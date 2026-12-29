@@ -13,6 +13,7 @@ use argentum_domain::{helpers::HELPERS_CAPABILITY, UI_PANEL_WIDTH_RANGE, UI_SIDE
 
 use crate::{
     market::ENGINE,
+    say::{self, Language, Said},
     words::{rank, terms},
 };
 use argentum_domain::{
@@ -25,8 +26,8 @@ use argentum_domain::{
         WRITE_BYTES_MIN,
     },
     usage_settings::MAX_CURRENCY_CHARS,
-    UiBackdrop, UiDensity, UiMaterial, UiPanelSide, UiPanes, UiPatch, UiPreferences, UiPreset,
-    UI_CHAT_WIDTH_RANGE, UI_FONT_PERCENT_RANGE, UI_PRESETS, UI_RADIUS_PERCENT_RANGE,
+    UiBackdrop, UiDensity, UiLanguage, UiMaterial, UiPanelSide, UiPanes, UiPatch, UiPreferences,
+    UiPreset, UI_CHAT_WIDTH_RANGE, UI_FONT_PERCENT_RANGE, UI_PRESETS, UI_RADIUS_PERCENT_RANGE,
 };
 
 /// A page, or a page inside one.
@@ -100,38 +101,42 @@ impl Place {
         Self::ToolLimits,
     ];
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::General => "General",
-            Self::Appearance => "Appearance",
-            Self::Models => "Models",
-            Self::Agent => "Agent",
-            Self::Permissions => "Permissions",
-            Self::Usage => "Usage and limits",
-            Self::Devices => "Devices",
-            Self::Projects => "Projects",
-            Self::BringIn => "Bring in from another app",
-            Self::Changes => "Recent changes",
-            Self::Diagnostics => "Diagnostics",
-            Self::About => "About",
-            Self::YourTheme => "Your theme",
-            Self::Shown => "What is shown",
-            Self::Widgets => "Widgets",
-            Self::Provider => "Provider",
-            Self::AddProvider => "Add a provider",
-            Self::LocalModels => "Local models",
-            Self::Instructions => "Instructions",
-            Self::Memory => "Memory",
-            Self::Corrections => "Corrections",
-            Self::Checks => "Checks",
-            Self::Hooks => "Hooks",
-            Self::Voice => "Voice",
-            Self::Tools => "Every tool",
-            Self::Approvals => "Always allowed",
-            Self::Sources => "Usage sources",
-            Self::Prices => "Prices",
-            Self::ToolLimits => "Tool limits",
-        }
+    pub fn label(self) -> &'static str {
+        self.name().now()
+    }
+
+    const fn name(self) -> Said {
+        Said::new(match self {
+            Self::General => said!("General"),
+            Self::Appearance => said!("Appearance"),
+            Self::Models => said!("Models"),
+            Self::Agent => said!("Agent"),
+            Self::Permissions => said!("Permissions"),
+            Self::Usage => said!("Usage and limits"),
+            Self::Devices => said!("Devices"),
+            Self::Projects => said!("Projects"),
+            Self::BringIn => said!("Bring in from another app"),
+            Self::Changes => said!("Recent changes"),
+            Self::Diagnostics => said!("Diagnostics"),
+            Self::About => said!("About"),
+            Self::YourTheme => said!("Your theme"),
+            Self::Shown => said!("What is shown"),
+            Self::Widgets => said!("Widgets"),
+            Self::Provider => said!("Provider"),
+            Self::AddProvider => said!("Add a provider"),
+            Self::LocalModels => said!("Local models"),
+            Self::Instructions => said!("Instructions"),
+            Self::Memory => said!("Memory"),
+            Self::Corrections => said!("Corrections"),
+            Self::Checks => said!("Checks"),
+            Self::Hooks => said!("Hooks"),
+            Self::Voice => said!("Voice"),
+            Self::Tools => said!("Every tool"),
+            Self::Approvals => said!("Always allowed"),
+            Self::Sources => said!("Usage sources"),
+            Self::Prices => said!("Prices"),
+            Self::ToolLimits => said!("Tool limits"),
+        })
     }
 
     pub const fn parent(self) -> Option<Self> {
@@ -180,38 +185,38 @@ impl Place {
     }
 
     /// Other words people look for.
-    pub const fn words(self) -> &'static str {
-        match self {
-            Self::General => "updates version start",
-            Self::Appearance => "theme look colors colours dark light",
-            Self::Models => "provider ai llm",
-            Self::Agent => "behaviour skills",
-            Self::Permissions => "approvals security access mode",
-            Self::Usage => "cost money tokens budget spend",
-            Self::Devices => "phone android remote pair",
-            Self::Projects => "folder workspace directory open",
-            Self::BringIn => "import claude code codex opencode mcp skills",
-            Self::Changes => "undo history who changed",
-            Self::Diagnostics => "logs startup export session problem",
-            Self::About => "version licence license notices source",
-            Self::YourTheme => "colour color accent background custom",
-            Self::Shown => "hide show panels status bar plan modules layout",
-            Self::Widgets => "cards sidebar figures numbers charts agent made",
-            Self::Provider => "key address context balance",
-            Self::AddProvider => "api key openai anthropic gemini mistral custom endpoint",
-            Self::LocalModels => "llama.cpp gguf gpu offline hugging face engine",
-            Self::Instructions => "agents.md rules prompt",
-            Self::Memory => "notes remember facts",
-            Self::Corrections => "learn mistakes",
-            Self::Checks => "tests clippy verification verify evidence",
-            Self::Hooks => "own commands scripts before after tool format lint automation",
-            Self::Voice => "speak read aloud listen speech speed pitch",
-            Self::Tools => "files commands network git switch off",
-            Self::Approvals => "revoke standing remembered grants",
-            Self::Sources => "limits quota address team gateway",
-            Self::Prices => "cost per million tokens",
-            Self::ToolLimits => "lines read write search files size",
-        }
+    pub const fn words(self) -> Said {
+        Said::new(match self {
+            Self::General => said!("updates version start"),
+            Self::Appearance => said!("theme look colors colours dark light"),
+            Self::Models => said!("provider ai llm"),
+            Self::Agent => said!("behaviour skills"),
+            Self::Permissions => said!("approvals security access mode"),
+            Self::Usage => said!("cost money tokens budget spend"),
+            Self::Devices => said!("phone android remote pair"),
+            Self::Projects => said!("folder workspace directory open"),
+            Self::BringIn => said!("import claude code codex opencode mcp skills"),
+            Self::Changes => said!("undo history who changed"),
+            Self::Diagnostics => said!("logs startup export session problem"),
+            Self::About => said!("version licence license notices source"),
+            Self::YourTheme => said!("colour color accent background custom"),
+            Self::Shown => said!("hide show panels status bar plan modules layout"),
+            Self::Widgets => said!("cards sidebar figures numbers charts agent made"),
+            Self::Provider => said!("key address context balance"),
+            Self::AddProvider => said!("api key openai anthropic gemini mistral custom endpoint"),
+            Self::LocalModels => said!("llama.cpp gguf gpu offline hugging face engine"),
+            Self::Instructions => said!("agents.md rules prompt"),
+            Self::Memory => said!("notes remember facts"),
+            Self::Corrections => said!("learn mistakes"),
+            Self::Checks => said!("tests clippy verification verify evidence"),
+            Self::Hooks => said!("own commands scripts before after tool format lint automation"),
+            Self::Voice => said!("speak read aloud listen speech speed pitch"),
+            Self::Tools => said!("files commands network git switch off"),
+            Self::Approvals => said!("revoke standing remembered grants"),
+            Self::Sources => said!("limits quota address team gateway"),
+            Self::Prices => said!("cost per million tokens"),
+            Self::ToolLimits => said!("lines read write search files size"),
+        })
     }
 }
 
@@ -303,12 +308,12 @@ pub enum Reach {
 pub struct Setting {
     pub id: &'static str,
     pub place: Place,
-    pub group: &'static str,
-    pub label: &'static str,
+    pub group: Said,
+    pub label: Said,
     /// Other words people look for.
-    pub words: &'static str,
+    pub words: Said,
     /// Only where a wrong choice costs money or sends data out.
-    pub note: &'static str,
+    pub note: Said,
     pub kind: Kind,
     pub who: Who,
     pub reach: Reach,
@@ -327,10 +332,10 @@ const fn setting(
     Setting {
         id,
         place,
-        group,
-        label,
-        words,
-        note: "",
+        group: Said::new(group),
+        label: Said::new(label),
+        words: Said::new(words),
+        note: Said::new(""),
         kind,
         who: Who::Agent,
         reach: Reach::Computer,
@@ -340,7 +345,10 @@ const fn setting(
 
 impl Setting {
     const fn note(self, note: &'static str) -> Self {
-        Self { note, ..self }
+        Self {
+            note: Said::new(note),
+            ..self
+        }
     }
 
     const fn owner(self) -> Self {
@@ -381,7 +389,7 @@ const fn from_model(min: i64, max: i64, step: i64, unit: Unit) -> Kind {
         max,
         step,
         unit,
-        empty: Some("From the model"),
+        empty: Some(said!("From the model")),
     }
 }
 
@@ -403,13 +411,29 @@ const SW: Kind = Kind::Switch;
 /// The project is in a Git repository.
 pub const GIT: &str = "project.git";
 /// What the text says under the question whether a worktree goes.
-pub const REMOVES_FOLDER: &str = "The branch and its changes stay. Files that Git ignores, such as installed packages, are deleted.";
+pub const REMOVES_FOLDER: &str = said!("The branch and its changes stay. Files that Git ignores, such as installed packages, are deleted.");
 
 use Place::{
-    Agent, Appearance, Devices, LocalModels, Models, Projects, Shown, ToolLimits, Usage, Voice,
+    Agent, Appearance, Devices, General, LocalModels, Models, Projects, Shown, ToolLimits, Usage,
+    Voice,
 };
 
 pub const SETTINGS: &[Setting] = &[
+    // General
+    setting(
+        "look.language",
+        General,
+        "",
+        "Language",
+        // Whoever cannot read the language that is chosen searches in another.
+        "translation english deutsch sprache russian \u{440}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439} \u{44f}\u{437}\u{44b}\u{43a}",
+        Kind::Choice(&[
+            ("system", "System"),
+            ("en", Language::English.own_name()),
+            ("de", Language::German.own_name()),
+            ("ru", Language::Russian.own_name()),
+        ]),
+    ),
     // Appearance
     setting(
         "look.theme",
@@ -1153,27 +1177,35 @@ impl Setting {
     /// A value in words, as rows and the list of changes show it.
     pub fn show(&self, value: &Value) -> String {
         if self.is_font() && *value == self.default() {
-            return "Recommended".to_owned();
+            return tr!("Recommended").to_owned();
         }
         match (self.kind, value) {
-            (_, Value::On(on)) => if *on { "On" } else { "Off" }.to_owned(),
-            (Kind::Choice(choices), Value::Is(word)) => choices
-                .iter()
-                .find(|(known, _)| known == word)
-                .map_or_else(|| word.clone(), |(_, label)| (*label).to_owned()),
+            (_, Value::On(on)) => if *on { tr!("On") } else { tr!("Off") }.to_owned(),
+            (Kind::Choice(choices), Value::Is(word)) => {
+                choices.iter().find(|(known, _)| known == word).map_or_else(
+                    || word.clone(),
+                    |(_, label)| match self.id {
+                        // "Silver" is one theme in every language.
+                        "look.theme" => (*label).to_owned(),
+                        _ => say::look(label).to_owned(),
+                    },
+                )
+            }
             (Kind::Pick { empty }, Value::Is(name)) if name.is_empty() => {
-                empty.unwrap_or("None").to_owned()
+                empty.map_or(tr!("None"), say::text).to_owned()
             }
             (Kind::Text { example }, Value::Is(text)) if text.is_empty() => {
                 if example.starts_with("From") {
-                    example
+                    say::text(example)
                 } else {
-                    "None"
+                    tr!("None")
                 }
                 .to_owned()
             }
             (_, Value::Is(name)) => name.clone(),
-            (Kind::Amount { empty, .. }, Value::Amount(None)) => empty.unwrap_or("").to_owned(),
+            (Kind::Amount { empty, .. }, Value::Amount(None)) => {
+                empty.map_or("", say::text).to_owned()
+            }
             (Kind::Amount { unit, .. }, Value::Amount(Some(amount))) => unit.show(*amount),
             (_, Value::Amount(amount)) => amount.map_or_else(String::new, |n| n.to_string()),
         }
@@ -1197,47 +1229,43 @@ impl Setting {
 
 /// 12,500: digits in groups of three.
 pub fn grouped(number: i64) -> String {
-    let digits = number.unsigned_abs().to_string();
-    let mut text = String::new();
+    let digits = say::whole(number.unsigned_abs());
     if number < 0 {
-        text.push('\u{2212}');
+        return format!("\u{2212}{digits}");
     }
-    for (ix, digit) in digits.chars().enumerate() {
-        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
+    digits
 }
 
 impl Unit {
     pub fn show(self, amount: i64) -> String {
         match self {
             Self::Percent => format!("{amount}%"),
-            Self::Pixels => format!("{amount} px"),
+            Self::Pixels => tr!("{amount} px", amount),
             Self::Tokens if amount >= 1_000_000 && amount % 100_000 == 0 => {
                 let (whole, part) = (amount / 1_000_000, amount % 1_000_000 / 100_000);
                 if part == 0 {
-                    format!("{} million", grouped(whole))
+                    tr!("{amount} million", amount = grouped(whole))
                 } else {
-                    format!("{}.{part} million", grouped(whole))
+                    tr!(
+                        "{amount} million",
+                        amount = say::tenth(whole as u64, part as u64)
+                    )
                 }
             }
             Self::Tokens => grouped(amount),
             Self::Minutes => match (amount / 1440, amount % 1440 / 60, amount % 60) {
-                (0, 0, minutes) => format!("{minutes} min"),
-                (0, hours, 0) => format!("{hours} h"),
-                (0, hours, minutes) => format!("{hours} h {minutes} min"),
-                (days, 0, 0) => format!("{days} d"),
-                (days, hours, _) => format!("{days} d {hours} h"),
+                (0, 0, minutes) => tr!("{minutes} min", minutes),
+                (0, hours, 0) => tr!("{hours} h", hours),
+                (0, hours, minutes) => tr!("{hours} h {minutes} min", hours, minutes),
+                (days, 0, 0) => tr!("{days} d", days),
+                (days, hours, _) => tr!("{days} d {hours} h", days, hours),
             },
             Self::Lines | Self::Files | Self::Count => grouped(amount),
             Self::Kilobytes if amount >= 1024 && amount % 1024 == 0 => {
-                format!("{} MB", amount / 1024)
+                tr!("{amount} MB", amount = amount / 1024)
             }
-            Self::Kilobytes => format!("{amount} KB"),
-            Self::Step if amount == 0 => "Normal".to_owned(),
+            Self::Kilobytes => tr!("{amount} KB", amount),
+            Self::Step if amount == 0 => tr!("Normal").to_owned(),
             Self::Step if amount > 0 => format!("+{amount}"),
             Self::Step => format!("\u{2212}{}", -amount),
         }
@@ -1251,23 +1279,32 @@ impl Unit {
             .chars()
             .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | ' ' | '\u{a0}'))
             .collect();
-        let unit = typed[digits.len()..].trim();
+        let unit = typed[digits.len()..].trim().trim_end_matches('.');
         // A comma before three digits groups them. Before one or two it is a point.
         let mut number = digits.replace([' ', '\u{a0}'], "");
+        if say::language() == say::Language::German {
+            // And there a point does.
+            number = match number.rsplit_once('.') {
+                Some((_, after)) if after.len() == 3 => number.replace('.', ""),
+                _ => number,
+            };
+        }
         if let Some((_, after)) = number.rsplit_once(',') {
             number = number.replace(',', if after.len() == 3 { "" } else { "." });
         }
         let number: f64 = number.parse().ok()?;
+        // The words of every language count in every language.
         let times = match (self, unit) {
             (_, "") => 1.,
-            (Self::Percent, "%") | (Self::Pixels, "px") => 1.,
+            (Self::Percent, "%") | (Self::Pixels, "px" | "\u{43f}\u{438}\u{43a}\u{441}") => 1.,
             (Self::Tokens | Self::Lines | Self::Files | Self::Count, "k") => 1e3,
-            (Self::Tokens, "m" | "million") => 1e6,
-            (Self::Minutes, "m" | "min" | "minutes") => 1.,
-            (Self::Minutes, "h" | "hour" | "hours") => 60.,
-            (Self::Minutes, "d" | "day" | "days") => 1440.,
-            (Self::Kilobytes, "kb" | "k") => 1.,
-            (Self::Kilobytes, "mb" | "m") => 1024.,
+            (Self::Tokens, "tsd" | "\u{442}\u{44b}\u{441}") => 1e3,
+            (Self::Tokens, "m" | "million" | "mio" | "\u{43c}\u{43b}\u{43d}") => 1e6,
+            (Self::Minutes, "m" | "min" | "minutes" | "\u{43c}\u{438}\u{43d}") => 1.,
+            (Self::Minutes, "h" | "hour" | "hours" | "std" | "\u{447}") => 60.,
+            (Self::Minutes, "d" | "day" | "days" | "t" | "\u{434}") => 1440.,
+            (Self::Kilobytes, "kb" | "k" | "\u{43a}\u{431}") => 1.,
+            (Self::Kilobytes, "mb" | "m" | "\u{43c}\u{431}") => 1024.,
             _ => return None,
         };
         let number = (number * times).round();
@@ -1321,6 +1358,7 @@ pub fn read_look(look: &UiPreferences, id: &str) -> Value {
         "look.panels" => Value::is(look.style().material.id()),
         "look.background" => Value::is(look.style().backdrop.id()),
         "look.panes" => Value::is(look.style().panes.id()),
+        "look.language" => Value::is(look.language.unwrap_or(UiLanguage::System).id()),
         "look.calm" => Value::On(look.reduced_motion),
         _ => Value::is(""),
     }
@@ -1360,6 +1398,7 @@ pub fn look_patch(id: &str, value: &Value) -> Option<UiPatch> {
         "look.panels" => patch.material = Some(UiMaterial::from_id(value.word())?),
         "look.background" => patch.backdrop = Some(UiBackdrop::from_id(value.word())?),
         "look.panes" => patch.panes = Some(UiPanes::from_id(value.word())?),
+        "look.language" => patch.language = Some(UiLanguage::from_id(value.word())?),
         "look.calm" => patch.reduced_motion = Some(value.on()),
         _ => return None,
     }
@@ -1412,6 +1451,9 @@ pub fn look_change(from: &UiPreferences, to: &UiPreferences) -> Option<UiPatch> 
     if was.panes != is.panes {
         patch.panes = Some(is.panes);
     }
+    if from.language != to.language {
+        patch.language = Some(to.language.unwrap_or(UiLanguage::System));
+    }
     (patch != UiPatch::default()).then_some(patch)
 }
 
@@ -1431,9 +1473,28 @@ pub enum By {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Before {
+enum State {
     Value(&'static str, Value),
     Theme(Worn),
+}
+
+impl State {
+    /// In words, as they are now.
+    fn show(&self) -> String {
+        match self {
+            Self::Value(id, value) => find(id).map_or_else(String::new, |one| one.show(value)),
+            Self::Theme(worn) => worn.name(),
+        }
+    }
+
+    /// Whether both are about the same setting.
+    fn is_of(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Value(one, _), Self::Value(other, _)) => one == other,
+            (Self::Theme(_), Self::Theme(_)) => true,
+            _ => false,
+        }
+    }
 }
 
 /// The theme, the colours changed in it and the style chosen instead of its own.
@@ -1457,6 +1518,16 @@ impl Worn {
         }
     }
 
+    /// The name of the theme, or "Yours" when its colours were changed.
+    fn name(&self) -> String {
+        if self.colors.is_empty() {
+            find("look.theme")
+                .map_or_else(String::new, |theme| theme.show(&Value::is(&self.preset)))
+        } else {
+            tr!("Yours").to_owned()
+        }
+    }
+
     fn patch(self) -> UiPatch {
         let all = self.colors.into_iter();
         UiPatch {
@@ -1476,11 +1547,26 @@ const STYLE: [&str; 3] = ["look.panels", "look.background", "look.panes"];
 /// One change, newest last.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
-    pub what: String,
-    pub from: String,
-    pub to: String,
     pub by: By,
-    before: Before,
+    before: State,
+    after: State,
+}
+
+impl Change {
+    pub fn what(&self) -> &'static str {
+        match &self.before {
+            State::Value(id, _) => find(id).map_or("", |setting| setting.label.now()),
+            State::Theme(_) => tr!("Theme"),
+        }
+    }
+
+    pub fn from(&self) -> String {
+        self.before.show()
+    }
+
+    pub fn to(&self) -> String {
+        self.after.show()
+    }
 }
 
 const KEPT_CHANGES: usize = 100;
@@ -1548,12 +1634,11 @@ impl Book {
         by: By,
     ) {
         if let Some(look) = look {
-            let name = self.theme_name();
             let before = std::mem::replace(&mut self.look, look.clone());
             if !self.read.insert("look") {
                 if before.preset != look.preset || before.colors != look.colors {
-                    let now = self.theme_name();
-                    self.adopted("Theme", name, now, by, Before::Theme(Worn::of(&before)));
+                    let after = State::Theme(Worn::of(&self.look));
+                    self.adopted(by, State::Theme(Worn::of(&before)), after);
                 }
                 let other = before.preset != look.preset;
                 let all = SETTINGS.iter().filter(|setting| {
@@ -1566,9 +1651,9 @@ impl Book {
                     let old = read_look(&before, setting.id);
                     let new = self.get(setting.id);
                     if old != new {
-                        let (from, to) = (setting.show(&old), setting.show(&new));
-                        let before = Before::Value(setting.id, old);
-                        self.adopted(setting.label, from, to, by, before);
+                        let (old, new) =
+                            (State::Value(setting.id, old), State::Value(setting.id, new));
+                        self.adopted(by, old, new);
                     }
                 }
             }
@@ -1585,28 +1670,20 @@ impl Book {
             // Shown as it is stored, also when it could not be chosen here.
             self.values.insert(setting.id, value.clone());
             if !first {
-                let (from, to) = (setting.show(&old), setting.show(&value));
-                self.adopted(setting.label, from, to, by, Before::Value(setting.id, old));
+                let (old, new) = (
+                    State::Value(setting.id, old),
+                    State::Value(setting.id, value),
+                );
+                self.adopted(by, old, new);
             }
         }
     }
 
-    fn adopted(&mut self, what: &str, from: String, to: String, by: By, before: Before) {
-        let taken_back = self
-            .changes
-            .iter()
-            .rposition(|change| match &change.before {
-                Before::Value(id, value) => {
-                    matches!(before, Before::Value(other, _) if other == *id)
-                        && self.get(id) == *value
-                }
-                Before::Theme(worn) => {
-                    matches!(before, Before::Theme(_)) && *worn == Worn::of(&self.look)
-                }
-            });
-        match taken_back {
+    fn adopted(&mut self, by: By, before: State, after: State) {
+        let back = |change: &Change| change.before == after;
+        match self.changes.iter().rposition(back) {
             Some(ix) => drop(self.changes.remove(ix)),
-            None => self.note(what.to_owned(), from, to, by, before),
+            None => self.note(by, before, after),
         }
     }
 
@@ -1656,26 +1733,20 @@ impl Book {
         if old == value && !(id == "look.theme" && !self.look.colors.is_empty()) {
             return Ok(());
         }
-        let before = if id == "look.theme" {
-            Before::Theme(Worn::of(&self.look))
-        } else {
-            Before::Value(setting.id, old.clone())
+        let state = |book: &Self| match setting.id {
+            "look.theme" => State::Theme(Worn::of(&book.look)),
+            id => State::Value(id, book.get(id)),
         };
-        let from = if id == "look.theme" {
-            self.theme_name()
-        } else {
-            setting.show(&old)
-        };
+        let before = state(self);
         self.put(setting, value)?;
-        let to = setting.show(&self.get(id));
-        self.note(setting.label.to_owned(), from, to, by, before);
+        let after = state(self);
+        self.note(by, before, after);
         Ok(())
     }
 
     /// Changes colours of the theme, all or none.
     pub fn set_colors(&mut self, colors: BTreeMap<String, String>, by: By) -> Result<(), Refused> {
-        let before = Before::Theme(Worn::of(&self.look));
-        let from = self.theme_name();
+        let before = State::Theme(Worn::of(&self.look));
         self.look = self
             .look
             .with_patch(&UiPatch {
@@ -1686,7 +1757,7 @@ impl Book {
                 ..UiPatch::default()
             })
             .map_err(|_| Refused::Contrast)?;
-        self.note("Theme".to_owned(), from, self.theme_name(), by, before);
+        self.note(by, before, State::Theme(Worn::of(&self.look)));
         Ok(())
     }
 
@@ -1704,51 +1775,20 @@ impl Book {
 
     /// The name of the theme, or "Yours" when its colours were changed.
     pub fn theme_name(&self) -> String {
-        if self.look.colors.is_empty() {
-            find("look.theme").map_or_else(String::new, |theme| {
-                theme.show(&Value::is(&self.look.preset))
-            })
-        } else {
-            "Yours".to_owned()
-        }
+        Worn::of(&self.look).name()
     }
 
     /// Moving a slider is one change, from where it began to where it ended.
-    fn note(&mut self, what: String, from: String, to: String, by: By, before: Before) {
-        let same = |last: &Change| {
-            last.by == by
-                && match (&last.before, &before) {
-                    (Before::Value(a, _), Before::Value(b, _)) => a == b,
-                    (Before::Theme(_), Before::Theme(_)) => true,
-                    _ => false,
-                }
-        };
-        if let Some(last) = self.changes.last_mut().filter(|last| same(last)) {
-            let back = match &last.before {
-                Before::Value(id, value) => {
-                    let value = value.clone();
-                    let id = *id;
-                    last.to = to;
-                    self.get(id) == value
-                }
-                Before::Theme(worn) => {
-                    let back = *worn == Worn::of(&self.look);
-                    last.to = to;
-                    back
-                }
-            };
-            if back {
+    fn note(&mut self, by: By, before: State, after: State) {
+        let same = |last: &&mut Change| last.by == by && last.before.is_of(&before);
+        if let Some(last) = self.changes.last_mut().filter(same) {
+            last.after = after;
+            if last.before == last.after {
                 self.changes.pop();
             }
             return;
         }
-        self.changes.push(Change {
-            what,
-            from,
-            to,
-            by,
-            before,
-        });
+        self.changes.push(Change { by, before, after });
         if self.changes.len() > KEPT_CHANGES {
             self.changes.remove(0);
         }
@@ -1759,10 +1799,10 @@ impl Book {
     pub fn undo(&mut self, ix: usize) -> Result<(), Refused> {
         let change = self.changes.get(ix).cloned().ok_or(Refused::Unknown)?;
         match change.before {
-            Before::Value(id, value) => {
+            State::Value(id, value) => {
                 self.put(find(id).ok_or(Refused::Unknown)?, value)?;
             }
-            Before::Theme(worn) => {
+            State::Theme(worn) => {
                 self.look = self
                     .look
                     .with_patch(&worn.patch())
@@ -1811,7 +1851,10 @@ pub fn search(text: &str, book: &Book) -> Vec<Hit> {
         if *place == Place::Provider || !book.has_place(*place) {
             continue;
         }
-        if let Some(rank) = rank(place.label(), place.words()) {
+        if let Some(rank) = rank(
+            place.label(),
+            &format!("{} {}", place.name().both(), place.words().both()),
+        ) {
             found.push((rank, ix, Hit::Place(*place)));
         }
     }
@@ -1820,13 +1863,14 @@ pub fn search(text: &str, book: &Book) -> Vec<Hit> {
             continue;
         }
         let around = format!(
-            "{} {} {} {}",
-            setting.words,
-            setting.group,
-            setting.place.label(),
-            setting.place.page().label()
+            "{} {} {} {} {}",
+            setting.label.english(),
+            setting.words.both(),
+            setting.group.both(),
+            setting.place.name().both(),
+            setting.place.page().name().both()
         );
-        if let Some(rank) = rank(setting.label, &around) {
+        if let Some(rank) = rank(setting.label.now(), &around) {
             found.push((rank, 100 + ix, Hit::Setting(setting)));
         }
     }
@@ -1867,7 +1911,7 @@ mod tests {
                 setting.id
             );
             assert_eq!(setting.takes(&setting.default()), Ok(()), "{}", setting.id);
-            assert!(!setting.label.ends_with('.') && !setting.label.is_empty());
+            assert!(!setting.label.english().ends_with('.') && !setting.label.english().is_empty());
             let same = |other: &&Setting| {
                 other.place == setting.place
                     && other.group == setting.group
@@ -1955,7 +1999,7 @@ mod tests {
         book.set("look.theme", Value::is("silver"), By::Agent)
             .unwrap();
         let change = &book.changes()[0];
-        assert_eq!((change.from.as_str(), change.to.as_str()), ("100%", "115%"));
+        assert_eq!((change.from(), change.to()), ("100%".into(), "115%".into()));
         book.undo(0).unwrap();
         assert_eq!(book.get("look.text-size").amount(), Some(100));
         assert_eq!(book.get("look.theme").word(), "silver");
@@ -2023,18 +2067,71 @@ mod tests {
         assert_eq!(show("usage.run-tokens", Some(12_500)), "12,500");
         assert_eq!(show("usage.run-minutes", Some(120)), "2 h");
         assert_eq!(show("tools.read-lines", None), "From the model");
-        // What is shown can be typed again.
-        for setting in SETTINGS {
-            if let Kind::Amount { min, max, step, .. } = setting.kind {
-                for amount in [min, min + step, max] {
-                    let value = Value::Amount(Some(amount));
-                    let shown = setting.show(&value);
-                    if shown != "Normal" && !shown.contains(" h ") {
-                        assert_eq!(setting.read(&shown), Ok(value), "{shown}");
+        // What is shown can be typed again, and so can the examples.
+        for language in say::Language::ALL {
+            say::speak_here(Some(language));
+            for setting in SETTINGS {
+                match setting.kind {
+                    Kind::Amount { min, max, step, .. } => {
+                        for amount in [min, min + step, max] {
+                            let value = Value::Amount(Some(amount));
+                            let shown = setting.show(&value);
+                            let parts = tr!("{hours} h {minutes} min", hours = "", minutes = "");
+                            let several = parts.split(' ').all(|part| shown.contains(part));
+                            if shown != tr!("Normal") && !several {
+                                assert_eq!(setting.read(&shown), Ok(value), "{shown}");
+                            }
+                        }
                     }
+                    Kind::Text { example } if !example.starts_with("From") => {
+                        let example = say::look(example);
+                        assert!(setting.read(example).is_ok(), "{}: {example}", setting.id);
+                    }
+                    _ => {}
                 }
             }
         }
+        say::speak_here(None);
+    }
+
+    #[test]
+    fn a_language_is_a_setting_like_the_others() {
+        let mut book = Book::default();
+        book.set("look.language", Value::is("ru"), By::Agent)
+            .unwrap();
+        assert_eq!(book.look().language, Some(UiLanguage::Russian));
+        // A theme and a change of its colours leave it alone.
+        book.set("look.theme", Value::is("ember"), By::Owner)
+            .unwrap();
+        assert_eq!(book.look().language, Some(UiLanguage::Russian));
+        // The list of changes speaks the language of the window, whenever they were made.
+        let said = |book: &Book| {
+            let change = &book.changes()[0];
+            (change.what(), change.from(), change.to())
+        };
+        assert_eq!(
+            said(&book),
+            (
+                "Language",
+                "System".into(),
+                "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}".into()
+            )
+        );
+        say::speak_here(Some(say::Language::German));
+        assert_eq!(
+            said(&book),
+            (
+                "Sprache",
+                "System".into(),
+                "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}".into()
+            )
+        );
+        say::speak_here(None);
+        book.undo(0).unwrap();
+        assert_eq!(book.look().language, None);
+        assert!(book
+            .set("look.language", Value::is("fr"), By::Owner)
+            .is_err());
     }
 
     #[test]
@@ -2055,11 +2152,7 @@ mod tests {
             look.colors.insert(token.into(), color.into());
         }
         book.adopt(Some(&look), stored(2_000_000), By::Agent);
-        let seen: Vec<_> = book
-            .changes()
-            .iter()
-            .map(|c| (c.what.as_str(), c.by))
-            .collect();
+        let seen: Vec<_> = book.changes().iter().map(|c| (c.what(), c.by)).collect();
         assert_eq!(seen, [("Theme", By::Agent), ("Text size", By::Agent)]);
         book.undo(1).unwrap();
         assert_eq!(book.look().font_percent, 100);
@@ -2076,7 +2169,7 @@ mod tests {
         assert_eq!(book.changes().len(), 3);
         book.adopt(None, stored(2_000_000), By::Elsewhere);
         assert_eq!(book.changes().len(), 2);
-        assert_eq!(book.changes()[1].what, "Summarize older messages at");
+        assert_eq!(book.changes()[1].what(), "Summarize older messages at");
     }
 
     #[test]

@@ -202,7 +202,7 @@ impl Settings {
         div()
             .id("first-start")
             .role(Role::Group)
-            .named("Set up Argentum")
+            .named(tr!("Set up Argentum"))
             .relative()
             .size_full()
             .flex()
@@ -246,7 +246,7 @@ impl Settings {
                             div()
                                 .text_size(look.size(14.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Argentum"),
+                                .child(tr!("Argentum")),
                         )
                     })
                     .child(div().flex_1())
@@ -285,11 +285,11 @@ impl Settings {
         let on = cx.listener(|this, _, window, cx| this.first_on(window, cx));
         let ready = first.is_answered(&self.known) || self.model_comes(first.step(), cx);
         let act = if first.is_last() {
-            main_button("first-on", "Start", cx).on_click(on)
+            main_button("first-on", tr!("Start"), cx).on_click(on)
         } else if ready {
-            main_button("first-on", "Continue", cx).on_click(on)
+            main_button("first-on", tr!("Continue"), cx).on_click(on)
         } else {
-            button("first-on", "Skip", cx)
+            button("first-on", tr!("Skip"), cx)
                 .h(look.space(34.))
                 .px(px(16.))
                 .on_click(on)
@@ -305,17 +305,19 @@ impl Settings {
             .flex()
             .items_center()
             .child(div().flex_1().flex().when(at > 0, |side| {
-                side.child(self.quiet("first-back", "Back", cx, |this, window, cx| {
-                    this.first_back(window, cx)
-                }))
+                side.child(
+                    self.quiet("first-back", tr!("Back"), cx, |this, window, cx| {
+                        this.first_back(window, cx)
+                    }),
+                )
             }))
             // How many there are is known once the folder is open.
             .children(first.may_go_on().then(|| {
                 div()
                     .id("first-steps")
                     .role(Role::ProgressIndicator)
-                    .named("Steps")
-                    .aria_value(format!("{} of {count}", at + 1))
+                    .named(tr!("Steps"))
+                    .aria_value(tr!("{at} of {count}", at = at + 1, count))
                     .flex()
                     .gap(px(6.))
                     .children((0..count).map(|ix| {
@@ -343,7 +345,7 @@ impl Settings {
         match folder {
             Folder::Opening => rows.push(
                 row(
-                    name("Opening the folder", None, cx),
+                    name(tr!("Opening the folder"), None, cx),
                     live_dot("opening", cx),
                     cx,
                 )
@@ -352,7 +354,7 @@ impl Settings {
             Folder::Here { name: called, path } => rows.push(
                 row(
                     self.marked("folder", called.clone(), Some(path.clone().into()), cx),
-                    self.press("other-folder", "Change", cx, |_, _, cx| {
+                    self.press("other-folder", tr!("Change"), cx, |_, _, cx| {
                         cx.emit(SettingsEvent::Project(None))
                     }),
                     cx,
@@ -362,7 +364,7 @@ impl Settings {
             Folder::Wanted | Folder::Not(_) => {
                 rows.push(self.way(
                     "folder",
-                    "Open a project folder",
+                    tr!("Open a project folder"),
                     None,
                     |_, _, cx| cx.emit(SettingsEvent::Project(None)),
                     cx,
@@ -370,7 +372,7 @@ impl Settings {
                 if let Some(path) = &self.new_folder {
                     rows.push(self.way(
                         "plus",
-                        "Start in a new folder",
+                        tr!("Start in a new folder"),
                         Some(path.clone()),
                         |_, _, cx| cx.emit(SettingsEvent::NewFolder),
                         cx,
@@ -445,7 +447,7 @@ impl Settings {
                 .text_size(look.size(13.))
                 .text_color(look.text_2)
                 .child(icon("check", look.text_2))
-                .child("Connected");
+                .child(tr!("Connected"));
             let mark = provider_icon(&profile.endpoint, profile.kind);
             let label = self.marked(mark, profile.label.clone(), None, cx);
             let mut rows = vec![row(label, done, cx).into_any_element()];
@@ -456,9 +458,11 @@ impl Settings {
                     div()
                         .pt(px(12.))
                         .flex()
-                        .child(self.quiet(OTHERS, "Connect another", cx, |this, _, cx| {
-                            this.fold(OTHERS, cx)
-                        }))
+                        .child(
+                            self.quiet(OTHERS, tr!("Connect another"), cx, |this, _, cx| {
+                                this.fold(OTHERS, cx)
+                            }),
+                        )
                         .into_any_element(),
                 );
                 return body;
@@ -470,8 +474,13 @@ impl Settings {
         }
         let mut rows = Vec::new();
         if self.known.presets.iter().any(|one| one.id == PLAN) && !self.known.has_key(PLAN) {
-            let plan = Some("Uses your Plus or Pro plan".into());
-            let label = self.marked(brand("openai").unwrap_or("server"), "ChatGPT", plan, cx);
+            let plan = Some(tr!("Uses your Plus or Pro plan").into());
+            let label = self.marked(
+                brand("openai").unwrap_or("server"),
+                tr!("ChatGPT"),
+                plan,
+                cx,
+            );
             rows.push(row(label, self.sign_in(PLAN, false, cx), cx).into_any_element());
         }
         rows.extend(self.here_row(cx));
@@ -492,12 +501,12 @@ impl Settings {
             .collect();
         rows.push(self.opens(
             None,
-            "More providers and your own server".into(),
+            tr!("More providers and your own server").into(),
             None,
             cx,
             |this, _, cx| this.fold(PROVIDERS, cx),
         ));
-        body.push(self.section("With a key", rows, cx));
+        body.push(self.section(tr!("With a key"), rows, cx));
         body
     }
 
@@ -529,14 +538,23 @@ impl Settings {
         let part = loading.as_ref().and_then(|one| one.part());
         let detail = match (&loading, part) {
             (Some(one), Some(_)) => {
-                format!("{}, {} of {}", item.name, size(one.done), size(one.total))
+                tr!(
+                    "{name}, {done} of {total}",
+                    name = item.title(),
+                    done = size(one.done),
+                    total = size(one.total)
+                )
             }
-            (Some(one), None) => format!("{}, {}", item.name, one.step.label()),
-            _ if ready => item.name.to_string(),
-            _ => format!("{}, {bytes}. Nothing leaves this computer", item.name),
+            (Some(one), None) => format!("{}, {}", item.title(), one.step.label()),
+            _ if ready => item.title().into_owned(),
+            _ => tr!(
+                "{name}, {bytes}. Nothing leaves this computer",
+                name = item.title(),
+                bytes
+            ),
         };
         let control = if loading.is_some() {
-            self.press("first-cancel", "Cancel", cx, move |this, _, cx| {
+            self.press("first-cancel", tr!("Cancel"), cx, move |this, _, cx| {
                 let orders = this.shelf.update(cx, |shelf, cx| {
                     cx.notify();
                     shelf.cancel(&id)
@@ -549,13 +567,13 @@ impl Settings {
                     live_dot("first-starting", cx).into_any_element()
                 }
                 Start::Asks { .. } => div().into_any_element(),
-                _ => self.press("first-run", "Start", cx, move |this, _, cx| {
+                _ => self.press("first-run", tr!("Start"), cx, move |this, _, cx| {
                     let name = file.clone();
                     this.job(Job::CheckModel { name }, cx);
                 }),
             }
         } else {
-            self.press("first-get", "Download", cx, move |this, _, cx| {
+            self.press("first-get", tr!("Download"), cx, move |this, _, cx| {
                 let orders = this.shelf.update(cx, |shelf, cx| {
                     cx.notify();
                     shelf.get(&id, &variant_id, By::Owner)
@@ -563,7 +581,7 @@ impl Settings {
                 cx.emit(SettingsEvent::Order(orders.unwrap_or_default()));
             })
         };
-        let label = self.marked("cpu", "This computer", Some(detail.into()), cx);
+        let label = self.marked("cpu", tr!("This computer"), Some(detail.into()), cx);
         Some(
             div()
                 .child(row(label, control, cx))
@@ -616,7 +634,7 @@ impl Settings {
         let look = theme(cx).clone();
         let mut rows = vec![self.tiles(4, 62., cx)];
         rows.extend(self.setting_row("look.text-size", cx));
-        rows.push(row(name("Shown", None, cx), self.sets(cx), cx).into_any_element());
+        rows.push(row(name(tr!("Shown"), None, cx), self.sets(cx), cx).into_any_element());
         vec![
             div().h(look.space(2.)).into_any_element(),
             self.section("", rows, cx),
@@ -624,7 +642,7 @@ impl Settings {
     }
 
     /// One of the settings, as its own page shows it.
-    fn setting_row(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn setting_row(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let setting = argentum_view::settings::SETTINGS
             .iter()
             .find(|setting| setting.id == id)?;

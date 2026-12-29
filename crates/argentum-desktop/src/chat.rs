@@ -153,8 +153,8 @@ fn numbered(turn: &Turn, number: usize) -> Option<&(Key, Step)> {
 /// What a step that goes on is about, in a few words.
 fn at_work(step: &Step) -> String {
     match step {
-        Step::Thought { .. } => "Thinking".to_owned(),
-        Step::Said { .. } => "Writing".to_owned(),
+        Step::Thought { .. } => tr!("Thinking").to_owned(),
+        Step::Said { .. } => tr!("Writing").to_owned(),
         Step::Looked(all) => looked_line(all),
         Step::Ran { command, .. } => command.lines().next().unwrap_or_default().to_owned(),
         Step::Edited { path, .. } => path.clone(),
@@ -737,7 +737,7 @@ impl Chat {
     fn copy(&mut self, id: impl Into<SharedString>, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.copied = Some(id.into());
-        cx.emit(ChatEvent::Said("Copied".into()));
+        cx.emit(ChatEvent::Said(tr!("Copied").into()));
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -756,9 +756,11 @@ impl Chat {
         let id = SharedString::from(id);
         let done = self.copied.as_ref() == Some(&id);
         let name = if done { "check" } else { "copy" };
-        icon_button(id.clone(), name, "Copy", cx).on_click(cx.listener(move |this, _, _, cx| {
-            this.copy(id.clone(), text.clone(), cx);
-        }))
+        icon_button(id.clone(), name, tr!("Copy"), cx).on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.copy(id.clone(), text.clone(), cx);
+            },
+        ))
     }
 
     fn toggle(&mut self, turn: usize, step: usize, cx: &mut Context<Self>) {
@@ -906,14 +908,14 @@ impl Chat {
                 .flex_none()
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(pick, cx)))
         };
-        let quote = starts("pick quote", "text-quote", "Quote", Pick::Quote, cx);
+        let quote = starts("pick quote", "text-quote", tr!("Quote"), Pick::Quote, cx);
         let aside = self.asks.then(|| {
             let icon = "message-circle-question";
-            starts("pick aside", icon, "Ask on the side", Pick::Aside, cx)
+            starts("pick aside", icon, tr!("Ask on the side"), Pick::Aside, cx)
         });
-        let new = icon_button("pick new", "square-pen", "Quote in a new chat", cx)
+        let new = icon_button("pick new", "square-pen", tr!("Quote in a new chat"), cx)
             .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::New, cx)));
-        let copy = icon_button("pick copy", "copy", "Copy selected text", cx).on_click(
+        let copy = icon_button("pick copy", "copy", tr!("Copy selected text"), cx).on_click(
             cx.listener(|this, _, _, cx| {
                 if let Some(text) = this.selected_text() {
                     this.copy("selection", text, cx);
@@ -925,7 +927,7 @@ impl Chat {
         let body = div()
             .id("picks")
             .role(Role::Toolbar)
-            .named("Selected text")
+            .named(tr!("Selected text"))
             .p(px(4.))
             .flex()
             .items_center()
@@ -1039,14 +1041,19 @@ impl Chat {
                         .shadow(look.floating())
                         .occlude()
                         .child(
-                            icon_button("latest", "arrow-down", "Go to the latest message", cx)
-                                .size(px(32.))
-                                .rounded_full()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.list.set_follow_mode(FollowMode::Tail);
-                                    this.list.scroll_to_end();
-                                    cx.notify();
-                                })),
+                            icon_button(
+                                "latest",
+                                "arrow-down",
+                                tr!("Go to the latest message"),
+                                cx,
+                            )
+                            .size(px(32.))
+                            .rounded_full()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.list.set_follow_mode(FollowMode::Tail);
+                                this.list.scroll_to_end();
+                                cx.notify();
+                            })),
                         ),
                 ),
         )
@@ -1108,7 +1115,7 @@ impl Chat {
                     .items_center()
                     .gap(px(9.))
                     .child(live_dot("sums up here", cx))
-                    .child("Summarizing earlier messages");
+                    .child(tr!("Summarizing earlier messages"));
                 column = column.child(between(works, &look));
             }
         }
@@ -1157,10 +1164,10 @@ impl Chat {
             .text_size(look.size(12.5))
             .text_color(look.text_2)
             .child(icon_at("eye-off", px(14.), look.text_2))
-            .child("The model does not read this")
+            .child(tr!("The model does not read this"))
             .when(include, |line| {
                 line.child(
-                    quiet(("include", self.first + row), "Include", cx)
+                    quiet(("include", self.first + row), tr!("Include"), cx)
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Include(row)))),
                 )
             })
@@ -1170,7 +1177,7 @@ impl Chat {
     fn source(&self, row: usize, cx: &mut Context<Self>) -> Option<Div> {
         let (_, name) = self.stands.from.as_ref().filter(|(at, _)| *at == row)?;
         let look = theme(cx).clone();
-        let words = quiet("source chat", format!("Continued from {name}"), cx)
+        let words = quiet("source chat", tr!("Continued from {name}", name), cx)
             .min_w_0()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::Source)));
         Some(between(words, &look))
@@ -1211,7 +1218,7 @@ impl Chat {
             hides(icon_button(
                 ("rewrite", ix),
                 "pencil",
-                "Edit and send again",
+                tr!("Edit and send again"),
                 cx,
             ))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Rewrite(row))))
@@ -1384,18 +1391,17 @@ impl Chat {
         let (added, removed) = turn.changed();
         let look = theme(cx).clone();
         let title = match turn.phase {
-            Phase::Working => "Working".to_owned(),
-            Phase::Waiting => "Waiting for you".to_owned(),
+            Phase::Working => tr!("Working").to_owned(),
+            Phase::Waiting => tr!("Waiting for you").to_owned(),
             Phase::Ended(outcome) => {
                 // Nobody asks how much less than a second it was.
-                let (at_once, after) = match outcome {
-                    Outcome::Stopped => ("Stopped", "Stopped after"),
-                    Outcome::Failed => ("Failed", "Failed after"),
-                    _ => ("Done", "Worked for"),
-                };
-                match turn.seconds {
-                    0 => at_once.to_owned(),
-                    seconds => format!("{after} {}", took(seconds)),
+                match (outcome, turn.seconds) {
+                    (Outcome::Stopped, 0) => tr!("Stopped").to_owned(),
+                    (Outcome::Failed, 0) => tr!("Failed").to_owned(),
+                    (_, 0) => tr!("Done").to_owned(),
+                    (Outcome::Stopped, some) => tr!("Stopped after {time}", time = took(some)),
+                    (Outcome::Failed, some) => tr!("Failed after {time}", time = took(some)),
+                    (_, some) => tr!("Worked for {time}", time = took(some)),
                 }
             }
         };
@@ -1676,7 +1682,7 @@ impl Chat {
         let mut body = div()
             .child(
                 div().flex().child(
-                    self.opener(ix, number, format!("Helper: {title}"), cx)
+                    self.opener(ix, number, tr!("Helper: {title}", title), cx)
                         .child(
                             div()
                                 .min_w_0()
@@ -1717,9 +1723,9 @@ impl Chat {
     ) -> Div {
         let look = theme(cx).clone();
         let label = match seconds {
-            Some(0) => "Thought".to_owned(),
-            Some(seconds) => format!("Thought for {}", took(seconds)),
-            None => "Thinking".to_owned(),
+            Some(0) => tr!("Thought").to_owned(),
+            Some(seconds) => tr!("Thought for {took}", took = took(seconds)),
+            None => tr!("Thinking").to_owned(),
         };
         // While it thinks, the thought itself shows. Then it folds into one line.
         let open = seconds.is_none() || self.open.contains(&(ix, number));
@@ -1830,7 +1836,7 @@ impl Chat {
         div()
             .child(
                 div().flex().child(
-                    self.opener(ix, number, format!("Ran {command}"), cx)
+                    self.opener(ix, number, tr!("Ran {command}", command), cx)
                         .child(
                             div()
                                 .min_w_0()
@@ -1866,7 +1872,9 @@ impl Chat {
                         .when(
                             output.is_empty() && self.asked.contains(&(ix, number)),
                             |body| {
-                                body.child(div().text_color(look.text_3).child("No output kept"))
+                                body.child(
+                                    div().text_color(look.text_3).child(tr!("No output kept")),
+                                )
                             },
                         ),
                 )
@@ -1887,7 +1895,7 @@ impl Chat {
         div()
             .child(
                 div().flex().child(
-                    self.opener(ix, number, format!("Changed {path}"), cx)
+                    self.opener(ix, number, tr!("Changed {path}", path), cx)
                         .child(file_name(path, &look))
                         .child(counts(added, removed, cx))
                         .children(ending(outcome, &look))
@@ -2033,7 +2041,7 @@ impl Chat {
                 look.text_3,
             ),
             if diff {
-                "Changes".into()
+                tr!("Changes").into()
             } else {
                 code::label(lang)
             },
@@ -2269,10 +2277,7 @@ impl Chat {
         });
         let known = left.is_some();
         let can = self.restores;
-        let title = match files.len() {
-            1 => "1 file changed".to_owned(),
-            count => format!("{count} files changed"),
-        };
+        let title = count!(files.len(), "{n} file changed", "{n} files changed");
         Some(
             div()
                 .w_full()
@@ -2296,7 +2301,7 @@ impl Chat {
                         .child(div().flex_1())
                         .when(known, |head| {
                             head.child(
-                                quiet(("restore run", row), "Restore", cx)
+                                quiet(("restore run", row), tr!("Restore"), cx)
                                     .when(!can, |button| button.opacity(0.45).cursor_default())
                                     .when(can, |button| {
                                         button.on_click(cx.listener(move |_, _, _, cx| {
@@ -2305,7 +2310,7 @@ impl Chat {
                                     }),
                             )
                             .child(
-                                button(("review run", row), "Review", cx).on_click(
+                                button(("review run", row), tr!("Review"), cx).on_click(
                                     cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Review(row))),
                                 ),
                             )
@@ -2344,8 +2349,8 @@ impl Chat {
         let button = || {
             quiet_for(
                 SharedString::from(format!("undo {call}")),
-                "Undo",
-                format!("Undo: {}", undo.what),
+                tr!("Undo"),
+                tr!("Undo: {what}", what = undo.what),
                 cx,
             )
             .when(!can, |button| button.opacity(0.45).cursor_default())
@@ -2376,7 +2381,7 @@ impl Chat {
                     .px(px(9.))
                     .text_size(look.size(12.5))
                     .text_color(look.text_3)
-                    .child("Undone")
+                    .child(tr!("Undone"))
                     .into_any_element()
             } else {
                 button().into_any_element()
@@ -2449,9 +2454,9 @@ impl Chat {
             )
             .when(self.speaks && text.is_some(), |row| {
                 let (icon, label) = if self.reading == Some(row_ix) {
-                    ("square", "Stop reading")
+                    ("square", tr!("Stop reading"))
                 } else {
-                    ("volume", "Read aloud")
+                    ("volume", tr!("Read aloud"))
                 };
                 row.child(
                     icon_button(("speak", ix), icon, label, cx)
@@ -2460,15 +2465,20 @@ impl Chat {
             })
             .when(again, |line| {
                 line.child(
-                    icon_button(("again", ix), "refresh", "Try again", cx).on_click(
+                    icon_button(("again", ix), "refresh", tr!("Try again"), cx).on_click(
                         cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::Act(row, Act::TryAgain))),
                     ),
                 )
             })
             .when(goes_on, |line| {
                 line.child(
-                    icon_button(("goes on", ix), "git-fork", "Continue in a new chat", cx)
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::GoOn(row)))),
+                    icon_button(
+                        ("goes on", ix),
+                        "git-fork",
+                        tr!("Continue in a new chat"),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::GoOn(row)))),
                 )
             })
             .when(
@@ -2569,9 +2579,9 @@ fn end_word(word: String, color: gpui::Hsla, look: &Theme) -> Div {
 /// How a step ended, when it did not simply work.
 fn ending(outcome: Outcome, look: &Theme) -> Option<Div> {
     let (word, color) = match outcome {
-        Outcome::Failed => ("Failed", look.danger),
-        Outcome::Stopped => ("Stopped", look.text_3),
-        Outcome::Skipped => ("Not run", look.text_3),
+        Outcome::Failed => (tr!("Failed"), look.danger),
+        Outcome::Stopped => (tr!("Stopped"), look.text_3),
+        Outcome::Skipped => (tr!("Not run"), look.text_3),
         Outcome::Running | Outcome::Done => return None,
     };
     Some(end_word(word.to_owned(), color, look))
@@ -2640,9 +2650,9 @@ impl Render for Chat {
             });
         }
         let name = match card {
-            Some(_) => "Answers on the side",
-            None if self.page => "Web page",
-            None => "Conversation",
+            Some(_) => tr!("Answers on the side"),
+            None if self.page => tr!("Web page"),
+            None => tr!("Conversation"),
         };
         let picks = self.picks(cx);
         div()

@@ -106,12 +106,12 @@ fn rules(lang: &str) -> Option<Rules> {
 /// The name shown above a code block.
 pub fn label(lang: &str) -> String {
     match lang.to_ascii_lowercase().as_str() {
-        "" => "Text".into(),
+        "" => tr!("Text").into(),
         "rs" | "rust" => "Rust".into(),
         "js" | "javascript" | "mjs" => "JavaScript".into(),
         "ts" | "typescript" => "TypeScript".into(),
         "py" | "python" => "Python".into(),
-        "sh" | "bash" | "shell" | "console" => "Shell".into(),
+        "sh" | "bash" | "shell" | "console" => tr!("Shell").into(),
         "ps1" | "pwsh" | "powershell" => "PowerShell".into(),
         "kt" | "kotlin" => "Kotlin".into(),
         "cs" | "csharp" => "C#".into(),
