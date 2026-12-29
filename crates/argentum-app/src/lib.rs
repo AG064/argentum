@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
+//! The host of the Slint interface. Only the Android app uses it, until its new screens are
+//! there. The desktop app is `crates/argentum-desktop`.
+
 pub mod devices_ui;
 mod file_attach;
 pub use file_attach::{is_picker_copy_slot, parse_picked_files, read_file_attachments, FileRead};
@@ -12,8 +15,6 @@ pub mod session_export;
 mod speed_report;
 pub mod startup_error;
 pub mod ui_bridge;
-#[cfg(windows)]
-pub mod windows_dialogs;
 pub mod workspace_choice;
 
 pub use native_host::{

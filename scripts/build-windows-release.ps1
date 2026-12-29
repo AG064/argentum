@@ -30,9 +30,10 @@ if (Test-Path -LiteralPath $releaseTargetRoot) {
     Remove-Item -LiteralPath $releaseTargetRoot -Recurse -Force
 }
 
-Push-Location $workspaceRoot
+# Built in its folder, so rustup takes the Rust version of the desktop app.
+Push-Location (Join-Path $workspaceRoot "crates\argentum-desktop")
 try {
-    cargo build --locked --release -p argentum-app --target-dir $releaseTargetRoot
+    cargo build --locked --release --target-dir $releaseTargetRoot
     if ($LASTEXITCODE -ne 0) {
         throw "Cargo release build failed with exit code $LASTEXITCODE"
     }
@@ -54,7 +55,7 @@ $versionInfo = (Get-Item -LiteralPath $artifactPath).VersionInfo
 if ($versionInfo.ProductName -ne "Argentum") {
     throw "Release executable is missing the Argentum product identity resource"
 }
-if ($versionInfo.FileDescription -ne "Argentum native task workbench") {
+if ($versionInfo.FileDescription -ne "Argentum") {
     throw "Release executable has an unexpected file description"
 }
 

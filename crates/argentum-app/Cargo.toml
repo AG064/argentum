@@ -7,10 +7,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[[bin]]
-name = "argentum-harness"
-path = "src/main.rs"
-
 [features]
 live-preview = ["argentum-ui/live-preview"]
 extensions = ["argentum-cli/extensions"]
@@ -18,7 +14,6 @@ desktop-control = ["argentum-cli/desktop-control"]
 
 [dependencies]
 argentum-cli.workspace = true
-base64.workspace = true
 argentum-devices.workspace = true
 argentum-domain.workspace = true
 argentum-platform.workspace = true
@@ -34,25 +29,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 
-# Files dropped on the window arrive as winit events, which Slint does not
-# pass on by itself.
-[target.'cfg(not(target_os = "android"))'.dependencies]
-slint = { workspace = true, features = ["unstable-winit-030"] }
-
-[target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_System_Com",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
-    "Win32_UI_WindowsAndMessaging",
-] }
-
 [dev-dependencies]
 tempfile.workspace = true
 time.workspace = true
 uuid.workspace = true
-
-[target.'cfg(windows)'.build-dependencies]
-winresource = "0.1.31"

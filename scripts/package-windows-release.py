@@ -15,21 +15,24 @@ import tempfile
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# A workspace of its own, with its own lock file and Rust version.
+DESKTOP = ROOT / "crates" / "argentum-desktop"
 
 
-def cargo_metadata():
+def cargo_metadata(folder):
+    """Read in the folder, where rustup finds the Rust version it needs."""
     return json.loads(
         subprocess.run(
             ["cargo", "metadata", "--locked", "--format-version", "1",
              "--filter-platform", "x86_64-pc-windows-msvc"],
-            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True,
+            cwd=folder, capture_output=True, text=True, encoding="utf-8", check=True,
         ).stdout
     )
 
 
 def workspace_version():
     """The release version comes from the workspace Cargo.toml, never a constant."""
-    return next(p["version"] for p in cargo_metadata()["packages"] if p["name"] == "argentum-app")
+    return next(p["version"] for p in cargo_metadata(ROOT)["packages"] if p["name"] == "argentum-cli")
 
 
 def shipped(package):
@@ -39,10 +42,10 @@ def shipped(package):
 
 
 def dependencies():
-    metadata = cargo_metadata()
+    metadata = cargo_metadata(DESKTOP)
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    start = next(p["id"] for p in metadata["packages"] if p["name"] == "argentum-app")
+    start = next(p["id"] for p in metadata["packages"] if p["name"] == "argentum-desktop")
     seen, queue = set(), [start]
     while queue:
         current = queue.pop()
@@ -115,7 +118,7 @@ def main():
             shutil.copy(built / item, stage)
         for item in ("LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md"):
             shutil.copy(ROOT / item, stage)
-        shutil.copy(ROOT / "crates" / "argentum-app" / "README.md", stage / "README.md")
+        shutil.copy(DESKTOP / "README.md", stage / "README.md")
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
         (stage / "provenance.json").write_text(
             json.dumps({"product": "Argentum desktop", "version": version, "commit": commit,

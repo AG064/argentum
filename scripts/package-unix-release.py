@@ -3,9 +3,10 @@
 # Copyright (C) 2026 AG064
 """Assemble the Linux release files, with licenses, from finished builds.
 
-It builds nothing. Run it after `cargo build --release --locked -p argentum-app`
-and `cargo build --release --locked -p argentum-cli --bin argentum` for the same
-target, then point --target-dir at that build folder.
+It builds nothing. Run it after `cargo build --release --locked -p argentum-cli
+--bin argentum` and `cargo build --release --locked` in crates/argentum-desktop for
+the same target. Copy the desktop program next to the CLI as `argentum-desktop`, then
+point --target-dir at that build folder.
 
 Linux files: Argentum-<v>-linux-x64.tar.gz (desktop app), argentum-genesis-<v>-
 linux-x64.tar.gz (CLI) and argentum_<v>_amd64.deb (both). No file is code signed.
@@ -22,6 +23,8 @@ import tarfile
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+# A workspace of its own, with its own lock file and Rust version.
+DESKTOP = ROOT / "crates" / "argentum-desktop"
 
 PLATFORMS = {
     "linux-x64": {"target": "x86_64-unknown-linux-gnu", "deb_arch": "amd64"},
@@ -30,14 +33,15 @@ CLI_DOCS = ("CLI_GUIDE.md", "CHATGPT_SIGN_IN.md", "SUPPORT_MATRIX.md", "NATIVE_D
 NOTICE_FILES = ("LICENSE", "NOTICE.md", "THIRD_PARTY_NOTICES.md")
 
 
-def run(*command):
-    return subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+def run(*command, folder=ROOT):
+    return subprocess.run(command, cwd=folder, capture_output=True, text=True,
                           encoding="utf-8", check=True).stdout
 
 
-def cargo_metadata(target):
+def cargo_metadata(folder, target):
+    """Read in the folder, where rustup finds the Rust version it needs."""
     return json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
-                          "--filter-platform", target))
+                          "--filter-platform", target, folder=folder))
 
 
 def shipped(package):
@@ -113,7 +117,7 @@ def make_tarball(stage, output, mtime):
 
 def desktop_entry():
     return ("[Desktop Entry]\nType=Application\nName=Argentum\n"
-            "Comment=Native workbench for an AI coding agent\n"
+            "Comment=AI coding agent that works on your computer\n"
             "Exec=argentum-desktop\nIcon=argentum\nTerminal=false\n"
             "Categories=Development;IDE;\n")
 
@@ -165,15 +169,13 @@ def main():
     platform = PLATFORMS[arguments.platform]
     target = platform["target"]
     release = arguments.target_dir / target / "release"
-    desktop_binary = release / "argentum-app-desktop"
-    cli_binary = release / "argentum-cli-bin"
-    # Both packages name their binary "argentum"; the build step copies them
-    # apart so neither overwrites the other.
+    desktop_binary = release / "argentum-desktop"
+    cli_binary = release / "argentum"
     for path in (desktop_binary, cli_binary):
         if not path.is_file():
             raise SystemExit(f"Missing build output {path}")
-    metadata = cargo_metadata(target)
-    version = next(p["version"] for p in metadata["packages"] if p["name"] == "argentum-app")
+    metadata = cargo_metadata(ROOT, target)
+    version = next(p["version"] for p in metadata["packages"] if p["name"] == "argentum-cli")
     commit = run("git", "rev-parse", "HEAD").strip()
     mtime = int(run("git", "log", "-1", "--format=%ct").strip())
     arguments.output.mkdir(parents=True, exist_ok=True)
@@ -186,8 +188,8 @@ def main():
         install_binary(desktop_binary, desktop / "argentum-desktop")
         shutil.copy(ROOT / "assets/brand/argentum-256.png", desktop / "argentum.png")
         (desktop / "argentum.desktop").write_text(desktop_entry(), encoding="utf-8")
-        shutil.copy(ROOT / "crates/argentum-app/README.md", desktop / "README.md")
-        records = copy_notices(desktop, metadata, "argentum-app")
+        shutil.copy(DESKTOP / "README.md", desktop / "README.md")
+        records = copy_notices(desktop, cargo_metadata(DESKTOP, target), "argentum-desktop")
         write_provenance(desktop, "Argentum desktop", version, commit, target)
         make_tarball(desktop, arguments.output / f"{desktop.name}.tar.gz", mtime)
 

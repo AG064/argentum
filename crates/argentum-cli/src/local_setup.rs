@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AG064
 
 //! Installing the llama.cpp runtime and downloading local models, shared by
-//! `argentum local ...` and Settings > Providers in the desktop app.
+//! `argentum local ...` and the Marketplace in the desktop app.
 //!
 //! Everything here is an owner action. Nothing starts on its own: the runtime
 //! and each model are separate downloads, each shown with its source, size,

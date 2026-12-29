@@ -186,7 +186,7 @@ pub enum ProviderError {
     LocalRuntimeIntegrityMismatch,
     #[error("local runtime bundle or destination is invalid")]
     LocalRuntimeBundleInvalid,
-    #[error("the local model add-on is not installed. Install it in Settings, under Local model")]
+    #[error("the local model add-on is not installed")]
     LocalRuntimeNotInstalled,
     #[error("local runtime model selection is invalid")]
     LocalRuntimeModelInvalid,

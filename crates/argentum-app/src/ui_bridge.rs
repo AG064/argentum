@@ -210,3 +210,85 @@ pub fn append_matching_stream_delta(current: &mut AppEvent, next: AppEvent) -> O
         (_, next) => Some(next),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consecutive_answer_and_reasoning_chunks_coalesce_by_kind_and_run() {
+        let run_id = "01234567-89ab-cdef-0123-456789abcdef"
+            .parse()
+            .expect("run id");
+        let mut answer = AppEvent::AssistantDelta {
+            run_id,
+            text: "first".into(),
+        };
+        assert!(append_matching_stream_delta(
+            &mut answer,
+            AppEvent::AssistantDelta {
+                run_id,
+                text: " second".into(),
+            },
+        )
+        .is_none());
+        assert!(matches!(
+            answer,
+            AppEvent::AssistantDelta { text, .. } if text == "first second"
+        ));
+
+        let mut reasoning = AppEvent::AssistantReasoningDelta {
+            run_id,
+            text: "step".into(),
+        };
+        assert!(append_matching_stream_delta(
+            &mut reasoning,
+            AppEvent::AssistantReasoningDelta {
+                run_id,
+                text: " two".into(),
+            },
+        )
+        .is_none());
+        assert!(matches!(
+            reasoning,
+            AppEvent::AssistantReasoningDelta { text, .. } if text == "step two"
+        ));
+    }
+
+    #[test]
+    fn stream_coalescing_preserves_kind_and_run_boundaries() {
+        let run_id = "01234567-89ab-cdef-0123-456789abcdef"
+            .parse()
+            .expect("run id");
+        let other_run_id = "fedcba98-7654-3210-fedc-ba9876543210"
+            .parse()
+            .expect("other run id");
+        let mut reasoning = AppEvent::AssistantReasoningDelta {
+            run_id,
+            text: "step".into(),
+        };
+
+        let different_kind = append_matching_stream_delta(
+            &mut reasoning,
+            AppEvent::AssistantDelta {
+                run_id,
+                text: "answer".into(),
+            },
+        )
+        .expect("different event kind");
+        assert!(matches!(different_kind, AppEvent::AssistantDelta { .. }));
+
+        let different_run = append_matching_stream_delta(
+            &mut reasoning,
+            AppEvent::AssistantReasoningDelta {
+                run_id: other_run_id,
+                text: "other".into(),
+            },
+        )
+        .expect("different run");
+        assert!(matches!(
+            different_run,
+            AppEvent::AssistantReasoningDelta { run_id, .. } if run_id == other_run_id
+        ));
+    }
+}
