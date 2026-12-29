@@ -36,7 +36,8 @@ use tempfile::TempDir;
 
 use super::*;
 
-const TIME: Duration = Duration::from_secs(60);
+/// The first program that a fresh computer starts can take a minute.
+const TIME: Duration = Duration::from_secs(180);
 
 /// Answers like a model: what it says depends on the last message.
 pub struct Model {
