@@ -41,19 +41,19 @@ on or off, and the same agent runs natively on your phone.
 
 <table>
   <tr>
-    <th width="50%"><a href="crates/argentum-app/README.md">Argentum desktop</a></th>
+    <th width="50%"><a href="crates/argentum-desktop/README.md">Argentum desktop</a></th>
     <th width="50%"><a href="crates/argentum-cli/README.md">Argentum Genesis</a></th>
   </tr>
   <tr>
-    <td><a href="crates/argentum-app/README.md"><img src="docs/screenshots/desktop-minimal.png" alt="The minimal desktop interface"></a></td>
+    <td><a href="crates/argentum-desktop/README.md"><img src="docs/screenshots/desktop-minimal.png" alt="The minimal desktop interface"></a></td>
     <td><a href="crates/argentum-cli/README.md"><img src="docs/screenshots/cli-chat.png" alt="A conversation in the terminal shell"></a></td>
   </tr>
   <tr>
-    <td>The native Slint app. It starts with a provider and a conversation. Everything else is an optional module: Git diff, a page reader, usage, goals, and more.</td>
+    <td>The native app. It starts with a provider and a conversation. Everything else is an optional module: Git diff, a page reader, usage, goals, and more.</td>
     <td>The CLI and terminal shell, <code>argentum</code>. Chat interactively, run headless tasks with JSON output, or serve JSONL to another program.</td>
   </tr>
   <tr>
-    <td><code>cargo run -p argentum-app</code></td>
+    <td><code>cargo run</code> in <code>crates/argentum-desktop</code></td>
     <td><code>cargo run -p argentum-cli --bin argentum</code></td>
   </tr>
   <tr>
@@ -324,14 +324,14 @@ CLI build leaves them out.
 
 ## Build from source
 
-You need Rust 1.98.0, Git, and on Windows the MSVC C++ build tools. On Linux, also
-install the development packages for fontconfig and libxkbcommon (on Ubuntu,
-`libfontconfig1-dev libxkbcommon-dev`). No Node.js is needed.
+You need [rustup](https://rustup.rs), which installs the right Rust, Git, and on Windows the
+MSVC C++ build tools. On Ubuntu, also install `libfontconfig1-dev libxkbcommon-dev
+libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev`. No Node.js is needed.
 
 ```powershell
 git clone https://github.com/AG064/argentum.git
-cd argentum
-cargo run -p argentum-app
+cd argentum/crates/argentum-desktop
+cargo run
 ```
 
 For the terminal product, and for setup details, see
@@ -354,9 +354,9 @@ macOS development has stopped.
 
 | Path | What |
 | --- | --- |
-| [`crates/argentum-app`](crates/argentum-app/README.md) | Desktop host |
+| [`crates/argentum-desktop`](crates/argentum-desktop/README.md) | Desktop app |
 | [`crates/argentum-cli`](crates/argentum-cli/README.md) | Genesis CLI and terminal shell |
-| [`ui/`](ui/) | Slint interface, tokens, and icons |
+| [`ui/`](ui/) | Interface of the Android app, in Slint |
 | [`crates/`](crates/) | Shared runtime, store, tools, providers, and security |
 | [`platforms/`](platforms/README.md) | Native platform targets |
 | [`docs/`](docs/README.md) | Documentation |

@@ -5,7 +5,7 @@ a JSONL server for working with an AI coding agent inside a project folder. The
 executable is `argentum` and the Cargo package is `argentum-cli`.
 
 [Back to the project overview](../../README.md) |
-[Argentum desktop](../argentum-app/README.md) |
+[Argentum desktop](../argentum-desktop/README.md) |
 [All documentation](../../docs/README.md)
 
 ![A conversation in the terminal shell](../../docs/screenshots/cli-chat.png)
