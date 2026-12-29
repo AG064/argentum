@@ -8,7 +8,8 @@ use argentum_view::{
     domain::{
         AppCommand, AppEvent, ConversationMessage, ConversationRole, RunId, SessionForkCutoff,
         SessionForkSnapshot, SessionForkSource, SessionId,
-        session_work::{ChatPlan, Continues, TakenBack},
+        recap::Recap,
+        session_work::{Continues, TakenBack},
     },
     jobs::Report,
 };
@@ -16,6 +17,8 @@ use time::Duration;
 use uuid::Uuid;
 
 use super::{Chat, Script, Stage, at_once};
+
+const RECAP: &str = "The slow import of old sessions is fixed: all rows go in with one commit, and 40,000 of them take about two seconds instead of a minute and a half. The import also shows its progress, with a test that the number never goes back. All tests pass, and nothing is committed to Git yet.";
 
 /// What stood at the end of a chat before it went back.
 pub(super) struct Gone {
@@ -122,7 +125,7 @@ impl Stage {
             .messages
             .last()
             .map(|message| message.run_id);
-        self.chats[new].plan = Some(ChatPlan { ready });
+        self.chats[new].plan = Some(super::ChatPlan { ready });
         self.chats[new].id
     }
 
@@ -182,6 +185,30 @@ impl Stage {
                     false => *plan = None,
                 }
                 Some(vec![self.conversation(ix)])
+            }
+            AppCommand::MakeRecap { session_id, asked } => {
+                let ix = self.place(*session_id)?;
+                let last = self.chats[ix].messages.last().filter(|_| *asked);
+                let Some(after) = last.map(|message| message.run_id) else {
+                    return Some(Vec::new());
+                };
+                let recap = Recap {
+                    after,
+                    text: RECAP.to_owned(),
+                    model: "deepseek-v4.1-flash".to_owned(),
+                    made_at: self.now,
+                };
+                self.chats[ix].recap = Some(recap.clone());
+                Some(vec![AppEvent::RecapChanged {
+                    session_id: *session_id,
+                    recap: Some(recap),
+                    problem: None,
+                }])
+            }
+            AppCommand::CloseRecap { session_id } => {
+                let ix = self.place(*session_id)?;
+                self.chats[ix].recap = None;
+                Some(Vec::new())
             }
             AppCommand::ForkSession {
                 source_session_id,

@@ -114,7 +114,7 @@ interface is in the catalog, with one role each.
 | Sidebar | Project, New chat, Search, Marketplace, sessions by day, widgets, Settings |
 | First start | One question a page, with a picture of the window beside it that fills in |
 | Conversation | Messages, one folded line for finished work, changed files, a line where older messages were summarized |
-| Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent, widgets |
+| Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent, recap, widgets |
 | Message box | What the next message needs: add, the model with its thinking level, dictate, and one button that talks, sends or stops |
 | Under the message box | One quiet line for what holds for the whole chat: permissions, Plan first while it is on, figures for who wants them, the context ring |
 | Side panel | Work, Changes, Files, Context. Closed until asked for. Reader appears only while the Page reader is on, Widgets only while one stands there |
@@ -206,7 +206,7 @@ who made each. A group that counts for one project shows the project's name.
 
 A setting appears only when it does something. These wait for their function:
 language, notifications, helpers at the same time, a worktree for each session,
-language server errors, update channel, recaps, hands-free voice, and a monthly limit in
+language server errors, update channel, hands-free voice, and a monthly limit in
 money. Today's monthly limits are in tokens for each provider, and the page shows them
 that way.
 
@@ -531,6 +531,7 @@ threads of its own, so the window never waits for it.
 | Going back | A sent message is edited in the message box. The row above it says how many messages and which files go back, and one click returns them |
 | Left out | The Context tab lists the messages by size. The model no longer reads one that is left out, and it stays in the chat |
 | Another chat | Goes on from any answer. A line in it names the chat it came from |
+| Recap | Where the chat stands, from the menu of the chat or the search, and by itself after time away. It stands above the message box until the next message, and the model never reads it |
 | Selected text | A small bar offers to quote it, ask about it on the side, quote it in a new chat, or copy it |
 | Side question | A card over the chat, from the Add menu, the search or `Ctrl ;`. The chat stays as it is, also while a run works |
 | Status bar | Off until asked for. In the line under the message box: context left, cost, share from the cache, and what the provider still allows |

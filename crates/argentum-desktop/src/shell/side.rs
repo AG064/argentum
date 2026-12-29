@@ -415,6 +415,19 @@ impl Shell {
                             })),
                     )
                 })
+                .when(
+                    self.desk.open() == Some(chat) && self.desk.can_recap(),
+                    |menu| {
+                        menu.child(self.choice("recap it", "align-left", "Recap", cx).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.open = None;
+                                this.desk.ask_recap();
+                                this.settle(cx);
+                                cx.notify();
+                            }),
+                        ))
+                    },
+                )
                 .when(self.desk.can_continue_chat(chat), |menu| {
                     let label = "Continue in a new chat";
                     menu.child(self.choice("continue", "git-fork", label, cx).on_click(

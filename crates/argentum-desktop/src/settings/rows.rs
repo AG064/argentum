@@ -737,7 +737,9 @@ impl Settings {
     ) -> AnyElement {
         let id = setting.id;
         let shown = match value.word().split_once('/') {
-            Some((provider, model)) if setting.is_model() => self.known.model_name(provider, model),
+            Some((provider, model)) if setting.is_model() => {
+                self.known.short_model_name(provider, model)
+            }
             _ => setting.show(value),
         };
         let chosen = value.word().to_owned();

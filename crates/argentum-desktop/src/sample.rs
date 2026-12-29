@@ -30,6 +30,7 @@ use argentum_view::{
         UnifiedDiffSnapshot, WorkspaceSnapshot,
         attachments::MessageAttachment,
         drafts::ComposerDrafts,
+        recap::Recap,
         reply_steps::{step_start, thought_mark, tool_mark},
         session_work::{ChatPlan, CompactionMark, Continues},
     },
@@ -171,6 +172,7 @@ struct Chat {
     left_out: Vec<RunId>,
     /// It plans before it works.
     plan: Option<ChatPlan>,
+    recap: Option<Recap>,
     gone: Option<rewind::Gone>,
     /// The chat it goes on from.
     continues: Option<Continues>,
@@ -191,6 +193,7 @@ impl Chat {
             with: Vec::new(),
             left_out: Vec::new(),
             plan: None,
+            recap: None,
             gone: None,
             continues: None,
         }
@@ -387,6 +390,7 @@ impl Stage {
             left_out: chat.left_out.clone(),
             taken_back: chat.gone.as_ref().map(rewind::Gone::told),
             plan: chat.plan,
+            recap: chat.recap.clone(),
             continues: chat.continues.clone(),
             compactions: chat.marks.clone(),
             project_id: self.project.id,
@@ -977,7 +981,10 @@ impl Stage {
             return script;
         }
         if let Some(events) = self.chat_command(&command) {
-            return events.into_iter().map(at_once).collect();
+            // A model takes its time to write one.
+            let wait = u64::from(matches!(command, AppCommand::MakeRecap { .. })) * 1_200;
+            let events = events.into_iter().map(at_once);
+            return events.map(|(_, news)| (wait, news)).collect();
         }
         self.widgets.on = self.kept.is_on(argentum_view::desk::WIDGETS);
         if let Some(events) = self.widget_command(&command) {

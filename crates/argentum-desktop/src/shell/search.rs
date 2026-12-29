@@ -174,6 +174,11 @@ impl Shell {
                     self.wants_address(window, cx);
                 }
             }
+            Deed::Recap => {
+                self.back_to_chat(window, cx);
+                self.desk.ask_recap();
+                self.settle(cx);
+            }
             Deed::SumUp => {
                 self.back_to_chat(window, cx);
                 self.desk.sum_up();

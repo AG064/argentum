@@ -254,7 +254,7 @@ pub struct Shell {
     toast_ends: Option<Task<()>>,
     leaves: bool,
     _minutes: Task<()>,
-    _watch: [Subscription; 16],
+    _watch: [Subscription; 17],
 }
 
 impl Focusable for Shell {
@@ -286,6 +286,12 @@ impl Shell {
             }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 crate::behind::draw(window, theme(cx));
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.desk.came_back(now_ms());
+                    this.settle(cx);
+                }
             }),
             cx.subscribe_in(&sheet, window, |this, _, event, window, cx| {
                 this.page_says(event, window, cx);
@@ -1053,6 +1059,15 @@ impl Shell {
         self.show_session(1, cx);
         self.rush = true;
         self.desk.sum_up();
+        self.settle(cx);
+        self.rush = false;
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn recap_for_picture(&mut self, cx: &mut Context<Self>) {
+        self.show_session(1, cx);
+        self.rush = true;
+        self.desk.ask_recap();
         self.settle(cx);
         self.rush = false;
     }

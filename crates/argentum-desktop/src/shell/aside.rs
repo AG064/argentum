@@ -8,7 +8,7 @@ use argentum_view::desk::{Redraw, quoted};
 
 use super::*;
 use crate::{
-    chat::Pick,
+    chat::{ModelName, Pick},
     kit::{OnPane, tip},
     theme::Theme,
 };
@@ -164,7 +164,7 @@ impl Shell {
         }
         let turns = self.desk.aside().map(|talk| talk.turns()).unwrap_or(&[]);
         let one = |(turn, model): &(std::sync::Arc<Turn>, String)| {
-            (turn.clone(), SharedString::from(model.clone()))
+            (turn.clone(), ModelName::from(model.as_str()))
         };
         self.aside.update(cx, |chat, cx| {
             if redraw == Redraw::Last && chat.len() == turns.len() {
