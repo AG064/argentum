@@ -47,6 +47,7 @@ pub mod tool_limits;
 pub mod usage_refresh;
 pub mod usage_settings;
 pub mod verification_inputs;
+pub mod widgets;
 pub mod working_context;
 
 pub use authority::{
@@ -3466,6 +3467,39 @@ pub enum AppCommand {
     BrowserNavigate {
         url: String,
     },
+    /// Asks for the widgets of this project. Prompts, model output and JSONL clients
+    /// can send none of the widget commands: the agent has a tool of its own, whose
+    /// calls are approved.
+    ListWidgets,
+    /// Keeps a widget as the owner wrote it, or brings one back.
+    SaveWidget {
+        kept: Box<widgets::KeptWidget>,
+    },
+    MoveWidget {
+        id: String,
+        place: widgets::WidgetPlace,
+        /// The widget it stands in front of. Without one it goes to the end.
+        before: Option<String>,
+        /// Where one that floats stands, in thousandths of the free room.
+        at: Option<(u16, u16)>,
+    },
+    ShowWidgetEverywhere {
+        id: String,
+        on: bool,
+    },
+    RemoveWidget {
+        id: String,
+    },
+    /// Reads the source of a widget, if that is allowed.
+    RefreshWidget {
+        id: String,
+    },
+    /// The owner's yes to exactly the command or page that a widget shows. Needs local
+    /// authority, and ends when the widget reads something else.
+    AllowWidget {
+        id: String,
+        source: widgets::WidgetSource,
+    },
     SetLayout {
         profile: LayoutProfile,
     },
@@ -4019,6 +4053,13 @@ pub enum AppEvent {
     GitStatusLoaded(GitStatusSnapshot),
     GitDiffLoaded(GitDiffSnapshot),
     BrowserPageLoaded(BrowserPage),
+    /// The widgets of this project in their order, and what was changed last.
+    WidgetsLoaded {
+        widgets: Vec<widgets::KeptWidget>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<widgets::WidgetChange>,
+    },
+    WidgetRead(Box<widgets::WidgetReading>),
     Error {
         message: String,
         recoverable: bool,
@@ -4099,6 +4140,8 @@ impl AppEvent {
             Self::GitStatusLoaded(_) => "git_status_loaded",
             Self::GitDiffLoaded(_) => "git_diff_loaded",
             Self::BrowserPageLoaded(_) => "browser_page_loaded",
+            Self::WidgetsLoaded { .. } => "widgets_loaded",
+            Self::WidgetRead(_) => "widget_read",
             Self::ModelUsageUpdated { .. } => "model_usage_updated",
             Self::ToolStarted(_) => "tool_started",
             Self::ToolFinished(_) => "tool_finished",

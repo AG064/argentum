@@ -23,12 +23,12 @@ use argentum_domain::{
 pub use argentum_domain::{ToolInput, ToolRequest};
 pub use argentum_execution::{
     default_revision_limits, rust_check_configuration_digest, ProcessError, ProcessJobOwner,
-    ShellCommandRule,
+    ProcessResult, ProcessState, ShellCommandRule,
 };
 use argentum_execution::{
     project_verification_binding, verification_input_scope, GitError, GitExecutor, ProcessJobError,
-    ProcessJobManager, ProcessRunner, ProcessSpec, ProcessState, VerificationError,
-    VerificationRegistry, VerificationRunner,
+    ProcessJobManager, ProcessRunner, ProcessSpec, VerificationError, VerificationRegistry,
+    VerificationRunner,
 };
 use argentum_security::{ApprovalGrant, ScopedPath, SecurityError};
 use argentum_workspaces::{
@@ -2633,6 +2633,24 @@ fn verification_feedback_output(
         ));
     }
     Ok(output)
+}
+
+/// Runs a program in the project folder, contained like `execute_argv`, and gives what
+/// it printed. For a part of the window that shows it, not for a model.
+pub async fn print_of(
+    workspace: &WorkspaceManager,
+    approval: &ApprovalGrant,
+    (program, args): (String, Vec<String>),
+    timeout: Duration,
+    cancellation: CancellationToken,
+) -> Result<ProcessResult, ToolError> {
+    for capability in BuiltinTool::ExecuteArgv.descriptor().capabilities {
+        if !approval.allows(capability) {
+            return Err(SecurityError::ApprovalRequired(capability).into());
+        }
+    }
+    let spec = ProcessSpec::argv(program, args, workspace.root())?.with_timeout(timeout)?;
+    Ok(ProcessRunner.run(spec, cancellation).await?)
 }
 
 fn resolve_cwd(

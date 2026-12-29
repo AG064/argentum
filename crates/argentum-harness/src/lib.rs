@@ -2256,12 +2256,12 @@ mod tests {
         policy = registry.reconcile_execution_policy(&policy);
 
         assert_eq!(policy.profile_id, CUSTOM_EXECUTION_PROFILE_ID);
-        // The last nine are the Page reader and the Web fetch, Web search,
-        // Web request, Images, Hooks, Voice input, Read aloud and Learn from
-        // corrections agent modules, and the two that read and change Argentum
+        // The last ten are the Page reader and the Web fetch, Web search,
+        // Web request, Images, Hooks, Voice input, Read aloud, Learn from
+        // corrections and Widgets agent modules, and the two that read and change Argentum
         // itself are configurable too. A build with extensions, now the
         // default CLI build, also makes `extension.external` configurable.
-        let configurable = 34
+        let configurable = 35
             + usize::from(cfg!(feature = "extensions"))
             + usize::from(cfg!(feature = "desktop-control"));
         assert_eq!(policy.capability_enabled.len(), configurable);

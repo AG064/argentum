@@ -20,6 +20,7 @@ use serde_json::Value;
 
 pub mod hooks;
 mod web;
+pub mod widgets;
 
 /// A tool offered by an agent module.
 #[async_trait]
@@ -57,6 +58,7 @@ pub fn module_tools() -> Vec<Arc<dyn ModuleTool>> {
         Arc::new(web::WebFetch),
         Arc::new(web::WebSearch),
         Arc::new(web::WebRequest),
+        Arc::new(widgets::Widgets),
     ]
 }
 
