@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 
+use argentum_view::domain::{ProviderKind, model_names::provider_mark};
 use gpui::{AssetSource, Hsla, IntoElement, Pixels, Result, SharedString, Styled, Svg, px, svg};
 
 pub struct Assets;
@@ -19,6 +20,22 @@ macro_rules! icons {
         }
 
         const NAMES: &[&str] = &[$($name),*];
+    };
+}
+
+/// The marks of companies and model families, most from Lobe Icons.
+macro_rules! brands {
+    ($($name:literal),* $(,)?) => {
+        fn brand_bytes(name: &str) -> Option<&'static [u8]> {
+            match name {
+                $(concat!("brand-", $name) => {
+                    Some(include_bytes!(concat!("../assets/brands/", $name, ".svg")))
+                })*
+                _ => None,
+            }
+        }
+
+        const BRANDS: &[&str] = &[$(concat!("brand-", $name)),*];
     };
 }
 
@@ -102,6 +119,53 @@ icons![
     "x",
 ];
 
+brands![
+    "anthropic",
+    "azure",
+    "cerebras",
+    "chutes",
+    "claude",
+    "cohere",
+    "deepinfra",
+    "deepseek",
+    "featherless",
+    "fireworks",
+    "gemini",
+    "github",
+    "google",
+    "grok",
+    "groq",
+    "huggingface",
+    "hunyuan",
+    "hyperbolic",
+    "ibm",
+    "kimi",
+    "lmstudio",
+    "meta",
+    "microsoft",
+    "minimax",
+    "mistral",
+    "moonshot",
+    "nebius",
+    "novita",
+    "nvidia",
+    "ollama",
+    "openai",
+    "opencode",
+    "openrouter",
+    "perplexity",
+    "qwen",
+    "sambanova",
+    "siliconcloud",
+    "stepfun",
+    "together",
+    "venice",
+    "vercel",
+    "xai",
+    "xiaomi",
+    "zai",
+];
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == "logo.png" {
@@ -109,7 +173,7 @@ impl AssetSource for Assets {
         }
         Ok(path
             .strip_prefix("icons/")
-            .and_then(icon_bytes)
+            .and_then(|name| icon_bytes(name).or_else(|| brand_bytes(name)))
             .map(Cow::Borrowed))
     }
 
@@ -125,10 +189,18 @@ pub fn known(name: &str) -> Option<&'static str> {
 
 /// The mark of a company or a model family, if it is built in.
 pub fn brand(mark: &str) -> Option<&'static str> {
-    NAMES
+    BRANDS
         .iter()
         .find(|name| name.strip_prefix("brand-") == Some(mark))
         .copied()
+}
+
+/// What stands beside a provider: its own mark, or that it is a server.
+pub fn provider_icon(endpoint: &str, kind: ProviderKind) -> &'static str {
+    let local = matches!(kind, ProviderKind::LocalLlamaCpp);
+    provider_mark(endpoint, kind)
+        .and_then(brand)
+        .unwrap_or(if local { "cpu" } else { "server" })
 }
 
 /// An icon at the size used beside text.
@@ -161,13 +233,23 @@ mod tests {
 
     #[test]
     fn every_icon_is_a_picture() {
-        for name in NAMES {
-            let bytes = icon_bytes(name).expect(name);
-            let text = std::str::from_utf8(bytes).expect(name);
+        for name in NAMES.iter().chain(BRANDS) {
+            let bytes = icon_bytes(name).or_else(|| brand_bytes(name));
+            let text = std::str::from_utf8(bytes.expect(name)).expect(name);
             assert!(
                 text.contains("<svg") && text.contains("currentColor"),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn every_known_maker_and_provider_has_its_mark() {
+        use argentum_view::domain::model_names::{Maker, PROVIDERS};
+        let makers = Maker::ALL.map(Maker::mark).into_iter();
+        let local = ["lmstudio", "ollama", "azure"];
+        for mark in makers.chain(PROVIDERS.map(|(_, mark)| mark)).chain(local) {
+            assert!(brand(mark).is_some(), "{mark}");
         }
     }
 }

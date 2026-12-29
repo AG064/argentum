@@ -417,7 +417,8 @@ impl Shell {
             models.sort_by_key(|model| !model.picked);
             let trouble = provider.trouble.map(SharedString::from);
             if !models.is_empty() || (trouble.is_some() && whole) {
-                let mark = provider.mark.and_then(brand);
+                let here = provider.local.then_some("cpu");
+                let mark = provider.mark.and_then(brand).or(here);
                 entries.push(Entry::Provider(provider.name.into(), mark, trouble));
                 let local = provider.local;
                 let id = &provider.id;

@@ -18,7 +18,7 @@ use super::{
     rows::{Choice, Stands},
 };
 use crate::{
-    icons::{icon, icon_at},
+    icons::{icon, icon_at, provider_icon},
     kit::{Named, bar, button_for, icon_button, input, live_dot, name, row},
     market::At,
     theme::theme,
@@ -81,7 +81,7 @@ impl Settings {
         };
         let id = SharedString::from(profile.id.clone());
         self.opens(
-            Some("server"),
+            Some(provider_icon(&profile.endpoint, profile.kind)),
             profile.label.clone().into(),
             state,
             cx,
@@ -519,17 +519,19 @@ impl Settings {
     ) -> Vec<AnyElement> {
         let id = SharedString::from(preset.id.clone());
         let form = Form::Provider(id.clone());
+        let endpoint = preset.endpoint.as_deref().unwrap_or_default();
+        let mark = provider_icon(endpoint, preset.kind);
         if self.known.profile(&id).is_some() {
             let shown = id.clone();
             return vec![self.opens(
-                None,
+                Some(mark),
                 preset.label.clone().into(),
                 Some("Added".into()),
                 cx,
                 move |this, window, cx| this.show_provider(shown.clone(), window, cx),
             )];
         }
-        let label = name(preset.label.clone(), None, cx);
+        let label = self.marked(mark, preset.label.clone(), None, cx);
         if preset.id == PLAN {
             let control = self.sign_in(PLAN, false, cx);
             return vec![row(label, control, cx).into_any_element()];

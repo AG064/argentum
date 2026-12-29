@@ -20,7 +20,7 @@ use gpui::{
 
 use super::{Asked, Settings, SettingsEvent, glimpse::Glimpse, models::PLAN, rows::notice};
 use crate::{
-    icons::{icon, icon_at, logo},
+    icons::{brand, icon, icon_at, logo, provider_icon},
     kit::{Named, bar, button, live_dot, main_button, name, row},
     shell::window_buttons,
     theme::{arrive, theme},
@@ -394,7 +394,7 @@ impl Settings {
     }
 
     /// An icon, a name and a value.
-    fn marked(
+    pub(super) fn marked(
         &self,
         mark: &'static str,
         label: impl Into<SharedString>,
@@ -404,7 +404,7 @@ impl Settings {
         div()
             .flex()
             .items_center()
-            .gap(px(13.))
+            .gap(px(12.))
             .child(icon(mark, theme(cx).text_2))
             .child(div().min_w_0().child(name(label, value, cx)))
             .into_any_element()
@@ -446,7 +446,8 @@ impl Settings {
                 .text_color(look.text_2)
                 .child(icon("check", look.text_2))
                 .child("Connected");
-            let label = self.marked("server", profile.label.clone(), None, cx);
+            let mark = provider_icon(&profile.endpoint, profile.kind);
+            let label = self.marked(mark, profile.label.clone(), None, cx);
             let mut rows = vec![row(label, done, cx).into_any_element()];
             rows.extend(self.setting_row("models.chat", cx));
             body.push(self.section("", rows, cx));
@@ -470,7 +471,7 @@ impl Settings {
         let mut rows = Vec::new();
         if self.known.presets.iter().any(|one| one.id == PLAN) && !self.known.has_key(PLAN) {
             let plan = Some("Uses your Plus or Pro plan".into());
-            let label = self.marked("server", "ChatGPT", plan, cx);
+            let label = self.marked(brand("openai").unwrap_or("server"), "ChatGPT", plan, cx);
             rows.push(row(label, self.sign_in(PLAN, false, cx), cx).into_any_element());
         }
         rows.extend(self.here_row(cx));
