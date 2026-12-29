@@ -506,7 +506,7 @@ impl RuntimeService {
         }
         let criteria = self
             .tools
-            .goal_criteria_for_workspace(&self.workspace, runners)?;
+            .goal_criteria_for_workspace(&self.near_folder_of(session_id).workspace, runners)?;
         let goal = self.store.configure_goal_acceptance(
             self.project_id,
             session_id,
@@ -665,6 +665,19 @@ impl RuntimeService {
         native_delivery: bool,
     ) -> Result<GoalInvocationStatus, RuntimeError> {
         let session_id = self.active_session()?;
+        if self.store.goal(self.project_id, session_id)?.is_none() {
+            return Err(RuntimeError::GoalMissing);
+        }
+        let there = Box::new(Box::pin(self.in_folder_for_goal(session_id)).await?);
+        Box::pin(there.supervise_goal_there(session_id, request, native_delivery)).await
+    }
+
+    async fn supervise_goal_there(
+        &self,
+        session_id: SessionId,
+        request: SupervisionRequest,
+        native_delivery: bool,
+    ) -> Result<GoalInvocationStatus, RuntimeError> {
         let goal = self
             .store
             .goal(self.project_id, session_id)?
@@ -995,7 +1008,7 @@ impl RuntimeService {
             let steering_target = SubmissionTarget {
                 project_id: self.project_id,
                 session_id: invocation.session_id,
-                workspace: self.workspace.root().to_path_buf(),
+                workspace: self.home().to_path_buf(),
             };
             if let Err(error) = self.register_steering_run(&steering_target, run_id) {
                 let _ = self.finish_goal_scope_reason(run_id, "steering_registration_failed");
@@ -2189,11 +2202,13 @@ impl RuntimeService {
         &self,
         goal: &Goal,
     ) -> Result<VerificationInputSnapshot, RuntimeError> {
+        let there = self.near_folder_of(goal.session_id);
         match &goal.acceptance {
-            Some(acceptance) => Ok(self
-                .tools
-                .verification_input_snapshot_for_criteria(&self.workspace, &acceptance.criteria)?),
-            None => Ok(self.tools.verification_input_snapshot(&self.workspace)?),
+            Some(acceptance) => Ok(self.tools.verification_input_snapshot_for_criteria(
+                &there.workspace,
+                &acceptance.criteria,
+            )?),
+            None => Ok(self.tools.verification_input_snapshot(&there.workspace)?),
         }
     }
 
@@ -2238,9 +2253,10 @@ impl RuntimeService {
             .acceptance
             .as_ref()
             .ok_or(StoreError::GoalAccounting("acceptance_criteria_missing"))?;
+        let there = self.near_folder_of(goal.session_id);
         let current_contract = self
             .tools
-            .validate_goal_criteria_for_workspace(&self.workspace, &acceptance.criteria)
+            .validate_goal_criteria_for_workspace(&there.workspace, &acceptance.criteria)
             .is_ok();
         let evidence = self
             .store
@@ -2266,7 +2282,7 @@ impl RuntimeService {
                             criterion,
                             record,
                             source,
-                            &self.workspace_key,
+                            &there.work_key(),
                         )
                     })
                     .or_else(|| {
@@ -2284,10 +2300,10 @@ impl RuntimeService {
                     };
                 };
                 let mut evaluation =
-                    evaluation_from_evidence(criterion, record, source, &self.workspace_key);
+                    evaluation_from_evidence(criterion, record, source, &there.work_key());
                 if evaluation.state == CriterionEvidenceState::Passed {
                     match self.tools.verification_output_snapshot(
-                        &self.workspace,
+                        &there.workspace,
                         &criterion.input_scope,
                         true,
                     ) {

@@ -53,6 +53,7 @@ pub mod usage_settings;
 pub mod verification_inputs;
 pub mod widgets;
 pub mod working_context;
+pub mod worktrees;
 
 pub use authority::{
     is_valid_capability_id, AuthorityProjectionError, PlatformAuthoritySnapshot,
@@ -3058,6 +3059,30 @@ pub enum AppCommand {
         session_id: SessionId,
         call_id: ToolCallId,
     },
+    /// Which chats work in a worktree of their own. The answer is
+    /// [`AppEvent::WorktreesChanged`].
+    ListWorktrees,
+    /// Gives a chat a worktree with its first message, or takes that back before it.
+    SetChatWorktree {
+        session_id: SessionId,
+        on: bool,
+    },
+    /// Whether new chats of the project get a worktree by themselves.
+    SetWorktreesAlways {
+        on: bool,
+    },
+    /// Writes into the project what changed in the worktree of a chat since the last time.
+    BringWorktree {
+        session_id: SessionId,
+    },
+    /// Takes what was brought last out of the project again.
+    TakeBackWorktree {
+        session_id: SessionId,
+    },
+    /// Removes the folder of a worktree. Its branch and its changes stay.
+    RemoveWorktree {
+        session_id: SessionId,
+    },
     SelectSession {
         session_id: SessionId,
     },
@@ -3730,6 +3755,10 @@ pub enum AppEvent {
         session_id: SessionId,
         undo: undo::ActionUndo,
     },
+    /// Which chats work in a worktree of their own.
+    WorktreesChanged(worktrees::Worktrees),
+    /// Changes went from a worktree into the project, or out of it again.
+    WorktreeBrought(worktrees::BroughtChanges),
     SteeringChanged(SteeringStatus),
     PlatformAuthorityChanged(PlatformAuthoritySnapshot),
     WorkspaceStateLoaded(WorkspaceSnapshot),
@@ -4163,6 +4192,8 @@ impl AppEvent {
             Self::ConversationSnapshotLoaded(_) => "conversation_snapshot_loaded",
             Self::RecapChanged { .. } => "recap_changed",
             Self::ActionUndoChanged { .. } => "action_undo_changed",
+            Self::WorktreesChanged(_) => "worktrees_changed",
+            Self::WorktreeBrought(_) => "worktree_brought",
             Self::GoalSnapshotLoaded { .. } => "goal_snapshot_loaded",
             Self::GoalInvocationSnapshot { .. } => "goal_invocation_snapshot",
             Self::ToolCatalogSnapshot { .. } => "tool_catalog_snapshot",

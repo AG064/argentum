@@ -380,8 +380,10 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 - **Rewind:** from any message, go back with its files and conversation, the
   conversation only, or the files only, then edit that prompt and send it again.
   Changes made by shell commands cannot be restored, and the menu says so.
-- **Worktree per session:** a Git worktree for each session, so parallel
-  sessions in one repository do not collide.
+- **Worktree per session (built):** a chat can work in a Git worktree of its own, so
+  parallel chats in one repository do not collide. You choose it before the first message
+  or for every new chat, bring the changes into the project with a click, and can take
+  them back.
 - **Language server diagnostics:** errors, types and symbols for the agent.
 - **Skills in the marketplace:** a public catalog the project publishes, with
   each skill's source, checksum and what it can do. No account and no

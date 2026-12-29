@@ -44,6 +44,7 @@ mod recap;
 mod rewind;
 mod search;
 mod status;
+mod trees;
 mod undo;
 mod voice;
 mod whole;

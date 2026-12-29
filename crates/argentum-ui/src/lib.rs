@@ -810,7 +810,10 @@ impl UiHandle {
             // The new window marks the place in the chat.
             AppEvent::SessionCompacted(_) => {}
             // The new window shows both.
-            AppEvent::RecapChanged { .. } | AppEvent::ActionUndoChanged { .. } => {}
+            AppEvent::RecapChanged { .. }
+            | AppEvent::ActionUndoChanged { .. }
+            | AppEvent::WorktreesChanged(_)
+            | AppEvent::WorktreeBrought(_) => {}
             AppEvent::ModelTiersLoaded {
                 settings,
                 profiles,

@@ -650,38 +650,8 @@ impl Shell {
     fn modes(&self, now: Mode, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let line = |mode: Mode, cx: &mut Context<Self>| {
-            let (hover, focus, chosen) = (look.hover, look.accent_ink, mode == now);
-            div()
-                .id(mode.id())
-                .role(Role::MenuItemRadio)
-                .named(mode.label())
-                .aria_description(mode.line())
-                .aria_selected(chosen)
-                .tab_index(0)
-                .min_h(look.space(46.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .rounded(look.round(8.))
-                .cursor_pointer()
-                .when(chosen, |row| row.bg(look.hover))
-                .hover(move |style| style.bg(hover))
-                .focus_visible(move |style| style.border_1().border_color(focus))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .line_height(relative(1.35))
-                        .child(mode.label())
-                        .child(
-                            div()
-                                .text_size(look.size(12.))
-                                .text_color(look.text_3)
-                                .child(mode.line()),
-                        ),
-                )
-                .when(chosen, |row| row.child(icon("check", look.text)))
+            let chosen = mode == now;
+            self.radio(mode.id(), mode.label(), mode.line(), chosen, cx)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if chosen {
                         this.dismiss(cx);
@@ -713,6 +683,50 @@ impl Shell {
             .child(self.plan_line(cx))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(cx)));
         floating("modes-open", body, cx)
+    }
+
+    /// One of several in a menu, with what choosing it means.
+    pub(super) fn radio(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        line: &'static str,
+        chosen: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let look = theme(cx);
+        let (hover, focus) = (look.hover, look.accent_ink);
+        div()
+            .id(id)
+            .role(Role::MenuItemRadio)
+            .named(label)
+            .aria_description(line)
+            .aria_selected(chosen)
+            .tab_index(0)
+            .min_h(look.space(46.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(look.round(8.))
+            .cursor_pointer()
+            .when(chosen, |row| row.bg(look.hover))
+            .hover(move |style| style.bg(hover))
+            .focus_visible(move |style| style.border_1().border_color(focus))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(relative(1.35))
+                    .child(label)
+                    .child(
+                        div()
+                            .text_size(look.size(12.))
+                            .text_color(look.text_3)
+                            .child(line),
+                    ),
+            )
+            .when(chosen, |row| row.child(icon("check", look.text)))
     }
 
     /// A plan before the work, whatever is allowed.

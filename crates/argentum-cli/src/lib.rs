@@ -26,6 +26,7 @@ pub mod speed;
 pub mod tui;
 pub mod voice_setup;
 pub mod widgets;
+pub mod worktrees;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -2968,8 +2969,28 @@ impl LocalCommandHandle {
         Ok(self.runtime.put_back(what)?)
     }
 
-    pub fn find_files(&self, text: &str) -> Result<(Vec<String>, bool), HostError> {
-        Ok(self.runtime.find_files(text)?)
+    /// Files with these letters in their path, where a chat works or in the project.
+    pub fn find_files(
+        &self,
+        chat: Option<argentum_domain::SessionId>,
+        text: &str,
+    ) -> Result<(Vec<String>, bool), HostError> {
+        Ok(self.runtime.find_files(chat, text)?)
+    }
+
+    /// The files and the state of Git where a chat works, or in the project. The answer
+    /// goes to who asks and to nobody else.
+    pub async fn look(
+        &self,
+        chat: Option<argentum_domain::SessionId>,
+        what: AppCommand,
+    ) -> Result<argentum_domain::AppEvent, HostError> {
+        Ok(self.runtime.look(chat, what).await?)
+    }
+
+    /// Which chats work in a worktree of their own.
+    pub fn worktrees(&self) -> Result<argentum_domain::worktrees::Worktrees, HostError> {
+        Ok(self.runtime.worktrees()?)
     }
 
     /// A session as a file, without saved keys.

@@ -69,8 +69,10 @@ impl Shell {
     pub(super) fn beneath(&self, cx: &mut Context<Self>) -> Option<Div> {
         let look = theme(cx).clone();
         let (mode, plans) = (self.mode_chip(cx), self.plans_chip(cx));
+        let place = self.place_chip(cx);
         let (numbers, meter) = (self.numbers(cx), self.meter(cx));
-        if mode.is_none() && plans.is_none() && numbers.is_empty() && meter.is_none() {
+        let chips = mode.is_some() || plans.is_some() || place.is_some();
+        if !chips && numbers.is_empty() && meter.is_none() {
             return None;
         }
         Some(
@@ -85,6 +87,7 @@ impl Shell {
                 .gap(px(2.))
                 .children(mode)
                 .children(plans)
+                .children(place)
                 .child(
                     div()
                         .flex_1()

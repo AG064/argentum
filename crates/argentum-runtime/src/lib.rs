@@ -123,6 +123,7 @@ mod session_model;
 mod session_titles;
 mod session_work;
 mod widgets;
+mod worktrees;
 pub use authority::RuntimeHostAuthority;
 #[cfg(feature = "extensions")]
 pub use extensions::extension_key_place;
@@ -267,6 +268,11 @@ pub enum RuntimeError {
         "the provider's list says that model cannot call tools, so it cannot run coding tools"
     )]
     ProviderModelWithoutTools,
+    /// Why something with the worktree of a chat was not done.
+    #[error("{0}")]
+    Worktree(String),
+    #[error("the folder of this chat was removed. The next message makes it again")]
+    WorktreeAway,
     #[error("this session already has an active run")]
     SessionRunActive,
     #[error("submission destination is no longer the selected project/workspace/session")]
@@ -594,6 +600,9 @@ pub struct RuntimeService {
     store: Store,
     providers: ProviderRegistry,
     tools: ToolRegistry,
+    /// The folder of the project.
+    home: WorkspaceManager,
+    /// Where the work is done: the project, or the worktree of a chat.
     workspace: WorkspaceManager,
     workspace_key: String,
     layout_key: String,
@@ -657,6 +666,7 @@ pub struct RuntimeService {
     trajectory_enabled: Arc<AtomicBool>,
     steering: Arc<Mutex<steering::SteeringControl>>,
     helpers: Arc<Mutex<helpers::HelperControl>>,
+    worktrees: Arc<worktrees::WorktreeControl>,
 }
 
 struct RuntimeHarnessLifecycle {
@@ -1116,6 +1126,7 @@ impl RuntimeService {
             store,
             providers,
             tools,
+            home: workspace.clone(),
             workspace,
             workspace_key: resolution.workspace_key,
             layout_key,
@@ -1165,6 +1176,7 @@ impl RuntimeService {
             trajectory_enabled: Arc::new(AtomicBool::new(true)),
             steering: Arc::new(Mutex::new(steering::SteeringControl::default())),
             helpers: Arc::default(),
+            worktrees: Arc::default(),
             #[cfg(feature = "extensions")]
             extension_owner: Arc::default(),
         };
@@ -1195,6 +1207,7 @@ impl RuntimeService {
             store,
             providers,
             tools,
+            home: workspace.clone(),
             workspace,
             workspace_key: resolution.workspace_key,
             layout_key,
@@ -1244,6 +1257,7 @@ impl RuntimeService {
             trajectory_enabled: Arc::new(AtomicBool::new(true)),
             steering: Arc::new(Mutex::new(steering::SteeringControl::default())),
             helpers: Arc::default(),
+            worktrees: Arc::default(),
             #[cfg(feature = "extensions")]
             extension_owner: Arc::default(),
         })
@@ -1879,7 +1893,7 @@ impl RuntimeService {
         let plan =
             self.store
                 .session_fork_plan(self.project_id, source_session_id, title, through)?;
-        Ok(plan.preview(self.workspace.root().to_path_buf()))
+        Ok(plan.preview(self.home().to_path_buf()))
     }
 
     pub fn fork_session(
@@ -1902,6 +1916,7 @@ impl RuntimeService {
             expected_last_message_id,
             through,
         )?;
+        self.fork_chat_place(source_session_id, fork.child_session_id)?;
         self.publish_transient(AppEvent::SessionForked(fork.brief()));
         self.publish_transient(AppEvent::WorkspaceStateLoaded(
             self.store.workspace_snapshot(self.project_id)?,
@@ -2668,7 +2683,9 @@ impl RuntimeService {
             self.diagnostics
                 .record("command_started", "argentum.runtime", None, "INFO", None);
         }
-        let operation = self.dispatch_with_diagnostics(command, ticket);
+        let there = self.in_folder_for(&command)?.map(Box::new);
+        let there = there.as_deref().unwrap_or(self);
+        let operation = there.dispatch_with_diagnostics(command, ticket);
         let result = if self.diagnostics.enabled() {
             operation
                 .with_subscriber(self.diagnostics.dispatcher())
@@ -2712,6 +2729,9 @@ impl RuntimeService {
                 | AppCommand::RollBackWorkflow
                 | AppCommand::AllowWidget { .. }
                 | AppCommand::UndoAction { .. }
+                | AppCommand::BringWorktree { .. }
+                | AppCommand::TakeBackWorktree { .. }
+                | AppCommand::RemoveWorktree { .. }
                 | AppCommand::SetOnboardingPermission { .. }
                 | AppCommand::ApproveTool { .. }
         ) || ticket.is_some();
@@ -2751,6 +2771,7 @@ impl RuntimeService {
                 if let Ok(mut current) = self.session_id.lock() {
                     *current = session.id;
                 }
+                self.begin_chat_place(session.id)?;
                 let _ = self.events.send(AppEvent::SessionCreated(session));
                 self.publish_workspace_state()?;
                 Ok(())
@@ -2791,6 +2812,23 @@ impl RuntimeService {
                 session_id,
                 call_id,
             } => self.undo_action(session_id, call_id).await,
+            AppCommand::ListWorktrees => {
+                self.publish_worktrees();
+                Ok(())
+            }
+            AppCommand::SetChatWorktree { session_id, on } => {
+                self.set_chat_worktree(session_id, on)
+            }
+            AppCommand::SetWorktreesAlways { on } => self.set_worktrees_always(on),
+            AppCommand::BringWorktree { session_id } => {
+                Box::pin(self.bring_worktree(session_id)).await
+            }
+            AppCommand::TakeBackWorktree { session_id } => {
+                Box::pin(self.take_back_worktree(session_id)).await
+            }
+            AppCommand::RemoveWorktree { session_id } => {
+                Box::pin(self.remove_worktree(session_id)).await
+            }
             AppCommand::SelectSession { session_id } => {
                 let _organization_guard = self
                     .session_organization_admission
@@ -3469,8 +3507,14 @@ impl RuntimeService {
                 workspace_root,
                 listed,
             } => self.set_project_listed(&workspace_root, listed),
-            AppCommand::RefreshGitStatus => self.refresh_git_status().await,
-            AppCommand::LoadGitFileDiff { path } => self.load_git_file_diff(path).await,
+            look @ (AppCommand::RefreshGitStatus
+            | AppCommand::LoadGitFileDiff { .. }
+            | AppCommand::ListWorkspaceDirectory { .. }
+            | AppCommand::PreviewWorkspaceFile { .. }) => {
+                let seen = Box::pin(self.look(Some(self.session_id()), look)).await?;
+                self.publish_transient(seen);
+                Ok(())
+            }
             AppCommand::BrowserNavigate { url } => self.browser_navigate(url).await,
             AppCommand::ListWidgets => self.publish_widgets(None),
             AppCommand::SaveWidget { kept } => self.save_widget(*kept, WidgetAuthor::Owner),
@@ -3493,8 +3537,6 @@ impl RuntimeService {
             }
             AppCommand::LoadChangeSet { run_id } => self.load_change_set(run_id),
             AppCommand::LoadSessionChanges { session_id } => self.load_session_changes(session_id),
-            AppCommand::ListWorkspaceDirectory { path } => self.list_workspace_directory(&path),
-            AppCommand::PreviewWorkspaceFile { path } => self.preview_workspace_file(&path),
             AppCommand::LoadUnifiedDiff { file_change_id } => self.load_change_diff(file_change_id),
             AppCommand::RequestRestore { file_change_id } => {
                 self.request_restore(file_change_id).map(drop)
@@ -4860,7 +4902,7 @@ impl RuntimeService {
                     target: SubmissionTarget {
                         project_id: self.project_id,
                         session_id,
-                        workspace: self.workspace.root().to_path_buf(),
+                        workspace: self.home().to_path_buf(),
                     },
                 },
                 binding,
@@ -4882,7 +4924,7 @@ impl RuntimeService {
         prompt: String,
         skill_name: String,
     ) -> Result<(), RuntimeError> {
-        let skill = select_skill(&self.workspace, &skill_name)?;
+        let skill = select_skill(&self.home, &skill_name)?;
         self.submit_task_with_selected_skill(prompt, Some(skill))
             .await
     }
@@ -5039,7 +5081,7 @@ impl RuntimeService {
                 target: SubmissionTarget {
                     project_id: self.project_id,
                     session_id: self.session_id(),
-                    workspace: self.workspace.root().to_path_buf(),
+                    workspace: self.home().to_path_buf(),
                 },
             })
             .await;
@@ -5077,7 +5119,7 @@ impl RuntimeService {
             target: SubmissionTarget {
                 project_id: self.project_id,
                 session_id: self.session_id(),
-                workspace: self.workspace.root().to_path_buf(),
+                workspace: self.home().to_path_buf(),
             },
         };
         self.submit_with_admitted_files(submission, admitted, None)
@@ -5345,7 +5387,7 @@ impl RuntimeService {
                 target: SubmissionTarget {
                     project_id: self.project_id,
                     session_id: self.session_id(),
-                    workspace: self.workspace.root().to_path_buf(),
+                    workspace: self.home().to_path_buf(),
                 },
             })
             .await;
@@ -5379,7 +5421,7 @@ impl RuntimeService {
                 target: SubmissionTarget {
                     project_id: self.project_id,
                     session_id: self.session_id(),
-                    workspace: self.workspace.root().to_path_buf(),
+                    workspace: self.home().to_path_buf(),
                 },
             })
             .await;
@@ -5391,8 +5433,7 @@ impl RuntimeService {
         relative_path: &str,
         expected_sha256: Option<&Sha256Digest>,
     ) -> Result<AcceptedAnswerContract, RuntimeError> {
-        let contract =
-            AcceptedAnswerContract::load(&self.workspace, relative_path, expected_sha256)?;
+        let contract = AcceptedAnswerContract::load(&self.home, relative_path, expected_sha256)?;
         let profile = self
             .store
             .selected_provider_profile(self.project_id)?
@@ -5608,6 +5649,36 @@ impl RuntimeService {
     /// A run-start hook that fails stops the run before any model call. A
     /// run-stop hook cannot change how the run ended.
     async fn run_task(
+        &self,
+        run_id: RunId,
+        session_id: SessionId,
+        task_id: argentum_domain::TaskId,
+        prompt: String,
+        skill: Option<SelectedSkill>,
+        answer_contract: Option<AcceptedAnswerContract>,
+        defer_success_terminal: bool,
+        durable_execution: Option<DurableSubmissionExecution>,
+    ) -> Result<(), RuntimeError> {
+        // Both go to the heap, or a run would need more stack than a thread has.
+        let there = match Box::pin(self.in_folder_for_run(session_id, run_id)).await {
+            Ok(there) => Box::new(there),
+            Err(error_value) => return self.end_without_folder(session_id, run_id, error_value),
+        };
+        Box::pin(there.run_task_there(
+            run_id,
+            session_id,
+            task_id,
+            prompt,
+            skill,
+            answer_contract,
+            defer_success_terminal,
+            durable_execution,
+        ))
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_task_there(
         &self,
         run_id: RunId,
         session_id: SessionId,
@@ -6043,10 +6114,10 @@ impl RuntimeService {
                     return Ok(RunCompletion::ScheduledHandoff);
                 }
                 if let Some(skill) = context.skill.as_ref() {
-                    skill.verify_current(&self.workspace)?;
+                    skill.verify_current(&self.home)?;
                 }
                 if let Some(contract) = context.answer_contract.as_ref() {
-                    contract.verify_current(&self.workspace)?;
+                    contract.verify_current(&self.home)?;
                 }
                 let round_steering = self.begin_steering_request(context.run_id)?;
                 if !round_steering.is_empty() {
@@ -7073,7 +7144,7 @@ impl RuntimeService {
                         continue;
                     }
                     let jobs=self.tools.process_jobs();
-                    let check_owner=argentum_tools::ProcessJobOwner{host_generation:jobs.host_generation(),project_id:self.project_id,session_id:context.session_id,run_id:context.run_id,workspace_key:self.workspace_key.clone()};
+                    let check_owner=argentum_tools::ProcessJobOwner{host_generation:jobs.host_generation(),project_id:self.project_id,session_id:context.session_id,run_id:context.run_id,workspace_key:self.work_key()};
                     let checks=jobs.rust_check_receipts(&check_owner).map_err(|_|RuntimeError::StateLockPoisoned)?;
                     if jobs.rust_check_admission_unsettled(&check_owner).map_err(|_|RuntimeError::StateLockPoisoned)? { return Err(RuntimeError::SupplementalChecksFailed); }
                     if !checks.is_empty() {
@@ -7087,7 +7158,7 @@ impl RuntimeService {
                         if unresolved { return Err(RuntimeError::SupplementalChecksFailed); }
                     }
                     if let Some(contract) = context.answer_contract.as_ref() {
-                        contract.verify_current(&self.workspace)?;
+                        contract.verify_current(&self.home)?;
                         let evaluation = contract.evaluate(&round_text);
                         let valid = evaluation.status
                             == argentum_domain::final_result::AnswerContractStatus::Valid;
@@ -8200,7 +8271,8 @@ The reply stream broke. Retrying (attempt {} of {}).
     ) -> Result<instructions::InstructionPreview, RuntimeError> {
         self.instruction_policy()?;
         let mut state = instructions::InstructionRun::new(Path::new(directory))?;
-        Ok(state.project(&self.workspace)?.preview)
+        let there = self.near_folder_of(self.session_id());
+        Ok(state.project(&there.workspace)?.preview)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8229,10 +8301,10 @@ The reply stream broke. Retrying (attempt {} of {}).
         }
         self.validate_native_configuration(invocation.run_id)?;
         if let Some(skill) = skill {
-            skill.verify_current(&self.workspace)?;
+            skill.verify_current(&self.home)?;
         }
         if let Some(contract) = answer_contract {
-            contract.verify_current(&self.workspace)?;
+            contract.verify_current(&self.home)?;
         }
         let policy = self.load_execution_policy()?;
         if expected_policy.is_some_and(|expected| expected != &policy) {
@@ -8680,7 +8752,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         skill: Option<&SelectedSkill>,
     ) -> Result<(), RuntimeError> {
         if let Some(skill) = skill {
-            skill.verify_current(&self.workspace)?;
+            skill.verify_current(&self.home)?;
         }
         Ok(())
     }
@@ -8698,7 +8770,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             Some((context.session_id, Some(context.run_id))),
         )?;
         if let Some(contract) = context.answer_contract.as_ref() {
-            contract.verify_current(&self.workspace)?;
+            contract.verify_current(&self.home)?;
             contract.append_system_directive(&mut system);
         }
         model_system_prompt(&system, context.skill.as_ref())
@@ -8778,7 +8850,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         }
         self.ensure_selected_skill_current(context.skill.as_ref())?;
         if let Some(contract) = context.answer_contract.as_ref() {
-            contract.verify_current(&self.workspace)?;
+            contract.verify_current(&self.home)?;
         }
         let refreshed = provider.validate_prepared_request(prepared).await?;
         Self::ensure_request_runtime_evidence(context, &refreshed)?;
@@ -9226,6 +9298,7 @@ The reply stream broke. Retrying (attempt {} of {}).
     }
 
     pub fn current_verification_revision(&self) -> Result<Sha256Digest, RuntimeError> {
+        let there = self.near_folder_of(self.session_id());
         match self.store.goal(self.project_id, self.session_id())? {
             Some(goal) if goal.acceptance.is_some() => {
                 let criteria = &goal
@@ -9235,12 +9308,12 @@ The reply stream broke. Retrying (attempt {} of {}).
                     .criteria;
                 Ok(self
                     .tools
-                    .verification_input_snapshot_for_criteria(&self.workspace, criteria)?
+                    .verification_input_snapshot_for_criteria(&there.workspace, criteria)?
                     .digest)
             }
             _ => Ok(self
                 .tools
-                .verification_input_snapshot(&self.workspace)?
+                .verification_input_snapshot(&there.workspace)?
                 .digest),
         }
     }
@@ -9249,18 +9322,20 @@ The reply stream broke. Retrying (attempt {} of {}).
         &self,
         evidence: &argentum_domain::VerificationEvidence,
     ) -> Result<bool, RuntimeError> {
+        let there = self.near_folder_of(self.session_id());
         Ok(self
             .tools
-            .verification_evidence_is_current(&self.workspace, evidence)?)
+            .verification_evidence_is_current(&there.workspace, evidence)?)
     }
 
     pub fn project_verification_review(
         &self,
         runner: &argentum_domain::VerificationRunnerId,
     ) -> Result<argentum_domain::VerificationRunnerReview, RuntimeError> {
+        let there = self.near_folder_of(self.session_id());
         Ok(self
             .tools
-            .project_verification_review(&self.workspace, runner)?)
+            .project_verification_review(&there.workspace, runner)?)
     }
 
     pub async fn request_tool(&self, request: ToolRequest) -> Result<(), RuntimeError> {
@@ -9622,7 +9697,7 @@ The reply stream broke. Retrying (attempt {} of {}).
     pub(crate) fn normalize_workspace_input(&self, input: &mut ToolInput) {
         #[cfg(windows)]
         {
-            let root = self.workspace_root().to_string_lossy().replace('\\', "/");
+            let root = self.workspace.root().to_string_lossy().replace('\\', "/");
             let root = root
                 .strip_prefix("//?/")
                 .unwrap_or(&root)
@@ -9945,12 +10020,7 @@ The reply stream broke. Retrying (attempt {} of {}).
     }
 
     fn ensure_path_not_in_recovery(&self, relative_path: &str) -> Result<(), RuntimeError> {
-        if self
-            .store
-            .unfinished_change_operations(self.project_id)?
-            .iter()
-            .any(|operation| operation.relative_path == relative_path)
-        {
+        if self.is_in_recovery(relative_path)? {
             Err(RuntimeError::ChangeRecoveryRequired)
         } else {
             Ok(())
@@ -9979,7 +10049,7 @@ The reply stream broke. Retrying (attempt {} of {}).
 
     /// One folder for the Files panel. The workspace manager keeps the path
     /// inside the workspace and skips links; the `.git` folder is left out.
-    fn list_workspace_directory(&self, path: &str) -> Result<(), RuntimeError> {
+    fn workspace_directory(&self, path: &str) -> Result<AppEvent, RuntimeError> {
         let folder = workspace_panel_path(path);
         let listing = self
             .workspace
@@ -10002,17 +10072,16 @@ The reply stream broke. Retrying (attempt {} of {}).
                 .cmp(&left.directory)
                 .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
         });
-        self.publish_transient(AppEvent::WorkspaceDirectoryLoaded {
+        Ok(AppEvent::WorkspaceDirectoryLoaded {
             path: if folder == "." { String::new() } else { folder },
             entries,
             truncated,
-        });
-        Ok(())
+        })
     }
 
     /// The text of one workspace file for the Files panel, or why it is not
     /// shown: too large, not text, or not readable.
-    fn preview_workspace_file(&self, path: &str) -> Result<(), RuntimeError> {
+    fn workspace_file(&self, path: &str) -> Result<AppEvent, RuntimeError> {
         let file = workspace_panel_path(path);
         let (text, reason) = match self
             .workspace
@@ -10030,12 +10099,11 @@ The reply stream broke. Retrying (attempt {} of {}).
             }
             Err(error) => return Err(error.into()),
         };
-        self.publish_transient(AppEvent::WorkspaceFilePreviewLoaded {
+        Ok(AppEvent::WorkspaceFilePreviewLoaded {
             path: file,
             text,
             reason,
-        });
-        Ok(())
+        })
     }
 
     /// The owner's usage settings: prices, the status bar, the refresh time
@@ -10290,7 +10358,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         )?;
         // Several edits can be taken back at once, as long as nobody else wrote to
         // the file since the first of them. Otherwise their work would be lost.
-        let changes = self.store.changes_from(&record)?;
+        let changes = self.changes_in_same_folder(&record)?;
         let unbroken = changes
             .windows(2)
             .all(|pair| same_content(pair[0].after.as_ref(), pair[1].before.as_ref()));
@@ -10395,7 +10463,10 @@ The reply stream broke. Retrying (attempt {} of {}).
             .unfinished_change_operations(self.project_id)?
             .into_iter()
             .map(|operation| {
-                let current = self.current_snapshot(&operation.relative_path)?;
+                let current = match self.in_folder_of(operation.session_id) {
+                    Ok(there) => there.current_snapshot(&operation.relative_path)?,
+                    Err(_) => None,
+                };
                 Ok(ChangeRecoveryEntry {
                     operation_id: operation.operation_id,
                     relative_path: operation.relative_path,
@@ -10421,7 +10492,10 @@ The reply stream broke. Retrying (attempt {} of {}).
 
     fn reconcile_change_recovery_on_startup(&self) -> Result<(), RuntimeError> {
         for operation in self.store.unfinished_change_operations(self.project_id)? {
-            self.reconcile_change_operation(operation)?;
+            // The files of a folder that was removed wait until it is there again.
+            if let Ok(there) = self.in_folder_of(operation.session_id) {
+                there.reconcile_change_operation(operation)?;
+            }
         }
         Ok(())
     }
@@ -10663,7 +10737,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             return Ok(());
         }
         if let Some(skill) = skill.as_ref() {
-            if let Err(error_value) = skill.verify_current(&self.workspace) {
+            if let Err(error_value) = skill.verify_current(&self.home) {
                 self.emit_for_run(
                     AppEvent::ApprovalResolved {
                         approval_id,
@@ -10688,7 +10762,7 @@ The reply stream broke. Retrying (attempt {} of {}).
         }
         if answer_contract
             .as_ref()
-            .is_some_and(|contract| contract.verify_current(&self.workspace).is_err())
+            .is_some_and(|contract| contract.verify_current(&self.home).is_err())
         {
             self.emit_for_run(
                 AppEvent::ApprovalResolved {
@@ -11296,7 +11370,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                 self.tools.process_jobs(),
                 self.project_id,
                 session_id,
-                self.workspace_key.clone(),
+                self.work_key(),
             )
             .with_search_key(self.search_key(&tool_id, &settings))
             .with_module_settings(Arc::new(settings))
@@ -11848,14 +11922,25 @@ The reply stream broke. Retrying (attempt {} of {}).
         what: argentum_domain::session_work::PutBack,
     ) -> Result<argentum_domain::FileChangeRecord, RuntimeError> {
         use argentum_domain::session_work::PutBack;
-        let approval = match what {
-            PutBack::Change(change) => self.request_restore(change)?,
-            PutBack::Interrupted(operation) => self.request_recovery_restore(operation)?,
+        let session = match what {
+            PutBack::Change(change) => self
+                .store
+                .file_change(self.project_id, change)?
+                .map(|change| change.session_id),
+            PutBack::Interrupted(operation) => self
+                .store
+                .change_operation(self.project_id, operation)?
+                .map(|operation| operation.session_id),
         };
-        let pending = self
+        let there = self.in_folder_of(session.ok_or(RuntimeError::ChangeNotFound)?)?;
+        let approval = match what {
+            PutBack::Change(change) => there.request_restore(change)?,
+            PutBack::Interrupted(operation) => there.request_recovery_restore(operation)?,
+        };
+        let pending = there
             .take_pending_restore(approval)?
             .ok_or(RuntimeError::StaleApproval)?;
-        self.approve_restore(approval, pending)
+        there.approve_restore(approval, pending)
     }
 
     /// Tokens by model over every reply of a session.
@@ -11871,11 +11956,17 @@ The reply stream broke. Retrying (attempt {} of {}).
         &self.store
     }
 
-    /// Files of the project with these letters in their path, whatever their case. What
-    /// Git ignores is left out. The second value says whether there are more.
-    pub fn find_files(&self, text: &str) -> Result<(Vec<String>, bool), RuntimeError> {
+    /// Files with these letters in their path, whatever their case, where a chat works or
+    /// in the project. What Git ignores is left out. The second value says whether there
+    /// are more.
+    pub fn find_files(
+        &self,
+        chat: Option<SessionId>,
+        text: &str,
+    ) -> Result<(Vec<String>, bool), RuntimeError> {
         const SHOWN: usize = 200;
-        let report = self.workspace.files_with(text.trim(), SHOWN)?;
+        let there = chat.map_or_else(|| Ok(self.at_home()), |chat| self.in_folder_of(chat))?;
+        let report = there.workspace.files_with(text.trim(), SHOWN)?;
         let more = !report.complete;
         let files = report.matches.into_iter();
         Ok((
@@ -12057,6 +12148,10 @@ The reply stream broke. Retrying (attempt {} of {}).
             | AppCommand::SetPlanFirst { session_id, .. }
             | AppCommand::MakeRecap { session_id, .. }
             | AppCommand::UndoAction { session_id, .. }
+            | AppCommand::SetChatWorktree { session_id, .. }
+            | AppCommand::BringWorktree { session_id }
+            | AppCommand::TakeBackWorktree { session_id }
+            | AppCommand::RemoveWorktree { session_id }
             | AppCommand::CloseRecap { session_id } => {
                 if !self
                     .store
@@ -12371,6 +12466,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             if let Ok(mut current) = self.session_id.lock() {
                 *current = session.id;
             }
+            self.begin_chat_place(session.id)?;
             let _ = self.events.send(AppEvent::SessionCreated(session.clone()));
             if let Err(error) = self.publish_workspace_state() {
                 warn!(error = %error, "durable new-session result committed before workspace projection update failed");
@@ -12406,6 +12502,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             through_run_id,
         )?;
         if let ForkSessionCommandClaim::Claimed { fork, .. } = &claim {
+            self.fork_chat_place(source_session_id, fork.child_session_id)?;
             self.publish_transient(AppEvent::SessionForked(fork.brief()));
             if let Err(error) = self.publish_workspace_state() {
                 warn!(error = %error, "durable fork result committed before workspace projection update failed");
@@ -12483,20 +12580,21 @@ The reply stream broke. Retrying (attempt {} of {}).
         Ok(())
     }
 
+    /// The folder of the project. A chat can work in a worktree beside it.
     pub fn workspace_root(&self) -> &std::path::Path {
-        self.workspace.root()
+        self.home()
     }
 
     pub fn skill_catalog(&self) -> Result<SkillCatalog, RuntimeError> {
-        Ok(discover_skills(&self.workspace)?)
+        Ok(discover_skills(&self.home)?)
     }
 
     pub fn inspect_skill(&self, name: &str) -> Result<SkillInspection, RuntimeError> {
-        Ok(inspect_skill(&self.workspace, name)?)
+        Ok(inspect_skill(&self.home, name)?)
     }
 
     pub fn select_skill(&self, name: &str) -> Result<SelectedSkill, RuntimeError> {
-        Ok(select_skill(&self.workspace, name)?)
+        Ok(select_skill(&self.home, name)?)
     }
 }
 
@@ -15370,6 +15468,8 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::ModelTiersLoaded { .. }
         | AppEvent::RecapChanged { .. }
         | AppEvent::ActionUndoChanged { .. }
+        | AppEvent::WorktreesChanged(_)
+        | AppEvent::WorktreeBrought(_)
         | AppEvent::UsageSettingsLoaded { .. }
         | AppEvent::LimitsLoaded { .. }
         | AppEvent::SessionModelChanged { .. }
@@ -15549,6 +15649,8 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ModelTiersLoaded { .. }
         | AppEvent::RecapChanged { .. }
         | AppEvent::ActionUndoChanged { .. }
+        | AppEvent::WorktreesChanged(_)
+        | AppEvent::WorktreeBrought(_)
         | AppEvent::UsageSettingsLoaded { .. }
         | AppEvent::LimitsLoaded { .. }
         | AppEvent::SessionModelChanged { .. }
@@ -15593,6 +15695,7 @@ mod tests {
     mod tool_feedback_tests;
     mod undo_tests;
     mod widget_tests;
+    mod worktree_tests;
     use std::ops::Deref;
     use std::sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -19688,7 +19791,7 @@ mod tests {
 
         std::fs::create_dir(workspace_dir.path().join("docs")).expect("folder");
         std::fs::write(workspace_dir.path().join("docs/Notebook.md"), "").expect("file");
-        let (files, more) = runtime.find_files("NOTE").expect("files");
+        let (files, more) = runtime.find_files(None, "NOTE").expect("files");
         assert_eq!(
             (files, more),
             (vec!["docs/Notebook.md".into(), "note.txt".into()], false)

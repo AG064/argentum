@@ -128,6 +128,11 @@ pub enum LocalAuthorityAction {
     TakeBack {
         digest: Sha256Digest,
     },
+    /// The owner's yes to moving changes between the worktree of a chat and the project,
+    /// or to removing its folder.
+    MoveWorktree {
+        digest: Sha256Digest,
+    },
 }
 
 impl LocalAuthorityAction {
@@ -146,6 +151,7 @@ impl LocalAuthorityAction {
             Self::ChangeWorkflow { .. } => "change_workflow",
             Self::AllowWidget { .. } => "allow_widget",
             Self::TakeBack { .. } => "take_back",
+            Self::MoveWorktree { .. } => "move_worktree",
         }
     }
 
@@ -182,7 +188,8 @@ impl LocalAuthorityAction {
             Self::ChangeAgentHook { digest }
             | Self::ChangeWorkflow { digest }
             | Self::AllowWidget { digest }
-            | Self::TakeBack { digest } => validate_digest(digest),
+            | Self::TakeBack { digest }
+            | Self::MoveWorktree { digest } => validate_digest(digest),
             Self::ChangeModuleSetting {
                 module_id,
                 key,

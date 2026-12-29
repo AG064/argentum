@@ -304,7 +304,8 @@ impl RuntimeService {
         )?;
         self.ensure_instruction_policy(&policy)?;
         let mut instructions = instructions::InstructionRun::new(std::path::Path::new(""))?;
-        system.push_str(&instructions.project(&self.workspace)?.serialized);
+        let there = self.near_folder_of(session_id);
+        system.push_str(&instructions.project(&there.workspace)?.serialized);
 
         let with_tools = matches!(
             profile.kind,

@@ -14,6 +14,7 @@ mod settings;
 #[cfg(feature = "pictures")]
 pub use settings::left;
 mod side;
+mod trees;
 pub mod widgets;
 
 use std::{collections::HashMap, sync::Arc};
@@ -231,6 +232,7 @@ pub struct Stage {
     drafts: ComposerDrafts,
     goals: goal::Goals,
     widgets: widgets::Shown,
+    trees: argentum_view::domain::worktrees::Worktrees,
     /// The chat that was opened last.
     selected: Option<SessionId>,
     /// Runs end after so many events, for a picture of helpers that work.
@@ -319,6 +321,7 @@ impl Stage {
             drafts: ComposerDrafts::default(),
             goals: goal::Goals::default(),
             widgets: widgets::Shown::default(),
+            trees: argentum_view::domain::worktrees::Worktrees::default(),
             selected: None,
             stops_at: 0,
         };
@@ -327,6 +330,7 @@ impl Stage {
         }
         stage.store(1, ASKED_SECOND, SECOND_RUN, 72);
         stage.store(4, help::ASKED, help::RUN, 58);
+        stage.give_worktree(2);
         stage.did(1, ActionKind::Staging, "Staged import.rs and 2 more");
         stage.did(
             1,
@@ -979,6 +983,7 @@ impl Stage {
                 skill: _,
                 goal: _,
                 plan,
+                worktree,
                 back,
             } => {
                 let mut script = match (chat, back) {
@@ -986,6 +991,7 @@ impl Stage {
                     _ => Script::new(),
                 };
                 script.extend(self.send((run, task), chat, &prompt, files, plan));
+                self.begin_there(worktree, &mut script);
                 return script;
             }
             Order::BringBack { chat, files } => return self.bring_back(chat, &files),
@@ -1027,9 +1033,13 @@ impl Stage {
                 script[0].0 = 300;
                 return script;
             }
+            Order::Look { chat, what } => return self.look(chat, &what),
             Order::App(command) => command,
             _ => return Script::new(),
         };
+        if let Some(events) = self.worktree_command(&command) {
+            return events.into_iter().map(at_once).collect();
+        }
         if let Some(script) = self.goal_command(&command) {
             return script;
         }
@@ -1062,7 +1072,6 @@ impl Stage {
                 }
                 events.push(self.preferences());
             }
-            AppCommand::RefreshGitStatus => events.push(git(self.git_paths())),
             AppCommand::ListSkillCatalog => events.push(self.skills()),
             AppCommand::ListSessions {
                 query,
@@ -1229,7 +1238,7 @@ fn question(id: Uuid, run_id: RunId, command: &str) -> ApprovalRequest {
     }
 }
 
-fn git(paths: Vec<String>) -> AppEvent {
+fn git(paths: Vec<String>, branch: &str) -> AppEvent {
     let file = |path: String| GitFileStatus {
         status: if path.contains("tests") { "?" } else { "M" }.into(),
         path,
@@ -1237,7 +1246,7 @@ fn git(paths: Vec<String>) -> AppEvent {
     AppEvent::GitStatusLoaded(GitStatusSnapshot {
         state: GitViewState::Ready,
         message: String::new(),
-        branch: "main".into(),
+        branch: branch.into(),
         files: paths.into_iter().map(file).collect(),
         truncated: false,
     })

@@ -702,6 +702,19 @@ impl RuntimeService {
         cancellation: CancellationToken,
         binding: Option<argentum_domain::goal_accounting::GoalBinding>,
     ) -> Result<CompactionResult, RuntimeError> {
+        self.near_folder_of(session)
+            .compact_context_there(session, operation, deactivate, cancellation, binding)
+            .await
+    }
+
+    async fn compact_context_there(
+        &self,
+        session: SessionId,
+        operation: RunId,
+        deactivate: bool,
+        cancellation: CancellationToken,
+        binding: Option<argentum_domain::goal_accounting::GoalBinding>,
+    ) -> Result<CompactionResult, RuntimeError> {
         if deactivate && binding.is_some() {
             return Err(RuntimeError::ContextCompaction(
                 "deactivation is provider-free and does not admit goal work",

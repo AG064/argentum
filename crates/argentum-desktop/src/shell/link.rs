@@ -173,6 +173,7 @@ impl Shell {
         self.fill_viewed();
         self.fill_panel(cx);
         self.fill_diffs();
+        self.tell_brought(cx);
         let chat = self.desk.open();
         let folder = self.folder();
         self.settings.update(cx, |settings, cx| {
@@ -245,6 +246,9 @@ impl Shell {
 
     fn show_changes(&mut self, cx: &mut Context<Self>) {
         let dirty = self.desk.take_dirty();
+        if dirty.folder {
+            self.beside.git.clear();
+        }
         let renamed = std::mem::take(&mut self.renamed);
         let count = self.desk.entries().len();
         let there = self.shown == self.desk.open();

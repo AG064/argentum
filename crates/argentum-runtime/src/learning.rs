@@ -249,7 +249,7 @@ impl RuntimeService {
     }
 
     fn repository_name(&self) -> String {
-        self.workspace.root().file_name().map_or_else(
+        self.home().file_name().map_or_else(
             || "project".into(),
             |name| name.to_string_lossy().into_owned(),
         )
@@ -279,7 +279,7 @@ impl RuntimeService {
                 break;
             }
             // A file that is missing, not text or very large is left out.
-            let Ok(Some(mut text)) = self.workspace.read_context_file(&path, 512 * 1024) else {
+            let Ok(Some(mut text)) = self.home.read_context_file(&path, 512 * 1024) else {
                 continue;
             };
             if looks_like_credential(&text) {

@@ -128,6 +128,13 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/worktree",
+        "Work in a Git worktree: /worktree on before the first message, then /worktree bring",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/btw",
         "Ask something about this conversation without adding to it: /btw QUESTION",
         "conversation",

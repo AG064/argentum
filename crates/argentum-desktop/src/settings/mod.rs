@@ -36,7 +36,7 @@ use argentum_view::{
     jobs::{Job, Report, SignIn, Start},
     known::Known,
     market::{ENGINE, Shelf},
-    settings::{Book, By, Hit, Place, Value, Width, search},
+    settings::{Book, By, GIT, Hit, Place, Value, Width, search},
 };
 use gpui::{
     AnimationExt, AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -87,6 +87,8 @@ pub enum SettingsEvent {
     Market(At),
     /// The chosen voice is to be heard, or no longer.
     TryVoice,
+    /// A chat to open.
+    Chat(SessionId),
     /// A project to open. Without one, the owner is asked for a folder.
     Project(Option<PathBuf>),
     /// A folder of its own for somebody who has no project yet.
@@ -154,6 +156,8 @@ pub enum Asked {
     RemoveProvider(SharedString),
     /// A model file of this computer.
     RemoveModel(SharedString),
+    /// The folder of a chat's worktree.
+    RemoveWorktree(SessionId),
     /// The speed of the model that runs.
     ShareSpeed,
     /// Argentum's own voice.
@@ -333,6 +337,14 @@ impl Settings {
         }
         if self.known.engine.version.is_some() {
             modules.push(ENGINE.to_owned());
+        }
+        if self
+            .known
+            .worktrees
+            .as_ref()
+            .is_some_and(|all| all.available)
+        {
+            modules.push(GIT.to_owned());
         }
         self.book.set_modules(modules);
         if !self.book.has_place(self.place) {

@@ -32,6 +32,7 @@ use argentum_domain::{
     tool_limits::ToolLimitOverrides,
     usage_settings::{StatusBarItem, UsageSettings, UsageSourceReading},
     widgets::KeptWidget,
+    worktrees::Worktrees,
     AppCommand, AppEvent, HarnessAvailability, HarnessCapabilityState, HarnessSnapshot,
     ProjectOverview, ProviderPresetSummary, ProviderProfile, ProviderUsageRow, RecordLine, RunId,
     StandingApproval, SurfaceId, ThinkingMode, UiChangeSource, UiPatch, UiPreferences, UsageDayRow,
@@ -111,6 +112,8 @@ pub struct Known {
     /// The model that makes plans, once it is known.
     planner: Option<Option<ChosenModel>>,
     recap_after: Option<RecapAfter>,
+    /// Which chats work in a worktree, and whether new ones do.
+    pub worktrees: Option<Worktrees>,
     limits: Option<Limits>,
     usage: Option<UsageSettings>,
     local: Option<BTreeMap<String, String>>,
@@ -261,6 +264,7 @@ fn holds_values(news: &News) -> bool {
                 | AppEvent::HarnessSnapshotLoaded(_)
                 | AppEvent::ModuleSettingsSnapshot { .. }
                 | AppEvent::ModelTiersLoaded { .. }
+                | AppEvent::WorktreesChanged(_)
                 | AppEvent::LimitsLoaded { .. }
                 | AppEvent::UsageSettingsLoaded { .. }
                 | AppEvent::LocalPresetsLoaded { .. }
@@ -395,6 +399,9 @@ impl Known {
                     | put(&mut known.planner, Some(plan_model.clone()))
                     | put(&mut known.recap_after, Some(*recap_after))
             }),
+            AppEvent::WorktreesChanged(worktrees) => {
+                self.values(|known| put(&mut known.worktrees, Some(worktrees.clone())))
+            }
             AppEvent::LimitsLoaded {
                 tool_limits,
                 command_line,
@@ -685,7 +692,8 @@ impl Known {
                 AppCommand::ListStandingApprovals,
             ],
             Place::Permissions | Place::Approvals => vec![AppCommand::ListStandingApprovals],
-            Place::Usage | Place::Projects => vec![AppCommand::LoadProviderUsage],
+            Place::Usage => vec![AppCommand::LoadProviderUsage],
+            Place::Projects => vec![AppCommand::LoadProviderUsage, AppCommand::ListWorktrees],
             Place::AddProvider => vec![AppCommand::ListProviderPresets],
             Place::BringIn => vec![AppCommand::ScanImports],
             Place::Diagnostics => return vec![Order::Job(Job::LoadFacts)],
@@ -712,6 +720,9 @@ impl Known {
             | AppCommand::SetPlanModel { .. }
             | AppCommand::SetRecapAfter { .. } => AppCommand::LoadModelTiers,
             AppCommand::SaveLimits { .. } => AppCommand::LoadLimits,
+            AppCommand::SetWorktreesAlways { .. } | AppCommand::RemoveWorktree { .. } => {
+                AppCommand::ListWorktrees
+            }
             AppCommand::SaveUsageSettings { .. } => AppCommand::LoadUsageSettings,
             AppCommand::SetLocalPreset { .. } => AppCommand::LoadLocalPresets,
             AppCommand::SelectProviderModel { .. }
@@ -776,6 +787,7 @@ impl Known {
                 self.recap_after = None;
             }
             Order::App(AppCommand::LoadLimits) => self.limits = None,
+            Order::App(AppCommand::ListWorktrees) => self.worktrees = None,
             Order::App(AppCommand::LoadUsageSettings) => self.usage = None,
             Order::App(AppCommand::LoadLocalPresets) => self.preset = None,
             Order::App(AppCommand::ListProviderProfiles) => self.profiles.clear(),
@@ -843,6 +855,10 @@ impl Known {
                 Some(Value::Is(model.unwrap_or_default()))
             }
             "models.recaps" => Some(Value::Is(self.recap_after?.get().to_string())),
+            "projects.new-chats" => Some(Value::is(match self.worktrees.as_ref()?.always {
+                true => "worktree",
+                false => "project",
+            })),
             "models.name-chats" => Some(Value::On(self.tiers.as_ref()?.session_titles)),
             "models.compact" => amount(Some(i64::from(limits()?.run.compact_percent))),
             "usage.run-tokens" => amount(number(limits()?.run.max_tokens)),
@@ -1015,6 +1031,13 @@ impl Known {
             if let Some(after) = wanted.filter(|after| after != stored) {
                 *stored = after;
                 out.push(Order::App(AppCommand::SetRecapAfter { after }));
+            }
+        }
+        if let Some(stored) = &mut self.worktrees {
+            let on = book.get("projects.new-chats").word() == "worktree";
+            if on != stored.always {
+                stored.always = on;
+                out.push(Order::App(AppCommand::SetWorktreesAlways { on }));
             }
         }
         let Some(stored) = &mut self.tiers else {

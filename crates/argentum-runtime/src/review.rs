@@ -337,6 +337,7 @@ impl RuntimeService {
             ));
         }
         if self
+            .near_folder_of(record.session_id)
             .ensure_path_not_in_recovery(&record.relative_path)
             .is_err()
         {
@@ -345,7 +346,14 @@ impl RuntimeService {
                 "unavailable while this path has unresolved change recovery.".into(),
             ));
         }
-        let current = self.current_snapshot(&record.relative_path)?;
+        let Ok(there) = self.in_folder_of(record.session_id) else {
+            return Ok((
+                false,
+                "unavailable: the folder of this chat was removed. The next message makes it again."
+                    .into(),
+            ));
+        };
+        let current = there.current_snapshot(&record.relative_path)?;
         if !snapshot_refs_match(current.as_ref(), record.after.as_ref()) {
             return Ok((
                 false,

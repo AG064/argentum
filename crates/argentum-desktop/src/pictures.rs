@@ -416,6 +416,33 @@ fn planned(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
 }
 
 /// Where the chat stands, above the message box.
+fn place(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_home(cx);
+    shell.show_open(Open::Place, window, cx);
+}
+
+fn worktree(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(2, cx);
+    shell.show_open(Open::Place, window, cx);
+}
+
+fn worktree_goes(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    worktree(shell, window, cx);
+    shell.removes = true;
+}
+
+fn worktree_away(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    worktree(shell, window, cx);
+    shell.with_worktree(argentum_view::desk::Desk::remove_worktree, cx);
+    shell.show_panel(Some(Tab::Files), cx);
+    shell.show_open(Open::Place, window, cx);
+}
+
+fn worktree_brought(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    worktree(shell, window, cx);
+    shell.with_worktree(argentum_view::desk::Desk::bring_changes, cx);
+}
+
 fn recap(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.recap_for_picture(cx);
 }
@@ -1462,6 +1489,14 @@ const SCENES: &[Scene] = &[
     ),
     scene("box-large", "argentum", 2., (900., 500.), box_empty),
     scene("box-small", "argentum", 1.5, (400., 700.), planned),
+    scene("place-dark", "argentum", 1., WIDE, place),
+    scene("place-light", "silver", 1.5, WIDE, place),
+    scene("place-small", "argentum", 1.5, (400., 700.), place),
+    scene("worktree-dark", "argentum", 1.5, WIDE, worktree),
+    scene("worktree-light", "silver", 2., WIDE, worktree),
+    scene("worktree-goes", "argentum", 1., WIDE, worktree_goes),
+    scene("worktree-away", "silver", 1., WIDE, worktree_away),
+    scene("worktree-brought", "argentum", 1., WIDE, worktree_brought),
     scene("recap-dark", "argentum", 1., WIDE, recap),
     scene("recap-light", "silver", 1.5, WIDE, recap),
     scene("recap-small", "argentum", 1.5, (400., 700.), recap),

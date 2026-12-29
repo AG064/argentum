@@ -179,7 +179,7 @@ impl RuntimeService {
                 );
             }
             if let Some(contract) = answer_contract.as_ref() {
-                contract.verify_current(&self.workspace)?;
+                contract.verify_current(&self.home)?;
             }
             let target_key = target.workspace.to_string_lossy().replace('\\', "/");
             #[cfg(target_os = "windows")]

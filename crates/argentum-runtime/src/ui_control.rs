@@ -13,9 +13,9 @@
 use std::collections::BTreeMap;
 
 use argentum_domain::{
-    AppEvent, BrowserPage, BrowserPageState, GitDiffSnapshot, GitStatusSnapshot, GitViewState,
-    SurfaceId, UiBackdrop, UiChangeSource, UiMaterial, UiPanelSide, UiPanes, UiPatch,
-    UiPreferences, UI_CHAT_WIDTH_RANGE, UI_COLOR_TOKENS, UI_FONT_PERCENT_RANGE,
+    AppCommand, AppEvent, BrowserPage, BrowserPageState, GitDiffSnapshot, GitStatusSnapshot,
+    GitViewState, SessionId, SurfaceId, UiBackdrop, UiChangeSource, UiMaterial, UiPanelSide,
+    UiPanes, UiPatch, UiPreferences, UI_CHAT_WIDTH_RANGE, UI_COLOR_TOKENS, UI_FONT_PERCENT_RANGE,
     UI_PANEL_WIDTH_RANGE, UI_PRESETS, UI_RADIUS_PERCENT_RANGE, UI_SIDEBAR_WIDTH_RANGE,
 };
 
@@ -388,26 +388,55 @@ impl RuntimeService {
     }
 
     /// Runs only from a direct user action in the Git module.
-    pub(super) async fn refresh_git_status(&self) -> Result<(), RuntimeError> {
-        if !self.module_capability_enabled(GIT_CAPABILITY)? {
-            self.publish_transient(AppEvent::GitStatusLoaded(GitStatusSnapshot {
-                state: GitViewState::Blocked,
-                message: GIT_BLOCKED_MESSAGE.to_owned(),
-                branch: String::new(),
-                files: Vec::new(),
-                truncated: false,
-            }));
-            return Ok(());
+    /// What a window shows of the files and of Git, where the chat works. Without a chat
+    /// this is the project's folder.
+    pub async fn look(
+        &self,
+        chat: Option<SessionId>,
+        what: AppCommand,
+    ) -> Result<AppEvent, RuntimeError> {
+        let there = chat.map_or_else(|| Ok(self.at_home()), |chat| self.in_folder_of(chat));
+        match what {
+            AppCommand::ListWorkspaceDirectory { path } => there?.workspace_directory(&path),
+            AppCommand::PreviewWorkspaceFile { path } => there?.workspace_file(&path),
+            AppCommand::RefreshGitStatus => {
+                let status = self.git_status(there).await?;
+                Ok(AppEvent::GitStatusLoaded(status))
+            }
+            AppCommand::LoadGitFileDiff { path } => {
+                let diff = self.git_file_diff(there?, path).await?;
+                Ok(AppEvent::GitDiffLoaded(diff))
+            }
+            _ => Err(RuntimeError::LocalAuthorityRequired),
         }
-        let root = self.workspace_root().to_path_buf();
+    }
+
+    async fn git_status(
+        &self,
+        there: Result<Self, RuntimeError>,
+    ) -> Result<GitStatusSnapshot, RuntimeError> {
+        let empty = |state, message: String| GitStatusSnapshot {
+            state,
+            message,
+            branch: String::new(),
+            files: Vec::new(),
+            truncated: false,
+        };
+        if !self.module_capability_enabled(GIT_CAPABILITY)? {
+            return Ok(empty(GitViewState::Blocked, GIT_BLOCKED_MESSAGE.to_owned()));
+        }
+        let there = match there {
+            Ok(there) => there,
+            Err(error) => return Ok(empty(GitViewState::Failed, error.to_string())),
+        };
+        let root = there.workspace.root().to_path_buf();
         let snapshot = tokio::task::spawn_blocking(move || argentum_gitview::status(&root))
             .await
-            .unwrap_or_else(|_| GitStatusSnapshot {
-                state: GitViewState::Failed,
-                message: "Git status did not finish.".to_owned(),
-                branch: String::new(),
-                files: Vec::new(),
-                truncated: false,
+            .unwrap_or_else(|_| {
+                empty(
+                    GitViewState::Failed,
+                    "Git status did not finish.".to_owned(),
+                )
             });
         if let Ok(mut known) = self.git_known_paths.lock() {
             *known = snapshot
@@ -416,13 +445,16 @@ impl RuntimeService {
                 .map(|file| (file.path.clone(), file.status.clone()))
                 .collect();
         }
-        self.publish_transient(AppEvent::GitStatusLoaded(snapshot));
-        Ok(())
+        Ok(snapshot)
     }
 
     /// `path` must come from the last status, so nothing outside what Git already
     /// listed can reach the command line.
-    pub(super) async fn load_git_file_diff(&self, path: String) -> Result<(), RuntimeError> {
+    async fn git_file_diff(
+        &self,
+        there: Self,
+        path: String,
+    ) -> Result<GitDiffSnapshot, RuntimeError> {
         let failed = |state, message: &str, path: &str| GitDiffSnapshot {
             state,
             message: message.to_owned(),
@@ -431,12 +463,7 @@ impl RuntimeService {
             truncated: false,
         };
         if !self.module_capability_enabled(GIT_CAPABILITY)? {
-            self.publish_transient(AppEvent::GitDiffLoaded(failed(
-                GitViewState::Blocked,
-                GIT_BLOCKED_MESSAGE,
-                &path,
-            )));
-            return Ok(());
+            return Ok(failed(GitViewState::Blocked, GIT_BLOCKED_MESSAGE, &path));
         }
         let status = self
             .git_known_paths
@@ -445,22 +472,20 @@ impl RuntimeService {
             .get(&path)
             .cloned();
         let Some(status) = status else {
-            self.publish_transient(AppEvent::GitDiffLoaded(failed(
+            return Ok(failed(
                 GitViewState::Failed,
                 "That file is no longer in the status list. Refresh and try again.",
                 &path,
-            )));
-            return Ok(());
+            ));
         };
-        let root = self.workspace_root().to_path_buf();
+        let root = there.workspace.root().to_path_buf();
         let requested = path.clone();
         let snapshot = tokio::task::spawn_blocking(move || {
             argentum_gitview::file_diff(&root, &requested, status == "?")
         })
-        .await
-        .unwrap_or_else(|_| failed(GitViewState::Failed, "Git diff did not finish.", &path));
-        self.publish_transient(AppEvent::GitDiffLoaded(snapshot));
-        Ok(())
+        .await;
+        Ok(snapshot
+            .unwrap_or_else(|_| failed(GitViewState::Failed, "Git diff did not finish.", &path)))
     }
 
     /// Runs only from a direct user action in the Browser module. Page content stays

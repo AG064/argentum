@@ -227,7 +227,7 @@ const LAST: Duration = Duration::from_secs(3);
 
 /// What goes one after the other.
 enum InLine {
-    Order(Order),
+    Order(Box<Order>),
     /// Everything before it was done.
     End(oneshot::Sender<()>),
 }
@@ -429,7 +429,7 @@ async fn work(
             let mut runs = JoinSet::new();
             while let Some(next) = line.recv().await {
                 match next {
-                    InLine::Order(order) => desk.in_order(order, &mut runs).await,
+                    InLine::Order(order) => desk.in_order(*order, &mut runs).await,
                     InLine::End(end) => drop(end.send(())),
                 }
                 while runs.try_join_next().is_some() {}
@@ -441,7 +441,7 @@ async fn work(
                 match orders.recv().await {
                     Some(Order::Project(folder)) => break Next::Project(folder),
                     Some(order) if in_order(&order) => {
-                        let _ = lane.send(InLine::Order(order));
+                        let _ = lane.send(InLine::Order(Box::new(order)));
                     }
                     Some(order) => {
                         let turn = match &order {
@@ -539,6 +539,8 @@ fn in_order(order: &Order) -> bool {
                     | AppCommand::SaveUsageSettings { .. }
                     | AppCommand::SaveModelTiers { .. }
                     | AppCommand::SetPlanFirst { .. }
+                    | AppCommand::SetChatWorktree { .. }
+                    | AppCommand::SetWorktreesAlways { .. }
                     | AppCommand::SetPlanModel { .. }
                     | AppCommand::SetRecapAfter { .. }
                     | AppCommand::SaveProviderProfile { .. }
@@ -616,7 +618,7 @@ impl Desk {
     }
 
     async fn in_order(self: &Arc<Self>, order: Order, runs: &mut JoinSet<()>) {
-        let (run, task, chat, prompt, files, skill, goal, plan, back) = match order {
+        let (run, task, chat, prompt, files, skill, goal, plan, worktree, back) = match order {
             Order::Job(job) => return self.job(job, None).await,
             Order::Goal(order) => return self.goal(order, runs).await,
             Order::BringBack { chat, files } => return self.bring_back(chat, files).await,
@@ -629,8 +631,11 @@ impl Desk {
                 skill,
                 goal,
                 plan,
+                worktree,
                 back,
-            } => (run, task, chat, prompt, files, skill, goal, plan, back),
+            } => (
+                run, task, chat, prompt, files, skill, goal, plan, worktree, back,
+            ),
             Order::App(command) => {
                 if let AppCommand::SetSessionArchived {
                     session_id,
@@ -677,6 +682,16 @@ impl Desk {
             }
             Err(error) => return self.say(refused(error)),
         };
+        if let Some(on) = worktree {
+            // It has to stand before the message, which makes the worktree.
+            let first = AppCommand::SetChatWorktree {
+                session_id: chat,
+                on,
+            };
+            if let Err(error) = self.local.dispatch(first).await {
+                return self.say(refused(error.to_string()));
+            }
+        }
         if plan {
             // Were this lost, the message would start the work instead.
             let first = AppCommand::SetPlanFirst {
@@ -818,6 +833,15 @@ impl Desk {
     async fn beside(self: Arc<Self>, order: Order, turn: Option<Turn>) {
         match order {
             Order::App(command) => self.app(command).await,
+            Order::Look { chat, what } => {
+                let seen = self.local.look(chat, what.clone()).await;
+                self.say(News::Seen {
+                    chat,
+                    seen: seen
+                        .map(Box::new)
+                        .map_err(|error| (Box::new(what), error.to_string())),
+                });
+            }
             Order::Steer {
                 id,
                 run,

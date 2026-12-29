@@ -6,13 +6,13 @@
 use argentum_view::{
     domain::{AppCommand, imports::ImportItemView},
     jobs::{Job, Pairing, Update},
-    settings::{By, Place},
+    settings::{By, Place, REMOVES_FOLDER},
 };
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, IntoElement, SharedString, div, prelude::*, px,
 };
 
-use super::{Settings, SettingsEvent, allow::Question, form::Form};
+use super::{Asked, Settings, SettingsEvent, allow::Question, form::Form};
 use crate::{
     icons::{icon, icon_at, logo},
     kit::{live_dot, main_button, name, row, switch},
@@ -216,7 +216,64 @@ impl Settings {
             .child("Open a folder")
             .into_any_element(),
         );
-        vec![self.section("", rows, cx)]
+        let mut sections = vec![self.section("", rows, cx)];
+        sections.extend(self.worktrees(cx));
+        sections
+    }
+
+    /// Whether new chats get one, and the chats that work in one.
+    fn worktrees(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let known = self.known.worktrees.iter().flat_map(|all| &all.chats);
+        let made: Vec<_> = known
+            .filter_map(|chat| Some((chat.session_id, &chat.title, chat.made.as_ref()?)))
+            .collect();
+        let mut sections = Vec::new();
+        if let Some(Asked::RemoveWorktree(chat)) = self.asked
+            && let Some((_, title, _)) = made.iter().find(|(id, ..)| *id == chat)
+        {
+            sections.push(self.asks(
+                Question {
+                    title: format!("Remove the folder of {title}?").into(),
+                    command: None,
+                    facts: Vec::new(),
+                    text: REMOVES_FOLDER.into(),
+                    yes: "Remove",
+                },
+                cx,
+                move |this, cx| {
+                    this.asked = None;
+                    this.command(AppCommand::RemoveWorktree { session_id: chat }, cx);
+                    cx.notify();
+                },
+            ));
+        }
+        let rows: Vec<_> =
+            made.into_iter()
+                .map(|(chat, title, made)| {
+                    let about = match made.away {
+                        true => format!("{}, folder removed", made.branch),
+                        false => made.branch.clone(),
+                    };
+                    let open =
+                        self.press(format!("open chat {chat}"), "Open", cx, move |_, _, cx| {
+                            cx.emit(SettingsEvent::Chat(chat));
+                        });
+                    let end = div().flex().items_center().gap(px(6.)).child(open).when(
+                        !made.away,
+                        |end| {
+                            let label = format!("Remove the folder of {title}");
+                            let id = format!("remove worktree {chat}");
+                            end.child(self.bin(id, label, cx, move |this, _, cx| {
+                                this.asked = Some(Asked::RemoveWorktree(chat));
+                                cx.notify();
+                            }))
+                        },
+                    );
+                    row(name(title.clone(), Some(about.into()), cx), end, cx).into_any_element()
+                })
+                .collect();
+        sections.extend(self.group(Place::Projects, "Worktrees", rows, cx));
+        sections
     }
 
     pub(super) fn bring_in(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

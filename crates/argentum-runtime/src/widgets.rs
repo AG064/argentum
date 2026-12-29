@@ -459,7 +459,7 @@ impl RuntimeService {
         let failed = |why: String| Ok(Err(WidgetState::Failed(why)));
         let text = match need.input {
             ToolInput::ReadText { path, .. } => {
-                match self.workspace.read_text_bounded_with_scope(
+                match self.home.read_text_bounded_with_scope(
                     &path,
                     MAX_SOURCE_BYTES,
                     policy.sandbox_scope,
@@ -472,7 +472,7 @@ impl RuntimeService {
                 let _turn = SLOW.acquire().await;
                 let name = program.clone();
                 let ran = argentum_tools::print_of(
-                    &self.workspace,
+                    &self.home,
                     &approval,
                     (program, args),
                     COMMAND_TIME,
@@ -568,7 +568,7 @@ impl RuntimeService {
         let goal = self.store.goal(self.project_id, session_id)?;
         let shown = sessions.rows.iter().find(|row| row.id == session_id);
         Ok(json!({
-            "project": self.workspace.root().file_name().map(|name| name.to_string_lossy()),
+            "project": self.home.root().file_name().map(|name| name.to_string_lossy()),
             "chat": {
                 "title": shown.map(|row| row.title.as_str()),
                 "provider": provider.map(|profile| profile.label.as_str()),

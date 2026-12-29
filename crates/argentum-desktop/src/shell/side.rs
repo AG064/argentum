@@ -50,7 +50,7 @@ pub fn under(panel: impl IntoElement) -> impl IntoElement {
 }
 
 /// A folder as it is shown: without the prefix Windows puts before long paths.
-fn shown_folder(folder: &str) -> SharedString {
+pub(super) fn shown_folder(folder: &str) -> SharedString {
     folder
         .strip_prefix(r"\\?\")
         .unwrap_or(folder)
@@ -349,6 +349,13 @@ impl Shell {
                     row.hover(move |style| style.bg(hover))
                 })
                 .child(div().flex_1().min_w_0().truncate().child(name))
+                .when(self.desk.worktrees().of(chat).is_some(), |line| {
+                    line.child(div().flex_none().mr(px(-2.)).child(crate::icons::icon_at(
+                        "git-branch",
+                        px(12.),
+                        look.text_3,
+                    )))
+                })
                 .child(
                     div()
                         .flex_none()
@@ -541,9 +548,12 @@ impl Shell {
             .map_or("", |project| &project.name)
             .to_owned()
             .into();
-        let git = self.desk.git().map(|(branch, changed)| match changed {
-            0 => branch.to_owned(),
-            changed => format!("{branch}, {changed} changed"),
+        let git = self.desk.git().map(|(branch, changed)| {
+            let branch = place::short(branch);
+            match changed {
+                0 => branch.to_owned(),
+                changed => format!("{branch}, {changed} changed"),
+            }
         });
         div()
             .mx(px(10.))

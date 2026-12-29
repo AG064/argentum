@@ -410,7 +410,7 @@ impl Shell {
                     .size(look.space(26.))
                     .mr(px(-6.))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pass(Order::App(AppCommand::RefreshGitStatus), cx);
+                        this.desk.look(AppCommand::RefreshGitStatus);
                         for path in this.beside.git.clone() {
                             this.desk.want_git(&path);
                         }

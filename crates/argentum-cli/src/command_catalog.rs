@@ -535,6 +535,13 @@ pub const COMMANDS: &[CommandEntry] = &[
     ),
     cmd(
         "session",
+        &["session", "worktree"],
+        "Show where sessions work, and bring the changes of a worktree into the project",
+        Gate::None,
+        true,
+    ),
+    cmd(
+        "session",
         &["session", "plan"],
         "Choose whether a session plans before it works",
         Gate::None,

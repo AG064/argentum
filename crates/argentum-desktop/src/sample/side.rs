@@ -256,10 +256,11 @@ impl Stage {
                 trouble: None,
             },
             Job::PutBack { files } => return Some(self.put_back(files)),
-            Job::FindFiles { text } => {
+            Job::FindFiles { chat, text } => {
                 let wanted = text.to_lowercase();
                 let files = FILES.iter().map(|(path, _)| (*path).to_owned());
                 Report::FoundFiles(Found {
+                    chat: *chat,
                     text: text.clone(),
                     files: files
                         .filter(|path| path.to_lowercase().contains(&wanted))

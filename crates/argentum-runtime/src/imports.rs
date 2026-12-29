@@ -38,7 +38,7 @@ impl RuntimeService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        argentum_import::scan(home.as_deref(), self.workspace.root())
+        argentum_import::scan(home.as_deref(), self.home.root())
     }
 
     pub(super) fn publish_import_scan(
@@ -56,7 +56,7 @@ impl RuntimeService {
 
     pub(super) fn import_items(&self, ids: Vec<String>) -> Result<(), RuntimeError> {
         let scan = self.scan_imports();
-        let results = argentum_import::apply(&scan, self.workspace.root(), &ids, |server| {
+        let results = argentum_import::apply(&scan, self.home.root(), &ids, |server| {
             self.store
                 .save_imported_mcp_server(self.project_id, server)
                 .map_err(|error| error.to_string())

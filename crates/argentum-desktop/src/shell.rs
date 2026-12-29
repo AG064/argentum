@@ -49,6 +49,7 @@ mod composer;
 mod goal;
 mod link;
 mod panel;
+mod place;
 mod reader;
 mod rewind;
 mod search;
@@ -120,6 +121,8 @@ pub enum Open {
     Add,
     Models,
     Modes,
+    /// Where the chat works.
+    Place,
     /// The wider answers to a question.
     Wider,
     Projects,
@@ -151,6 +154,8 @@ enum Undo {
     /// Shows the file a chat was written into.
     Exported,
     Widget,
+    /// Takes what a chat brought into the project out of it again.
+    Brought(SessionId),
 }
 
 impl Undo {
@@ -229,6 +234,8 @@ pub struct Shell {
     address: Entity<Field>,
     /// A mode that waits for a clear yes.
     wanted: Option<Mode>,
+    /// The same for removing the folder of a worktree.
+    pub removes: bool,
     /// The plan shows all its steps.
     unfolded: bool,
     /// The goal shows what it used, and its checks.
@@ -354,6 +361,10 @@ impl Shell {
                     SettingsEvent::Said(text, undo) => {
                         this.say(text.clone(), undo.then_some(Undo::Settings), cx)
                     }
+                    SettingsEvent::Chat(chat) => {
+                        this.leave_settings(window, cx);
+                        this.show_chat(*chat, cx);
+                    }
                     SettingsEvent::Project(Some(folder)) => {
                         this.leave_settings(window, cx);
                         this.show_project(folder.clone(), cx);
@@ -454,6 +465,7 @@ impl Shell {
             sheet,
             address,
             wanted: None,
+            removes: false,
             unfolded: false,
             goal_open: false,
             aiming: None,
@@ -1222,6 +1234,7 @@ impl Shell {
         self.open = Some(open);
         self.renaming = None;
         self.wanted = None;
+        self.removes = false;
         if open == Open::Models {
             self.desk.want_models();
             self.settle(cx);
@@ -1534,6 +1547,10 @@ impl Shell {
                 window.remove_window();
             }
             Undo::Widget => self.undo_widget(cx),
+            Undo::Brought(chat) => {
+                self.desk.take_changes_back(chat);
+                self.settle(cx);
+            }
             Undo::Exported => {
                 if let Some(path) = &self.exported {
                     cx.reveal_path(path);
@@ -1560,6 +1577,7 @@ impl Shell {
             Undo::Close => true,
             Undo::Exported => self.exported.is_some(),
             Undo::Widget => self.can_undo_widget(),
+            Undo::Brought(_) => true,
         });
         let word = undo.map_or("", Undo::word);
         let body = div()

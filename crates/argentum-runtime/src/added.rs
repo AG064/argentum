@@ -94,7 +94,7 @@ impl RuntimeService {
             });
         };
         let has_key = self.has_extension_secret(&record.definition);
-        let admitted = admit(&record.definition, self.workspace.root());
+        let admitted = admit(&record.definition, self.home.root());
         let problem = match &admitted {
             Err(error) => Some(why(&error.to_string())),
             Ok(_) if policy.sandbox_scope == SandboxScope::ReadOnly => Some(AddedProblem::ReadOnly),
@@ -112,7 +112,7 @@ impl RuntimeService {
     }
 
     fn skill_digest(&self, name: &str) -> Option<Sha256Digest> {
-        let found = inspect_skill(&self.workspace, name).ok()?;
+        let found = inspect_skill(&self.home, name).ok()?;
         found
             .summary
             .digest
@@ -142,12 +142,12 @@ impl RuntimeService {
         if item.kind != AddedKind::Skill || item.on {
             return Err(ToolError::InvalidInput("a skill is added turned off".into()).into());
         }
-        let summary = add_skill(&self.workspace, &item.place, files)?;
+        let summary = add_skill(&self.home, &item.place, files)?;
         let mut item = item.clone();
         item.digest = summary.digest.map(Sha256Digest);
         if let Err(error) = self.save_added_item(&item) {
             // Nothing stays behind that the list does not show.
-            let _ = remove_skill(&self.workspace, &item.place, &kept(&item));
+            let _ = remove_skill(&self.home, &item.place, &kept(&item));
             return Err(error);
         }
         let policy = self.execution_policy()?;
@@ -188,8 +188,8 @@ impl RuntimeService {
         let mut gone = true;
         match item.kind {
             AddedKind::Skill => {
-                gone = item.files.is_empty()
-                    || remove_skill(&self.workspace, &item.place, &kept(&item))?;
+                gone =
+                    item.files.is_empty() || remove_skill(&self.home, &item.place, &kept(&item))?;
             }
             AddedKind::Server => {
                 if self
@@ -348,7 +348,7 @@ impl RuntimeService {
             if item.kind != AddedKind::Skill || !item.on {
                 continue;
             }
-            let Ok(skill) = inspect_skill(&self.workspace, &item.place) else {
+            let Ok(skill) = inspect_skill(&self.home, &item.place) else {
                 continue;
             };
             let same = skill.summary.digest.map(Sha256Digest) == item.digest;

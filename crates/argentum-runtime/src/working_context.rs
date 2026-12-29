@@ -925,7 +925,7 @@ impl RuntimeService {
         )?;
         let instructions = self.instruction_policy().and_then(|_| {
             let mut state = super::instructions::InstructionRun::new(Path::new(""))?;
-            Ok(state.project(&self.workspace)?)
+            Ok(state.project(&self.near_folder_of(session_id).workspace)?)
         });
         let (instruction_preview, instruction_error) = match instructions {
             Ok(instructions) => {
@@ -1204,7 +1204,7 @@ impl RuntimeService {
             .session_fork_snapshot(self.project_id, session_id)?;
         let mut preview = ContextPreview {
             kind: "current_preview",
-            workspace: self.workspace.root().to_path_buf(),
+            workspace: self.home().to_path_buf(),
             project_id: self.project_id,
             session_id,
             fork_source_session_id: fork.as_ref().map(|fork| fork.source_session_id),

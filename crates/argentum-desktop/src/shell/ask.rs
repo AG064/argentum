@@ -277,13 +277,31 @@ impl Shell {
 
     /// A mode that asks nothing has to be wanted.
     pub(super) fn wants_mode(&self, mode: Mode, cx: &mut Context<Self>) -> impl IntoElement {
+        self.wants_yes(
+            format!("Turn on {}?", mode.label()),
+            crate::settings::mode_warning(mode),
+            ("turn on", "Turn on"),
+            move |this, cx| this.choose_mode(mode, cx),
+            cx,
+        )
+    }
+
+    /// Something that needs a clear yes, where it was pressed.
+    pub(super) fn wants_yes(
+        &self,
+        title: String,
+        text: &'static str,
+        (id, yes): (&'static str, &'static str),
+        act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let trust = trust::colors();
-        let title = format!("Turn on {}?", mode.label());
         card(
             div()
-                .id("wants mode")
+                .id("wants yes")
                 .role(Role::AlertDialog)
                 .named(title.clone())
+                .aria_description(text)
                 .w(px(360.))
                 .p(px(16.))
                 .text_size(px(13.5))
@@ -306,7 +324,7 @@ impl Shell {
                         .pt(px(10.))
                         .line_height(relative(1.45))
                         .text_color(trust.text_2)
-                        .child(crate::settings::mode_warning(mode)),
+                        .child(text),
                 )
                 .child(
                     div()
@@ -314,12 +332,10 @@ impl Shell {
                         .flex()
                         .gap(px(8.))
                         .child(
-                            press("turn on", "Turn on", true, &trust)
+                            press(id, yes, true, &trust)
                                 .rounded(px(8.))
-                                .child("Turn on")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.choose_mode(mode, cx);
-                                })),
+                                .child(yes)
+                                .on_click(cx.listener(move |this, _, _, cx| act(this, cx))),
                         )
                         .child(
                             press("cancel", "Cancel", false, &trust)
