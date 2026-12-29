@@ -380,7 +380,7 @@ pub enum RuntimeError {
     ServiceHost(#[from] argentum_harness::ServiceHostError),
     #[error("module is not supported by this host")]
     UnknownModule,
-    #[error("owner_hook_rejected: {0}")]
+    #[error("{0}")]
     AgentHookRejected(String),
     #[error("install this module before enabling it")]
     ModuleNotInstalled,
@@ -3296,30 +3296,14 @@ impl RuntimeService {
             AppCommand::AddAgentHook { hook } => {
                 let action = hooks::add_hook_action(&hook);
                 self.authorize_exact_local_action(Some(&action), authority)?;
-                let mut owner_hooks = self.store.load_agent_hooks(self.project_id)?;
-                owner_hooks.push(hook);
-                self.store.save_agent_hooks(self.project_id, &owner_hooks)?;
-                Ok(())
+                self.add_agent_hook(hook)
             }
             AppCommand::RemoveAgentHook { hook_id } => {
                 let action = hooks::remove_hook_action(&hook_id);
                 self.authorize_exact_local_action(Some(&action), authority)?;
-                let mut owner_hooks = self.store.load_agent_hooks(self.project_id)?;
-                let before = owner_hooks.len();
-                owner_hooks.retain(|hook| hook.id != hook_id);
-                if owner_hooks.len() == before {
-                    return Err(RuntimeError::AgentHookRejected(format!(
-                        "no hook is named {hook_id}"
-                    )));
-                }
-                self.store.save_agent_hooks(self.project_id, &owner_hooks)?;
-                Ok(())
+                self.remove_agent_hook(&hook_id)
             }
-            AppCommand::ListAgentHooks => {
-                let hooks = self.store.load_agent_hooks(self.project_id)?;
-                self.publish_transient(AppEvent::AgentHooksSnapshot { hooks });
-                Ok(())
-            }
+            AppCommand::ListAgentHooks => self.publish_agent_hooks(),
             AppCommand::SetModuleSetting {
                 module_id,
                 key,
@@ -5625,7 +5609,7 @@ impl RuntimeService {
         let refused = match started {
             Ok(runs) => runs.into_iter().find(|run| !run.succeeded).map(|run| {
                 RuntimeError::AgentHookRejected(format!(
-                    "run-start hook {} did not finish, so the run did not start",
+                    "Your hook {} did not pass, so the run did not start.",
                     run.hook_id
                 ))
             }),

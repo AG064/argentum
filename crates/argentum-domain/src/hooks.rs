@@ -5,8 +5,8 @@
 //! and at the start and end of a run. A hook is data kept only in the owner's
 //! settings for one project. It is never read from the repository, prompt
 //! text, model output, tool arguments, remote clients or paired devices. It
-//! runs as an ordinary contained process under the same approvals as a shell
-//! command. See `docs/AGENT_MODULES.md`.
+//! runs as an ordinary contained process, and adding it is the owner's yes to
+//! exactly that command. See `docs/AGENT_MODULES.md`.
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,14 @@ pub enum HookPoint {
 }
 
 impl HookPoint {
+    /// In the order in which they come.
+    pub const ALL: [Self; 4] = [
+        Self::RunStart,
+        Self::BeforeTool,
+        Self::AfterTool,
+        Self::RunStop,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::BeforeTool => "before-tool",
@@ -47,14 +55,7 @@ impl HookPoint {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [
-            Self::BeforeTool,
-            Self::AfterTool,
-            Self::RunStart,
-            Self::RunStop,
-        ]
-        .into_iter()
-        .find(|point| point.as_str() == text)
+        Self::ALL.into_iter().find(|point| point.as_str() == text)
     }
 
     /// Whether the hook is about one tool call and may name a tool.
@@ -83,6 +84,56 @@ const fn default_timeout_ms() -> u64 {
 }
 
 impl AgentHook {
+    /// A hook for a command as it was typed, under a name that is still free. A tool
+    /// counts only where there is one.
+    pub fn typed(
+        line: &str,
+        point: HookPoint,
+        tool: Option<&str>,
+        timeout_ms: u64,
+        taken: impl Fn(&str) -> bool,
+    ) -> Result<Self, String> {
+        let mut words = split_command(line).into_iter();
+        let program = words.next().unwrap_or_default();
+        let stem = program.rsplit(['/', '\\']).next().unwrap_or_default();
+        let stem = stem.split('.').next().unwrap_or_default().to_lowercase();
+        let mut name = String::new();
+        for letter in stem.chars().take(40) {
+            if letter.is_ascii_alphanumeric() {
+                name.push(letter);
+            } else if !name.is_empty() && !name.ends_with('-') {
+                name.push('-');
+            }
+        }
+        let name = match name.trim_end_matches('-') {
+            "" => "command",
+            name => name,
+        };
+        let free = (1..=MAX_HOOKS + 1)
+            .map(|number| match number {
+                1 => name.to_owned(),
+                number => format!("{name}-{number}"),
+            })
+            .find(|id| !taken(id));
+        let hook = Self {
+            id: free.ok_or_else(|| format!("at most {MAX_HOOKS} hooks are allowed"))?,
+            point,
+            tool: tool.filter(|_| point.is_tool_point()).map(str::to_owned),
+            program,
+            args: words.collect(),
+            timeout_ms,
+        };
+        hook.validate()?;
+        Ok(hook)
+    }
+
+    /// The command on one line, as a person reads it.
+    pub fn line(&self) -> String {
+        let words = std::iter::once(&self.program).chain(&self.args);
+        let words = words.map(|word| crate::widgets::quoted(word));
+        words.collect::<Vec<_>>().join(" ")
+    }
+
     /// Check one hook. Returns a reason a person can read.
     pub fn validate(&self) -> Result<(), String> {
         let id_ok = !self.id.is_empty()
@@ -145,6 +196,32 @@ impl AgentHook {
     }
 }
 
+/// Splits a command as it was typed into words. Quotes hold a word with spaces together.
+/// Nothing else is special: no shell reads it.
+pub fn split_command(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let (mut word, mut quoted, mut open) = (String::new(), false, false);
+    for letter in line.chars() {
+        match letter {
+            '"' => {
+                quoted = !quoted;
+                open = true;
+            }
+            letter if letter.is_whitespace() && !quoted => {
+                if open || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                open = false;
+            }
+            letter => word.push(letter),
+        }
+    }
+    if open || !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
 /// Check a whole list: at most `MAX_HOOKS`, unique ids, each hook valid.
 pub fn validate_hooks(hooks: &[AgentHook]) -> Result<(), String> {
     if hooks.len() > MAX_HOOKS {
@@ -186,6 +263,28 @@ mod tests {
             assert_eq!(HookPoint::parse(point.as_str()), Some(point));
         }
         assert_eq!(HookPoint::parse("before_tool"), None);
+    }
+
+    #[test]
+    fn a_typed_command_becomes_a_hook_with_a_name_of_its_own() {
+        let typed = |line: &str, point, taken: &[&str]| {
+            AgentHook::typed(line, point, Some("edit_text"), 1_000, |id| {
+                taken.contains(&id)
+            })
+        };
+        let format = typed("cargo fmt --check", HookPoint::AfterTool, &[]).unwrap();
+        assert_eq!((format.id.as_str(), format.args.len()), ("cargo", 2));
+        assert_eq!(format.tool.as_deref(), Some("edit_text"));
+        assert_eq!(format.line(), "cargo fmt --check");
+        let line = "\"C:\\Program Files\\My Tool.exe\" \"two words\" \"\"";
+        let tool = typed(line, HookPoint::RunStop, &["my-tool", "my-tool-2"]).unwrap();
+        assert_eq!(tool.id, "my-tool-3");
+        assert_eq!(tool.args, ["two words", ""]);
+        // A run has no tool.
+        assert_eq!(tool.tool, None);
+        assert_eq!(tool.line(), line);
+        assert_eq!(typed("?", HookPoint::RunStop, &[]).unwrap().id, "command");
+        assert!(typed("  ", HookPoint::RunStop, &[]).is_err());
     }
 
     #[test]

@@ -33,8 +33,8 @@ pub fn hooks_for<'a>(
         .collect()
 }
 
-/// The process a hook runs as. It is an ordinary argv request, so its approval
-/// prompt, its grants and its limits are the same as a command the agent runs.
+/// The process a hook runs as. It is an ordinary argv request, so its record,
+/// its limits and its containment are the same as for a command the agent runs.
 /// The hook learns where it runs from environment variables, never from the
 /// model's text.
 pub fn hook_input(hook: &AgentHook, point: HookPoint, tool: Option<&str>) -> ToolInput {
