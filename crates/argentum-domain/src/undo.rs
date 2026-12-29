@@ -77,11 +77,19 @@ pub fn shown_actions(all: &[ActionUndo]) -> impl DoubleEndedIterator<Item = &Act
     })
 }
 
+/// Whether a letter turns the direction of the text after it, so that a line reads other
+/// than it is written.
+pub(crate) const fn turns_direction(letter: char) -> bool {
+    matches!(letter, '\u{200e}' | '\u{200f}' | '\u{061c}'
+        | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// One line that says what was done, no longer than there is room for.
 #[must_use]
 pub fn action_words(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line: String = line.chars().filter(|one| !one.is_control()).collect();
+    let harmless = |one: &char| !one.is_control() && !turns_direction(*one);
+    let line: String = line.chars().filter(harmless).collect();
     if line.chars().count() <= MAX_ACTION_CHARS {
         return line;
     }
@@ -123,7 +131,7 @@ mod tests {
     #[test]
     fn what_was_done_is_one_short_line() {
         assert_eq!(action_words("Committed \"a\n b\""), "Committed \"a b\"");
-        assert_eq!(action_words("a\u{202e}b\u{7}"), "a\u{202e}b");
+        assert_eq!(action_words("a\u{202e}b\u{7}"), "ab");
         let long = action_words(&"word ".repeat(100));
         assert!(long.chars().count() <= MAX_ACTION_CHARS && long.ends_with('\u{2026}'));
     }

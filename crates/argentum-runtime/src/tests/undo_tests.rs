@@ -245,11 +245,31 @@ async fn branches_and_worktrees_are_taken_back_while_they_are_as_made() {
         .back(&made)
         .await
         .unwrap_err()
-        .contains("Git refused"));
+        .contains("in no commit"));
     assert!(extra.exists());
+    // Git itself says nothing about ignored files, and would delete them.
+    let side = fixture.root.path().join("side");
     std::fs::remove_file(&extra).unwrap();
+    std::fs::write(fixture.root.path().join(".git/info/exclude"), "*.env\n").unwrap();
+    std::fs::write(side.join("keys.env"), "mine\n").unwrap();
+    assert!(fixture
+        .back(&made)
+        .await
+        .unwrap_err()
+        .contains("in no commit"));
+    assert!(side.join("keys.env").exists());
+    std::fs::remove_file(side.join("keys.env")).unwrap();
+    // Another worktree whose path has the same end is not taken for it.
+    let away = tempfile::tempdir().unwrap();
+    let other = away.path().join("side");
+    let other_path = other.to_str().unwrap();
+    fixture.git(&["worktree", "add", "-q", "-b", "other", other_path]);
+    fixture.git(&["worktree", "move", "side", "moved"]);
+    assert!(fixture.back(&made).await.unwrap_err().contains("is gone"));
+    assert!(other.exists());
+    fixture.git(&["worktree", "move", "moved", "side"]);
     fixture.back(&made).await.unwrap();
-    assert!(!fixture.root.path().join("side").exists());
+    assert!(other.exists() && !side.exists());
     assert!(!branches().contains("side"));
 }
 

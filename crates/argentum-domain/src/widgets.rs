@@ -424,9 +424,7 @@ impl WidgetCall {
 /// what follows, and no longer than there is room for.
 fn clean(text: &str, most: usize) -> String {
     let harmless = |letter: &char| {
-        (!letter.is_control() || *letter == '\n')
-            && !matches!(letter, '\u{200e}' | '\u{200f}' | '\u{061c}'
-                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        (!letter.is_control() || *letter == '\n') && !crate::undo::turns_direction(*letter)
     };
     let mut letters = text.trim().chars().filter(harmless);
     let mut shown: String = letters.by_ref().take(most).collect();

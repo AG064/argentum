@@ -154,8 +154,9 @@ that is not committed yet, and a change to Argentum itself. Undo takes that one 
 back, and the row then says so. Staging is part of the commit that follows it and gets a
 row only when that commit was undone.
 
-Undo never loses what came later. When a commit was pushed, a branch has new commits, or a
-setting was changed again, everything stays and one sentence says why. Commands, web
+Undo never loses what came later. When a commit was pushed, a branch has new commits, a
+worktree holds files that are in no commit (ignored ones too), or a setting was changed
+again, everything stays and one sentence says why. Commands, web
 requests, notes and actions in other programs have no row, because Argentum cannot take
 them back.
 
