@@ -11,7 +11,7 @@ use super::{
     panel::{nothing, waits},
     *,
 };
-use crate::{icons::icon_at, kit::input, theme::Theme};
+use crate::{chat::ModelName, icons::icon_at, kit::input, theme::Theme};
 
 impl Shell {
     #[cfg(test)]
@@ -85,7 +85,7 @@ impl Shell {
         }
         let parts = self.desk.reader().sheet().map(|sheet| sheet.parts());
         let parts = parts.unwrap_or_default().iter().cloned();
-        let parts = parts.map(|part| (part, SharedString::default())).collect();
+        let parts = parts.map(|part| (part, ModelName::from(""))).collect();
         self.sheet.update(cx, |sheet, cx| sheet.show(parts, cx));
         self.show_address(cx);
         cx.notify();

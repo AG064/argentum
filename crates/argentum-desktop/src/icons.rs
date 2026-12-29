@@ -23,6 +23,7 @@ macro_rules! icons {
 }
 
 icons![
+    "align-left",
     "archive",
     "arrow-down",
     "arrow-left",

@@ -540,6 +540,7 @@ fn in_order(order: &Order) -> bool {
                     | AppCommand::SaveModelTiers { .. }
                     | AppCommand::SetPlanFirst { .. }
                     | AppCommand::SetPlanModel { .. }
+                    | AppCommand::SetRecapAfter { .. }
                     | AppCommand::SaveProviderProfile { .. }
                     | AppCommand::SaveProviderBudget { .. }
                     | AppCommand::ResetProviderBudget { .. }

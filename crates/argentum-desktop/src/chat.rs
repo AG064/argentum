@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::{
     files::{photo, tile},
     icons::{icon, icon_alone, icon_at},
-    kit::{Named, OnPane, button, chip, counts, dot, floating, icon_button, live_dot, quiet},
+    kit::{Named, OnPane, button, chip, counts, dot, floating, icon_button, live_dot, quiet, tip},
     theme::{Theme, arrive, theme},
     words::{At, Look, Shared, Spot, Words, range_in},
 };
@@ -150,6 +150,23 @@ pub struct Stands {
     pub from: Option<(usize, SharedString)>,
 }
 
+/// The model that wrote a reply. The full name shows when the short one is pointed at.
+#[derive(Clone, PartialEq)]
+pub struct ModelName {
+    pub short: SharedString,
+    pub full: SharedString,
+}
+
+impl From<&str> for ModelName {
+    fn from(name: &str) -> Self {
+        let full = SharedString::from(name.to_owned());
+        Self {
+            short: full.clone(),
+            full,
+        }
+    }
+}
+
 pub struct Chat {
     /// Answers can be read aloud.
     speaks: bool,
@@ -157,7 +174,7 @@ pub struct Chat {
     reading: Option<usize>,
     turns: Vec<Arc<Turn>>,
     /// Who answered, shown with the time.
-    models: Vec<SharedString>,
+    models: Vec<ModelName>,
     /// The address of the first one.
     first: usize,
     list: ListState,
@@ -397,7 +414,7 @@ impl Chat {
     }
 
     /// Shows another chat, from its end.
-    pub fn show(&mut self, turns: Vec<(Arc<Turn>, SharedString)>, cx: &mut Context<Self>) {
+    pub fn show(&mut self, turns: Vec<(Arc<Turn>, ModelName)>, cx: &mut Context<Self>) {
         self.first = FIRST as usize;
         (self.turns, self.models) = turns.into_iter().unzip();
         self.drawn.clear();
@@ -433,7 +450,7 @@ impl Chat {
     }
 
     /// The same runs again, some of them changed. The place in the chat stays.
-    pub fn replace(&mut self, turns: Vec<(Arc<Turn>, SharedString)>, cx: &mut Context<Self>) {
+    pub fn replace(&mut self, turns: Vec<(Arc<Turn>, ModelName)>, cx: &mut Context<Self>) {
         for (ix, (turn, model)) in turns.into_iter().enumerate() {
             if !Arc::ptr_eq(&self.turns[ix], &turn) || self.models[ix] != model {
                 self.set(ix, turn, model, cx);
@@ -451,7 +468,7 @@ impl Chat {
     }
 
     /// Puts older runs in front. What is read stays where it is.
-    pub fn older(&mut self, turns: Vec<(Arc<Turn>, SharedString)>, cx: &mut Context<Self>) {
+    pub fn older(&mut self, turns: Vec<(Arc<Turn>, ModelName)>, cx: &mut Context<Self>) {
         let count = turns.len();
         self.first -= count;
         let (turns, models): (Vec<_>, Vec<_>) = turns.into_iter().unzip();
@@ -464,7 +481,7 @@ impl Chat {
     }
 
     /// Changes one run in place, or adds it at the end without moving the reader.
-    pub fn set(&mut self, ix: usize, turn: Arc<Turn>, model: SharedString, cx: &mut Context<Self>) {
+    pub fn set(&mut self, ix: usize, turn: Arc<Turn>, model: ModelName, cx: &mut Context<Self>) {
         if ix < self.turns.len() {
             if self.turns[ix].is_live() && !turn.is_live() {
                 self.settled(ix..ix + 1);
@@ -2246,19 +2263,21 @@ impl Chat {
                 )
             })
             .when(
-                text.is_some() && !self.models[row].is_empty() && !in_card,
+                text.is_some() && !self.models[row].short.is_empty() && !in_card,
                 |line| {
+                    let ModelName { short, full } = self.models[row].clone();
+                    let words = match turn.seconds {
+                        0 => short.clone(),
+                        seconds => format!("{short}, {}", took(seconds)).into(),
+                    };
                     line.child(
                         div()
+                            .id(("model", ix))
                             .pl(px(8.))
                             .text_size(look.size(12.))
                             .text_color(look.text_3)
-                            .child(match turn.seconds {
-                                0 => self.models[row].clone(),
-                                seconds => {
-                                    format!("{}, {}", self.models[row], took(seconds)).into()
-                                }
-                            }),
+                            .when(full != short, |line| line.tooltip(tip(full)))
+                            .child(words),
                     )
                 },
             )
