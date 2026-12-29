@@ -3,9 +3,9 @@
 
 # The 0.2.0 interface
 
-Status: in progress, 2026-12-25. The direction is approved. `crates/argentum-desktop`
-is a window with sample conversations and all settings pages. It is not part of any
-release and not connected to the runtime yet, so nothing set in it is saved.
+Status: in progress, 2026-12-29. The direction is approved. `crates/argentum-desktop`
+is the new window. It works with the runtime and is not part of any release yet. What
+works is listed under "State of step 3".
 
 Read with: `ROADMAP.md` (0.2.0 list), `docs/design/MODULE_CATEGORIES.md`
 (Marketplace rules), `docs/ARGENTUM_DESIGN_SYSTEM.md`, `docs/WORKING_STREAM.md`,
@@ -102,6 +102,7 @@ three bars, and Argentum itself is the logo.
 | volume, mic | Read aloud, talk | external-link | Opens in the browser |
 | message-circle | A chat, in the search | eye, eye-off | The model reads a message, or not |
 | download | Save to a file | refresh | Load or try again |
+| layout-dashboard | Widgets | arrow-right-left | Web requests; move to another place |
 
 `scripts/validate-icon-system.ps1` gets a check that every icon used in the
 interface is in the catalog, with one role each.
@@ -110,46 +111,57 @@ interface is in the catalog, with one role each.
 
 | Place | Content |
 | --- | --- |
-| Sidebar | Project, New chat, Search, Marketplace, sessions by day, Settings |
+| Sidebar | Project, New chat, Search, Marketplace, sessions by day, widgets, Settings |
 | First start | One question a page, with a picture of the window beside it that fills in |
 | Conversation | Messages, one folded line for finished work, changed files, a line where older messages were summarized |
-| Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent |
+| Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent, widgets |
 | Message box | Add, model, thinking level, permission mode, context ring, talk, send or stop |
-| Side panel | Work, Changes, Files, Context. Closed until asked for. Reader appears only while the Page reader is on |
+| Side panel | Work, Changes, Files, Context. Closed until asked for. Reader appears only while the Page reader is on, Widgets only while one stands there |
 | Phone | The same parts. The sidebar is a drawer, the panel fills the screen, controls are at least 48 dp |
 
 The side panel goes from 10 tabs to 4.
 
+### Widgets
+
+The agent describes a widget and Argentum draws it, so every widget has the look of the
+window and none can imitate a part of it. An approval of a widget uses the same fixed
+colors as every other approval. Six places take widgets: the sidebar, a row above the
+message box that opens, a tab of the side panel, one figure in the status bar, the new
+chat page, and over the window. While one is carried, each place shows a dashed outline
+with its name, and nothing else moves. How they work is in `docs/UI_MODULES.md`.
+
 ### Where every current action goes
 
-The current interface has 213 actions (`callback` in `ui/workbench/state.slint`).
+The interface before has 217 actions (`callback` in `ui/workbench/state.slint`).
 Each has a place:
 
 | Place | Actions | What they do |
 | --- | --- | --- |
 | First start | 3 | Folder, provider or own server, finish |
 | Sidebar and search | 14 | New, find, pin, rename, archive, export, continue in a new chat, commands |
-| Project menu, General > Projects | 6 | Open, change and check the folder |
-| Message box | 17 | Send, stop, drafts, attachments, model, thinking, mode, voice |
-| Rows above the message box | 11 | Waiting messages, steering a run, limits, approvals |
+| Projects | 5 | Open, choose and check the folder |
+| Message box | 20 | Send, stop, drafts, attachments, skills, model, thinking, mode, voice |
+| Above the message box | 12 | Waiting messages, steering a run, limits, approvals |
 | Goal | 11 | Set, limits, what counts as done, pause, work until the checks pass, confirm, report |
-| Conversation | 14 | Copy, quote, ask on the side, edit and send again, read aloud, older messages, latest message |
-| Panel: Work | 1 | Plan, time and steps of a run |
-| Panel: Changes | 7 | Differences, restore, recovery, Git |
-| Panel: Files | 3 | Browse and preview |
-| Panel: Context | 5 | What fills it, summarize, remove messages, each request, cost |
-| Panel: Reader | 5 | A web page as text: address, back, forward, load again, open in the browser |
-| General | 9 | Updates, problem report, bring in, diagnostics |
-| Appearance | 14 | Theme, size, density, corners, side, what is shown, status bar, undo |
-| Models | 20 | Models by task, providers, keys, context size, budgets |
-| Models > Local models | 17 | Engine, start, stop, speed, Hugging Face token |
+| Conversation | 15 | Copy, quote, ask on the side, send again, read aloud, older messages, latest message, tables |
+| Panel, Work | 6 | Plan, time, steps, requests and cost of a run |
+| Panel, Changes | 7 | Differences, restore, recovery, Git |
+| Panel, Files | 3 | Browse and preview |
+| Panel, Context | 4 | What fills it, summarize, leave messages out |
+| Panel, Reader | 5 | A web page as text: address, back, forward, load again |
+| General | 10 | Updates, problem report, bring in, changes with undo |
+| Appearance | 10 | Theme, size, density, corners, side, what is shown, status bar |
+| Models | 18 | Models by task, titles, providers, keys, context size, budgets |
+| Models, Local models | 14 | Start, stop, fine tuning, speed, Hugging Face token |
 | Agent | 20 | Instructions, memory, corrections, checks, voice |
-| Permissions | 5 | Mode, every tool, standing approvals, phone access |
-| Usage and limits | 10 | Limits, currency, sources, prices |
-| Devices | 6 | Pair, connect, forget, phone access |
-| Marketplace | 15 | Find, get, choose a variant, turn on, update, remove |
+| Permissions | 6 | Every tool, standing approvals |
+| Usage and limits | 11 | Limits, currency, sources, prices |
+| Devices | 6 | Pair, connect, forget |
+| Marketplace | 13 | Find, get, choose a variant, remove, computer use |
 
-Step 2 turns this table into a test, so an action cannot be lost on the way.
+Four have none: three open or ask Android, and one fetched the list of reported speeds,
+which has no entry yet. A test holds this list, so an action cannot be lost on the way
+(`crates/argentum-desktop/src/tests/moved.rs`).
 
 ## Settings: 14 pages become 7
 
@@ -470,7 +482,6 @@ threads of its own, so the window never waits for it.
 | Side panel | Work, Changes, Files and Context. A run or a file goes back after a question |
 | Summaries | A mark in the chat opens the summary, and the messages stay |
 | Goal | Set from the Add menu or the search, worked on until its checks pass, confirmed in its row |
-
 | Going back | A sent message is edited in the message box. The row above it says how many messages and which files go back, and one click returns them |
 | Left out | The Context tab lists the messages by size. The model no longer reads one that is left out, and it stays in the chat |
 | Another chat | Goes on from any answer. A line in it names the chat it came from |
@@ -478,9 +489,14 @@ threads of its own, so the window never waits for it.
 | Side question | A card over the chat, from the Add menu, the search or `Ctrl ;`. The chat stays as it is, also while a run works |
 | Status bar | Off until asked for. Under the message box: context left, cost, share from the cache, and what the provider still allows |
 | Limits | The foot of the sidebar shows a plan's allowances, this month and the balance, where the provider says them |
+| Widgets | Made by the agent, carried to any of six places, listed under Appearance. A command or page asks first |
 
-Only one Argentum can use the data at a
-time, the current app or the new window.
+Only one Argentum can use the data at a time, the current app or the new window. Without
+a window, such as with a graphics driver that refuses it, a box of the system says so.
+
+Not carried over: the current app takes the MiniMax key out of the `secrets.env` of the
+versions before 0.1.0 when it starts for the first time after one of them. The new
+window's first start asks for the folder and the provider instead.
 
 Checked with a stand-in model on this computer: messages, commands with an approval,
 stop, two chats at once, another project, a restart, and closing in the middle of a run.

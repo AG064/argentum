@@ -181,9 +181,10 @@ separate 0.1.1 or 0.1.2 release.
     masked prompt.
   - **Hooks:** your own commands before or after a tool, and at the start and
     end of a run. They are kept only in your settings and run under the same
-    approvals and process limits as a shell command. A before-tool hook that
-    fails stops that tool call. Off by default; `argentum harness hook` lists,
-    adds and removes them. Hook output reaches the model as untrusted data.
+    process limits as a shell command. Adding one is your yes to exactly that
+    command. A before-tool hook that fails stops that tool call. Off by default;
+    `argentum harness hook` lists, adds and removes them. Hook output reaches the
+    model as untrusted data.
 - **Model per task:** name tiers for a project, such as cheap or strong, with
   `/tiers` in `argentum chat`, and pick one for planning (a run's first
   request), editing (its later requests) and compaction summaries. Run details
@@ -355,6 +356,10 @@ What 0.1.5 started on model use and speed, and what is left of it.
   tools and CLI stay as they are. The replacement is not chosen yet.
 - **Fully customizable themes and interface:** your own colors, fonts, spacing and
   layout, beyond the five built-in themes.
+- **Agent-made widgets:** the agent makes small cards for the window, such as test
+  results, a build or a checklist, that you can put in the sidebar, above the message
+  box, in the side panel, in the status bar, on the new chat page or over the window.
+  A command or page that one reads asks first.
 - **The phone as an assistant:** the Android app has the same or similar functions as the
   PC app, and builds on phone use and simple voice toward an assistant you can talk to
   while it works in your apps.
@@ -402,9 +407,6 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 - **Saved setups:** presets of model, thinking level, permission profile and
   instructions that you pick for a session in one click, such as a reviewer or
   a careful refactorer.
-- **Agent-made widgets:** the agent adds its own widgets to the interface and
-  the conversation, such as a progress bar for a long task in colors it picks,
-  with the same checks and approvals as other interface changes.
 - **Android:** working with folders on shared storage, and a full shell and
   terminal for the agent, with Termux as one option.
 - **Platforms:** Windows features on Linux (resource limits for
