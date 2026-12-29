@@ -160,6 +160,10 @@ fn what_the_core_did_is_said_in_every_language() {
     for language in [Language::German, Language::Russian] {
         speak_here(Some(language));
         for line in &lines {
+            // Glass is there on Windows only.
+            if !cfg!(windows) && line.starts_with("panels to ") {
+                continue;
+            }
             let said = of_step(line);
             assert_ne!(&said, line, "{language:?}");
         }
@@ -465,7 +469,10 @@ fn every_text_is_in_every_language() {
                 }
             }
         }
-        for text in words.keys().filter(|text| !wanted.contains_key(*text)) {
+        // Some settings, themes and downloads are there on Windows only, so only there every
+        // text has its use.
+        let left_over = |text: &&String| cfg!(windows) && !wanted.contains_key(*text);
+        for text in words.keys().filter(left_over) {
             wrong.push(format!("{tag}: {text:?} is used nowhere"));
         }
     }
