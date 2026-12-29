@@ -7101,7 +7101,7 @@ async fn run_provider_profile_command(
                             .is_some_and(|p| !host.provider_credential_configured(&p.id));
                         match selected {
                             Some(profile) if key_missing => println!(
-                                "Provider added. It needs an API key before it can answer: add it in Settings > Providers, or run 'argentum provider credential set {}' with the key on standard input.",
+                                "Provider added. It needs an API key before it can answer: add it in the app's settings, or run 'argentum provider credential set {}' with the key on standard input.",
                                 profile.id
                             ),
                             _ => println!("{}", coding_ready_message(selected)),

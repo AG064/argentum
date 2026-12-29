@@ -97,6 +97,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_diagnostics_explain_how_to_recover_workspace_selection() {
+        let message = startup_error_message(&PlatformError::InvalidWorkspaceConfiguration);
+        assert!(message.contains("workspace set PATH"));
+        assert!(!message.contains("secret"));
+    }
+
+    #[test]
     fn unreadable_saved_data_gets_its_own_message() {
         let message = startup_error_message(&NativeHostError::SavedData);
         assert!(message.contains("could not read its saved data"));

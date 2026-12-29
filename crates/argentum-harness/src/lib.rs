@@ -1371,12 +1371,12 @@ fn built_in_surfaces() -> Vec<SurfaceRegistration> {
         available_surface(
             SurfaceId::GitDiff,
             true,
-            "Working tree status and diff from Git. Runs git only when you ask, and needs Git inspection turned on in Settings > Permissions.",
+            "Working tree status and diff from Git. Runs git only when you ask, and needs Git inspection turned on.",
         ),
         available_surface(
             SurfaceId::Browser,
             true,
-            "Reader-mode pages with no scripts or cookies. Needs the Page reader turned on in Settings > Permissions.",
+            "Reader-mode pages with no scripts or cookies. Needs the Page reader turned on.",
         ),
         available_surface(
             SurfaceId::Usage,

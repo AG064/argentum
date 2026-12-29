@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AG064
 
 //! Downloading and removing Argentum's own voice, shared by `argentum voice` and
-//! Settings > Modules in the desktop app. Only the owner starts a download, after
+//! the Marketplace in the desktop app. Only the owner starts a download, after
 //! seeing its source, size, checks and destination.
 
 use std::future::Future;

@@ -177,15 +177,15 @@ pub enum RuntimeError {
     #[error("{0}")]
     Undo(String),
     #[error(
-        "context_budget_invalid: {0}; set model limits in Settings > Providers or with 'argentum provider budget'"
+        "context_budget_invalid: {0}; set the model's limits in Settings or with 'argentum provider budget'"
     )]
     ContextBudget(&'static str),
     #[error(
-        "context_token_capacity_exceeded: estimated input, uncertainty and requested output do not fit the declared model limits; the session or its files need more room than the model allows. Compact the session, start a new one, or raise the limits with 'argentum provider budget' or Settings > Providers"
+        "context_token_capacity_exceeded: estimated input, uncertainty and requested output do not fit the declared model limits; the session or its files need more room than the model allows. Compact the session, start a new one, or raise the limits in Settings or with 'argentum provider budget'"
     )]
     ContextTokenCapacity,
     #[error(
-        "spend_limit_reached: this provider reported {used} tokens this month, and its monthly limit is {limit}. Raise or clear the limit in the Usage panel to send new requests"
+        "spend_limit_reached: this provider reported {used} tokens this month, and its monthly limit is {limit}. Raise or clear the limit to send new requests"
     )]
     SpendLimitReached { used: u64, limit: u64 },
     #[error("run_budget_tokens_reached: this run used {used} tokens, and its token budget is {limit}. The run stopped before its next request; raise the run budget to continue")]
@@ -5015,9 +5015,7 @@ impl RuntimeService {
         if !self.with_harness(|harness| {
             harness.capability_is_enabled(&policy, argentum_domain::modules::IMAGES_CAPABILITY)
         }) {
-            return Err(self.refuse_images(
-                "Turn on Images in messages in Settings > Modules to attach pictures.",
-            ));
+            return Err(self.refuse_images("Turn on Images in messages to attach pictures."));
         }
         if images.len() > argentum_providers::MAX_ATTACHED_IMAGES {
             return Err(self.refuse_images("Attach at most 4 pictures to one message."));
@@ -15032,7 +15030,7 @@ fn provider_probe_failure_detail(label: &str, error_value: &ProviderError) -> St
             format!("{label} local model download did not complete safely.")
         }
         ProviderError::LocalRuntimeNotInstalled => format!(
-            "{label} needs the local model add-on, which is not installed. Install it in Settings, under Local model."
+            "{label} needs the local model add-on, which is not installed yet."
         ),
         ProviderError::LocalRuntimeDownloadFailed
         | ProviderError::LocalRuntimeDownloadTooLarge { .. }
@@ -15056,7 +15054,7 @@ fn provider_probe_failure_detail(label: &str, error_value: &ProviderError) -> St
             format!("{label} local runtime could not start safely.")
         }
         ProviderError::LocalRuntimeLeaseStale => {
-            format!("The {label} model is not running. Start it in Settings, under Providers, Local models. In the terminal, use 'argentum local use' or /model.")
+            format!("The {label} model is not running. Start it again, in the terminal with 'argentum local use' or /model.")
         }
         ProviderError::Api(_)
         | ProviderError::ApiHttpStatus { .. }

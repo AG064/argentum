@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 AG064
 
-# The 0.2.0 desktop window. It keeps its own lock file until the gates in
-# docs/design/INTERFACE_020.md pass, so the shipped application's dependencies
-# do not change before then.
+# The desktop app. It is a workspace of its own with its own lock file, because GPUI
+# needs a newer Rust and faster development builds than the rest. It joins the root
+# workspace when the Android app no longer uses Slint.
 [package]
 name = "argentum-desktop"
 version = "0.2.0-dev"
@@ -12,6 +12,12 @@ rust-version = "1.101"
 license = "AGPL-3.0-only"
 authors = ["AG064 <contact@ag064.eu>"]
 publish = false
+
+# Updates from the app look for this file name in a release, and Discord takes a
+# program called Argentum.exe for a game.
+[[bin]]
+name = "argentum-harness"
+path = "src/main.rs"
 
 [features]
 # Draws the window to a picture without showing it.
@@ -43,6 +49,9 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.31"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }

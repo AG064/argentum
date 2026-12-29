@@ -195,7 +195,7 @@ impl RuntimeService {
         }
         if !self.learning_is_on()? {
             return self.publish_learning(Notice {
-                text: Some("Turn on Learn from corrections in Settings > Modules first.".into()),
+                text: Some("Turn on Learn from corrections first.".into()),
                 refused: true,
                 operation: None,
             });

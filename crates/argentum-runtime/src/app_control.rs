@@ -140,9 +140,9 @@ impl RuntimeService {
             "providers": providers,
             "this_session": { "id": session_id, "model": session_model },
             "only_the_user_can": [
-                "add providers and API keys (Settings > Providers)",
-                "choose a permission profile, answer approvals and revoke them (Settings > Permissions)",
-                "change module settings and hooks, and allow external extensions (Settings > Capabilities)",
+                "add providers and API keys",
+                "choose a permission profile, answer approvals and revoke them",
+                "change module settings and hooks, and allow external extensions",
                 "change the workspace folder",
             ],
         });
@@ -205,7 +205,7 @@ impl RuntimeService {
         patch.validate().map_err(rejected)?;
         if patch.capabilities.contains_key(OWNER_ONLY_CAPABILITY) {
             return Err(rejected(
-                "external extensions are allowed or stopped only by the user, in Settings > Capabilities",
+                "external extensions are allowed or stopped only by the user",
             ));
         }
         let (current, requested) = self.app_patch_policy(patch)?;

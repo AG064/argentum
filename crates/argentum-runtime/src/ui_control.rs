@@ -24,7 +24,7 @@ use super::{RuntimeError, RuntimeService};
 
 const GIT_CAPABILITY: &str = "git.read";
 const BROWSER_CAPABILITY: &str = "browser.reader";
-const GIT_BLOCKED_MESSAGE: &str = "Git runs as an external process, and the current execution profile does not allow it. Turn on Git inspection in Settings > Permissions.";
+const GIT_BLOCKED_MESSAGE: &str = "Git runs as an external process, and the current execution profile does not allow it. Turn on Git inspection in the permissions.";
 const BROWSER_BLOCKED_MESSAGE: &str = "Turn on the Page reader module to open web pages.";
 
 /// JSON schema for `ui_update`. Enumerations come from the same tables validation
