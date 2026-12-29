@@ -1758,6 +1758,7 @@ async fn take(folder: &std::path::Path, only: Option<&str>, cx: &mut AsyncApp) -
         picture.save(folder.join(format!("{}.png", scene.name)))?;
         println!("{} {}x{}", scene.name, picture.width(), picture.height());
     }
+    #[cfg(windows)]
     if only.is_none_or(|only| only == "bar") {
         bar(window, cx)?;
     }
@@ -1825,6 +1826,7 @@ fn frame(window: WindowHandle<Shell>, cx: &mut AsyncApp) -> gpui::Result<()> {
 
 /// What Windows is told about the bar at the top: which part of it is a button of the
 /// window, and that a press on one of our own buttons reaches it.
+#[cfg(windows)]
 fn bar(window: WindowHandle<Shell>, cx: &mut AsyncApp) -> gpui::Result<()> {
     window.update(cx, |shell, window, cx| {
         start_over(shell, "argentum", window, cx);
