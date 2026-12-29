@@ -32,6 +32,7 @@ pub mod hooks;
 pub mod imports;
 pub mod learning;
 pub mod memory;
+pub mod model_names;
 pub mod model_tiers;
 pub mod module_cards;
 pub mod modules;
