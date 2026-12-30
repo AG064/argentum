@@ -21,6 +21,7 @@ use argentum_view::{
         undo::{ActionKind, ActionUndo},
     },
     markdown::{Align, Block, Rich, blocks},
+    panel::only_lines,
     say,
     turn::{Act, Key, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
 };
@@ -1885,8 +1886,8 @@ impl Chat {
             .when(open && !diff.is_empty(), |body| {
                 body.child(div().mt(look.space(2.)).mb(look.space(6.)).child(self.code(
                     [ix as u32, number as u32 + 1, 1, 0],
-                    "diff",
-                    diff,
+                    code::CHANGES,
+                    &only_lines(diff),
                     cx,
                 )))
             })
@@ -1994,7 +1995,7 @@ impl Chat {
     /// Code in its frame: the language, a copy button, and colours.
     fn code(&self, at: At, lang: &str, text: &str, cx: &mut Context<Self>) -> Div {
         let look = theme(cx).clone();
-        let diff = lang == "diff";
+        let diff = code::is_change(lang);
         let looks = code::parts(lang, text)
             .into_iter()
             .map(|(range, kind)| {

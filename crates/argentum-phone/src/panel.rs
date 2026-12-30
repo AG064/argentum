@@ -5,6 +5,7 @@
 //! and widgets. On a phone it is a page of its own, with a tab for each.
 
 use argentum_view::{
+    code::CHANGES,
     compose::Raw,
     desk::{Back, Earlier, READER, Taken},
     domain::{FileChangeKind, RunId, session_work::PutBack, widgets::WidgetPlace},
@@ -232,12 +233,14 @@ impl Phone {
                 self.changed_file(paper, layer, file);
             }
             if files.len() > 1 && self.desk.can_put_back() {
-                paper.open("restore all", tr!("Restore all"), "", |phone| {
-                    let files = phone.desk.changed_files();
-                    let files = files.iter().map(|file| phone.desk.earlier(file));
-                    let files = files.collect();
-                    phone.desk.put_back(files);
-                });
+                paper
+                    .open("restore all", tr!("Restore all"), "", |phone| {
+                        let files = phone.desk.changed_files();
+                        let files = files.iter().map(|file| phone.desk.earlier(file));
+                        let files = files.collect();
+                        phone.desk.put_back(files);
+                    })
+                    .at_once();
             }
         } else if own {
             paper.section("").words(tr!("This chat changed no files"));
@@ -312,13 +315,15 @@ impl Phone {
                 let text = only_lines(lines);
                 let count = text.lines().count();
                 let start: usize = text.split_inclusive('\n').take(LINES).map(str::len).sum();
-                paper.piece(bare(code_piece("diff", &text[..start])));
+                paper.piece(bare(code_piece(CHANGES, &text[..start])));
                 if count > LINES {
-                    let (name, text) = (name_of(path).to_owned(), text.to_owned());
+                    let name = name_of(path).to_owned();
                     let id = format!("all of {path}");
-                    paper.open(id, tr!("Show all {count} lines", count), "", move |phone| {
-                        phone.view_text(&name, "diff", &text);
-                    });
+                    paper
+                        .open(id, tr!("Show all {count} lines", count), "", move |phone| {
+                            phone.view_text(&name, CHANGES, &text);
+                        })
+                        .at_once();
                 }
             }
         }
@@ -496,7 +501,7 @@ impl Phone {
         let (name, text) = (name.to_owned(), text.to_owned());
         self.page("text", move |_, _| {
             let mut paper = Paper::new("text", &name);
-            paper.piece(code_piece(lang, &text));
+            paper.piece(bare(code_piece(lang, &text)));
             let copied = text.clone();
             paper.foot("copy", tr!("Copy text"), Tone::Quiet, move |phone| {
                 phone.copy(&copied);
@@ -555,9 +560,11 @@ impl Phone {
         if self.desk.is_summing() {
             paper.words(tr!("Summarizing"));
         } else if !self.live() {
-            paper.open("sum up", tr!("Summarize now"), "", |phone| {
-                phone.desk.sum_up();
-            });
+            paper
+                .open("sum up", tr!("Summarize now"), "", |phone| {
+                    phone.desk.sum_up();
+                })
+                .at_once();
         }
     }
 

@@ -5,6 +5,7 @@
 //! back to how it was.
 
 use argentum_view::{
+    code,
     desk::{Back, Earlier},
     domain::{FileChangeKind, session_work::PutBack},
     panel::{Changed, only_lines, status_word},
@@ -48,7 +49,7 @@ impl Shell {
                 let page = before
                     .remove(&key)
                     .filter(|page| *page.text == *lines)
-                    .unwrap_or_else(|| Page::new("x.diff", lines.into()));
+                    .unwrap_or_else(|| Page::new("x.changes", lines.into()));
                 (key, page)
             })
             .collect();
@@ -309,7 +310,7 @@ impl Shell {
                                 };
                                 let text = page.text.clone();
                                 let name = name_of(&path).to_owned();
-                                this.view_text(name, "diff", text, window, cx);
+                                this.view_text(name, code::CHANGES, text, window, cx);
                             },
                         )),
                     ),

@@ -489,6 +489,7 @@ impl Phone {
                     phone.desk.move_widget(&id, place, Some(&before), None);
                     phone.sheet = None;
                 })
+                .at_once()
                 .icon("arrow-up");
         }
         if widget.source.is_some() {
@@ -498,6 +499,7 @@ impl Phone {
                     phone.desk.read_widget(&id, now_ms());
                     phone.sheet = None;
                 })
+                .at_once()
                 .icon("refresh");
         }
         let (id, everywhere) = (own(), kept.project.is_none());
@@ -526,6 +528,7 @@ impl Phone {
                 phone.sheet = None;
                 phone.take_widget_away(&id);
             })
+            .at_once()
             .icon("trash");
         Some(paper)
     }

@@ -5,7 +5,7 @@
 
 use argentum_view::{
     access::{Access, Area, Mode, TOOLS, Tool},
-    approvals::{Allowed, Filter, Kind, Line, ago, groups},
+    approvals::{Allowed, Filter, Kind, Line, groups, last_used},
     domain::{AppCommand, AuditId},
     say,
     settings::Place,
@@ -202,7 +202,7 @@ impl Phone {
                                 },
                             )
                             .folds(open)
-                            .note(ago(days))
+                            .note(last_used(days))
                             .icon("terminal")
                             .press(
                                 format!("no:{mark}"),
@@ -229,15 +229,7 @@ impl Phone {
     }
 
     fn allowed(&self, paper: &mut Paper, one: &Allowed) {
-        let used = match one.uses {
-            0 => tr!("Not used yet").to_owned(),
-            uses => count!(
-                uses,
-                "{when}, once",
-                "{when}, {n} times",
-                when = ago(one.days)
-            ),
-        };
+        let used = one.used();
         let (id, what) = (one.id, one.what.clone());
         paper
             .exact(&one.what)

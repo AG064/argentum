@@ -168,6 +168,7 @@ impl Phone {
                 .open("own", tr!("Add your own"), "", move |phone| {
                     phone.add_own(kind == Some(Kind::Skill));
                 })
+                .at_once()
                 .icon("plus");
         }
         paper
@@ -268,11 +269,13 @@ impl Phone {
             self.update_row(paper, item);
         }
         if self.plain_updates().len() > 1 {
-            paper.open("update-all", tr!("Update all"), "", |phone| {
-                for id in phone.plain_updates() {
-                    phone.update(&id);
-                }
-            });
+            paper
+                .open("update-all", tr!("Update all"), "", |phone| {
+                    for id in phone.plain_updates() {
+                        phone.update(&id);
+                    }
+                })
+                .at_once();
         }
         let mut any = !updates.is_empty();
         for kind in Kind::ALL {
@@ -483,6 +486,7 @@ impl Phone {
                 .open("remove", tr!("Remove"), "", move |phone| {
                     phone.ask_to_remove(&id, &variant);
                 })
+                .at_once()
                 .icon("trash");
         }
         Some(paper)
@@ -562,6 +566,7 @@ impl Phone {
                     }
                 },
             )
+            .at_once()
             .note(notes.join(". "))
             .chosen(chosen);
     }
@@ -683,6 +688,7 @@ impl Phone {
                 .open("source", tr!("Source"), "", move |phone| {
                     phone.open_address(&source);
                 })
+                .at_once()
                 .note(shown)
                 .icon("external-link");
         }

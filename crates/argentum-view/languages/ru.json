@@ -539,6 +539,7 @@
   "It reads the project and runs the go command, which can load modules.": "Он читает проект и выполняет команду go, которая может загружать модули.",
   "It reads the project, builds it with cargo check and runs its build scripts and macros.": "Он читает проект, собирает его через cargo check и выполняет его скрипты сборки и макросы.",
   "It reads the project.": "Он читает проект.",
+  "It reads this chat but does not become part of it": "Видит этот чат, но не попадает в него",
   "It stopped when another chat was opened.": "Работа остановлена: открыт другой чат.",
   "It stopped.": "Работа остановилась.",
   "It takes effect when this turn ends.": "Начнет действовать, когда закончится этот запуск.",
@@ -578,6 +579,7 @@
   "Large, for code": "Большая, для кода",
   "Last 30 days": "Последние 30 дней",
   "Last 7 days": "Последние 7 дней",
+  "Last used {when}": "Последний раз {when}",
   "Later": "Потом",
   "Later edits go too": "Пропадут и более поздние правки",
   "Later messages of every session, with their history, go to that provider.": "Следующие сообщения всех чатов вместе с их историей пойдут этому провайдеру.",
@@ -597,6 +599,7 @@
   "License": "Лицензия",
   "Light theme.": "Светлая тема.",
   "Limits": "Лимиты",
+  "Line {at}": "Строка {at}",
   "Lines": "Линии",
   "Lines in one read": "Строк за одно чтение",
   "Links": "Ссылки",
@@ -1313,6 +1316,7 @@
   "Thought for {took}": "Размышление, {took}",
   "Thu": "Чт",
   "Time": "Время",
+  "Time in minutes": "Время в минутах",
   "Time limit": "Лимит времени",
   "Title": "Название",
   "Today": "Сегодня",
@@ -1321,9 +1325,9 @@
   "Token removed": "Токен удален",
   "Token saved": "Токен сохранен",
   "Tokens": "Токены",
-  "Tokens each takes": "Токены в каждом",
+  "Tokens each takes": "Токенов в сообщении",
   "Tokens for each day": "Токены по дням",
-  "Tokens sent with each": "Токены в каждом",
+  "Tokens sent with each": "Токенов в запросе",
   "Tokens used": "Израсходовано токенов",
   "Too large": "Слишком большая",
   "Too large for this computer": "Слишком большая для этого компьютера",
@@ -1402,6 +1406,11 @@
   "Used": "Потрачено",
   "Used an app": "Работа в приложении",
   "Used by this key": "Потрачено этим ключом",
+  "Used {n} times, last {when}": [
+    "Использовано {n} раз, последний раз {when}",
+    "Использовано {n} раза, последний раз {when}",
+    "Использовано {n} раз, последний раз {when}"
+  ],
   "Used {server}": "Использован {server}",
   "Uses your Plus or Pro plan": "Использует ваш план Plus или Pro",
   "Variable the program reads the key from": "Переменная, из которой программа читает ключ",
@@ -1971,10 +1980,5 @@
     "{used} из {n} запусков"
   ],
   "{what} in this chat, without asking again": "{what} в этом чате, без новых вопросов",
-  "{what} in this run, without asking again": "{what} в этом запуске, без новых вопросов",
-  "{when}, {n} times": [
-    "{when}, {n} раз",
-    "{when}, {n} раза",
-    "{when}, {n} раз"
-  ]
+  "{what} in this run, without asking again": "{what} в этом запуске, без новых вопросов"
 }

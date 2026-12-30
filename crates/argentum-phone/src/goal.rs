@@ -156,7 +156,7 @@ fn amounts(paper: &mut Paper, layer: &Layer, which: std::ops::Range<usize>) {
         let id = amount(ix);
         let text = layer.typed.get(&id).cloned().unwrap_or_default();
         paper
-            .field(id, AMOUNTS[ix].name.now(), text, tr!("No limit"))
+            .field(id, AMOUNTS[ix].label(), text, tr!("No limit"))
             .digits();
     }
 }

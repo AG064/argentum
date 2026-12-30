@@ -11,11 +11,12 @@ use std::{
 };
 
 use argentum_view::{
+    code::CHANGES,
     compose::{Attached, Place, about},
     desk::Desk,
     domain::{MessageId, RunId, attachments::AttachmentKind, undo::ActionUndo},
     markdown::{Block, blocks},
-    panel::{summary_parts, summed_up},
+    panel::{only_lines, summary_parts, summed_up},
     say,
     turn::{Act, Key, Look, Outcome, Phase, Problem, Step, Turn, looked_line, took},
 };
@@ -455,7 +456,8 @@ impl Writer<'_> {
                     removed: *removed,
                     ending: Ending::of(*outcome),
                     open,
-                    lines: (open && !diff.is_empty()).then(|| code_piece("diff", diff)),
+                    lines: (open && !diff.is_empty())
+                        .then(|| code_piece(CHANGES, &only_lines(diff))),
                 };
                 self.put(key.to_owned(), depth, item);
             }

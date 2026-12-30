@@ -622,11 +622,39 @@ pub fn as_text(work: &SessionWork) -> String {
 }
 
 /// The changed lines without the names of the files, which stand above them already.
-pub fn only_lines(diff: &str) -> &str {
-    match diff.find("@@") {
+/// Where lines are left out, it says at which one it goes on, and in which function.
+pub fn only_lines(diff: &str) -> String {
+    let lines = match diff.find("@@") {
         Some(at) if at == 0 || diff[..at].ends_with('\n') => &diff[at..],
         _ => diff,
+    };
+    let mut out = String::with_capacity(lines.len());
+    for line in lines.split_inclusive('\n') {
+        let Some((at, inside)) = goes_on(line) else {
+            out.push_str(line);
+            continue;
+        };
+        // The start of a file needs no word.
+        if at <= 1 && out.is_empty() {
+            continue;
+        }
+        out.push_str(&tr!("Line {at}", at));
+        if !inside.is_empty() {
+            out.push_str("  ");
+            out.push_str(inside);
+        }
+        out.push('\n');
     }
+    out
+}
+
+/// What Git writes above each group of lines, such as `@@ -41,7 +43,9 @@ fn a() {`.
+fn goes_on(line: &str) -> Option<(u32, &str)> {
+    let (_, now) = line.strip_prefix("@@ -")?.split_once(" +")?;
+    let (now, inside) = now.split_once(" @@")?;
+    let at = now.split(',').next()?.parse().ok()?;
+    let inside = inside.trim().trim_end_matches('{').trim_end();
+    Some((at, inside))
 }
 
 /// What Git calls a change, in a word. The usual kind needs none.

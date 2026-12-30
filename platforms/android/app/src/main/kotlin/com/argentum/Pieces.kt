@@ -251,15 +251,21 @@ private fun CodeBox(code: Piece.Code, modifier: Modifier) {
             .background(look.code)
             .border(1.dp, look.line, shape),
     ) {
-        DisableSelection {
-            Row(Modifier.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Say(code.title, look.small, Modifier.weight(1f), 1)
-                IconButton("copy", Screen.say("copy"), color = look.text3, size = 17.dp) {
-                    Screen.activity?.copy(code.words.text)
+        // Without a title, its name and what can be done with it stand around it.
+        if (code.title.isNotEmpty()) {
+            DisableSelection {
+                Row(
+                    Modifier.padding(start = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Say(code.title, look.small, Modifier.weight(1f), 1)
+                    IconButton("copy", Screen.say("copy"), color = look.text3, size = 17.dp) {
+                        Screen.activity?.copy(code.words.text)
+                    }
                 }
             }
+            Rule(Modifier.fillMaxWidth())
         }
-        Rule(Modifier.fillMaxWidth())
         CodeLines(
             code.words,
             code.diff,

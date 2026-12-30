@@ -199,6 +199,7 @@ sealed interface Row {
         val shown: String,
         val chosen: Boolean,
         val open: Boolean?,
+        val acts: Boolean,
         val added: Int,
         val removed: Int,
     ) : Row
@@ -262,6 +263,7 @@ sealed interface Row {
                 json.word("shown"),
                 json.flag("chosen"),
                 json.flagOrNull("open"),
+                json.flag("acts"),
                 json.optInt("added"),
                 json.optInt("removed"),
             )

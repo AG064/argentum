@@ -462,25 +462,20 @@ private fun Changed(line: ChatLine, changed: Item.Changed) {
                 .background(look.panel)
                 .border(1.dp, look.line, shape),
         ) {
-            Row(
+            WithActs(
                 Modifier.padding(start = 14.dp, end = 6.dp).heightIn(min = 54.dp),
-                Arrangement.spacedBy(10.dp),
-                Alignment.CenterVertically,
+                {
+                    Row(
+                        Modifier.heightIn(min = 46.dp).padding(end = 8.dp),
+                        Arrangement.spacedBy(10.dp),
+                        Alignment.CenterVertically,
+                    ) {
+                        Icon("file-diff", look.text2, 18.dp)
+                        Say(changed.title, look.type(15f, weight = 600), lines = 1)
+                        Counts(changed.added, changed.removed)
+                    }
+                },
             ) {
-                Icon("file-diff", look.text2, 18.dp)
-                Row(
-                    Modifier.weight(1f),
-                    Arrangement.spacedBy(10.dp),
-                    Alignment.CenterVertically,
-                ) {
-                    Say(
-                        changed.title,
-                        look.type(15f, weight = 600),
-                        Modifier.weight(1f, false),
-                        1,
-                    )
-                    Counts(changed.added, changed.removed)
-                }
                 if (changed.known) {
                     PushButton(Screen.say("restore"), Tone.Quiet, enabled = changed.can) {
                         Core.act("put-back", "run" to line.run)
@@ -577,7 +572,7 @@ private fun Foot(line: ChatLine, foot: Item.Foot) {
             if (foot.goesOn) {
                 Small("git-fork", Screen.say("continue")) { Core.act("go-on", "run" to line.run) }
             }
-            Say(foot.model, look.small, Modifier.padding(start = 8.dp).weight(1f, false), 1)
+            Say(foot.model, look.small, Modifier.padding(start = 8.dp).weight(1f, false), 2)
         }
     }
 }

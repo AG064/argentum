@@ -301,7 +301,7 @@ fun Segments(
                     val here = chosen == ix
                     Box(
                         Modifier
-                            .weight(option.length + 4f)
+                            .weight(if (large) 1f else option.length + 4f)
                             .heightIn(min = 42.dp)
                             .clip(inner)
                             .background(if (here) look.chosen else look.code.copy(alpha = 0f))
@@ -605,7 +605,8 @@ private fun OpenRow(line: Line, row: Row.Open, place: Place) {
                 when {
                     row.chosen -> Icon("check", look.silver, 19.dp)
                     row.open != null -> Fold(row.open)
-                    line.more == null -> Icon("chevron-right", look.text3.copy(alpha = 0.7f), 17.dp)
+                    // An arrow says that there is more behind the row.
+                    line.more == null && !row.acts -> Icon("chevron-right", look.text3.copy(alpha = 0.7f), 17.dp)
                 }
             }
         }
@@ -667,7 +668,7 @@ private fun FactRow(line: Line, row: Row.Fact, place: Place) {
 @Composable
 private fun FigureRow(line: Line, row: Row.Figure) {
     val look = LocalLook.current
-    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 13.dp, bottom = 11.dp)) {
         if (line.label.isNotEmpty()) Say(line.label, look.note)
         Say(row.value, look.type(30f, weight = 600, height = 1.25f))
         if (line.note.isNotEmpty()) Say(line.note, look.note, Modifier.padding(top = 2.dp))

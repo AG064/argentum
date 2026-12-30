@@ -31,6 +31,22 @@ pub struct Allowed {
     pub uses: u32,
 }
 
+impl Allowed {
+    /// "Used 6 times, last today".
+    pub fn used(&self) -> String {
+        let when = in_a_sentence(&ago(self.days));
+        match self.uses {
+            0 => tr!("Not used yet").to_owned(),
+            uses => count!(
+                uses,
+                "Used once, {when}",
+                "Used {n} times, last {when}",
+                when
+            ),
+        }
+    }
+}
+
 /// The program a command starts, without its folder.
 pub fn program(command: &str) -> String {
     let command = command.trim_start();
@@ -179,6 +195,18 @@ pub fn groups(all: &[Allowed], filter: Filter, search: &str) -> Vec<Group> {
         .collect()
 }
 
+/// "Last used 3 days ago", for a few that are shown as one.
+pub fn last_used(days: u32) -> String {
+    tr!("Last used {when}", when = in_a_sentence(&ago(days)))
+}
+
+fn in_a_sentence(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(letters).collect()
+    })
+}
+
 /// "Today", "3 days ago", "2 months ago".
 pub fn ago(days: u32) -> String {
     match days {
@@ -273,6 +301,15 @@ mod tests {
             (ago(0), ago(4), ago(41)),
             ("Today".into(), "4 days ago".into(), "1 month ago".into())
         );
+        let mut one = some().remove(0);
+        let mut says = |days, uses| {
+            (one.days, one.uses) = (days, uses);
+            one.used()
+        };
+        assert_eq!(says(0, 6), "Used 6 times, last today");
+        assert_eq!(says(4, 1), "Used once, 4 days ago");
+        assert_eq!(says(4, 0), "Not used yet");
+        assert_eq!(last_used(1), "Last used yesterday");
     }
 
     #[test]

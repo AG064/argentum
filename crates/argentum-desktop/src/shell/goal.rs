@@ -625,7 +625,7 @@ impl Shell {
                 div()
                     .text_size(look.size(12.5))
                     .text_color(look.text_2)
-                    .child(AMOUNTS[ix].name.now()),
+                    .child(AMOUNTS[ix].label()),
             )
             .child(
                 input(look)

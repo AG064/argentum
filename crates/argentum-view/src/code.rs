@@ -6,6 +6,14 @@
 
 use std::ops::Range;
 
+/// The lines of a change as [`crate::panel::only_lines`] writes them. A difference that a
+/// model writes in a message is a `diff`, and stays as it is.
+pub const CHANGES: &str = "changes";
+
+pub fn is_change(lang: &str) -> bool {
+    lang == "diff" || lang == CHANGES
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Word,
@@ -127,6 +135,9 @@ pub fn parts(lang: &str, text: &str) -> Vec<(Range<usize>, Kind)> {
     if lang == "diff" || lang == "patch" {
         return diff(text);
     }
+    if lang == CHANGES {
+        return changes(text);
+    }
     let Some(rules) = rules(&lang) else {
         return Vec::new();
     };
@@ -216,16 +227,30 @@ fn quoted(rest: &str, mark: char) -> usize {
 }
 
 fn diff(text: &str) -> Vec<(Range<usize>, Kind)> {
+    by_line(text, |line| match line.as_bytes().first() {
+        Some(b'+') if !line.starts_with("+++") => Some(Kind::Add),
+        Some(b'-') if !line.starts_with("---") => Some(Kind::Remove),
+        Some(b'@') => Some(Kind::Note),
+        _ => None,
+    })
+}
+
+/// Here a line that is no line of the file says where the next ones are.
+fn changes(text: &str) -> Vec<(Range<usize>, Kind)> {
+    by_line(text, |line| match line.as_bytes().first() {
+        Some(b'+') => Some(Kind::Add),
+        Some(b'-') => Some(Kind::Remove),
+        Some(b' ') => None,
+        _ => Some(Kind::Note),
+    })
+}
+
+fn by_line(text: &str, of: impl Fn(&str) -> Option<Kind>) -> Vec<(Range<usize>, Kind)> {
     let mut out = Vec::new();
     let mut at = 0;
     for line in text.split_inclusive('\n') {
         let end = at + line.trim_end_matches('\n').len();
-        let kind = match line.as_bytes().first() {
-            Some(b'+') if !line.starts_with("+++") => Some(Kind::Add),
-            Some(b'-') if !line.starts_with("---") => Some(Kind::Remove),
-            Some(b'@') => Some(Kind::Note),
-            _ => None,
-        };
+        let kind = of(line);
         if let (Some(kind), true) = (kind, end > at) {
             out.push((at..end, kind));
         }
@@ -269,6 +294,18 @@ mod tests {
                 ("\"b\"", Kind::Text),
                 ("\"n\"", Kind::Name),
                 ("2", Kind::Number),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_change_colours_each_line_by_its_sign() {
+        assert_eq!(
+            found(CHANGES, "Line 4  fn a()\n--- a note\n+x\n same\n"),
+            [
+                ("Line 4  fn a()", Kind::Note),
+                ("--- a note", Kind::Remove),
+                ("+x", Kind::Add),
             ]
         );
     }

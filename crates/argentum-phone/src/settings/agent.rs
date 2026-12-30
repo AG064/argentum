@@ -86,6 +86,7 @@ impl Phone {
             .open("add", tr!("Add a memory"), "", |phone| {
                 phone.open_form(Form::Memory);
             })
+            .at_once()
             .icon("plus");
         for note in &self.known.memory {
             let (edited, gone, text) = (note.clone(), note.clone(), &note.text);
@@ -140,6 +141,7 @@ impl Phone {
             .open("add", tr!("Add a correction"), "", |phone| {
                 phone.open_form(Form::Correction);
             })
+            .at_once()
             .icon("plus");
         for case in self.corrected() {
             let gone = case.clone();
@@ -355,6 +357,7 @@ impl Phone {
             .open("add", tr!("Add a command"), "", |phone| {
                 phone.open_form(Form::Hook);
             })
+            .at_once()
             .icon("plus");
         for point in HookPoint::ALL {
             paper.section(when(point));

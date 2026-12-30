@@ -181,6 +181,9 @@ pub enum Row {
         /// It opens rows under itself, and whether they are open.
         #[serde(skip_serializing_if = "Option::is_none")]
         open: Option<bool>,
+        /// It does its work at once. Without this it leads to more, and has an arrow.
+        #[serde(skip_serializing_if = "is_false")]
+        acts: bool,
         /// Lines a change added and took away.
         #[serde(skip_serializing_if = "is_none")]
         added: u32,
@@ -503,6 +506,7 @@ impl Paper {
             shown: shown.into(),
             chosen: false,
             open: None,
+            acts: false,
             added: 0,
             removed: 0,
         };
@@ -658,9 +662,11 @@ impl Last<'_> {
         self
     }
 
+    /// It is one of several to choose from.
     pub fn chosen(self, is: bool) -> Self {
-        if let Row::Open { chosen, .. } = &mut self.line.row {
+        if let Row::Open { chosen, acts, .. } = &mut self.line.row {
             *chosen = is;
+            *acts = true;
         }
         self
     }
@@ -669,6 +675,14 @@ impl Last<'_> {
     pub fn lines(self, (plus, minus): (u32, u32)) -> Self {
         if let Row::Open { added, removed, .. } = &mut self.line.row {
             (*added, *removed) = (plus, minus);
+        }
+        self
+    }
+
+    /// It does its work at once and leads to no other list or page.
+    pub fn at_once(self) -> Self {
+        if let Row::Open { acts, .. } = &mut self.line.row {
+            *acts = true;
         }
         self
     }

@@ -63,7 +63,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -141,8 +140,6 @@ internal fun DrawScope.lights(fields: List<Color>) {
                 center = middle,
                 radius = far,
             ),
-            Offset(middle.x - far, middle.y - far),
-            Size(far * 2, far * 2),
         )
     }
 }

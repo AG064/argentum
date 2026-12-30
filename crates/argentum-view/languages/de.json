@@ -536,6 +536,7 @@
   "It reads the project and runs the go command, which can load modules.": "Er liest das Projekt und führt den Befehl go aus, der Module laden kann.",
   "It reads the project, builds it with cargo check and runs its build scripts and macros.": "Er liest das Projekt, baut es mit cargo check und führt dessen Build-Skripte und Makros aus.",
   "It reads the project.": "Er liest das Projekt.",
+  "It reads this chat but does not become part of it": "Sie liest diesen Chat mit, wird aber kein Teil davon",
   "It stopped when another chat was opened.": "Gestoppt, weil ein anderer Chat geöffnet wurde.",
   "It stopped.": "Die Arbeit hat gestoppt.",
   "It takes effect when this turn ends.": "Es gilt, sobald dieser Lauf endet.",
@@ -575,6 +576,7 @@
   "Large, for code": "Groß, für Code",
   "Last 30 days": "Letzte 30 Tage",
   "Last 7 days": "Letzte 7 Tage",
+  "Last used {when}": "Zuletzt verwendet {when}",
   "Later": "Später",
   "Later edits go too": "Spätere Änderungen gehen mit verloren",
   "Later messages of every session, with their history, go to that provider.": "Spätere Nachrichten aller Chats gehen samt Verlauf an diesen Anbieter.",
@@ -594,6 +596,7 @@
   "License": "Lizenz",
   "Light theme.": "Helles Theme.",
   "Limits": "Limits",
+  "Line {at}": "Zeile {at}",
   "Lines": "Linien",
   "Lines in one read": "Zeilen pro Lesevorgang",
   "Links": "Links",
@@ -1306,6 +1309,7 @@
   "Thought for {took}": "{took} nachgedacht",
   "Thu": "Do",
   "Time": "Zeit",
+  "Time in minutes": "Zeit in Minuten",
   "Time limit": "Zeitlimit",
   "Title": "Titel",
   "Today": "Heute",
@@ -1395,6 +1399,10 @@
   "Used": "Verbraucht",
   "Used an app": "Eine App benutzt",
   "Used by this key": "Mit diesem Schlüssel verbraucht",
+  "Used {n} times, last {when}": [
+    "Einmal verwendet, {when}",
+    "{n} Mal verwendet, zuletzt {when}"
+  ],
   "Used {server}": "{server} benutzt",
   "Uses your Plus or Pro plan": "Nutzt deinen Plus- oder Pro-Plan",
   "Variable the program reads the key from": "Variable, aus der das Programm den Schlüssel liest",
@@ -1925,9 +1933,5 @@
     "{used} von {n} Läufen"
   ],
   "{what} in this chat, without asking again": "{what} in diesem Chat, ohne erneut zu fragen",
-  "{what} in this run, without asking again": "{what} in diesem Lauf, ohne erneut zu fragen",
-  "{when}, {n} times": [
-    "{when}, {n} Mal",
-    "{when}, {n} Mal"
-  ]
+  "{what} in this run, without asking again": "{what} in diesem Lauf, ohne erneut zu fragen"
 }
