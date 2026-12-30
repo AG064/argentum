@@ -3,15 +3,11 @@
 
 //! What the app in Kotlin calls. The core starts once for the process.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use argentum_cli::HostConfig;
-use argentum_host::{voice::Computer, Given, Host, Source, Starts};
 use argentum_phone::{Act, Pictures, Screen};
-use argentum_platform::{
-    android_app_private_workspace_for_app, AndroidApp, AndroidSecretStore, AppPaths,
-};
+use argentum_platform::{android_app_private_workspace_for_app, AndroidApp};
 use argentum_view::desk::{News, Order};
 use jni::errors::LogErrorAndDefault;
 use jni::objects::{JByteArray, JClass, JObject, JString};
@@ -30,10 +26,10 @@ struct Running {
 static RUNNING: OnceLock<Running> = OnceLock::new();
 
 /// The screen, and what the core asks of it that needs no screen.
-struct Shown {
-    bridge: Bridge,
-    acts: UnboundedSender<Act>,
-    own: PathBuf,
+pub struct Shown {
+    pub bridge: Bridge,
+    pub acts: UnboundedSender<Act>,
+    pub own: PathBuf,
 }
 
 impl Screen for Shown {
@@ -56,41 +52,6 @@ fn own_folder(app: &AndroidApp) -> PathBuf {
             eprintln!("The folder of the app cannot be used: {error}");
             app.files().join("workspace")
         }
-    }
-}
-
-fn starts(bridge: Bridge) -> Starts {
-    Box::new(move |folder| {
-        let app = &bridge.0;
-        let own = android_app_private_workspace_for_app(app).map_err(|error| {
-            eprintln!("The folder of the app cannot be used: {error}");
-            tr!("Android does not give Argentum its own folder. Restart the phone and try again.")
-                .to_owned()
-        })?;
-        let own = if folder == own.workspace() {
-            own
-        } else {
-            let shared = folders::open(folder, bridge.access(), bridge.storage().as_deref())?;
-            own.with_shared_workspace(shared)
-        };
-        let secrets = Arc::new(AndroidSecretStore::new(app.clone()));
-        HostConfig::discover_with_validated_app_paths(own, secrets).map_err(|error| {
-            eprintln!("The host cannot be set up: {error}");
-            tr!("The saved data could not be read. Nothing was changed.").to_owned()
-        })
-    })
-}
-
-/// Keeps which folder was open last. The app's own one is what is opened without a word.
-fn remember(bridge: &Bridge, paths: &AppPaths, own: &Path, folder: &Path) {
-    let kept = if folder == own {
-        paths.clear_shared_workspace_choice()
-    } else {
-        folders::open(folder, bridge.access(), bridge.storage().as_deref())
-            .is_ok_and(|shared| paths.save_shared_workspace_choice(&shared).is_ok())
-    };
-    if !kept {
-        eprintln!("The project is open, but it is not remembered");
     }
 }
 
@@ -122,42 +83,11 @@ fn start(app: AndroidApp) {
         run(screen, orders, news, from_screen, pictures, || {});
     }
     #[cfg(not(feature = "sample"))]
-    start_host(bridge, acts, own, from_screen, pictures);
-}
-
-/// The runtime of Argentum, with the folder that was open last.
-#[cfg(not(feature = "sample"))]
-fn start_host(
-    bridge: Bridge,
-    acts: UnboundedSender<Act>,
-    own: PathBuf,
-    from_screen: UnboundedReceiver<Act>,
-    pictures: Pictures,
-) {
-    let app = &bridge.0;
-    let paths = AppPaths::from_data_dir(app.files());
-    let first = paths
-        .load_shared_workspace_choice()
-        .unwrap_or_else(|| own.clone());
-    let browser = bridge.clone();
-    let (keeper, kept, own_too) = (bridge.clone(), paths.clone(), own.clone());
-    let (host, news) = Host::start(Source::Given(Given {
-        config: starts(bridge.clone()),
-        first: Some(first),
-        data: Some(paths.data_dir),
-        speech: Arc::new(Computer),
-        remember: Box::new(move |folder| remember(&keeper, &kept, &own_too, folder)),
-        opens: Arc::new(move |page| browser.open(page)),
-    }));
-    let screen = Box::new(Shown { bridge, acts, own });
-    let orders = host.orders();
-    run(screen, orders, news, from_screen, pictures, || {
-        host.close();
-    });
+    crate::host::start(bridge, acts, own, from_screen, pictures);
 }
 
 /// Runs the core on a thread of its own until the app ends.
-fn run(
+pub fn run(
     screen: Box<Shown>,
     orders: UnboundedSender<Order>,
     news: UnboundedReceiver<News>,

@@ -16,6 +16,8 @@ pub mod folders;
 mod bridge;
 #[cfg(target_os = "android")]
 mod core;
+#[cfg(all(target_os = "android", not(feature = "sample")))]
+mod host;
 #[cfg(target_os = "android")]
 mod log;
 #[cfg(all(target_os = "android", feature = "sample"))]
