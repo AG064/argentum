@@ -127,6 +127,7 @@ enum Round {
         reasoning: String,
         continuation: Option<Box<argentum_providers::MinimaxAssistantState>>,
         chatgpt_continuation: Option<Box<argentum_providers::ChatGptAssistantState>>,
+        claude_continuation: Option<Box<argentum_providers::ClaudeAssistantState>>,
         tool_calls: Vec<ModelToolCall>,
     },
     Failed(String),
@@ -712,18 +713,27 @@ impl RuntimeService {
             let round = self
                 .helper_round(&route, &context, request, work, cancellation)
                 .await?;
-            let (text, reasoning, continuation, chatgpt_continuation, tool_calls) = match round {
+            let (
+                text,
+                reasoning,
+                continuation,
+                chatgpt_continuation,
+                claude_continuation,
+                tool_calls,
+            ) = match round {
                 Round::Answered {
                     text,
                     reasoning,
                     continuation,
                     chatgpt_continuation,
+                    claude_continuation,
                     tool_calls,
                 } => (
                     text,
                     reasoning,
                     continuation,
                     chatgpt_continuation,
+                    claude_continuation,
                     tool_calls,
                 ),
                 Round::Failed(why) => return Ok(Ended::Failed(why)),
@@ -822,6 +832,7 @@ impl RuntimeService {
             }
             exchanges.push(ModelToolExchange {
                 chatgpt_continuation,
+                claude_continuation,
                 assistant_continuation: continuation,
                 assistant_content: text,
                 assistant_reasoning: reasoning,
@@ -1024,6 +1035,7 @@ impl RuntimeService {
                     reasoning,
                     continuation,
                     chatgpt_continuation,
+                    claude_continuation,
                     tool_calls,
                 }) => {
                     told("stopped", None, None);
@@ -1032,6 +1044,7 @@ impl RuntimeService {
                         reasoning,
                         continuation,
                         chatgpt_continuation,
+                        claude_continuation,
                         tool_calls,
                     });
                 }

@@ -14,11 +14,20 @@
 
 use super::*;
 use argentum_domain::goal_accounting::ObservedUsage;
+use thinking::{Asks, KeptBlock, OutputConfig, WireThinking};
+
+mod thinking;
+pub use thinking::ClaudeAssistantState;
 
 /// The Messages API version this adapter speaks.
 pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 const ANTHROPIC_VERSION_HEADER: &str = "anthropic-version";
 const ANTHROPIC_KEY_HEADER: &str = "x-api-key";
+const ANTHROPIC_BETA_HEADER: &str = "anthropic-beta";
+/// The list comes in pages of 20 otherwise.
+const MODELS_PATH: &str = "models?limit=1000";
+/// A signature holds the whole thinking of a block and arrives in one event.
+const MAX_EVENT_BYTES: usize = 1024 * 1024;
 /// More content blocks than this in one reply is treated as a broken stream.
 const MAX_CONTENT_BLOCKS: usize = 64;
 const MAX_SERVED_MODEL_BYTES: usize = 128;
@@ -37,6 +46,10 @@ pub(crate) struct MessagesRequest {
     tools: Vec<WireTool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<WireToolChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<WireThinking>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<OutputConfig>,
     stream: bool,
 }
 
@@ -49,6 +62,13 @@ struct WireMessage {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WireBlock {
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    RedactedThinking {
+        data: String,
+    },
     Text {
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,8 +114,13 @@ struct WireSystemBlock {
 }
 
 impl WireBlock {
+    fn takes_cache_control(&self) -> bool {
+        !matches!(self, Self::Thinking { .. } | Self::RedactedThinking { .. })
+    }
+
     fn set_cache_control(&mut self) {
         match self {
+            Self::Thinking { .. } | Self::RedactedThinking { .. } => {}
             Self::Text { cache_control, .. }
             | Self::Image { cache_control, .. }
             | Self::ToolUse { cache_control, .. }
@@ -113,7 +138,11 @@ fn mark_history_breakpoint(messages: &mut [WireMessage]) {
     let Some(prior) = newest_user.checked_sub(1) else {
         return;
     };
-    if let Some(block) = messages[prior].content.last_mut() {
+    if let Some(block) = messages[prior]
+        .content
+        .iter_mut()
+        .rfind(|block| block.takes_cache_control())
+    {
         block.set_cache_control();
     }
 }
@@ -170,20 +199,49 @@ fn text_blocks(text: String) -> Vec<WireBlock> {
 fn push_exchange(
     messages: &mut Vec<WireMessage>,
     exchange: ModelToolExchange,
+    kept: Option<Vec<KeptBlock>>,
 ) -> Result<(), ProviderError> {
-    let mut assistant = text_blocks(exchange.assistant_content);
+    let mut assistant = match &kept {
+        Some(_) => Vec::new(),
+        None => text_blocks(exchange.assistant_content),
+    };
+    let mut calls = Vec::with_capacity(exchange.calls.len());
     for call in exchange.calls {
         let input = serde_json::from_str::<serde_json::Value>(&call.arguments)
             .ok()
             .filter(serde_json::Value::is_object)
             .ok_or(ProviderError::InvalidRequest("invalid tool call"))?;
-        assistant.push(WireBlock::ToolUse {
+        calls.push(WireBlock::ToolUse {
             id: call.id,
             name: call.name,
             input,
             cache_control: None,
         });
     }
+    // The model checks its blocks against their order, so they go back as they came.
+    for block in kept.into_iter().flatten() {
+        match block {
+            KeptBlock::Thinking {
+                thinking,
+                signature,
+            } => assistant.push(WireBlock::Thinking {
+                thinking,
+                signature,
+            }),
+            KeptBlock::Redacted { data } => assistant.push(WireBlock::RedactedThinking { data }),
+            KeptBlock::Text(text) => assistant.extend(text_blocks(text)),
+            KeptBlock::Call(id) => {
+                let place = calls
+                    .iter()
+                    .position(
+                        |call| matches!(call, WireBlock::ToolUse { id: known, .. } if *known == id),
+                    )
+                    .ok_or(ProviderError::PreparedRequestBindingMismatch)?;
+                assistant.push(calls.remove(place));
+            }
+        }
+    }
+    assistant.append(&mut calls);
     push_blocks(messages, "assistant", assistant);
     // Tool results must lead the following user turn.
     let results = exchange
@@ -199,8 +257,18 @@ fn push_exchange(
     Ok(())
 }
 
+/// `keeper` is the provider whose blocks may go back, where the endpoint takes them.
 pub(crate) fn build_messages_request(
     request: ModelRequest,
+    keeper: Option<uuid::Uuid>,
+) -> Result<MessagesRequest, ProviderError> {
+    build_at(request, keeper, thinking_mode())
+}
+
+fn build_at(
+    request: ModelRequest,
+    keeper: Option<uuid::Uuid>,
+    mode: argentum_domain::ThinkingMode,
 ) -> Result<MessagesRequest, ProviderError> {
     validate_model_tool_payload(&request)?;
     for exchange in request.tool_exchanges.iter().chain(
@@ -233,10 +301,26 @@ pub(crate) fn build_messages_request(
             "required tool response needs a compatible hosted tool catalog",
         ));
     }
+    let asks = thinking::asks(
+        &request.model,
+        if request.disable_thinking {
+            argentum_domain::ThinkingMode::Off
+        } else {
+            mode
+        },
+        request.output_limit,
+        keeper.is_some(),
+        thinking::goes_on_without(&request.tool_exchanges, keeper, &request.model),
+    );
+    let keeper = keeper.filter(|_| asks.thinks());
+    let kept = |exchange: &ModelToolExchange| {
+        thinking::kept(exchange, keeper, &request.model).map(<[KeptBlock]>::to_vec)
+    };
     let mut messages = Vec::new();
     for message in request.history {
         if let Some(exchange) = message.tool_exchange {
-            push_exchange(&mut messages, exchange)?;
+            let blocks = kept(&exchange);
+            push_exchange(&mut messages, exchange, blocks)?;
             continue;
         }
         let role = match message.role {
@@ -261,7 +345,8 @@ pub(crate) fn build_messages_request(
     prompt_blocks.extend(text_blocks(request.prompt));
     push_blocks(&mut messages, "user", prompt_blocks);
     for exchange in request.tool_exchanges {
-        push_exchange(&mut messages, exchange)?;
+        let blocks = kept(&exchange);
+        push_exchange(&mut messages, exchange, blocks)?;
     }
     if messages.is_empty() {
         return Err(ProviderError::InvalidRequest(
@@ -294,15 +379,21 @@ pub(crate) fn build_messages_request(
                 cache_control: Some(EPHEMERAL_CACHE),
             }]
         });
+    // A model that thinks refuses to be told that it must call a tool.
+    let must_call = request.require_tool_call && !asks.thinks();
+    let Asks {
+        thinking,
+        output_config,
+    } = asks;
     Ok(MessagesRequest {
         model: request.model,
         max_tokens: request.output_limit,
         system,
         messages,
         tools,
-        tool_choice: request
-            .require_tool_call
-            .then_some(WireToolChoice { kind: "any" }),
+        tool_choice: must_call.then_some(WireToolChoice { kind: "any" }),
+        thinking,
+        output_config,
         stream: true,
     })
 }
@@ -312,6 +403,7 @@ pub(crate) fn prepare_messages_wire(
     profile: &ProviderProfile,
     budget: &argentum_domain::context_budget::ModelBudget,
     request: &ModelRequest,
+    keeper: Option<uuid::Uuid>,
 ) -> Result<(Bytes, argentum_domain::context_budget::RequestAccounting), ProviderError> {
     if profile.kind != ProviderKind::Anthropic {
         return Err(ProviderError::ContextAccountingUnsupported(
@@ -326,7 +418,7 @@ pub(crate) fn prepare_messages_wire(
             "model or output control binding mismatch",
         ));
     }
-    let body = build_messages_request(request.clone())?;
+    let body = build_messages_request(request.clone(), keeper)?;
     let messages = encoded_len(&body.messages)?;
     let system = match &body.system {
         Some(system) => encoded_len(system)?,
@@ -412,14 +504,25 @@ struct StreamUsageReport {
     cache_creation_input_tokens: Option<u64>,
     #[serde(default)]
     cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens_details: Option<StreamOutputDetails>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StreamOutputDetails {
+    #[serde(default)]
+    thinking_tokens: Option<u64>,
 }
 
 #[derive(Debug)]
 enum OpenBlock {
-    Text,
-    Thinking,
-    /// Content the adapter does not surface, such as redacted reasoning.
-    Hidden,
+    Text(String),
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    /// Thinking that the API returns encrypted. It goes back as it is.
+    Redacted(String),
     ToolUse {
         id: String,
         name: String,
@@ -445,6 +548,7 @@ pub(crate) enum StreamOutput {
 /// The result of a complete stream.
 #[derive(Debug)]
 pub(crate) struct StreamFinish {
+    blocks: Vec<KeptBlock>,
     pub(crate) calls: Vec<ModelToolCall>,
     pub(crate) observed: Option<ObservedUsage>,
     pub(crate) usage: Option<ModelUsage>,
@@ -489,6 +593,7 @@ pub(crate) struct MessagesStream {
     cache_creation_tokens: Option<u64>,
     cache_read_tokens: Option<u64>,
     output_tokens: Option<u64>,
+    thinking_tokens: Option<u64>,
 }
 
 fn invalid(reason: &'static str) -> ProviderError {
@@ -506,7 +611,7 @@ impl MessagesStream {
     }
 
     pub(crate) fn push(&mut self, data: &str) -> Result<Vec<StreamOutput>, ProviderError> {
-        if data.len() > MAX_STREAM_EVENT_BYTES {
+        if data.len() > MAX_EVENT_BYTES {
             return Err(invalid("provider stream event exceeded the safety limit"));
         }
         let event: StreamEvent = serde_json::from_str(data)
@@ -606,6 +711,12 @@ impl MessagesStream {
             ),
             (&mut self.cache_read_tokens, usage.cache_read_input_tokens),
             (&mut self.output_tokens, usage.output_tokens),
+            (
+                &mut self.thinking_tokens,
+                usage
+                    .output_tokens_details
+                    .and_then(|details| details.thinking_tokens),
+            ),
         ] {
             if let Some(value) = value {
                 if slot.is_some_and(|previous| value < previous) {
@@ -640,7 +751,7 @@ impl MessagesStream {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default();
                 self.push_visible(text, output)?;
-                OpenBlock::Text
+                OpenBlock::Text(text.to_owned())
             }
             "thinking" => {
                 let thinking = block
@@ -648,9 +759,22 @@ impl MessagesStream {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default();
                 self.push_reasoning(thinking, output)?;
-                OpenBlock::Thinking
+                OpenBlock::Thinking {
+                    thinking: thinking.to_owned(),
+                    signature: block
+                        .get("signature")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                }
             }
-            "redacted_thinking" => OpenBlock::Hidden,
+            "redacted_thinking" => OpenBlock::Redacted(
+                block
+                    .get("data")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
             "tool_use" => {
                 if self.tool_blocks >= MAX_TOOL_CALLS_PER_RESPONSE {
                     return Err(invalid_tool_response("too many tool calls"));
@@ -737,24 +861,32 @@ impl MessagesStream {
             .filter(|block| !block.closed)
             .ok_or_else(|| invalid("provider updated an unknown content block"))?;
         match (&mut block.block, kind) {
-            (OpenBlock::Text, "text_delta") => {
+            (OpenBlock::Text(kept), "text_delta") => {
                 let text = field("text")?.to_owned();
+                kept.push_str(&text);
                 self.push_visible(&text, output)
             }
             // Citations add metadata to text already streamed.
-            (OpenBlock::Text, "citations_delta") => Ok(()),
-            (OpenBlock::Thinking, "thinking_delta") => {
+            (OpenBlock::Text(_), "citations_delta") => Ok(()),
+            (OpenBlock::Thinking { thinking: kept, .. }, "thinking_delta") => {
                 let thinking = field("thinking")?.to_owned();
+                kept.push_str(&thinking);
                 self.push_reasoning(&thinking, output)
             }
-            (OpenBlock::Thinking, "signature_delta") => Ok(()),
+            (OpenBlock::Thinking { signature, .. }, "signature_delta") => append_bounded(
+                signature,
+                field("signature")?,
+                MAX_EVENT_BYTES,
+                "provider signature exceeded the safety limit",
+            ),
             (OpenBlock::ToolUse { arguments, .. }, "input_json_delta") => append_bounded(
                 arguments,
                 field("partial_json")?,
                 MAX_TOOL_ARGUMENT_BYTES,
                 "tool-call arguments exceeded the safety limit",
             ),
-            (OpenBlock::Hidden, _) => Ok(()),
+            // Only an estimate of how long the model has thought.
+            (OpenBlock::Redacted(_), _) => Ok(()),
             _ => Err(invalid("content block delta did not match its block")),
         }
     }
@@ -809,7 +941,7 @@ impl MessagesStream {
             output_tokens: Some(output),
             total_tokens: total,
             cached_input_tokens: self.cache_read_tokens,
-            reasoning_tokens: None,
+            reasoning_tokens: self.thinking_tokens,
         };
         observed.validate().map_err(invalid_tool_response)?;
         let usage = ModelUsage {
@@ -817,7 +949,7 @@ impl MessagesStream {
             output_tokens: output,
             total_tokens: total,
             cached_input_tokens: self.cache_read_tokens,
-            reasoning_tokens: None,
+            reasoning_tokens: self.thinking_tokens,
             context_window_tokens: None,
         };
         Ok((Some(observed), Some(usage)))
@@ -849,15 +981,33 @@ impl MessagesStream {
         }
         let mut seen_ids = std::collections::BTreeSet::new();
         let mut calls = Vec::new();
+        let mut blocks = Vec::new();
         for block in self.blocks.into_values() {
-            let OpenBlock::ToolUse {
-                id,
-                name,
-                arguments,
-                initial,
-            } = block.block
-            else {
-                continue;
+            let (id, name, arguments, initial) = match block.block {
+                OpenBlock::ToolUse {
+                    id,
+                    name,
+                    arguments,
+                    initial,
+                } => (id, name, arguments, initial),
+                OpenBlock::Text(text) => {
+                    blocks.push(KeptBlock::Text(text));
+                    continue;
+                }
+                OpenBlock::Thinking {
+                    thinking,
+                    signature,
+                } => {
+                    blocks.push(KeptBlock::Thinking {
+                        thinking,
+                        signature,
+                    });
+                    continue;
+                }
+                OpenBlock::Redacted(data) => {
+                    blocks.push(KeptBlock::Redacted { data });
+                    continue;
+                }
             };
             if !valid_tool_call_id(&id) || !valid_tool_name(&name) || !seen_ids.insert(id.clone()) {
                 return Err(invalid_tool_response("invalid tool-call identity").into());
@@ -876,6 +1026,7 @@ impl MessagesStream {
                     invalid_tool_response("tool-call arguments must be a JSON object").into(),
                 );
             }
+            blocks.push(KeptBlock::Call(id.clone()));
             calls.push(ModelToolCall {
                 id,
                 name,
@@ -883,6 +1034,7 @@ impl MessagesStream {
             });
         }
         Ok(StreamFinish {
+            blocks,
             calls,
             observed,
             usage,
@@ -913,6 +1065,11 @@ pub struct AnthropicProvider {
     api_key: SecretValue,
     probe_timeout: Duration,
     preparation_binding: uuid::Uuid,
+    /// Whether the endpoint takes thinking blocks back. Others that speak this API may
+    /// refuse the header that this needs, so they get requests without the blocks.
+    keeps_blocks: bool,
+    #[cfg(feature = "test-support")]
+    test_messages_url: Option<Url>,
 }
 
 impl std::fmt::Debug for AnthropicProvider {
@@ -942,6 +1099,7 @@ impl AnthropicProvider {
         if !endpoint.path().ends_with('/') {
             endpoint.set_path(&format!("{}/", endpoint.path()));
         }
+        let keeps_blocks = keeps_blocks(&endpoint);
         // The key travels in a custom header that redirects would forward, so
         // redirects are never followed.
         Ok(Self {
@@ -958,10 +1116,40 @@ impl AnthropicProvider {
             api_key,
             probe_timeout: DEFAULT_PROBE_TIMEOUT,
             preparation_binding: uuid::Uuid::new_v4(),
+            keeps_blocks,
+            #[cfg(feature = "test-support")]
+            test_messages_url: None,
         })
     }
 
+    /// Test-only: the official endpoint, with a loopback server that gets its messages.
+    #[cfg(feature = "test-support")]
+    pub fn loopback_for_test(endpoint: &str, model: &str) -> Result<Self, ProviderError> {
+        let address = Url::parse(endpoint)?;
+        if address.scheme() != "http" || address.host_str() != Some("127.0.0.1") {
+            return Err(ProviderError::InvalidRequest(
+                "synthetic transport must be literal HTTP loopback",
+            ));
+        }
+        let key = SecretValue::new("synthetic-test-key");
+        let mut provider = Self::new("https://api.anthropic.com/v1/", model, key)?;
+        provider.client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        provider.test_messages_url = Some(address.join("messages")?);
+        Ok(provider)
+    }
+
+    fn keeper(&self) -> Option<uuid::Uuid> {
+        self.keeps_blocks.then_some(self.preparation_binding)
+    }
+
     fn messages_url(&self) -> Result<Url, ProviderError> {
+        #[cfg(feature = "test-support")]
+        if let Some(address) = &self.test_messages_url {
+            return Ok(address.clone());
+        }
         Ok(self.endpoint.join("messages")?)
     }
 
@@ -1001,7 +1189,7 @@ impl AnthropicProvider {
     async fn fetch_models(&self) -> Result<Vec<ProviderModel>, ProviderError> {
         let response = self
             .probe_client
-            .get(self.endpoint.join("models")?)
+            .get(self.endpoint.join(MODELS_PATH)?)
             .headers(self.headers()?)
             .timeout(self.probe_timeout)
             .send()
@@ -1047,10 +1235,17 @@ impl AnthropicProvider {
     async fn stream_body(
         &self,
         body: Bytes,
+        model: &str,
         sender: mpsc::Sender<ProviderEvent>,
     ) -> Result<(), ProviderError> {
         let mut headers = self.headers()?;
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if self.keeps_blocks && argentum_domain::claude::claude_thinking(model).is_some() {
+            headers.insert(
+                ANTHROPIC_BETA_HEADER,
+                HeaderValue::from_static(thinking::BINDING_BETA),
+            );
+        }
         let request = self
             .client
             .post(self.messages_url()?)
@@ -1134,6 +1329,14 @@ impl AnthropicProvider {
                 .await
                 .map_err(|_| ProviderError::ConsumerClosed)?;
         }
+        if let Some(state) = self.keeper().and_then(|keeper| {
+            ClaudeAssistantState::new(keeper, model, finish.blocks, &finish.calls)
+        }) {
+            sender
+                .send(ProviderEvent::ClaudeContinuation(Box::new(state)))
+                .await
+                .map_err(|_| ProviderError::ConsumerClosed)?;
+        }
         for call in finish.calls {
             sender
                 .send(ProviderEvent::ToolCall(call))
@@ -1154,9 +1357,15 @@ impl AnthropicProvider {
 
     #[cfg(test)]
     pub(crate) fn encoded_body_for_test(request: ModelRequest) -> serde_json::Value {
-        serde_json::to_value(build_messages_request(request).expect("messages request"))
+        serde_json::to_value(build_messages_request(request, None).expect("messages request"))
             .expect("request JSON")
     }
+}
+
+fn keeps_blocks(endpoint: &Url) -> bool {
+    endpoint.scheme() == "https"
+        && endpoint.host_str() == Some("api.anthropic.com")
+        && endpoint.port_or_known_default() == Some(443)
 }
 
 /// Keeps only the error type and request ID from an error body. Free-text
@@ -1272,7 +1481,7 @@ impl ModelProvider for AnthropicProvider {
         {
             return Err(ProviderError::PreparedRequestBindingMismatch);
         }
-        let (body, accounting) = prepare_messages_wire(profile, budget, &request)?;
+        let (body, accounting) = prepare_messages_wire(profile, budget, &request, self.keeper())?;
         Ok(PreparedProviderRequest {
             transport: PreparedTransport::Messages(PreparedCompatibleRequest {
                 provider_binding: self.preparation_binding,
@@ -1312,12 +1521,18 @@ impl ModelProvider for AnthropicProvider {
         } else {
             request.model.clone()
         };
-        let body = build_messages_request(ModelRequest { model, ..request })?;
+        let body = build_messages_request(
+            ModelRequest {
+                model: model.clone(),
+                ..request
+            },
+            self.keeper(),
+        )?;
         let body = Bytes::from(
             serde_json::to_vec(&body)
                 .map_err(|_| ProviderError::InvalidRequest("wire encoding failed"))?,
         );
-        self.stream_body(body, sender).await
+        self.stream_body(body, &model, sender).await
     }
 
     async fn stream_prepared_validated_with_cancellation(
@@ -1330,7 +1545,7 @@ impl ModelProvider for AnthropicProvider {
         let body = self.prepared_body(prepared)?;
         tokio::select! {
             _ = cancellation.cancelled() => Err(ProviderError::RequestCancelled),
-            result = self.stream_body(body, sender) => result,
+            result = self.stream_body(body, &prepared.request.model, sender) => result,
         }
     }
 }

@@ -367,9 +367,10 @@ What 0.1.5 started on model use and speed, and what is left of it.
   PC app, and builds on phone use and simple voice toward an assistant you can talk to
   while it works in your apps.
 - **New video:** a new product video made with the 0.2.0 interface.
-- **Anthropic extended thinking:** thinking levels for Claude models, which need
-  the signed thinking blocks sent back with tool calls. Until then the picker
-  shows no thinking levels for Anthropic.
+- **Thinking levels for Claude:** the model menu offers them as it does for other
+  models. The signed thinking blocks go back with the results of tools. A Claude
+  model's context window, largest output and whether it reads pictures come from
+  Anthropic's own model list.
 
 Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 

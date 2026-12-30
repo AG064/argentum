@@ -384,6 +384,7 @@ mod image_authority_tests {
             tool_exchanges: vec![argentum_providers::ModelToolExchange {
                 assistant_content: String::new(),
                 assistant_reasoning: String::new(),
+                claude_continuation: None,
                 assistant_continuation: None,
                 chatgpt_continuation: None,
                 calls: vec![],

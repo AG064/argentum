@@ -301,7 +301,7 @@ pub(super) const COMMANDS: &[Command] = &[
     ),
     cmd!(
         "/thinking",
-        "Set DeepSeek thinking: off, high, or max",
+        "Set thinking: off, low, medium, high or max",
         "model/provider",
         None,
         false

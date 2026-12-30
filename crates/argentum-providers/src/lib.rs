@@ -31,7 +31,7 @@ use url::Url;
 
 mod android_local;
 mod anthropic;
-pub use anthropic::AnthropicProvider;
+pub use anthropic::{AnthropicProvider, ClaudeAssistantState};
 mod capabilities;
 pub use capabilities::{
     CapabilitySupport, ProviderCapabilities, ProviderCapabilityIdentity,
@@ -940,6 +940,8 @@ pub struct ModelToolExchange {
     pub chatgpt_continuation: Option<Box<ChatGptAssistantState>>,
     #[serde(skip)]
     pub assistant_continuation: Option<Box<MinimaxAssistantState>>,
+    #[serde(skip)]
+    pub claude_continuation: Option<Box<ClaudeAssistantState>>,
     pub assistant_content: String,
     #[serde(skip)]
     pub assistant_reasoning: String,
@@ -1877,6 +1879,7 @@ pub enum ProviderEvent {
     ReasoningDelta(String),
     ToolCall(ModelToolCall),
     AssistantContinuation(Box<MinimaxAssistantState>),
+    ClaudeContinuation(Box<ClaudeAssistantState>),
     Usage(ModelUsage),
     /// The local llama.cpp server's own timing for this response. Sent once,
     /// after the answer, and only when the server reports it.
@@ -3994,10 +3997,14 @@ impl ProviderRegistry {
             // builder sends only the effort words that catalogue lists.
             // Local runtimes keep their own thinking switches, so they offer none here.
             if profile.id != "chatgpt" {
-                model.thinking_levels = if profile.kind == ProviderKind::OpenAiCompatible {
-                    sendable_thinking_levels(endpoint.as_ref(), &profile.endpoint, model)
-                } else {
-                    Vec::new()
+                model.thinking_levels = match profile.kind {
+                    ProviderKind::OpenAiCompatible => {
+                        sendable_thinking_levels(endpoint.as_ref(), &profile.endpoint, model)
+                    }
+                    ProviderKind::Anthropic => {
+                        argentum_domain::claude::claude_levels(&model.id).to_vec()
+                    }
+                    _ => Vec::new(),
                 };
             }
         }
@@ -4699,7 +4706,7 @@ pub fn account_chat_request(
         return Ok(accounting);
     }
     if profile.kind == ProviderKind::Anthropic {
-        return anthropic::prepare_messages_wire(profile, budget, request)
+        return anthropic::prepare_messages_wire(profile, budget, request, None)
             .map(|(_, accounting)| accounting);
     }
     Err(ProviderError::ContextAccountingUnsupported(
@@ -4923,12 +4930,20 @@ fn prepare_compatible_wire(
 /// Existing bundled hosted metadata is only an additional ceiling. It does not
 /// establish usable input/output capacity, and is never a local runtime size.
 pub fn bundled_context_window(profile: &ProviderProfile) -> Option<u64> {
-    if profile.kind != ProviderKind::OpenAiCompatible {
+    if !matches!(
+        profile.kind,
+        ProviderKind::OpenAiCompatible | ProviderKind::Anthropic
+    ) {
         return None;
     }
     let endpoint = Url::parse(&profile.endpoint).ok()?;
     if endpoint.scheme() != "https" || endpoint.port_or_known_default() != Some(443) {
         return None;
+    }
+    if profile.kind == ProviderKind::Anthropic {
+        return (endpoint.host_str() == Some("api.anthropic.com"))
+            .then(|| argentum_domain::claude::claude_window(&profile.model))
+            .flatten();
     }
     canonical_context_window(profile_id_for_endpoint(&endpoint)?, &profile.model)
 }
@@ -5758,6 +5773,13 @@ struct ModelDescriptor {
     supported_parameters: Option<serde_json::Value>,
     #[serde(default)]
     supported_efforts: Option<serde_json::Value>,
+    // Anthropic: the context window, the largest output, and what the model can do.
+    #[serde(default)]
+    max_input_tokens: Option<serde_json::Value>,
+    #[serde(default)]
+    max_tokens: Option<serde_json::Value>,
+    #[serde(default)]
+    capabilities: Option<serde_json::Value>,
 }
 
 impl ModelDescriptor {
@@ -5858,6 +5880,7 @@ impl ModelDescriptor {
             self.context_window.as_ref(),
             self.context_size.as_ref(),
             nested_value(&self.metadata, &["context_length"]),
+            self.max_input_tokens.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -5880,13 +5903,21 @@ impl ModelDescriptor {
     /// (OpenCode Go and OpenCode Zen) is read, and only when it is a plausible
     /// integer. Other providers' output fields are not read.
     fn listed_output_limit(&self) -> Option<u64> {
+        // `max_tokens` alone can mean the whole window. Beside `max_input_tokens` it is
+        // the output.
         nested_value(&self.limit, &["output"])
+            .or_else(|| self.max_input_tokens.as_ref().and(self.max_tokens.as_ref()))
             .and_then(serde_json::Value::as_u64)
             .filter(|tokens| (1..=MAX_LISTED_CONTEXT_TOKENS).contains(tokens))
     }
 
     /// Whether the list says the model reads images, or `None` if it does not say.
     fn accepts_images(&self) -> Option<bool> {
+        if let Some(reads) = nested_value(&self.capabilities, &["image_input", "supported"])
+            .and_then(serde_json::Value::as_bool)
+        {
+            return Some(reads);
+        }
         let modalities = self.input_modalities.as_ref().or_else(|| {
             self.architecture
                 .as_ref()
@@ -7476,6 +7507,7 @@ Connection: close
         let mut invalid_exchange = tool_catalog_request(1);
         invalid_exchange.tool_exchanges.push(ModelToolExchange {
             chatgpt_continuation: None,
+            claude_continuation: None,
             assistant_continuation: None,
             assistant_content: String::new(),
             assistant_reasoning: String::new(),
@@ -8170,6 +8202,7 @@ Connection: close
                 ProviderEvent::Completed => break,
                 ProviderEvent::ToolCall(_)
                 | ProviderEvent::AssistantContinuation(_)
+                | ProviderEvent::ClaudeContinuation(_)
                 | ProviderEvent::ChatGptContinuation(_)
                 | ProviderEvent::Usage(_)
                 | ProviderEvent::UsageObservation(_)
@@ -8194,6 +8227,7 @@ Connection: close
 
         let exchange = ModelToolExchange {
             chatgpt_continuation: None,
+            claude_continuation: None,
             assistant_continuation: None,
             assistant_content: String::new(),
             assistant_reasoning: "complete reasoning".into(),
@@ -8451,6 +8485,7 @@ Connection: close
                 content: String::new(),
                 tool_exchange: Some(ModelToolExchange {
                     chatgpt_continuation: None,
+                    claude_continuation: None,
                     assistant_continuation: None,
                     assistant_content: "historical observation".into(),
                     assistant_reasoning: "PRIVATE_OLD_REASONING".into(),
@@ -8735,6 +8770,7 @@ Connection: close
             &[],
             vec![ModelToolExchange {
                 chatgpt_continuation: None,
+                claude_continuation: None,
                 assistant_continuation: None,
                 assistant_content: String::new(),
                 assistant_reasoning: "same-round reasoning".into(),

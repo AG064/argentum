@@ -371,10 +371,12 @@ own model list reports or what Argentum's table says:
 - **OpenRouter**: `reasoning.effort`, for a model whose list reports `reasoning` (see OpenRouter below). A model whose list does not report `reasoning` gets no field.
 - **Other OpenAI-compatible routes** (OpenCode Zen, OpenCode Go models other than DeepSeek, and custom endpoints): `reasoning_effort` of `low`, `medium` or `high`. Max sends `high`. A model whose list reports effort levels is offered those levels. A model that nothing describes has unknown support: Argentum offers Low, Medium and High and sends the field anyway. If the route answers with HTTP 400 and its message names `reasoning_effort`, Argentum sends the same request once more without that field, and does not send the field to that model again until the app restarts. The memory is in memory only and is never saved. Any other error is not retried this way.
 - **MiniMax**: its own reasoning protocol, which Argentum always turns on. It has no effort control, so no level is offered.
-- **Anthropic**: Argentum does not yet send Anthropic's thinking setting.
+- **Anthropic**: Claude 4.6 and newer get `output_config.effort` of `low`, `medium`, `high` or `max`, and decide themselves how long to think. Claude 4.0 to 4.5 get a thinking budget of 2,048, 8,192, 16,384 or 32,000 tokens, never more than half of the output limit. Opus 5 and newer, Sonnet 5.5 and newer and the Fable models cannot stop thinking, so Off is not offered for them; if Off is your default, they get `low`. Claude 3 models and names Argentum does not know get no field. Thinking is billed as output, and Argentum shows Claude's own summary of it.
 - **Local models** (llama.cpp and LM Studio): the local runtime keeps its own thinking switch, so no effort is sent and no level is offered.
 
-Off sends nothing on the routes that take a field, so the model keeps its own default. A compaction summary asks for no thinking where the provider has a switch for it.
+Off sends nothing on the routes that take a field, so the model keeps its own default. Claude Sonnet 5 and Haiku 5.5 would think by default, so for them Off is sent. A compaction summary asks for no thinking where the provider has a switch for it.
+
+When a Claude model uses tools, Argentum sends its thinking back with the results, as Anthropic signed it, so the model can go on from there. It is kept in memory for that one run, goes only to `api.anthropic.com`, and only to the model and the connection it came from. It is never saved.
 
 Reasoning that a route streams is shown as thinking, whether it comes in the `reasoning_content` or `reasoning` field or inside `<think>` tags in the text. On OpenCode Zen and OpenCode Go, the tags are read the same way as for DeepSeek and MiniMax, so they appear as thinking and not as answer text.
 

@@ -56,6 +56,7 @@ fn bound_fixture() -> (
     ]}), Some("tool_calls")).unwrap();
     request.tool_exchanges.push(ModelToolExchange {
         chatgpt_continuation: None,
+        claude_continuation: None,
         assistant_continuation: Some(Box::new(
             assembly
                 .finish(&calls)
@@ -610,6 +611,7 @@ async fn minimax_split_continuation_retains_documented_blocks_on_actual_next_htt
     }
     request.tool_exchanges.push(ModelToolExchange {
         chatgpt_continuation: None,
+        claude_continuation: None,
         assistant_continuation: continuation,
         assistant_content: text,
         assistant_reasoning: reasoning,
@@ -842,6 +844,7 @@ async fn tool_calls_still_fail_with_the_named_reason_when_state_cannot_be_kept()
         event,
         ProviderEvent::ToolCall(_)
             | ProviderEvent::AssistantContinuation(_)
+            | ProviderEvent::ClaudeContinuation(_)
             | ProviderEvent::Completed
     )));
 }

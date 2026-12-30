@@ -109,7 +109,10 @@ pub(super) fn shorten_own_exchanges<'a>(
 /// arguments stay one valid object with the same fields. A provider that signs
 /// its calls gets them back unchanged.
 fn shorten_arguments(exchange: &mut ModelToolExchange) -> usize {
-    if exchange.assistant_continuation.is_some() || exchange.chatgpt_continuation.is_some() {
+    if exchange.assistant_continuation.is_some()
+        || exchange.chatgpt_continuation.is_some()
+        || exchange.claude_continuation.is_some()
+    {
         return 0;
     }
     let mut shortened = 0;
@@ -205,6 +208,7 @@ mod tests {
             content: String::new(),
             tool_exchange: Some(ModelToolExchange {
                 chatgpt_continuation: None,
+                claude_continuation: None,
                 assistant_continuation: None,
                 assistant_content: String::new(),
                 assistant_reasoning: String::new(),

@@ -1327,6 +1327,7 @@ mod tests {
         assert!(!format!("{state:?}").contains("OPAQUE"));
         request.tool_exchanges.push(ModelToolExchange {
             chatgpt_continuation: Some(Box::new(state)),
+            claude_continuation: None,
             assistant_continuation: None,
             assistant_content: String::new(),
             assistant_reasoning: String::new(),
@@ -1460,6 +1461,7 @@ mod tests {
         );
         request.tool_exchanges.push(ModelToolExchange {
             chatgpt_continuation: Some(Box::new(state)),
+            claude_continuation: None,
             assistant_continuation: None,
             assistant_content: String::new(),
             assistant_reasoning: String::new(),
@@ -1723,6 +1725,7 @@ mod tests {
             .unwrap();
         request.tool_exchanges.push(ModelToolExchange {
             chatgpt_continuation: Some(Box::new(state)),
+            claude_continuation: None,
             assistant_continuation: None,
             assistant_content: String::new(),
             assistant_reasoning: String::new(),

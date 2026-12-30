@@ -183,9 +183,10 @@ impl RuntimeService {
                 .requested_output_tokens
                 .min(TITLE_OUTPUT_TOKENS);
         }
-        let (route_profile, route_budget, choice) = self
+        let (route_profile, mut route_budget, choice) = self
             .step_route(ModelStep::Titles, profile, &title_budget)
             .map_err(|_| PREPARE)?;
+        super::model_tiers::room_to_think(&route_profile, &mut route_budget);
         let provider = self
             .provider_for_route(&provider, profile, &route_profile)
             .map_err(|_| PREPARE)?;

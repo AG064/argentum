@@ -512,6 +512,7 @@ impl RuntimeService {
         if budget.requested_output_tokens != 0 {
             budget.requested_output_tokens = budget.requested_output_tokens.min(OUTPUT_TOKENS);
         }
+        super::model_tiers::room_to_think(profile, &mut budget);
         let request = ModelRequest {
             prompt_images: Vec::new(),
             disable_thinking: false,

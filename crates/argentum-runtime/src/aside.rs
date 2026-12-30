@@ -117,6 +117,7 @@ impl RuntimeService {
         {
             exchange.assistant_continuation = None;
             exchange.chatgpt_continuation = None;
+            exchange.claude_continuation = None;
         }
         if let Ok(mut runs) = self.runs_so_far.lock() {
             runs.insert(session_id, RunSoFar { run_id, messages });

@@ -943,6 +943,7 @@ enum ModelRound {
         reasoning: String,
         continuation: Option<Box<argentum_providers::MinimaxAssistantState>>,
         chatgpt_continuation: Option<Box<argentum_providers::ChatGptAssistantState>>,
+        claude_continuation: Option<Box<argentum_providers::ClaudeAssistantState>>,
         tool_calls: Vec<ModelToolCall>,
     },
     Cancelled,
@@ -995,6 +996,16 @@ struct ModelStreamState {
     step_choice: Option<argentum_domain::model_tiers::StepModelChoice>,
 }
 
+/// The run's profile, with the model that this round asked. A chat's own model, a tier or a
+/// fallback can be another than the profile's.
+fn asked_profile(context: &ModelRunContext, stream: &ModelStreamState) -> ProviderProfile {
+    let mut profile = context.profile.clone();
+    if let Some(model) = &stream.round_model {
+        profile.model.clone_from(model);
+    }
+    profile
+}
+
 #[derive(Default)]
 struct ModelRoundState {
     completed: bool,
@@ -1002,6 +1013,7 @@ struct ModelRoundState {
     reasoning: String,
     continuation: Option<Box<argentum_providers::MinimaxAssistantState>>,
     chatgpt_continuation: Option<Box<argentum_providers::ChatGptAssistantState>>,
+    claude_continuation: Option<Box<argentum_providers::ClaudeAssistantState>>,
     tool_calls: Vec<ModelToolCall>,
     usage_seen: bool,
     /// When the model began the thinking now streaming, and whether any came.
@@ -6345,6 +6357,7 @@ impl RuntimeService {
                     for exchange in earlier.chain(exchanges.iter_mut()) {
                         exchange.assistant_continuation = None;
                         exchange.chatgpt_continuation = None;
+                        exchange.claude_continuation = None;
                     }
                 }
                 let mut request = ModelRequest {
@@ -7117,14 +7130,15 @@ impl RuntimeService {
                         }
                     }
                 };
-                let (round_text, round_reasoning, round_continuation, chatgpt_continuation, tool_calls) = match round {
+                let (round_text, round_reasoning, round_continuation, chatgpt_continuation, claude_continuation, tool_calls) = match round {
                     ModelRound::Completed {
                         text,
                         reasoning,
                         continuation,
                         chatgpt_continuation,
+                        claude_continuation,
                         tool_calls,
-                    } => (text, reasoning, continuation, chatgpt_continuation, tool_calls),
+                    } => (text, reasoning, continuation, chatgpt_continuation, claude_continuation, tool_calls),
                     ModelRound::Cancelled => return Ok(RunCompletion::Cancelled),
                 };
                 model_seen_exchanges = exchanges.len();
@@ -7427,6 +7441,7 @@ impl RuntimeService {
                 }
                 exchanges.push(ModelToolExchange {
                     chatgpt_continuation,
+                    claude_continuation,
                     assistant_continuation: round_continuation,
                     assistant_content: round_text,
                     assistant_reasoning: round_reasoning,
@@ -7817,6 +7832,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                             reasoning: round.reasoning,
                             continuation: round.continuation,
                             chatgpt_continuation: round.chatgpt_continuation,
+                            claude_continuation: round.claude_continuation,
                             tool_calls: round.tool_calls,
                             })
                         }
@@ -8130,7 +8146,7 @@ The reply stream broke. Retrying (attempt {} of {}).
                     .into());
                 }
                 round.chatgpt_continuation = Some(Box::new((*state).bind_run(
-                    &context.profile,
+                    &asked_profile(context, stream),
                     context.continuation_scope,
                     request_id,
                 )?));
@@ -8143,10 +8159,18 @@ The reply stream broke. Retrying (attempt {} of {}).
                     .into());
                 }
                 round.continuation = Some(Box::new((*state).bind_run(
-                    &context.profile,
+                    &asked_profile(context, stream),
                     context.continuation_scope,
                     request_id,
                 )?));
+            }
+            ProviderEvent::ClaudeContinuation(state) if !round.completed => {
+                if round.claude_continuation.replace(state).is_some() {
+                    return Err(ProviderError::InvalidResponse(
+                        "duplicate provider continuation".into(),
+                    )
+                    .into());
+                }
             }
             ProviderEvent::LocalTiming(timing) if !round.completed => {
                 round.local_timing = Some(timing);
@@ -8161,6 +8185,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             | ProviderEvent::ToolCall(_)
             | ProviderEvent::AssistantContinuation(_)
             | ProviderEvent::ChatGptContinuation(_)
+            | ProviderEvent::ClaudeContinuation(_)
             | ProviderEvent::Usage(_)
             | ProviderEvent::UsageObservation(_)
             | ProviderEvent::ImageInputAccepted { .. }
@@ -12706,6 +12731,12 @@ fn model_request_projection_bytes(request: &ModelRequest) -> usize {
                                 .as_ref()
                                 .map_or(0, |state| state.retained_bytes()),
                         )
+                        .saturating_add(
+                            exchange
+                                .claude_continuation
+                                .as_ref()
+                                .map_or(0, |state| state.retained_bytes()),
+                        )
                 })
                 .sum::<usize>(),
         )
@@ -15717,6 +15748,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
 mod tests {
     mod approval_tests;
     mod aside_tests;
+    mod claude_thinking_tests;
     mod code_tests;
     mod compaction_accounting_tests;
     mod endless_session_tests;

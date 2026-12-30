@@ -49,9 +49,13 @@ impl Phone {
         }
         let wanted = layer.wanted();
         let next = self.next_model();
-        let levels = next.map(|(profile, model)| self.desk.levels_of(&profile, &model));
-        if let Some(levels) = levels.filter(|levels| !levels.is_empty() && wanted.is_empty()) {
-            let now = self.desk.thinking();
+        let levels = next.map(|(profile, model)| {
+            let now = self.desk.thinking_of(&profile, &model);
+            (self.desk.levels_of(&profile, &model), now)
+        });
+        if let Some((levels, now)) =
+            levels.filter(|(levels, _)| !levels.is_empty() && wanted.is_empty())
+        {
             let row = Row::Choice {
                 chosen: levels.iter().position(|level| *level == now),
                 options: levels

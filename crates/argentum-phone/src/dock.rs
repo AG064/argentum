@@ -482,7 +482,7 @@ impl Phone {
             };
         };
         let mark = self.desk.maker(&profile, &model).map(|maker| maker.mark());
-        let level = self.desk.thinking();
+        let level = self.desk.thinking_of(&profile, &model);
         let thinks =
             level != ThinkingMode::Off && !self.desk.levels_of(&profile, &model).is_empty();
         Model {

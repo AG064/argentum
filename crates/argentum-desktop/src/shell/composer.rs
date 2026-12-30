@@ -170,9 +170,8 @@ impl Shell {
             (short, self.desk.name(profile, model))
         });
         let level = next
-            .map(|(profile, model)| self.desk.levels_of(&profile, &model))
-            .filter(|levels| !levels.is_empty())
-            .map(|_| self.desk.thinking())
+            .filter(|(profile, model)| !self.desk.levels_of(profile, model).is_empty())
+            .map(|(profile, model)| self.desk.thinking_of(&profile, &model))
             .filter(|level| *level != ThinkingMode::Off);
         let (short, full) = match names {
             Some((short, full)) => (short, Some(full)),
@@ -475,12 +474,14 @@ impl Shell {
                     .collect::<Vec<_>>()
             }),
         );
-        let levels = self
+        let (levels, now) = self
             .next_model(cx)
-            .map(|(profile, model)| self.desk.levels_of(&profile, &model))
+            .map(|(profile, model)| {
+                let levels = self.desk.levels_of(&profile, &model);
+                (levels, self.desk.thinking_of(&profile, &model))
+            })
             .unwrap_or_default();
         let plans = self.planner(cx).is_some();
-        let now = self.desk.thinking();
         let labels: Vec<_> = levels.iter().map(|level| say::thinking(*level)).collect();
         let level = levels.iter().position(|level| *level == now);
         let body = div()

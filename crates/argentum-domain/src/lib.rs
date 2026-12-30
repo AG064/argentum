@@ -16,6 +16,7 @@ pub mod added;
 pub mod app_control;
 pub mod attachments;
 mod authority;
+pub mod claude;
 pub mod code;
 pub mod context_budget;
 pub mod context_summary;
@@ -2818,8 +2819,8 @@ const OPENAI_EFFORT_LEVELS: [ThinkingMode; 4] = [
 /// models (<https://models.dev/api.json>, provider `opencode-go`). OpenAI's `GET /models` reports no
 /// levels; each GPT-5.6 model page lists `none`, `low`, `medium`, `high`,
 /// `xhigh` and `max` (<https://developers.openai.com/api/docs/models/gpt-5.6>).
-/// `none` is the Off mode, and `xhigh` is not offered. The endpoint must match
-/// exactly.
+/// `none` is the Off mode, and `xhigh` is not offered. Anthropic's levels go by the
+/// model's version, see [`claude`]. The endpoint must match exactly.
 #[must_use]
 pub fn known_thinking_levels(endpoint: &str, model: &str) -> &'static [ThinkingMode] {
     let Some(rest) = endpoint.strip_prefix("https://") else {
@@ -2842,6 +2843,7 @@ pub fn known_thinking_levels(endpoint: &str, model: &str) -> &'static [ThinkingM
         ("api.openai.com", "v1", "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna") => {
             &OPENAI_EFFORT_LEVELS
         }
+        ("api.anthropic.com", "v1", model) => claude::claude_levels(model),
         _ => &[],
     }
 }

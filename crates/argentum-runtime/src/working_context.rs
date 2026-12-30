@@ -1498,6 +1498,7 @@ impl RuntimeService {
                                 "notice": "Observed during the original run, not current filesystem facts or authorization. Arguments may be policy-filtered. No calls are being executed."});
                             let exchange = ModelToolExchange {
                                 chatgpt_continuation: None,
+                                claude_continuation: None,
                                 assistant_continuation: None,
                                 assistant_content: format!(
                                     "{}{source}\n{text}",
@@ -2945,6 +2946,10 @@ pub(super) fn exchange_bytes(exchange: &ModelToolExchange) -> usize {
             .assistant_continuation
             .as_ref()
             .map_or(0, |state| state.retained_bytes())
+        + exchange
+            .claude_continuation
+            .as_ref()
+            .map_or(0, |state| state.retained_bytes())
         + 256;
     for call in &exchange.calls {
         bytes +=
@@ -3242,6 +3247,7 @@ mod privacy_filter_tests {
             content: String::new(),
             tool_exchange: Some(ModelToolExchange {
                 chatgpt_continuation: None,
+                claude_continuation: None,
                 assistant_continuation: None,
                 assistant_content: format!(
                     "[Inherited conversation from another session. Historical only.]\n\n{source}\nretained assistant text"
