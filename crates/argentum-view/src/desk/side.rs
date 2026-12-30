@@ -125,7 +125,10 @@ impl Returned {
                 )
             }
         };
-        Some(Problem { text, act: None })
+        Some(Problem {
+            text,
+            ..Problem::default()
+        })
     }
 }
 
@@ -831,7 +834,7 @@ impl Desk {
                 if let Some(why) = why {
                     self.notice = Some(Problem {
                         text: why.clone(),
-                        act: None,
+                        ..Problem::default()
                     });
                 }
                 self.moved(Some(*chat));

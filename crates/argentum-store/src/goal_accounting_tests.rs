@@ -318,6 +318,73 @@ fn removing_aggregate_cannot_clear_unknown_usage_or_missing_run_guards() {
 }
 
 #[test]
+fn a_request_counted_in_full_never_passes_the_limit() {
+    let (_directory, store, goal, run) = fixture();
+    let request = Uuid::new_v4();
+    let reserved = store
+        .reserve_goal_request(run, request, "main_generation", &estimate())
+        .unwrap()
+        .reserved_tokens;
+    // Only what was sent can have used anything.
+    assert!(store.count_goal_request_in_full(request).is_err());
+    store.goal_request_dispatched(request).unwrap();
+    let charge = store.count_goal_request_in_full(request).unwrap();
+    assert_eq!(charge.state, ChargeState::Settled);
+    assert_eq!(charge.observed, None);
+    assert!(store.count_goal_request_in_full(request).is_err());
+    let known = |store: &Store| {
+        let goal = store.goal(goal.project_id, goal.session_id);
+        goal.unwrap().unwrap()
+    };
+    let counters = known(&store).accounting.unwrap().counters;
+    assert_eq!(counters.effective_tokens(), reserved);
+    assert_eq!(known(&store).tokens_used, reserved);
+
+    // A second one, of which nobody says what it used.
+    let next = Uuid::new_v4();
+    store
+        .reserve_goal_request(run, next, "main_generation", &estimate())
+        .unwrap();
+    store.goal_request_dispatched(next).unwrap();
+    store.settle_goal_request(next, None).unwrap();
+    let count = || store.count_unknown_goal_usage(goal.project_id, goal.session_id, goal.id);
+    assert!(!count().unwrap(), "the run may still hear what it used");
+    store
+        .finish_goal_run(run, 20, "goal_usage_unresolved")
+        .unwrap();
+    assert!(count().unwrap());
+    assert!(!count().unwrap());
+    let account = known(&store).accounting.unwrap();
+    assert_eq!(account.counters.unresolved_tokens, 0);
+    assert_eq!(account.counters.effective_tokens(), reserved * 2);
+    let last = Uuid::new_v4();
+    store
+        .admit_goal_run(
+            goal.project_id,
+            goal.session_id,
+            GoalBinding {
+                goal_id: goal.id,
+                revision: account.revision,
+            },
+            last,
+            false,
+        )
+        .unwrap();
+    // There is room for one more, and no further.
+    assert!(reserved * 3 <= 1000 && reserved * 4 > 1000, "{reserved}");
+    let third = Uuid::new_v4();
+    store
+        .reserve_goal_request(last, third, "main_generation", &estimate())
+        .unwrap();
+    store.goal_request_dispatched(third).unwrap();
+    store.count_goal_request_in_full(third).unwrap();
+    assert!(matches!(
+        store.reserve_goal_request(last, Uuid::new_v4(), "main_generation", &estimate()),
+        Err(StoreError::GoalAccounting("goal_budget_exhausted"))
+    ));
+}
+
+#[test]
 fn f07a_finite_request_iteration_and_tool_admissions_are_distinct() {
     let (_directory, store, goal, run) = fixture();
     let configured = store

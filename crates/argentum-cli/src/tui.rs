@@ -39,6 +39,8 @@ mod aside;
 mod attach;
 mod compact;
 mod credential_input;
+mod goal;
+mod question;
 mod recap;
 mod undo;
 pub use attach::{AttachMessage, AttachRequest};
@@ -149,6 +151,10 @@ pub enum TuiAction {
     },
     /// Has the plan of the session carried out.
     StartWork(argentum_domain::SessionId),
+    /// Changes the goal of the session, then starts to work on it.
+    Goal(Vec<AppCommand>),
+    /// The owner confirms a goal whose checks passed.
+    GoalReached(argentum_domain::GoalId),
     /// Asks something that does not become a part of the session.
     AskAside {
         session: argentum_domain::SessionId,
@@ -246,6 +252,8 @@ enum CommandKind {
     SubmitTask,
     CancelRun,
     Session,
+    Goal,
+    Supervise,
     Other,
 }
 
@@ -303,7 +311,8 @@ pub struct TuiState {
     thinks_always: bool,
     served_model: Option<String>,
     permission_mode: String,
-    goal_accounting_summary: Option<String>,
+    goals: goal::Goals,
+    asked: question::Asked,
     platform_authority: Option<PlatformAuthoritySnapshot>,
     timeline: Vec<TimelineEntry>,
     /// What each tool call is doing, for the screen only. Never stored.
@@ -413,7 +422,8 @@ impl TuiState {
             thinks_always: false,
             served_model: None,
             permission_mode: "Guided".into(),
-            goal_accounting_summary: None,
+            goals: goal::Goals::default(),
+            asked: question::Asked::default(),
             platform_authority: None,
             timeline: Vec::new(),
             tool_activity: std::collections::HashMap::new(),
@@ -509,7 +519,11 @@ impl TuiState {
         if self.manual_compaction.is_some() {
             return None;
         }
-        if self.session_transition || self.quit_armed || self.active_run_id.is_some() {
+        if self.session_transition
+            || self.quit_armed
+            || self.active_run_id.is_some()
+            || self.goal_holds()
+        {
             return None;
         }
         self.followups.claim(&self.submission_target()?)
@@ -546,6 +560,12 @@ impl TuiState {
         self.shutdown_notice = Some(notice);
     }
 
+    fn events_lost(&mut self, skipped: u64) {
+        self.append_system(&format!("Skipped {skipped} events."));
+        self.followups
+            .uncertain("Host events were lost; queue paused without retry");
+    }
+
     fn take_ready_cancel(&mut self) -> Option<AppCommand> {
         self.followups
             .take_cancel(&self.submission_target()?)
@@ -580,7 +600,11 @@ impl TuiState {
                 self.status = "Interrupt requested".into();
                 self.handle_slash_command("/stop")
             }
-            InputEvent::Escape | InputEvent::ConfirmAccess(_) => TuiAction::Redraw,
+            InputEvent::Escape => {
+                self.close_question();
+                TuiAction::Redraw
+            }
+            InputEvent::ConfirmAccess(_) => TuiAction::Redraw,
             InputEvent::Scroll(rows) => self.scroll_rows(rows),
             InputEvent::Latest => self.jump_latest(),
             InputEvent::Paste(text) => {
@@ -641,6 +665,8 @@ impl TuiState {
                 self.reset_interrupt();
                 TuiAction::Redraw
             }
+            InputEvent::Left if self.turn_question(-1) => TuiAction::Redraw,
+            InputEvent::Right if self.turn_question(1) => TuiAction::Redraw,
             InputEvent::Left | InputEvent::Right | InputEvent::Home | InputEvent::End => {
                 self.composer_cursor = match input {
                     InputEvent::Left => self.previous_cursor(),
@@ -696,31 +722,10 @@ impl TuiState {
             ));
         }
         match event {
-            AppEvent::GoalSnapshotLoaded {
-                session_id,
-                goal: Some(goal),
-            } if self.active_session_id == Some(session_id) => {
-                if let Some(account) = goal.accounting.as_ref() {
-                    let counters = &account.counters;
-                    let remaining = account.remaining(goal.token_budget);
-                    self.goal_accounting_summary = Some(format!(
-                        "Goal {} revision {}: admitted attempts {}, requests {}, tools {}; observed tokens {}, reserved {}, unresolved {}; estimated remaining {:?} ({}); stop {}. Goal completion is not verified.",
-                        goal.id, account.revision, counters.iterations, counters.request_attempts,
-                        counters.tool_admissions, counters.observed_tokens, counters.outstanding_tokens,
-                        counters.unresolved_tokens, remaining.estimated_tokens, remaining.reason,
-                        account.stop_reason.as_deref().unwrap_or("none")
-                    ));
-                } else {
-                    self.goal_accounting_summary = Some(
-                        "Goal accounting unavailable: legacy history is not a known zero.".into(),
-                    );
-                }
-            }
-            AppEvent::GoalSnapshotLoaded {
-                session_id,
-                goal: None,
-            } if self.active_session_id == Some(session_id) => {
-                self.goal_accounting_summary = None;
+            AppEvent::GoalSnapshotLoaded { session_id, goal }
+                if self.active_session_id == Some(session_id) =>
+            {
+                self.goal_loaded(goal.map(|goal| *goal));
             }
             AppEvent::GoalInvocationSnapshot {
                 session_id,
@@ -733,6 +738,7 @@ impl TuiState {
                         invocation.state,
                         invocation.stop_reason.as_deref().unwrap_or("active")
                     );
+                    self.goal_worked(Some(invocation));
                 }
             }
             AppEvent::ContextCompactionCompleted {
@@ -816,7 +822,9 @@ impl TuiState {
                     return;
                 }
                 self.show_chat_plan(snapshot.session_id, snapshot.plan);
+                let asked = snapshot.questions;
                 let last = snapshot.messages.last();
+                let last_run = last.map(|message| message.run_id);
                 let last = last.map(|message| message.created_at.unix_timestamp());
                 self.recap_stored(snapshot.session_id, snapshot.recap, last);
                 self.undos = snapshot.undos;
@@ -840,23 +848,24 @@ impl TuiState {
                         self.context_use = Some((snapshot.session_id, used, window));
                     }
                 }
+                let mut reader = goal::Reader::default();
                 let incoming: Vec<_> = snapshot
                     .messages
                     .into_iter()
-                    .map(|message| TimelineEntry {
-                        view_id: message.id,
-                        message_id: Some(message.id),
-                        kind: match message.role {
-                            ConversationRole::User => TimelineKind::User,
-                            ConversationRole::Assistant => TimelineKind::Assistant,
-                        },
-                        run_id: Some(message.run_id),
-                        tool_call_id: None,
-                        text: bounded_text(&message.text),
-                        detail: bounded_text(&argentum_domain::reply_steps::plain_reasoning(
-                            &message.reasoning,
-                        )),
-                        state: format!("{:?}", message.status).to_lowercase(),
+                    .map(|message| {
+                        let (kind, text) = reader.read(message.role, message.text);
+                        TimelineEntry {
+                            view_id: message.id,
+                            message_id: Some(message.id),
+                            kind,
+                            run_id: Some(message.run_id),
+                            tool_call_id: None,
+                            text: bounded_text(&text),
+                            detail: bounded_text(&argentum_domain::reply_steps::plain_reasoning(
+                                &message.reasoning,
+                            )),
+                            state: format!("{:?}", message.status).to_lowercase(),
+                        }
                     })
                     .collect();
                 let stored_ids = snapshot
@@ -901,6 +910,8 @@ impl TuiState {
                     self.merge_current_streams();
                     self.viewport.older = true;
                 }
+                self.questions_stored(last_run, &asked);
+                self.hold_question();
                 self.transcript_changed();
                 self.truncate_timeline();
             }
@@ -948,7 +959,11 @@ impl TuiState {
                     .as_ref()
                     .is_some_and(|target| Some(target) == self.submission_target().as_ref())
                     || self.active_run_id == Some(run_id)
-                    || self.active_session_id.is_none();
+                    || self.active_session_id.is_none()
+                    || (self.goals.supervised && target.is_none());
+                if belongs_here {
+                    self.question_over(Some(run_id));
+                }
                 if lifecycle.is_terminal() {
                     // The run's requests change the OpenCode Go limits.
                     self.go_usage_wanted |= self.go_profile.is_some();
@@ -1168,9 +1183,11 @@ impl TuiState {
                     self.show_plan(run_id, &steps);
                 }
             }
-            AppEvent::QuestionAsked { run_id, .. } => {
+            AppEvent::QuestionAsked {
+                run_id, questions, ..
+            } => {
                 if self.run_is_current(run_id) {
-                    self.status = "The agent is waiting for your answer".into();
+                    self.questions_come(run_id, &questions);
                 }
             }
             AppEvent::ToolStarted(trace) => {
@@ -1453,8 +1470,8 @@ impl TuiState {
             &format!("permission: {}", self.permission_mode),
             width,
         );
-        if let Some(summary) = &self.goal_accounting_summary {
-            push_wrapped(&mut lines, summary, width);
+        if self.goals.now.is_some() {
+            push_wrapped(&mut lines, &self.goal_in_words(), width);
         }
         if let Some(authority) = self.platform_authority.as_ref() {
             push_wrapped(
@@ -1549,6 +1566,9 @@ impl TuiState {
                 width,
             );
         }
+        for line in self.question_lines() {
+            push_wrapped(&mut lines, &line, width);
+        }
 
         lines
     }
@@ -1620,6 +1640,9 @@ impl TuiState {
     fn submit_composer(&mut self) -> TuiAction {
         let prompt = self.composer.clone();
         if prompt.trim().is_empty() && self.pending_files.is_empty() {
+            if let Some(action) = self.answer_question("") {
+                return action;
+            }
             self.status = "Enter a message or /help.".into();
             return TuiAction::Redraw;
         }
@@ -1687,6 +1710,14 @@ impl TuiState {
             }
         }
 
+        if let Some(asked) = argentum_view::goal::asked(&prompt) {
+            return self.goal_command(asked, prompt);
+        }
+        if !prompt.starts_with('/') {
+            if let Some(action) = self.answer_question(&prompt) {
+                return action;
+            }
+        }
         if prompt
             .split_whitespace()
             .next()
@@ -1713,7 +1744,7 @@ impl TuiState {
     }
 
     fn submit_prompt(&mut self, prompt: String) -> TuiAction {
-        self.submit_scoped_prompt(prompt, None)
+        self.submit_scoped_prompt(prompt, self.counts_towards())
     }
 
     /// `/queue`: the waiting follow-ups with the numbers `/queue edit N` and
@@ -2133,7 +2164,7 @@ impl TuiState {
             }
             "/help" => {
                 self.append_system(
-                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /recap [off|1|4|24] /undo [N] /worktree [on|off|bring|take-back|remove|always|never] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /code /stop /retry /quit",
+                    "Commands: /help /setup /new /fork /back [N] /bring-back /btw QUESTION /plan [on|off|go] /recap [off|1|4|24] /undo [N] /goal [TEXT|pause|resume|confirm|clear] /skip /worktree [on|off|bring|take-back|remove|always|never] /sessions /resume SESSION_ID /queue [list|edit N|rm N|continue|discard] /steer TEXT /attach PATH /detach [N] /memory /widgets [ID] /code /stop /retry /quit",
                 );
                 TuiAction::Redraw
             }
@@ -2159,6 +2190,7 @@ impl TuiState {
             "/recap" => self.recap_command(parts.next()),
             "/undo" => self.undo_command(parts.next()),
             "/worktree" => self.worktree_command(prompt),
+            "/skip" => self.skip_question(),
             "/bring-back" => match self.active_session_id {
                 Some(session_id) if self.active_run_id.is_none() => {
                     self.jump_latest();
@@ -2214,7 +2246,7 @@ impl TuiState {
                     if let Some(target) = self.submission_target() {
                         let _ = self.followups.take_cancel(&target);
                     }
-                    TuiAction::Dispatch(AppCommand::CancelRun { run_id })
+                    self.stop_run(run_id)
                 } else {
                     self.status = if self
                         .submission_target()
@@ -2361,7 +2393,7 @@ impl TuiState {
                 let _ = self.followups.take_cancel(&target);
             }
             self.status = "Interrupt requested".into();
-            TuiAction::Dispatch(AppCommand::CancelRun { run_id })
+            self.stop_run(run_id)
         } else if self
             .submission_target()
             .as_ref()
@@ -2374,6 +2406,15 @@ impl TuiState {
             self.clear_composer();
             self.status = "Input cleared. Press Ctrl+C again to exit.".into();
             TuiAction::Redraw
+        }
+    }
+
+    /// Stops a run. A goal it worked for would only start the next one.
+    fn stop_run(&mut self, run_id: RunId) -> TuiAction {
+        if self.is_for_goal(run_id) {
+            self.pause_goal()
+        } else {
+            TuiAction::Dispatch(AppCommand::CancelRun { run_id })
         }
     }
 
@@ -2650,7 +2691,8 @@ impl TuiState {
         if changed {
             self.timeline.clear();
             self.viewport = transcript::Viewport::default();
-            self.goal_accounting_summary = None;
+            self.goals = goal::Goals::default();
+            self.asked = question::Asked::default();
             self.followups
                 .pause_all("Session/workspace changed; use /queue continue after returning");
         }
@@ -3113,6 +3155,11 @@ where
     };
     match action {
         TuiAction::StartWork(_) => {}
+        TuiAction::Goal(_) | TuiAction::GoalReached(_) => {
+            state.goal_refused();
+            state.clear_composer();
+            state.append_system("Work on a goal needs the interactive terminal. Use 'argentum goal set' and 'argentum run --goal' here.");
+        }
         TuiAction::PlanFirst { session, on } => {
             state.plan_turned(on, client.plan_first(session, on));
         }
@@ -3457,36 +3504,10 @@ where
                 match event {
                     Ok(event) => {
                         state.apply_event(event);
-                        if let Some(command) = review::take_command(state) {
-                            dispatch_tui_action(
-                                state,
-                                local,
-                                command_tasks,
-                                TuiAction::Dispatch(command),
-                            );
-                        }
-                        if review::take_refresh(state) {
-                            review::schedule(state, local, command_tasks);
-                        }
-                        for command in [
-                            state.take_go_usage_command(now_seconds()),
-                            state.take_usage_sources_command(now_seconds()),
-                            state.speaking.take_command(),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            dispatch_tui_action(
-                                state,
-                                local,
-                                command_tasks,
-                                TuiAction::Dispatch(command),
-                            );
-                        }
+                        after_events(state, local, command_tasks);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                        state.append_system(&format!("Skipped {skipped} events."));
-                        state.followups.uncertain("Host events were lost; queue paused without retry");
+                        state.events_lost(skipped);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                         state.begin_shutdown();
@@ -3503,12 +3524,35 @@ where
                         if let Some(result)=completion.settings {if let Some(next)=settings::finish(state,local,result).await{settings::dispatch(state,local,command_tasks,next);}dirty=true;continue;}
                         if let Some(review_result)=completion.review {review::finish(state,local,review_result);dirty=true;continue;}
                         let access_change=completion.kind==CommandKind::Access;
+                        let kind = completion.kind;
+                        if matches!(kind, CommandKind::SubmitTask | CommandKind::Goal | CommandKind::Supervise) {
+                            // What the run told is known before anything follows on it.
+                            take_events(state, events);
+                            after_events(state, local, command_tasks);
+                        }
                         if let Some(detail) = &completion.compaction_detail {
                             if completion.kind == CommandKind::Aside { state.aside_answered(detail); }
                             else { state.append_system(detail); }
                         }
-                        if let Some(submission) = completion.submission { state.submission_finished(submission); }
-                        else { state.command_finished(completion.kind, &completion.result); }
+                        if let Some(submission) = completion.submission {
+                            let over = state.goal_run_over(&submission);
+                            state.submission_finished(submission);
+                            if let Some(over) = over {
+                                let goal = local.goal_accounting_snapshot().ok().flatten();
+                                let action = state.goal_after(&over, goal);
+                                dispatch_tui_action(state, local, command_tasks, action);
+                            }
+                        }
+                        else { state.command_finished(kind, &completion.result); }
+                        match (kind, &completion.result) {
+                            (CommandKind::Goal, Ok(())) => goal::start(state, local, command_tasks),
+                            (CommandKind::Goal, Err(_)) => state.goal_refused(),
+                            (CommandKind::Supervise, _) => {
+                                let action = state.supervision_over();
+                                dispatch_tui_action(state, local, command_tasks, action);
+                            }
+                            _ => {}
+                        }
                         if access_change && completion.result.is_ok(){let _=menu::open_view(state,local,menu::View::Status);}
                         dispatch_ready(state, local, command_tasks);
                         dirty = true;
@@ -3528,6 +3572,42 @@ where
                 next_frame = tokio::time::Instant::now() + frame_period;
             }
         }
+    }
+}
+
+/// Takes every event that came already.
+fn take_events(state: &mut TuiState, events: &mut tokio::sync::broadcast::Receiver<AppEvent>) {
+    use tokio::sync::broadcast::error::TryRecvError;
+    loop {
+        match events.try_recv() {
+            Ok(event) => state.apply_event(event),
+            Err(TryRecvError::Lagged(skipped)) => state.events_lost(skipped),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return,
+        }
+    }
+}
+
+/// Does what the events before asked for.
+fn after_events(
+    state: &mut TuiState,
+    local: &LocalCommandHandle,
+    command_tasks: &mut JoinSet<CommandCompletion>,
+) {
+    if let Some(command) = review::take_command(state) {
+        dispatch_tui_action(state, local, command_tasks, TuiAction::Dispatch(command));
+    }
+    if review::take_refresh(state) {
+        review::schedule(state, local, command_tasks);
+    }
+    for command in [
+        state.take_go_usage_command(now_seconds()),
+        state.take_usage_sources_command(now_seconds()),
+        state.speaking.take_command(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        dispatch_tui_action(state, local, command_tasks, TuiAction::Dispatch(command));
     }
 }
 
@@ -3571,6 +3651,24 @@ struct CommandCompletion {
     result: Result<(), String>,
     submission: Option<TaskSubmissionResult>,
     compaction_detail: Option<String>,
+}
+
+/// Runs a command beside the terminal.
+fn command_task(
+    tasks: &mut JoinSet<CommandCompletion>,
+    kind: CommandKind,
+    work: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+) {
+    tasks.spawn(async move {
+        CommandCompletion {
+            settings: None,
+            review: None,
+            kind,
+            result: work.await,
+            submission: None,
+            compaction_detail: None,
+        }
+    });
 }
 
 fn dispatch_tui_action(
@@ -3745,7 +3843,14 @@ fn dispatch_tui_action(
             let local = local.clone();
             let goal_id = state.followups.goal_for_run(submission.run_id);
             let submission = *submission;
+            let heard = state.goal_run_begins(&submission, goal_id);
+            state.question_over(None);
             command_tasks.spawn(async move {
+                // The run answers what was said about the goal before.
+                if let Some(goal_id) = heard {
+                    let heard = AppCommand::DismissGoalReport { goal_id };
+                    let _ = local.dispatch(heard).await;
+                }
                 let completion = if let Some(goal_id) = goal_id {
                     local.submit_goal_entry(submission, goal_id).await
                 } else {
@@ -3791,6 +3896,14 @@ fn dispatch_tui_action(
         TuiAction::Dispatch(AppCommand::SubmitTask { prompt }) => {
             let action = state.submit_prompt(prompt);
             dispatch_tui_action(state, local, command_tasks, action)
+        }
+        TuiAction::Goal(commands) => {
+            goal::set(state, local, command_tasks, commands);
+            false
+        }
+        TuiAction::GoalReached(goal) => {
+            goal::reached(state, local, command_tasks, goal);
+            false
         }
         // Done at once, so the next message cannot overtake it.
         TuiAction::PlanFirst { session, on } => {

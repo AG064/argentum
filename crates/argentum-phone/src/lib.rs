@@ -587,10 +587,8 @@ impl Phone {
             self.desk.want_names(&planner);
         }
         self.follow_widgets();
-        self.read_at = self
-            .widgets
-            .ticks
-            .then(|| Instant::now() + Duration::from_secs(1));
+        let ticks = self.widgets.ticks || (goals && self.front && self.desk.goal_ticks());
+        self.read_at = ticks.then(|| Instant::now() + Duration::from_secs(1));
         loop {
             self.follow_voice();
             let dirty = self.desk.take_dirty();

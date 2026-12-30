@@ -311,6 +311,36 @@ impl std::fmt::Debug for Store {
     }
 }
 
+/// What a run asked the owner. It ends with that, so there is one record at most.
+fn asked_on(
+    connection: &Connection,
+    session_id: SessionId,
+    run_id: RunId,
+) -> Result<Vec<argentum_domain::questions::AskedQuestion>, StoreError> {
+    let record: Option<String> = connection
+        .query_row(
+            "SELECT payload FROM event_log
+             WHERE session_id = ?1 AND event_type = 'question_asked' AND run_id = ?2
+             ORDER BY id DESC LIMIT 1",
+            [session_id.to_string(), run_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    // A record that cannot be read is no reason to keep a chat closed. What was asked
+    // stands in it as text.
+    Ok(
+        match record.and_then(|record| serde_json::from_str(&record).ok()) {
+            Some(AppEvent::QuestionAsked {
+                question,
+                choices,
+                questions,
+                ..
+            }) => argentum_domain::questions::recorded(&question, &choices, &questions),
+            _ => Vec::new(),
+        },
+    )
+}
+
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref().to_path_buf();
@@ -2225,6 +2255,10 @@ impl Store {
             taken_back: run_places::taken_back_on(&connection, session_id)?,
             plan: plans::chat_plan_on(&connection, session_id)?,
             recap: recaps::recap_on(&connection, session_id, last)?,
+            questions: match last {
+                Some(run) => asked_on(&connection, session_id, run)?,
+                None => Vec::new(),
+            },
             undos: undos::undos_on(&connection, session_id)?,
             continues,
             usage_totals,
@@ -7315,6 +7349,74 @@ mod tests {
         assert_eq!(snapshot.messages.len(), MAX_CONVERSATION_SNAPSHOT_MESSAGES);
         assert_eq!(snapshot.messages.first().expect("first").text, "turn-005");
         assert_eq!(snapshot.messages.last().expect("last").text, "turn-204");
+    }
+
+    #[test]
+    fn a_snapshot_says_what_the_last_run_asked() {
+        use argentum_domain::questions::{AskedChoice, AskedQuestion};
+        let directory = tempfile::tempdir().expect("directory");
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir(&workspace).expect("workspace");
+        let store = Store::open_in_memory().expect("store");
+        let resolution = store.resolve_workspace(&workspace).expect("resolution");
+        let project_id = resolution.snapshot.project.id;
+        let session_id = resolution.snapshot.active_session_id.expect("session");
+        let scope = EventScope {
+            workspace_key: "test".into(),
+            project_id,
+            session_id: Some(session_id),
+            run_id: None,
+        };
+        let says = |run_id, text: &str| {
+            store
+                .append_conversation_message(&ConversationMessage {
+                    id: MessageId::new_v4(),
+                    project_id,
+                    session_id,
+                    run_id,
+                    role: ConversationRole::Assistant,
+                    text: text.into(),
+                    reasoning: String::new(),
+                    usage: None,
+                    profile_id: String::new(),
+                    model: String::new(),
+                    status: ConversationMessageStatus::Complete,
+                    created_at: now(),
+                })
+                .expect("message");
+        };
+        let asked = || {
+            let snapshot = store.conversation_snapshot(project_id, session_id);
+            snapshot.expect("snapshot").questions
+        };
+
+        // A record of an older version holds one question.
+        let run_id = RunId::new_v4();
+        says(run_id, "Which one?");
+        assert_eq!(asked(), []);
+        let question = AppEvent::QuestionAsked {
+            run_id,
+            question: "Which one?".into(),
+            choices: vec!["A".into()],
+            questions: Vec::new(),
+        };
+        let scope = EventScope {
+            run_id: Some(run_id),
+            ..scope
+        };
+        store
+            .append_event_scoped(&scope, &question)
+            .expect("question");
+        let expected = AskedQuestion {
+            text: "Which one?".into(),
+            choices: vec![AskedChoice::read("A")],
+            several: false,
+        };
+        assert_eq!(asked(), [expected]);
+
+        // Something was said since.
+        says(RunId::new_v4(), "Done.");
+        assert_eq!(asked(), []);
     }
 
     #[test]

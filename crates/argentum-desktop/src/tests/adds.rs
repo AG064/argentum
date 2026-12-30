@@ -52,7 +52,7 @@ impl Desk {
     }
 
     /// The names of the files that went with the last message, and its skill.
-    fn went(&mut self) -> Option<(String, Vec<String>, Option<String>)> {
+    pub(super) fn went(&mut self) -> Option<(String, Vec<String>, Option<String>)> {
         self.sent().into_iter().rev().find_map(|order| match order {
             Order::Send {
                 prompt,
@@ -228,7 +228,7 @@ fn a_slash_finds_a_skill_without_the_mouse() {
     // Another one is marked with the arrows, and Escape only closes the list.
     let mut desk = Desk::new();
     desk.types("/");
-    desk.keys("down down tab");
+    desk.keys("down down down tab");
     assert!(desk.has_skill("webapp-testing"));
     desk.click("Remove the skill");
     desk.types("/");

@@ -7,7 +7,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use argentum_view::{
     compose::Raw,
-    desk::{Kind, Order},
+    desk::{Kind, Order, Told},
     domain::{ApprovalScope, RunId, SessionId, attachments::AttachmentKind},
     settings::Place,
     turn::Act as Help,
@@ -438,7 +438,7 @@ impl Phone {
         Some((tr!("{name} does not read pictures", name), false))
     }
 
-    fn submit_message(&mut self, after: bool) {
+    pub(crate) fn submit_message(&mut self, after: bool) {
         let ready = self.desk.compose.is_ready() && self.desk.ready();
         if !ready || self.blind().is_some() {
             return;
@@ -455,10 +455,15 @@ impl Phone {
         let Some(message) = self.desk.compose.take() else {
             return;
         };
-        if after && self.desk.rewriting().is_none() {
-            self.desk.send_after(message, now_ms());
-        } else {
-            self.desk.send(message, now_ms());
+        match self.desk.heed(message, now_ms()) {
+            Told::Message(message) if after && self.desk.rewriting().is_none() => {
+                self.desk.send_after(message, now_ms());
+            }
+            Told::Message(message) => {
+                self.desk.send(message, now_ms());
+            }
+            Told::Goal => self.show_goal(),
+            Told::Done => {}
         }
         self.settle();
         self.store_drafts();

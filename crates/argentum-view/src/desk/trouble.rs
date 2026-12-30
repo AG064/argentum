@@ -10,6 +10,22 @@ use crate::{
 
 /// Turns the runtime's message into what happened and what can be done.
 pub fn problem(message: &str) -> Problem {
+    Problem {
+        from: message.to_owned(),
+        ..in_words(message)
+    }
+}
+
+impl Problem {
+    /// Says it in the language that is spoken now. The button stays.
+    pub(super) fn say_anew(&mut self) {
+        if !self.from.is_empty() {
+            self.text = in_words(&self.from).text;
+        }
+    }
+}
+
+fn in_words(message: &str) -> Problem {
     if let Some(problem) = of_a_goal(message) {
         return problem;
     }
@@ -152,12 +168,14 @@ pub fn problem(message: &str) -> Problem {
             return Problem {
                 text: (*text).to_owned(),
                 act: *act,
+                ..Problem::default()
             };
         }
     }
     Problem {
         text: plain(message),
         act: Some(Act::TryAgain),
+        ..Problem::default()
     }
 }
 
@@ -198,7 +216,10 @@ fn of_a_goal(message: &str) -> Option<Problem> {
             let why = stopped(code).filter(|why| *why != tr!("It stopped."))?;
             Some(tr!("The goal stopped. {why}", why))
         })?;
-    Some(Problem { text, act: None })
+    Some(Problem {
+        text,
+        ..Problem::default()
+    })
 }
 
 /// A message no one has words for yet: without its code, as a sentence.

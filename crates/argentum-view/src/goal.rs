@@ -5,7 +5,7 @@
 
 use argentum_domain::{
     goal_supervision::{CriterionEvidenceState, GoalInvocationState, GoalInvocationStatus},
-    Goal, GoalLifecycle, GoalReportStatus, VerificationRunnerId,
+    Goal, GoalLifecycle, GoalReportStatus, RunId, VerificationRunnerId,
 };
 use serde_json::Value;
 
@@ -13,6 +13,7 @@ use crate::{
     panel::short,
     say::{self, Said},
     settings::Unit,
+    turn::took,
 };
 
 /// More checks than this cannot be asked for at once.
@@ -307,6 +308,132 @@ impl Aim {
     }
 }
 
+// Written into the message box
+
+/// What a message asks the app to do with the goal of its chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// Nothing stands behind the word.
+    Show,
+    Pause,
+    GoOn,
+    /// It is reached, says the person.
+    Confirm,
+    Remove,
+    /// This is the goal from now on.
+    Aim(String),
+}
+
+/// How the message begins that sets a goal.
+pub const WORD: &str = "/goal";
+
+/// The runtime takes no longer goal, in bytes.
+pub const MAX_TEXT: usize = 16 * 1024;
+
+/// "/goal" or "./goal" and what is wanted.
+pub fn asked(text: &str) -> Option<Asked> {
+    let text = text.trim();
+    let text = text.strip_prefix('.').unwrap_or(text);
+    let (word, rest) = text
+        .split_once(char::is_whitespace)
+        .map_or((text, ""), |(word, rest)| (word, rest.trim()));
+    if !word.eq_ignore_ascii_case(WORD) {
+        return None;
+    }
+    Some(match rest.to_ascii_lowercase().as_str() {
+        "" | "status" | "show" => Asked::Show,
+        "pause" | "stop" => Asked::Pause,
+        "resume" | "continue" => Asked::GoOn,
+        "confirm" => Asked::Confirm,
+        "clear" | "remove" => Asked::Remove,
+        _ => Asked::Aim(rest.to_owned()),
+    })
+}
+
+// Going on by itself
+
+/// What the next run on a goal without checks is asked for. The chat shows it as the work
+/// of the app, not as a message.
+pub const GO_ON: &str = "Go on with the goal. Look at what is done, then do the next step. \
+Report the status of the goal when it is reached, or when you cannot go on without an answer. \
+Write in the language of the goal.";
+
+/// The same, as earlier versions asked for it.
+const GO_ON_BEFORE: &str = "Go on with the goal.";
+
+/// A limit of the whole goal that is used up, as the runtime calls it.
+pub fn spent(goal: &Goal) -> Option<&'static str> {
+    let account = goal.accounting.as_ref()?;
+    let counters = &account.counters;
+    let full = |used: u64, most: Option<u64>| most.is_some_and(|most| used >= most);
+    let count = |most: Option<u32>| most.map(u64::from);
+    if full(
+        counters.elapsed_milliseconds / 1_000,
+        goal.time_budget_seconds,
+    ) {
+        Some("goal_deadline_exceeded")
+    } else if full(counters.effective_tokens(), goal.token_budget) {
+        Some("goal_budget_exhausted")
+    } else if full(
+        counters.request_attempts.into(),
+        count(account.request_limit),
+    ) {
+        Some("goal_request_limit")
+    } else if full(counters.tool_admissions.into(), count(goal.tool_budget)) {
+        Some("goal_tool_limit")
+    } else if full(counters.iterations.into(), count(account.iteration_limit)) {
+        Some("goal_iteration_limit")
+    } else {
+        None
+    }
+}
+
+/// Whether the next run starts by itself after this one, which ended well. With checks
+/// the runtime decides that.
+pub fn goes_on(goal: &Goal, run: RunId) -> bool {
+    let ends = goal
+        .completion_report
+        .as_ref()
+        .is_some_and(|report| report.run_id == run && report.status != GoalReportStatus::Partial);
+    let knows = goal.accounting.as_ref().is_some_and(|account| {
+        account.counters.unresolved_tokens == 0 && account.counters.overrun_tokens == 0
+    });
+    goal.lifecycle == GoalLifecycle::Active
+        && !Aim::of(goal).is_checked()
+        && knows
+        && !ends
+        && spent(goal).is_none()
+}
+
+/// How many tools were used for a goal so far.
+pub fn tools(goal: &Goal) -> u64 {
+    goal.accounting
+        .as_ref()
+        .map_or(0, |account| account.counters.tool_admissions.into())
+}
+
+/// Runs that follow each other by themselves. Two that used no tool are enough to see
+/// that the agent only talks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rounds {
+    idle: u8,
+}
+
+impl Rounds {
+    /// A run ended. These are the tools that were used for the goal before and after it.
+    pub fn ended(&mut self, before: u64, after: u64) {
+        self.idle = if after > before {
+            0
+        } else {
+            self.idle.saturating_add(1)
+        };
+    }
+
+    pub fn is_idle(self) -> bool {
+        self.idle >= 2
+    }
+}
+
 /// What the agent or the checks have to say about a goal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Word {
@@ -332,14 +459,51 @@ pub enum Stand {
     Reached,
 }
 
-/// A goal as the row above the message box shows it.
+/// A goal as the line on the message box shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
     pub text: String,
     pub stand: Stand,
-    /// "12 of 60 min".
+    /// "2m 5s", or "12 of 60 min" where there is a limit.
     pub used: Option<String>,
     pub word: Option<Word>,
+    /// Whether the work can go on as it is.
+    pub goes: bool,
+}
+
+impl Shown {
+    /// How it stands, in a word or two.
+    pub fn name(&self) -> &'static str {
+        match (&self.word, self.stand) {
+            (_, Stand::Reached) => tr!("Goal reached"),
+            (Some(Word::Reached(_) | Word::Passes), _) => tr!("Goal reached?"),
+            (Some(Word::Asks(_)), _) => tr!("Goal needs your answer"),
+            (Some(Word::Stopped(_)), _) => tr!("Goal stopped"),
+            (_, Stand::Paused) => tr!("Paused goal"),
+            _ => tr!("Goal"),
+        }
+    }
+
+    /// What stands behind it in the line: the goal, or what matters more now.
+    pub fn line(&self) -> &str {
+        match &self.word {
+            Some(Word::Asks(text) | Word::Stopped(text)) if !text.is_empty() => text,
+            _ => &self.text,
+        }
+    }
+}
+
+impl Word {
+    /// It in a sentence.
+    pub fn said(&self) -> String {
+        match self {
+            Self::Reached(text) => tr!("The agent says it is done. {text}", text),
+            Self::Left(text) => tr!("Not done yet. {text}", text),
+            Self::Asks(text) => text.clone(),
+            Self::Passes => tr!("Every check passes.").to_owned(),
+            Self::Stopped(why) => why.clone(),
+        }
+    }
 }
 
 /// What a goal has used and may use, one line each.
@@ -365,18 +529,25 @@ pub fn worked(goal: &Goal, running: u64) -> u64 {
         .saturating_add(running)
 }
 
-/// The amount that says most about how far a goal is.
+/// The seconds the work on a goal may take when it starts now.
+pub fn seconds_left(goal: &Goal) -> u64 {
+    let spent = worked(goal, 0) / 1_000;
+    let most = Aim::of(goal).whole.seconds;
+    most.map_or(MAX_SECONDS, |most| most.saturating_sub(spent))
+        .clamp(1, MAX_SECONDS)
+}
+
+/// The amount that says most about how far a goal is. Without a limit it is the time.
 pub fn used(goal: &Goal, running: u64) -> Option<String> {
     let aim = Aim::of(goal);
     let spent = worked(goal, running) / 1_000;
     if let Some(most) = aim.whole.seconds {
         return Some(of_time(spent, most));
     }
-    let tokens = tokens(goal);
     if let Some(most) = aim.whole.tokens {
         return Some(tr!(
             "{used} of {most} tokens",
-            used = short(tokens),
+            used = short(tokens(goal)),
             most = short(most)
         ));
     }
@@ -388,15 +559,25 @@ pub fn used(goal: &Goal, running: u64) -> Option<String> {
             used = goal.iteration
         ));
     }
-    (spent >= 60).then(|| span(spent))
+    (spent > 0).then(|| {
+        let time = took(u32::try_from(spent).unwrap_or(u32::MAX));
+        tr!("{time} of work", time)
+    })
 }
 
+/// The tokens of a goal. A limit counts a request that was stopped with the most it could
+/// have used. Without one only what the provider reported matters.
 fn tokens(goal: &Goal) -> u64 {
-    goal.accounting
-        .as_ref()
-        .map_or(goal.tokens_used, |account| {
-            account.counters.effective_tokens()
-        })
+    let Some(account) = &goal.accounting else {
+        return goal.tokens_used;
+    };
+    let counters = &account.counters;
+    if Aim::of(goal).whole.tokens.is_some() {
+        return counters.effective_tokens();
+    }
+    counters
+        .observed_tokens
+        .saturating_add(counters.later_usage_excess_tokens)
 }
 
 /// "12 of 60 min", "1 of 4 h".
@@ -549,7 +730,7 @@ pub fn shown(goal: &Goal, work: Option<&GoalInvocationStatus>, running: Option<u
             GoalReportStatus::NeedsInput => Word::Asks(summary),
         }
     });
-    let stopped = || {
+    let why = || {
         let reason = work
             .filter(|work| work.state.is_terminal())
             .and_then(|work| work.stop_reason.as_deref())
@@ -559,9 +740,11 @@ pub fn shown(goal: &Goal, work: Option<&GoalInvocationStatus>, running: Option<u
         }
         stopped(reason).map(|why| Word::Stopped(why.to_owned()))
     };
+    let spent = spent(goal);
+    let full = || Some(Word::Stopped(stopped(spent?)?.to_owned()));
     let word = match stand {
         Stand::Reached | Stand::Working => None,
-        Stand::Waits | Stand::Paused => report.or_else(stopped),
+        Stand::Waits | Stand::Paused => report.or_else(full).or_else(why),
     };
     Shown {
         text: goal
@@ -572,13 +755,22 @@ pub fn shown(goal: &Goal, work: Option<&GoalInvocationStatus>, running: Option<u
         stand,
         used: used(goal, running.unwrap_or(0)),
         word,
+        goes: spent.is_none(),
     }
 }
 
 /// Why the work on a goal stopped. Nothing where the person stopped it.
 pub fn stopped(reason: &str) -> Option<&'static str> {
     Some(match reason {
-        "goal_paused" | "cancelled" | "shutdown" | "completed" | "verified" => return None,
+        // A run that ended as it should, and what the person did.
+        "task_finished_goal_not_verified"
+        | "scheduled_native_handoff"
+        | "goal_paused"
+        | "cancelled"
+        | "shutdown"
+        | "completed"
+        | "verified" => return None,
+        "failed" => tr!("The last run failed."),
         "session_switched" => tr!("It stopped when another chat was opened."),
         "goal_deadline_exceeded"
         | "invocation_deadline"
@@ -649,6 +841,9 @@ impl Own {
 pub fn own(prompt: &str) -> Option<Own> {
     if prompt.starts_with("Execute current declared goal verification;") {
         return Some(Own::Check);
+    }
+    if prompt == GO_ON || prompt == GO_ON_BEFORE {
+        return Some(Own::Work);
     }
     let first = prompt.lines().next()?;
     if !first.starts_with('{') || !first.contains(CONTINUES) {

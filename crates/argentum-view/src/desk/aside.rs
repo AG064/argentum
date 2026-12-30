@@ -59,6 +59,16 @@ impl Aside {
         self.turns.last_mut().map(|(turn, _)| Arc::make_mut(turn))
     }
 
+    /// Says what went wrong in the language that is spoken now.
+    pub(super) fn say_anew(&mut self) {
+        for (turn, _) in &mut self.turns {
+            if turn.problem.is_some() {
+                let problem = &mut Arc::make_mut(turn).problem;
+                problem.iter_mut().for_each(Problem::say_anew);
+            }
+        }
+    }
+
     /// What was asked and answered so far, for the next question.
     fn earlier(&self) -> Vec<(String, String)> {
         let turns = self.turns.iter();
@@ -80,7 +90,7 @@ pub enum Redraw {
 
 #[derive(Default)]
 pub(super) struct Asides {
-    talks: BTreeMap<SessionId, Aside>,
+    pub(super) talks: BTreeMap<SessionId, Aside>,
     count: u64,
     redraw: Redraw,
 }

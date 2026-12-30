@@ -59,7 +59,7 @@ impl Desk {
     }
 
     /// Presses a key on what has the keyboard, and lets it go.
-    fn tap(&mut self, key: &'static str) {
+    pub(super) fn tap(&mut self, key: &'static str) {
         let keystroke = gpui::Keystroke::parse(key).expect("a key");
         self.event(gpui::KeyDownEvent {
             keystroke: keystroke.clone(),

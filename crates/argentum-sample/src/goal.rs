@@ -30,6 +30,18 @@ const ASKED: &str = r#"{"attempt":0,"instruction":"Work only toward the objectiv
 #[derive(Default)]
 pub(super) struct Goals {
     of: HashMap<SessionId, Goal>,
+    /// The run that was started last for the goal of a chat.
+    runs: HashMap<SessionId, RunId>,
+}
+
+impl Goals {
+    pub(super) fn works(&mut self, chat: SessionId, run: RunId) {
+        self.runs.insert(chat, run);
+    }
+
+    pub(super) fn run_of(&self, chat: SessionId) -> Option<RunId> {
+        self.runs.get(&chat).copied()
+    }
 }
 
 fn told(session_id: SessionId, goal: Option<&Goal>) -> (u64, News) {
@@ -53,7 +65,16 @@ impl Stage {
                 of.remove(&chat);
                 return Some(vec![told(chat, None)]);
             }
-            AppCommand::PauseGoal => of.get_mut(&chat)?.lifecycle = GoalLifecycle::Paused,
+            AppCommand::PauseGoal => {
+                of.get_mut(&chat)?.lifecycle = GoalLifecycle::Paused;
+                // The run that works for it ends with that.
+                let run = self.goals.runs.remove(&chat);
+                let mut script: Script = self.goal_of(chat).into_iter().collect();
+                script.extend(run.into_iter().flat_map(|run| self.cancelled(run)));
+                let over = GoalInvocationState::Cancelled;
+                script.extend(self.goal_works(chat, over, Some("goal_paused")));
+                return Some(script);
+            }
             AppCommand::ResumeGoal => of.get_mut(&chat)?.lifecycle = GoalLifecycle::Active,
             AppCommand::DismissGoalReport { .. } => of.get_mut(&chat)?.completion_report = None,
             AppCommand::ConfirmGoalReport { .. } => {
@@ -68,10 +89,22 @@ impl Stage {
 
     pub(super) fn goal(&mut self, order: ToGoal) -> Script {
         match order {
-            ToGoal::Set { by, chat, aim } => {
+            ToGoal::Tell { chat, what } => {
+                self.selected = Some(chat);
+                self.goal_command(&what).unwrap_or_default()
+            }
+            ToGoal::Set {
+                by,
+                chat,
+                aim,
+                anew,
+            } => {
                 let mut script = Script::new();
                 let chat = chat.unwrap_or_else(|| self.empty_chat(&mut script));
                 self.selected = Some(chat);
+                if anew {
+                    self.goals.of.remove(&chat);
+                }
                 let goal = self.written(chat, &aim);
                 self.goals.of.insert(chat, goal);
                 script.extend(self.goal_of(chat));
@@ -92,6 +125,7 @@ impl Stage {
                 let mut script = Script::new();
                 script.extend(self.goal_works(chat, GoalInvocationState::Active, None));
                 let ids = (Uuid::new_v4(), Uuid::new_v4());
+                self.goals.works(chat, ids.0);
                 script.extend(self.send(ids, Some(self.chats[place].id), ASKED, Vec::new(), false));
                 script
             }

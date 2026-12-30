@@ -13,11 +13,12 @@ use std::{
 use argentum_sample::Stage;
 use argentum_view::{
     access::Mode,
-    desk::{Desk, EXPLAIN, Order},
+    desk::{Desk, EXPLAIN, Order, Told},
     domain::{
         AppCommand, ApprovalId, ApprovalScope, RunId, SessionId, UiPreferences,
         summary_ask::SummaryPart,
     },
+    goal::Aim,
     jobs::Job,
     market::{Shelf, catalog, offered},
     settings::Place,
@@ -53,6 +54,7 @@ mod goal;
 mod link;
 mod panel;
 mod place;
+mod question;
 mod reader;
 mod rewind;
 mod search;
@@ -71,6 +73,7 @@ use goal::Aiming;
 use link::Link;
 pub use link::now_ms;
 use panel::Beside;
+use question::Answering;
 use side::{Line, Renaming};
 pub use side::{column, head};
 use sum::Summing;
@@ -162,6 +165,8 @@ enum Undo {
     Widget,
     /// Takes what a chat brought into the project out of it again.
     Brought(SessionId),
+    /// Gives a chat the goal back that it had.
+    Goal(SessionId),
 }
 
 impl Undo {
@@ -246,6 +251,11 @@ pub struct Shell {
     unfolded: bool,
     /// The goal shows what it used, and its checks.
     goal_open: bool,
+    /// The seconds of a goal that works.
+    goal_ticks: Option<Task<()>>,
+    /// The goal that was taken away last.
+    goal_gone: Option<Aim>,
+    answering: Answering,
     /// The goal that is being written down.
     aiming: Option<Aiming>,
     /// The summary that is being asked for.
@@ -485,6 +495,9 @@ impl Shell {
             removes: false,
             unfolded: false,
             goal_open: false,
+            goal_ticks: None,
+            goal_gone: None,
+            answering: Answering::new(window, cx),
             aiming: None,
             summing: None,
             asked: None,
@@ -965,6 +978,11 @@ impl Shell {
 
     /// Sends what is written: now, into the run that works, or after it.
     fn submit(&mut self, after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = &self.desk.compose;
+        if draft.text().trim().is_empty() && draft.files().is_empty() && !self.live() {
+            // Nothing is written, so it is about the answer that was chosen.
+            return self.answer_question(window, cx);
+        }
         if !self.desk.compose.is_ready() || !self.desk.ready() || self.blind(cx).is_some() {
             return;
         }
@@ -989,10 +1007,15 @@ impl Shell {
         self.field.update(cx, |field, cx| {
             field.take(window, cx);
         });
-        if after && self.desk.rewriting().is_none() {
-            self.desk.send_after(message, now_ms());
-        } else {
-            self.desk.send(message, now_ms());
+        match self.desk.heed(message, now_ms()) {
+            Told::Message(message) if after && self.desk.rewriting().is_none() => {
+                self.desk.send_after(message, now_ms());
+            }
+            Told::Message(message) => {
+                self.desk.send(message, now_ms());
+            }
+            Told::Goal => self.show_goal(window, cx),
+            Told::Done => {}
         }
         if !live {
             self.chat.update(cx, |chat, cx| chat.go_to_end(cx));
@@ -1597,6 +1620,7 @@ impl Shell {
                 self.desk.take_changes_back(chat);
                 self.settle(cx);
             }
+            Undo::Goal(_) => self.return_goal(cx),
             Undo::Exported => {
                 if let Some(path) = &self.exported {
                     cx.reveal_path(path);
@@ -1624,6 +1648,7 @@ impl Shell {
             Undo::Exported => self.exported.is_some(),
             Undo::Widget => self.can_undo_widget(),
             Undo::Brought(_) => true,
+            Undo::Goal(chat) => self.can_return_goal(*chat),
         });
         let word = undo.map_or("", Undo::word);
         let body = div()
@@ -1733,6 +1758,8 @@ impl Render for Shell {
         let live = self.live();
         let hint = if live {
             said!("Add to this run")
+        } else if self.waits_for_words() {
+            said!("Your answer")
         } else {
             said!("Message Argentum")
         };
@@ -1745,6 +1772,8 @@ impl Render for Shell {
             self.asked_scroll = ScrollHandle::new();
         }
         self.watch_widgets(window, cx);
+        self.watch_goal(cx);
+        self.watch_question(window, cx);
         let small = narrow(window);
         let takes = self.desk.ready() && !self.in_market;
         let main: AnyElement = if self.in_settings {

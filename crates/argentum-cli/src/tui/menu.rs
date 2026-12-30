@@ -100,6 +100,20 @@ pub(super) const COMMANDS: &[Command] = &[
         false
     ),
     cmd!(
+        "/goal",
+        "Work until something is reached: /goal and what; /goal alone shows it; /goal pause|resume|confirm|clear",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
+        "/skip",
+        "Leave a question of the agent to the agent",
+        "conversation",
+        None,
+        false
+    ),
+    cmd!(
         "/back",
         "Take your last message and everything after it back, to write it anew: /back [N] for the Nth last",
         "conversation",

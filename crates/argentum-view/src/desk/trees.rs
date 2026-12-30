@@ -187,7 +187,7 @@ impl Desk {
         }
         self.notice = Some(Problem {
             text: of_core(&plain(why)),
-            act: None,
+            ..Problem::default()
         });
         self.dirty.head = true;
         true

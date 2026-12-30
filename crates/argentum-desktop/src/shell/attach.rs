@@ -5,7 +5,13 @@
 
 use std::path::PathBuf;
 
-use argentum_view::{compose::Raw, desk::Skill, domain::drafts::draft_preview, market::Kind};
+use argentum_view::{
+    compose::Raw,
+    desk::{Skill, Slashed},
+    domain::drafts::draft_preview,
+    goal,
+    market::Kind,
+};
 use gpui::{ClipboardEntry, ClipboardItem, ElementId, ExternalPaths, Stateful};
 
 use super::*;
@@ -491,43 +497,19 @@ impl Shell {
                 .into_any_element();
         }
         let rows = skills.iter().enumerate().map(|(ix, skill)| {
-            let (hover, focus) = (look.hover, look.accent_ink);
             let name = skill.name.clone();
-            div()
-                .id(("skill", ix))
-                .role(Role::MenuItem)
-                .named(name.clone())
-                .aria_description(skill.about.clone())
-                .aria_selected(at == Some(ix))
-                .tab_index(0)
-                .min_h(look.space(46.))
-                .px(px(9.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .rounded(look.round(8.))
-                .cursor_pointer()
-                .when(at == Some(ix), |row| row.bg(look.hover))
-                .hover(move |style| style.bg(hover))
-                .focus_visible(move |style| style.border_1().border_color(focus))
-                .child(icon("book-open", look.text_2))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .line_height(relative(1.35))
-                        .child(div().truncate().child(name.clone()))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(look.size(12.))
-                                .text_color(look.text_3)
-                                .child(skill.about.clone()),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.choose_skill(name.clone(), window, cx);
-                }))
+            let marked = at == Some(ix);
+            self.described(
+                ("skill", ix),
+                "book-open",
+                &skill.name,
+                &skill.about,
+                marked,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.choose_skill(name.clone(), window, cx);
+            }))
         });
         let rows: Vec<_> = rows.collect();
         div()
@@ -537,6 +519,53 @@ impl Shell {
             .track_scroll(&self.skill_scroll)
             .children(rows)
             .into_any_element()
+    }
+
+    /// One of the things to choose from, with a line about it.
+    fn described(
+        &self,
+        id: impl Into<ElementId>,
+        mark: &'static str,
+        name: &str,
+        about: &str,
+        marked: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let look = theme(cx);
+        let (hover, focus) = (look.hover, look.accent_ink);
+        let (name, about) = (name.to_owned(), about.to_owned());
+        div()
+            .id(id)
+            .role(Role::MenuItem)
+            .named(name.clone())
+            .aria_description(about.clone())
+            .aria_selected(marked)
+            .tab_index(0)
+            .min_h(look.space(46.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(look.round(8.))
+            .cursor_pointer()
+            .when(marked, |row| row.bg(hover))
+            .hover(move |style| style.bg(hover))
+            .focus_visible(move |style| style.border_1().border_color(focus))
+            .child(icon(mark, look.text_2))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(relative(1.35))
+                    .child(div().truncate().child(name))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(look.size(12.))
+                            .text_color(look.text_3)
+                            .child(about),
+                    ),
+            )
     }
 
     pub(super) fn choose_skill(
@@ -557,24 +586,52 @@ impl Shell {
         cx.notify();
     }
 
-    /// The skills that fit what stands after the slash.
-    fn slashed(&self) -> Option<Vec<Skill>> {
+    /// What fits the word that stands after the slash.
+    fn slashed(&self) -> Option<Slashed> {
         self.desk.slashed().filter(|_| !self.slash.shut)
+    }
+
+    /// The rest of the message says what the goal is. With the whole word written there
+    /// is nothing left to choose.
+    fn choose_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if goal::asked(self.desk.compose.text()).is_some() {
+            return self.submit(false, window, cx);
+        }
+        self.desk.compose.write(&format!("{} ", goal::WORD));
+        self.desk.compose.turn();
+        self.open = None;
+        self.settle(cx);
+        window.focus(&self.field.focus_handle(cx), cx);
+        cx.notify();
     }
 
     pub(super) fn slash_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let look = theme(cx).clone();
-        let skills = self.slashed()?;
-        let at = self.slash.at.min(skills.len().saturating_sub(1));
+        let found = self.slashed()?;
+        let at = self.slash.at.min(found.len().saturating_sub(1));
+        let marked = at.checked_sub(usize::from(found.goal));
         let body = div()
             .id("slash menu")
             .role(Role::Menu)
-            .named(tr!("Skills"))
+            .named(tr!("Goal and skills"))
             .w(px(420.))
             .p(px(5.))
             .text_size(look.size(13.5))
-            .child(self.skills(&skills, Some(at), cx))
-            .when(skills.is_empty(), |body| body.child(self.more_skills(cx)));
+            .when(found.goal, |body| {
+                let about = tr!("Keep working until it is reached");
+                body.child(
+                    self.described("slash goal", "target", tr!("Goal"), about, at == 0, cx)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.choose_goal(window, cx);
+                        })),
+                )
+            })
+            .when(!found.skills.is_empty(), |body| {
+                body.child(self.skills(&found.skills, marked, cx))
+            })
+            .when(self.desk.skills().is_empty(), |body| {
+                body.child(self.more_skills(cx))
+            });
         Some(self.over(floating("slash-open", body, cx)))
     }
 
@@ -589,27 +646,29 @@ impl Shell {
 
     /// Up and down in the list of skills. Says whether there is one.
     pub(super) fn slash_move(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
-        let count = self.slashed().map_or(0, |skills| skills.len());
+        let found = self.slashed().unwrap_or_default();
+        let count = found.len();
         if count == 0 {
             return false;
         }
         let at = self.slash.at.min(count - 1) as isize + by;
         self.slash.at = at.rem_euclid(count as isize) as usize;
-        self.skill_scroll.scroll_to_item(self.slash.at);
+        if let Some(ix) = self.slash.at.checked_sub(usize::from(found.goal)) {
+            self.skill_scroll.scroll_to_item(ix);
+        }
         cx.notify();
         true
     }
 
-    /// Takes the skill that is marked. Says whether there was one.
+    /// Takes what is marked. Says whether there was something.
     pub(super) fn slash_take(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(skills) = self.slashed() else {
+        let Some(found) = self.slashed().filter(|found| !found.is_empty()) else {
             return false;
         };
-        let at = self.slash.at.min(skills.len().saturating_sub(1));
-        let Some(skill) = skills.get(at) else {
-            return false;
-        };
-        self.choose_skill(skill.name.clone(), window, cx);
+        match found.skill(self.slash.at.min(found.len() - 1)) {
+            Some(skill) => self.choose_skill(skill.name.clone(), window, cx),
+            None => self.choose_goal(window, cx),
+        }
         true
     }
 

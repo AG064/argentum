@@ -12,8 +12,9 @@ use argentum_view::{
     domain::{
         DEFAULT_PROVIDER_ID, ThinkingMode, attachments::AttachmentKind, widgets::WidgetPlace,
     },
-    goal::{Shown, Stand, Word},
+    goal::{self, Aim, Shown, Stand, Word},
     panel::{Tab, short, total},
+    question::Question as Asked,
     say,
     settings::Place,
     turn::Step,
@@ -69,6 +70,9 @@ struct Bar {
     /// The widget wants a yes.
     #[serde(skip_serializing_if = "is_false")]
     asks: bool,
+    /// It stands on the message box.
+    #[serde(skip_serializing_if = "is_false")]
+    on_box: bool,
 }
 
 fn is_false(is: &bool) -> bool {
@@ -249,6 +253,116 @@ impl<'a> Question<'a> {
     }
 }
 
+/// What the agent asks, one question after the other. It stands on the message box.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Asking<'a> {
+    /// Another one for each question, so a press is never an answer to the next one.
+    id: String,
+    text: &'a str,
+    /// More than one answer can be right.
+    several: bool,
+    /// Which question of how many. Nothing where there is only one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    place: String,
+    first: bool,
+    last: bool,
+    folded: bool,
+    /// There is nothing to choose from, so the message box takes the answer.
+    words: bool,
+    choices: Vec<Choice<'a>>,
+    own: &'a str,
+    takes_own: bool,
+    /// It has an answer.
+    ready: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Choice<'a> {
+    text: &'a str,
+    on: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    recommended: bool,
+}
+
+impl<'a> Asking<'a> {
+    fn new(asked: &'a Asked) -> Self {
+        let shown = asked.shown();
+        let (at, count) = (asked.at() + 1, asked.count());
+        let choices = shown.choices.iter().enumerate();
+        let choices = choices.map(|(ix, choice)| Choice {
+            text: &choice.text,
+            on: asked.is_chosen(ix),
+            recommended: choice.recommended,
+        });
+        let words = count == 1 && shown.choices.is_empty();
+        Self {
+            id: format!("{}:{at}", asked.run),
+            text: &shown.text,
+            several: shown.several,
+            place: if count > 1 {
+                tr!("{at} of {count}", at, count)
+            } else {
+                String::new()
+            },
+            first: at == 1,
+            last: asked.is_last(),
+            folded: asked.folded && !words,
+            words,
+            choices: choices.collect(),
+            own: asked.own(),
+            takes_own: asked.takes_own(),
+            ready: asked.is_answered(),
+        }
+    }
+
+    /// What can be done with it, each by the name of the question.
+    fn deeds(&self) -> HashMap<String, Deed> {
+        let mut deeds: HashMap<String, Deed> = HashMap::new();
+        let mut does = |name: String, deed: Deed| {
+            deeds.insert(format!("{}:{name}", self.id), deed);
+        };
+        for ix in 0..self.choices.len() {
+            does(
+                ix.to_string(),
+                Rc::new(move |phone, _| phone.desk.choose_answer(ix)),
+            );
+        }
+        does(
+            "own".into(),
+            Rc::new(|phone, input| phone.desk.write_answer(input.text())),
+        );
+        does(
+            "back".into(),
+            Rc::new(|phone, _| phone.desk.turn_question(-1)),
+        );
+        does(
+            "next".into(),
+            Rc::new(|phone, _| phone.desk.turn_question(1)),
+        );
+        does(
+            "fold".into(),
+            Rc::new(|phone, _| phone.desk.fold_question()),
+        );
+        does(
+            "close".into(),
+            Rc::new(|phone, _| phone.desk.close_question()),
+        );
+        does(
+            "skip".into(),
+            Rc::new(|phone, _| {
+                phone.desk.skip_question(now_ms());
+            }),
+        );
+        does(
+            "go".into(),
+            Rc::new(|phone, _| {
+                phone.desk.answer_question(now_ms());
+            }),
+        );
+        deeds
+    }
+}
+
 /// The text of the message, sent only when it was the core that changed it.
 #[derive(Serialize)]
 struct Text<'a> {
@@ -279,9 +393,12 @@ struct Composer {
     writes: bool,
     /// The agent listens to every sentence, so the screen stays on.
     talks: bool,
-    /// The skills that fit what is written after a slash.
+    /// What fits what is written after a slash: a goal, and skills.
     #[serde(skip_serializing_if = "Option::is_none")]
     slash: Option<Vec<Chip>>,
+    /// The message is the answer to a question.
+    #[serde(skip_serializing_if = "is_false")]
+    answers: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -313,16 +430,6 @@ struct Chip {
     about: String,
     #[serde(skip_serializing_if = "str::is_empty")]
     icon: &'static str,
-}
-
-fn said(word: &Word) -> String {
-    match word {
-        Word::Reached(text) => tr!("The agent says it is done. {text}", text),
-        Word::Left(text) => tr!("Not done yet. {text}", text),
-        Word::Asks(text) => text.clone(),
-        Word::Passes => tr!("Every check passes.").to_owned(),
-        Word::Stopped(why) => why.clone(),
-    }
 }
 
 impl Phone {
@@ -363,6 +470,13 @@ impl Phone {
             self.dock_deeds.extend(deeds);
             bar
         });
+        let asking = (self.desk.ask().is_none())
+            .then(|| self.open_question().map(Asking::new))
+            .flatten();
+        let deeds = asking.as_ref().map(Asking::deeds).unwrap_or_default();
+        let asking = serde_json::to_string(&asking).unwrap_or_default();
+        self.dock_deeds.extend(deeds);
+        self.give("asking", asking);
         self.give_as("above", &rows.bars);
         self.give_as("card", &above);
         self.give_as("home", &home);
@@ -420,7 +534,20 @@ impl Phone {
                 picture: picture.map_or_else(String::new, Chat::file_id),
             }
         });
-        let slash = self.desk.slashed().map(|skills| {
+        let slash = self.desk.slashed().map(|found| {
+            let goal = found.goal.then(|| {
+                let id = "slash-goal".to_owned();
+                deeds.insert(
+                    id.clone(),
+                    Rc::new(|phone: &mut Phone, _| phone.choose_goal()),
+                );
+                Chip {
+                    id,
+                    text: tr!("Goal").to_owned(),
+                    about: tr!("Keep working until it is reached").to_owned(),
+                    icon: "target",
+                }
+            });
             let chip = |skill: &argentum_view::desk::Skill| {
                 let (id, name) = (format!("slash:{}", skill.name), skill.name.clone());
                 deeds.insert(
@@ -434,7 +561,8 @@ impl Phone {
                     icon: "book-open",
                 }
             };
-            skills.iter().take(30).map(chip).collect()
+            let skills = found.skills.iter().take(30).map(chip);
+            goal.into_iter().chain(skills).collect()
         });
         Composer {
             files: files.collect(),
@@ -459,7 +587,23 @@ impl Phone {
             writes: self.voice.ear() == Ear::Writing,
             talks: self.voice.ear() == Ear::Live,
             slash,
+            answers: self
+                .open_question()
+                .is_some_and(|asked| asked.count() == 1 && asked.shown().choices.is_empty()),
         }
+    }
+
+    fn open_question(&self) -> Option<&Asked> {
+        self.desk.question().filter(|_| !self.live())
+    }
+
+    /// Writes the word for a goal, so that only what it is has to follow.
+    fn choose_goal(&mut self) {
+        if goal::asked(self.desk.compose.text()).is_some() {
+            return self.submit_message(false);
+        }
+        self.desk.compose.write(&format!("{} ", goal::WORD));
+        self.draft_written();
     }
 
     pub(crate) fn choose_skill(&mut self, name: &str) {
@@ -795,21 +939,11 @@ impl Phone {
         }
     }
 
-    /// Files to restore, or a question of the agent. Neither is an approval.
+    /// Files to restore. This is no approval.
     fn card_above(&self) -> Option<(Bar, HashMap<String, Deed>)> {
         let mut rows = Rows::default();
         if let Some(Back::Asks(files)) = self.desk.side().back() {
             self.asks_to_restore(files, &mut rows);
-        } else if let Some(question) = self.desk.question().filter(|_| !self.live()) {
-            rows.bar("agent", "message-circle", question.text.clone())
-                .with(|bar| bar.whole = true);
-            for (ix, choice) in question.choices.iter().enumerate() {
-                let text = choice.clone();
-                let id = ix.to_string();
-                rows.press(&id, choice.clone(), Tone::Plain, "", move |phone| {
-                    phone.desk.send(&text, now_ms());
-                });
-            }
         }
         let bar = rows.bars.pop()?;
         Some((bar, rows.deeds))
@@ -850,26 +984,37 @@ impl Phone {
             return;
         };
         let open = self.unfolded.contains(&"goal");
-        let end = match shown.stand {
-            Stand::Paused => tr!("Paused").to_owned(),
-            Stand::Reached => tr!("Reached").to_owned(),
-            _ => shown.used.clone().unwrap_or_default(),
-        };
         let icon = if shown.stand == Stand::Reached {
-            "circle-check"
+            "check"
         } else {
             "target"
         };
-        rows.bar("goal", icon, shown.text.clone()).with(|bar| {
-            bar.end = end;
-            bar.whole = open;
-            bar.more = shown.word.as_ref().map(said).unwrap_or_default();
+        // While it is worked on, the sign says enough and the goal has the whole line.
+        let plain = shown.stand == Stand::Working && shown.word.is_none();
+        let (text, more) = if plain {
+            (shown.text.clone(), String::new())
+        } else {
+            (shown.name().to_owned(), shown.line().to_owned())
+        };
+        rows.bar("goal", icon, text).with(|bar| {
+            bar.on_box = true;
+            bar.end = shown.used.clone().unwrap_or_default();
+            if open {
+                // Opened, the whole goal stands below.
+                shown.name().clone_into(&mut bar.text);
+            } else {
+                bar.more = more;
+            }
         });
         goal_answers(&shown, rows);
         rows.folds("goal", open, |paper| self.goal_more(&shown, paper));
     }
 
     fn goal_more(&self, shown: &Shown, paper: &mut Paper) {
+        paper.words(shown.text.clone());
+        if let Some(word) = &shown.word {
+            paper.words(word.said());
+        }
         for fact in self.desk.goal_facts(now_ms()) {
             paper.fact(fact.name, fact.value);
         }
@@ -886,23 +1031,46 @@ impl Phone {
                 .row(format!("goal-check:{ix}"), check.name, row)
                 .icon(icon);
         }
-        let pauses =
-            shown.stand == Stand::Working || (shown.stand == Stand::Waits && shown.word.is_none());
-        let mut row = paper.row("goal-more", "", Row::Buttons { all: Vec::new() });
-        if pauses {
-            row = row.press("goal-pause", tr!("Pause"), Tone::Quiet, |phone| {
-                phone.desk.pause_goal();
-            });
+        // While a run works for it, it can only be paused.
+        if shown.stand == Stand::Working {
+            return;
         }
+        let back = shown.stand != Stand::Reached;
+        let mut row = paper.row("goal-more", "", Row::Buttons { all: Vec::new() });
         if !self.desk.is_busy() {
-            row = row.press("goal-edit", tr!("Edit"), Tone::Quiet, Self::write_goal);
-            row.press("goal-remove", tr!("Remove"), Tone::Quiet, Self::remove_goal);
+            row = row.press("goal-edit", tr!("Edit goal"), Tone::Quiet, Self::write_goal);
+        }
+        row.press(
+            "goal-remove",
+            tr!("Remove goal"),
+            Tone::Quiet,
+            move |phone| {
+                phone.remove_goal(back);
+            },
+        );
+    }
+
+    /// A goal that is not reached can come back.
+    fn remove_goal(&mut self, back: bool) {
+        let known = self.desk.open().zip(self.desk.goal().map(Aim::of));
+        self.unfolded.retain(|name| *name != "goal");
+        self.desk.remove_goal();
+        if let Some((chat, aim)) = known.filter(|_| back) {
+            self.say_with(tr!("Goal removed"), tr!("Undo"), move |phone| {
+                if phone.desk.open() == Some(chat) && phone.desk.goal().is_none() {
+                    phone.desk.return_goal(aim.clone());
+                }
+            });
         }
     }
 
-    fn remove_goal(&mut self) {
-        self.unfolded.retain(|name| *name != "goal");
-        self.desk.remove_goal();
+    /// What the message "/goal" alone asks for.
+    pub(crate) fn show_goal(&mut self) {
+        if self.desk.goal().is_none() {
+            self.write_goal();
+        } else if !self.unfolded.contains(&"goal") {
+            self.unfolded.push("goal");
+        }
     }
 
     // The voice
@@ -1073,16 +1241,8 @@ fn files_go(at: &Rewriting, rows: &mut Rows) {
     });
 }
 
-/// What can be answered to what the agent said about the goal.
+/// The one thing that is done most with a goal as it stands. The rest is behind the row.
 fn goal_answers(shown: &Shown, rows: &mut Rows) {
-    let goes = |rows: &mut Rows| {
-        rows.press("on", tr!("Continue"), Tone::Plain, "", |phone| {
-            phone.desk.go_on(now_ms());
-        });
-    };
-    let close = |rows: &mut Rows| {
-        rows.close(|phone| phone.desk.answer_goal(false, now_ms()));
-    };
     match (&shown.word, shown.stand) {
         (Some(Word::Reached(_) | Word::Passes), _) => {
             rows.press("yes", tr!("Confirm"), Tone::Main, "", |phone| {
@@ -1092,17 +1252,21 @@ fn goal_answers(shown: &Shown, rows: &mut Rows) {
                 phone.desk.answer_goal(false, now_ms());
             });
         }
-        (Some(Word::Asks(_)), _) => close(rows),
-        (Some(Word::Left(_) | Word::Stopped(_)), _) => {
-            goes(rows);
-            close(rows);
-        }
-        (None, Stand::Waits | Stand::Paused) => goes(rows),
-        (None, Stand::Reached) => {
-            rows.press("remove", tr!("Remove goal"), Tone::Quiet, "x", |phone| {
-                phone.remove_goal();
+        (_, Stand::Working) => {
+            rows.press("pause", tr!("Pause goal"), Tone::Quiet, "pause", |phone| {
+                phone.desk.pause_goal();
             });
         }
-        (None, Stand::Working) => {}
+        (_, Stand::Reached) => {
+            rows.press("remove", tr!("Remove goal"), Tone::Quiet, "x", |phone| {
+                phone.remove_goal(false);
+            });
+        }
+        (_, Stand::Waits | Stand::Paused) if shown.goes => {
+            rows.press("on", tr!("Continue goal"), Tone::Quiet, "play", |phone| {
+                phone.desk.go_on(now_ms());
+            });
+        }
+        (_, Stand::Waits | Stand::Paused) => {}
     }
 }

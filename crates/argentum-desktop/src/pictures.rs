@@ -19,6 +19,7 @@ use argentum_view::{
         AppEvent, ApprovalRequest, ApprovalScope, Capability, Goal, GoalCompletionReport,
         GoalReportStatus, Sha256Digest, TaskLifecycle, UiPreferences, VerificationRunnerId,
         code::{CODE_TOOL, IDLE_MINUTES, RUST},
+        questions::{AskedChoice, AskedQuestion},
     },
     goal::Aim,
     jobs::{FoundModel, Report, Step, Update},
@@ -694,14 +695,93 @@ fn plan(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
 fn asks_back(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_live(cx);
     let run_id = shell.desk().working().expect("a run that works");
+    let ask = |text: &str, choices: &[&str], several| AskedQuestion {
+        text: text.into(),
+        choices: choices
+            .iter()
+            .map(|choice| AskedChoice::read(choice))
+            .collect(),
+        several,
+    };
+    let questions = vec![
+        ask(
+            "Two tables hold old sessions. Which one should the import read?",
+            &[
+                "(Recommended) sessions_v1, which has every session since March",
+                "archive, which is smaller and has no attachments",
+                "Both, and keep the newer row where they differ",
+            ],
+            false,
+        ),
+        ask(
+            "What should happen to rows that cannot be read?",
+            &[
+                "(Recommended) Skip them and list them at the end of the import",
+                "Stop at the first one",
+                "Write them to a file of their own, so nothing is lost and they can be repaired by hand later",
+            ],
+            false,
+        ),
+        ask(
+            "Which columns can go?",
+            &["legacy_id", "imported_by", "checksum"],
+            true,
+        ),
+    ];
     let question = AppEvent::QuestionAsked {
         run_id,
-        question: "Two tables hold old sessions. Which one should the import read?".into(),
-        choices: vec!["sessions_v1".into(), "archive".into(), "Both".into()],
+        question: questions[0].text.clone(),
+        choices: Vec::new(),
+        questions,
     };
     event(shell, question, cx);
     let lifecycle = TaskLifecycle::Complete;
     event(shell, AppEvent::RunStatusChanged { run_id, lifecycle }, cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
+fn asks_second(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    asks_back(shell, window, cx);
+    shell.desk().choose_answer(0);
+    shell.desk().answer_question(crate::shell::now_ms());
+    shell.desk().choose_answer(2);
+}
+
+/// With more than one answer, and one of one's own.
+fn asks_third(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    asks_second(shell, window, cx);
+    shell.desk().answer_question(crate::shell::now_ms());
+    shell.desk().choose_answer(0);
+    shell.desk().choose_answer(1);
+    shell
+        .desk()
+        .write_answer("source, once the new one is filled");
+}
+
+fn asks_folded(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    asks_second(shell, window, cx);
+    shell.desk().fold_question();
+}
+
+/// Only words can answer this one.
+fn asks_words(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    let run_id = shell.desk().working().expect("a run that works");
+    let question = AppEvent::QuestionAsked {
+        run_id,
+        question: "What should the new command be called?".into(),
+        choices: Vec::new(),
+        questions: Vec::new(),
+    };
+    event(shell, question, cx);
+    let lifecycle = TaskLifecycle::Complete;
+    event(shell, AppEvent::RunStatusChanged { run_id, lifecycle }, cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
+fn answered(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    asks_third(shell, window, cx);
+    shell.desk().answer_question(crate::shell::now_ms());
     shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
 }
 
@@ -1555,6 +1635,12 @@ const SCENES: &[Scene] = &[
     scene("code-asks-light", "silver", 1., WIDE, asks_for_code),
     scene("asks-dark", "argentum", 1., WIDE, asks_back),
     scene("asks-light", "silver", 1., WIDE, asks_back),
+    scene("asks-second", "argentum", 1.25, WIDE, asks_second),
+    scene("asks-third-light", "silver", 1., WIDE, asks_third),
+    scene("asks-folded", "argentum", 1., WIDE, asks_folded),
+    scene("asks-words", "argentum", 1., WIDE, asks_words),
+    scene("asks-small", "argentum", 1.5, (520., 760.), asks_second),
+    scene("answered", "argentum", 1., WIDE, answered),
     scene("failed-dark", "argentum", 1., WIDE, failed),
     scene("failed-light", "silver", 1., WIDE, failed),
     scene("notice-dark", "argentum", 1., WIDE, notice),

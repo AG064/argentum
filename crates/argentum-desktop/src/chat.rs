@@ -1444,6 +1444,8 @@ impl Chat {
             }
             div()
                 .pl(px(12.))
+                // A later quote belongs to what is said under it.
+                .when(part > 0, |quote| quote.mt(theme.space(7.)))
                 .border_l_2()
                 .border_color(theme.line_strong)
                 .text_color(theme.text_2)

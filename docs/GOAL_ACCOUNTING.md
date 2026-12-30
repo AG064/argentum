@@ -11,6 +11,28 @@ unless you send them as goal tasks, as described below. Token counts are estimat
 before a request and settled with the provider's reported usage afterward. They are not a
 billing guarantee, and Argentum does not price usage in money.
 
+## Start with /goal
+
+In the message box of the window, on the phone and in `argentum chat`:
+
+| Command | What it does |
+| --- | --- |
+| `/goal TEXT` | Sets the goal and starts at once, without a limit. It replaces the goal of the session |
+| `/goal` | Shows the goal, how far it is and what it used. Without one, the window opens the page where a goal is set |
+| `/goal pause` | Pauses it, and stops the run that works on it |
+| `/goal resume` | Goes on |
+| `/goal confirm` | You agree that it is reached |
+| `/goal clear` | Takes it away. A run that works on it is stopped first |
+
+`./goal` works too. The agent then works run after run without being asked again. It stops
+when it reports that the goal is reached or that it needs an answer, when a run fails, when
+a limit is reached, when you stop it, or after two runs in a row that used no tool. A
+message that you send in the meantime goes first and counts against the goal. After a
+restart nothing goes on until you say so.
+
+Without a limit, only you or the agent end the work, and every request can cost money. Set
+limits as described below, or in the window under **Edit**.
+
 ## Set a goal and its limits
 
 ```powershell
@@ -54,14 +76,15 @@ not sent.
 
 ## Run work against a goal
 
-- Terminal: type `/goal-run GOAL_ID TASK` in chat. Each queued task keeps its own goal ID.
+- Terminal: `/goal` as described above. `/goal-run GOAL_ID TASK` sends one task for a goal
+  and does not go on by itself. Each queued task keeps its own goal ID.
   From the command line, use `argentum run --goal GOAL_ID --prompt TEXT --json`.
 - The new window (0.2.0): choose Goal in the menu beside the message box, or in the
-  search. Write what should be true at the end and press Start. The row above the message
+  search. Write what should be true at the end and press Start. The line on the message
   box shows the goal, how much of its limits is used and what was said about it. Messages
-  you send while the goal is active count against it. With "The agent says so" the agent
-  works on it in ordinary runs. With checks chosen under "Done when" Argentum goes on by
-  itself until they pass, for at most 16 runs at a time. This work continues while another
+  you send while the goal is active count against it. With "The agent says so" the work goes
+  on run after run as described above. With checks chosen under "Done when" Argentum goes on
+  by itself until they pass, for at most 16 runs at a time. This work continues while another
   chat is open. "I confirm it myself" leaves the last word to you. A field without a number
   means no limit. Hide goals under Settings > Appearance > What is shown.
 - Current desktop app and Android: the goal panel sits above the composer. While the Goal module is on
@@ -148,8 +171,10 @@ call counts once it is validated and authorized, even if it then fails.
 Each request reserves its expected usage before it is sent. If the allowance is too small,
 Argentum does not send it and does not shrink the output or drop context to make it fit. A
 request that was sent but never reported its usage stays unresolved and blocks that goal.
-Cancelling, timing out or restarting does not prove that no tokens were used. Usage above
-the limit is recorded in full and blocks more work.
+Timing out or restarting does not prove that no tokens were used. A request that you stopped
+or paused counts with the most it could have used, so the goal can go on and a limit can
+never be passed. If you resume a goal with other unresolved requests, they count in full
+too. Usage above the limit is recorded in full and blocks more work.
 
 Common stop reasons are `goal_budget_exhausted`, `goal_request_limit`,
 `goal_iteration_limit`, `goal_tool_limit`, `goal_deadline_exceeded`,

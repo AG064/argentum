@@ -247,9 +247,9 @@ fn a_goal_is_worked_on_until_its_check_passes() {
     until(&mut desk, "the question", |desk| desk.sees("Allow once"));
     desk.shell(|shell, _, _| shell.wait_to_answer());
     desk.click("Allow once");
-    until(&mut desk, "the check", |desk| {
-        desk.sees("Every check passes.")
-    });
+    until(&mut desk, "the check", |desk| desk.sees("Confirm"));
+    let checks = desk.shell(|shell, _, _| shell.desk().goal_checks());
+    assert!(checks.iter().all(|check| check.passes == Some(true)));
     // The check stays where it was, also after the chat was read again.
     let own = desk.shell(|shell, _, _| {
         let count = shell.desk().entries().len();
@@ -273,15 +273,16 @@ fn a_goal_is_worked_on_until_its_check_passes() {
     desk.types("Something small");
     desk.click("Start");
     until(&mut desk, "the answer", |desk| {
-        desk.shell(|shell, _, _| !shell.live()) && desk.sees("Continue")
+        desk.shell(|shell, _, _| !shell.live()) && desk.sees("Continue goal")
     });
     let asked = model.asked();
     let last = asked.last().expect("a question").to_string();
     assert!(last.contains("Something small"), "{last}");
     let goal = desk.shell(|shell, _, _| shell.desk().goal().cloned());
     let account = goal.and_then(|goal| goal.accounting).expect("an account");
-    assert_eq!(account.counters.iterations, 1);
-    assert_eq!(account.counters.observed_tokens, 1234);
+    // It went on once by itself. Two runs that only talk are enough.
+    assert_eq!(account.counters.iterations, 2);
+    assert_eq!(account.counters.observed_tokens, 2 * 1234);
     host.close();
 }
 

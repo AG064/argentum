@@ -541,6 +541,7 @@ data class Bar(
     val acts: List<Press>,
     val widget: Boolean,
     val asks: Boolean,
+    val onBox: Boolean,
 ) {
     companion object {
         fun of(json: JSONObject) = Bar(
@@ -557,6 +558,46 @@ data class Bar(
             json.optJSONArray("acts").all(Press::of),
             json.flag("widget"),
             json.flag("asks"),
+            json.flag("on_box"),
+        )
+    }
+}
+
+/** What the agent asks, one question after the other. */
+@Immutable
+data class Asking(
+    val id: String,
+    val text: String,
+    val several: Boolean,
+    val place: String,
+    val first: Boolean,
+    val last: Boolean,
+    val folded: Boolean,
+    val words: Boolean,
+    val choices: List<Choice>,
+    val own: String,
+    val takesOwn: Boolean,
+    val ready: Boolean,
+) {
+    @Immutable
+    data class Choice(val text: String, val on: Boolean, val recommended: Boolean)
+
+    companion object {
+        fun of(json: JSONObject) = Asking(
+            json.word("id"),
+            json.word("text"),
+            json.flag("several"),
+            json.word("place"),
+            json.flag("first"),
+            json.flag("last"),
+            json.flag("folded"),
+            json.flag("words"),
+            json.optJSONArray("choices").all {
+                Choice(it.word("text"), it.flag("on"), it.flag("recommended"))
+            },
+            json.word("own"),
+            json.flag("takes_own"),
+            json.flag("ready"),
         )
     }
 }
@@ -591,11 +632,12 @@ data class Composer(
     val writes: Boolean,
     val talks: Boolean,
     val slash: List<Chip>?,
+    val answers: Boolean,
 ) {
     companion object {
         val EMPTY = Composer(
             emptyList(), null, "", "", "", "", null, false, emptyList(), "send",
-            false, false, null, false, false, null,
+            false, false, null, false, false, null, false,
         )
 
         fun of(json: JSONObject): Composer {
@@ -619,6 +661,7 @@ data class Composer(
                 json.flag("writes"),
                 json.flag("talks"),
                 if (json.isNull("slash")) null else json.getJSONArray("slash").all(Chip::of),
+                json.flag("answers"),
             )
         }
     }
@@ -764,6 +807,7 @@ sealed interface Item {
 
     data class Own(
         val text: String,
+        val parts: List<Pair<Boolean, String>>,
         val files: List<ChatFile>,
         val skill: String?,
         val copies: Boolean,
@@ -882,6 +926,7 @@ sealed interface Item {
             "goal" -> Goal(json.word("label"))
             "own" -> Own(
                 json.word("text"),
+                json.optJSONArray("parts").all { it.flag("quote") to it.word("text") },
                 json.getJSONArray("files").all {
                     ChatFile(
                         it.word("id"),

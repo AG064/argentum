@@ -23,10 +23,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -49,6 +52,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -61,6 +65,7 @@ import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextIndent
@@ -85,7 +90,10 @@ fun Dock(behind: Behind, typing: Boolean, modifier: Modifier = Modifier) {
         } else {
             Above(behind)
         }
-        MessageBox(behind)
+        Column {
+            if (ask == null) OnBox(behind, typing)
+            MessageBox(behind)
+        }
         if (typing) Spacer(Modifier.padding(bottom = 2.dp)) else UnderBox()
     }
 }
@@ -102,7 +110,7 @@ private fun moves() {
 @Composable
 private fun Above(behind: Behind) {
     val look = LocalLook.current
-    val bars = Screen.above
+    val bars = Screen.above.filter { !it.onBox }
     val card = Screen.card
     if (bars.isEmpty() && card == null) return
     val shape = look.corner(18f)
@@ -120,6 +128,206 @@ private fun Above(behind: Behind) {
             }
         }
         card?.let { key(it.id) { CardView(it) } }
+    }
+}
+
+/** What the next message is about: a question of the agent, and the goal. */
+@Composable
+private fun OnBox(behind: Behind, typing: Boolean) {
+    val look = LocalLook.current
+    val bars = Screen.above.filter { it.onBox }
+    val asking = Screen.asking
+    if (bars.isEmpty() && asking == null) return
+    val round = look.corner(18f)
+    Column(
+        Modifier
+            .padding(horizontal = 12.dp)
+            .fillMaxWidth()
+            .floats(
+                behind,
+                round.copy(bottomStart = CornerSize(0.dp), bottomEnd = CornerSize(0.dp)),
+                look.overlay,
+                ::moves,
+            ),
+    ) {
+        asking?.let {
+            key(it.id) { AskingView(it, typing) }
+            if (bars.isNotEmpty()) Rule(Modifier.fillMaxWidth())
+        }
+        for (bar in bars) {
+            key(bar.id) {
+                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                    BarView(bar)
+                }
+            }
+        }
+    }
+}
+
+/** One question with its numbered answers, and a line for an answer of one's own. */
+@Composable
+private fun AskingView(asking: Asking, typing: Boolean) {
+    val look = LocalLook.current
+    fun does(what: String) = dock.press("${asking.id}:$what")
+    Row(verticalAlignment = Alignment.Top) {
+        Row(
+            Modifier
+                .weight(1f)
+                .then(if (asking.folded) Modifier.press { does("fold") } else Modifier)
+                .heightIn(min = TOUCH)
+                .padding(start = 14.dp, top = 12.dp, bottom = 10.dp),
+            Arrangement.spacedBy(10.dp),
+        ) {
+            Box(Modifier.padding(top = 2.dp)) { Icon("circle-question-mark", look.text2, 18.dp) }
+            Column(Modifier.weight(1f)) {
+                val title = look.type(15.5f, weight = 600, height = 1.35f)
+                if (asking.folded) {
+                    Say(asking.text.replace('\n', ' '), title, lines = 1)
+                } else {
+                    Column(Modifier.heightIn(max = 170.dp).verticalScroll(rememberScrollState())) {
+                        Say(asking.text, title)
+                    }
+                    if (asking.several) Say(Screen.say("several"), look.small)
+                }
+            }
+            if (asking.folded && asking.place.isNotEmpty()) {
+                Say(asking.place, look.small, lines = 1)
+            }
+        }
+        if (asking.words) {
+            PushButton(Screen.say("skip"), Tone.Quiet) { does("skip") }
+        } else {
+            val (icon, says) =
+                if (asking.folded) "chevron-up" to "answers-show" else "chevron-down" to "answers-fold"
+            IconButton(icon, Screen.say(says), color = look.text3, size = 18.dp) { does("fold") }
+        }
+        IconButton("x", Screen.say("question-close"), color = look.text3, size = 18.dp) {
+            does("close")
+        }
+    }
+    if (asking.folded || asking.words) return
+    // The chat stays in sight, and with the keyboard open the buttons do too.
+    val height = LocalConfiguration.current.screenHeightDp
+    val part = if (height < 500) 0.25f else if (typing) 0.24f else 0.4f
+    Column(
+        Modifier
+            .heightIn(max = (height * part).dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp)
+            .then(if (asking.several) Modifier else Modifier.selectableGroup())
+            .semantics { contentDescription = Screen.say("answers") },
+    ) {
+        asking.choices.forEachIndexed { ix, choice ->
+            val role = if (asking.several) Role.Checkbox else Role.RadioButton
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(look.corner(12f))
+                    .background(if (choice.on) look.chosen else Color.Transparent)
+                    .toggleable(choice.on, role = role) { does("$ix") }
+                    .heightIn(min = TOUCH)
+                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                Arrangement.spacedBy(12.dp),
+                Alignment.CenterVertically,
+            ) {
+                Number(ix + 1, choice.on)
+                Column(Modifier.weight(1f)) {
+                    val ink = if (choice.on) look.text else look.text2
+                    Say(choice.text, look.type(15.5f, ink, height = 1.35f))
+                    if (choice.recommended) Say(Screen.say("recommended"), look.small, lines = 1)
+                }
+            }
+        }
+        OwnAnswer(asking)
+    }
+    Row(
+        Modifier.padding(start = 4.dp, end = 10.dp, bottom = 4.dp).heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (asking.place.isNotEmpty()) {
+            Turns("chevron-left", "question-before", !asking.first) { does("back") }
+            Say(asking.place, look.type(14f, look.text2), lines = 1)
+            Turns("chevron-right", "question-after", !asking.last) { does("next") }
+        }
+        Spacer(Modifier.weight(1f))
+        PushButton(Screen.say("skip"), Tone.Quiet) { does("skip") }
+        PushButton(
+            Screen.say(if (asking.last) "send" else "go-on"),
+            Tone.Main,
+            enabled = asking.ready,
+        ) { does("go") }
+    }
+}
+
+@Composable
+private fun Turns(icon: String, says: String, can: Boolean, does: () -> Unit) {
+    val ink = LocalLook.current.text2.copy(alpha = if (can) 1f else 0.35f)
+    IconButton(icon, Screen.say(says), color = ink, size = 18.dp, enabled = can, does = does)
+}
+
+/** The number of an answer, or the sign that it was chosen. */
+@Composable
+private fun Number(number: Int, on: Boolean) {
+    val look = LocalLook.current
+    Box(
+        Modifier
+            .size(26.dp)
+            .clip(look.corner(8f))
+            .background(if (on) look.silver else look.raised)
+            .clearAndSetSemantics {},
+        Alignment.Center,
+    ) {
+        if (on) Icon("check", look.canvas, 16.dp)
+        else Say("$number", look.type(13.5f, look.text2), lines = 1)
+    }
+}
+
+@Composable
+private fun OwnAnswer(asking: Asking) {
+    val look = LocalLook.current
+    val focus = LocalFocusManager.current
+    val name = if (asking.choices.isEmpty()) "your-answer" else "another-answer"
+    var text by remember { mutableStateOf(asking.own) }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = TOUCH).padding(horizontal = 8.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        if (asking.choices.isNotEmpty() || asking.takesOwn) {
+            Number(asking.choices.size + 1, asking.takesOwn)
+        } else {
+            Box(Modifier.size(26.dp), Alignment.Center) { Icon("pencil", look.text3, 18.dp) }
+        }
+        BasicTextField(
+            text,
+            {
+                text = it
+                dock.writes("${asking.id}:own", it)
+            },
+            Modifier
+                .weight(1f)
+                .padding(vertical = 12.dp)
+                .semantics { contentDescription = Screen.say(name) },
+            textStyle = look.type(15.5f, height = 1.35f),
+            maxLines = 4,
+            cursorBrush = SolidColor(look.silver),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.Sentences,
+                imeAction = ImeAction.Send,
+            ),
+            keyboardActions = KeyboardActions {
+                focus.clearFocus()
+                dock.press("${asking.id}:go")
+            },
+            decorationBox = { inner ->
+                Box {
+                    if (text.isEmpty()) {
+                        Say(Screen.say(name), look.type(15.5f, look.text3), lines = 1)
+                    }
+                    inner()
+                }
+            },
+        )
     }
 }
 
@@ -586,7 +794,10 @@ private fun Writing() {
         Modifier
             .fillMaxWidth()
             .padding(start = 18.dp, end = 18.dp, top = 15.dp, bottom = 5.dp)
-            .semantics { contentDescription = Screen.say("message") },
+            .semantics {
+                contentDescription =
+                    Screen.say(if (Screen.box.answers) "your-answer" else "message")
+            },
         textStyle = look.body,
         maxLines = 8,
         cursorBrush = SolidColor(look.silver),
@@ -594,7 +805,8 @@ private fun Writing() {
         decorationBox = { inner ->
             Box {
                 if (field.text.isEmpty()) {
-                    Say(Screen.say("message"), look.body.copy(color = look.text3), lines = 1)
+                    val hint = Screen.say(if (Screen.box.answers) "your-answer" else "message")
+                    Say(hint, look.body.copy(color = look.text3), lines = 1)
                 }
                 inner()
             }

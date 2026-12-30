@@ -171,7 +171,7 @@ approval or widen the policy.
 In chat:
 
 - `/help` lists the session commands: `/new`, `/fork`, `/back [N]`, `/bring-back`,
-  `/btw QUESTION`, `/plan`, `/recap`, `/undo`, `/worktree`, `/widgets`, `/code`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
+  `/btw QUESTION`, `/goal`, `/skip`, `/plan`, `/recap`, `/undo`, `/worktree`, `/widgets`, `/code`, `/sessions`, `/resume SESSION_ID`, `/queue`, `/steer TEXT`, `/stop`, `/retry` and `/quit`.
 - `/back` takes your last message and everything after it back and puts its text in the
   composer, so you can change it and send it again. `/back 3` does the same with the third
   last message. Files stay as they are. `/bring-back` undoes it, also after you sent something
@@ -180,6 +180,14 @@ In chat:
   works, but it uses no tools, and neither the question nor the answer becomes part of the
   session. The next `/btw` knows the ones before it. `/btw stop` ends an answer. The tokens
   count like any other request.
+- `/goal TEXT` works until something is reached, run after run and without a limit. `/goal`
+  alone shows how far it is, and `/goal pause`, `/goal resume`, `/goal confirm` and `/goal
+  clear` do what they say. The line above the composer shows the goal and what comes next.
+  Esc or `/stop` pauses it. See [Goals](GOAL_ACCOUNTING.md#start-with-goal).
+- When the agent asks something, a card stands above the composer. Type the number of an
+  answer, several numbers where more than one can be right, or your own answer. With more
+  than one question, the next one follows, and Left and Right turn between them. `/skip`
+  leaves one to the agent, and Esc closes the card. Your next message then answers it.
 - `/plan on` makes the next messages only plan: the model reads, but changes no file, runs no
   command and uses nothing outside the workspace, whatever the permissions allow. Send more
   messages to change the plan. `/plan go` ends the planning and carries the plan out with your

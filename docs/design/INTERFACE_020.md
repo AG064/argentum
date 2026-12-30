@@ -121,6 +121,8 @@ three bars, and Argentum itself is the logo.
 | layout-dashboard | Widgets | arrow-right-left | Web requests; move to another place |
 | git-merge | Bring changes into the project | code | Code checks |
 | fold-vertical | One summary for messages | ellipsis | More for this |
+| play | Go on with a goal | pause | Pause a goal |
+| circle-question-mark | A question of the agent | chevron-up, chevron-down | Fold and open |
 
 `scripts/validate-icon-system.ps1` checks that every icon is recorded, unchanged and used.
 
@@ -622,7 +624,8 @@ threads of its own, so the window never waits for it.
 | Projects | Choose a folder, change between projects, start again after a problem |
 | Chats | List with pinned and archived ones, rename, older messages as they are scrolled to, several at work side by side |
 | A run | Steps as they happen, stop, add to the run, a message for after it, try again |
-| Plan and questions | Above the message box, only while there is one |
+| Plan | Above the message box, only while there is one |
+| Questions of the agent | One after the other on the message box, up to four at a time: answers with numbers, one's own words, or skip. It folds to one line, survives a restart, and never takes the focus |
 | Approvals | Allow once, always, for the run or the chat, deny. A command that is cut says so and gets no lasting yes |
 | Mode, model, thinking | From the message box. A mode that asks nothing needs a second click |
 | Context ring | From the counts the provider reports |
@@ -632,7 +635,7 @@ threads of its own, so the window never waits for it.
 | Search, files, skills, drafts | As described above |
 | Side panel | Work, Changes, Files and Context. A run or a file goes back after a question |
 | Summaries | A mark in the chat opens the summary, and the messages stay |
-| Goal | Set from the Add menu or the search, worked on until its checks pass, confirmed in its row |
+| Goal | One line on the message box: the goal, how much is used, and what can be done now. `/goal` and what should be reached starts at once and without a limit. The Add menu and the search open the page with limits and checks |
 | Going back | A sent message is edited in the message box. The row above it says how many messages and which files go back, and one click returns them |
 | Left out | The Context tab lists the messages by size. The model no longer reads one that is left out, and it stays in the chat |
 | Another chat | Goes on from any answer. A line in it names the chat it came from |

@@ -236,10 +236,13 @@ pub struct Turn {
 }
 
 /// What went wrong, and what a button can do about it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Problem {
     pub text: String,
     pub act: Option<Act>,
+    /// What the core said, to put it into words again in another language. Empty for a
+    /// text that is not made from it.
+    pub(crate) from: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,6 +328,17 @@ impl Turn {
     /// its answer yet.
     pub const fn is_asking(&self) -> bool {
         self.asks.is_some()
+    }
+
+    /// Takes a question out of the chat again, because it stands above the message box.
+    pub fn hold_question(&mut self, question: String) {
+        let at = self.answer().filter(|at| {
+            matches!(&self.steps[*at].1, Step::Said { text, .. } if text.trim() == question.trim())
+        });
+        if let Some(at) = at {
+            self.steps.remove(at);
+            self.asks = Some(question);
+        }
     }
 
     /// The place of the answer. While the run works nobody knows which text is the

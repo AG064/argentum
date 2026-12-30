@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! The goal of a chat: the row above the message box, and the dialog that sets one.
+//! The goal of a chat: the line on the message box, and the dialog that sets one.
 
 use argentum_view::{
-    domain::{AppCommand, VerificationRunnerId},
+    domain::{AppCommand, SessionId, VerificationRunnerId},
     goal::{AMOUNTS, Aim, MAX_CHECKS, Shown, Stand, Word},
 };
 
 use super::*;
 use crate::{
+    icons::icon_at,
     kit::{OnPane, input, main_button, over_window, quiet, step_inside, switch},
     theme::Theme,
 };
@@ -39,179 +40,152 @@ impl Aiming {
 }
 
 impl Shell {
-    // The row
+    // The line
 
-    /// What the chat works towards, how far it is, and what was said about it.
-    pub(super) fn goal_row(
-        &self,
-        look: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
+    /// What the chat works towards and how far it is, in one line on the message box.
+    /// Pressed, it says more.
+    pub(super) fn goal_line(&self, look: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.is_shown("shown.goal", cx) {
             return None;
         }
         let shown = self.desk.goal_shown(now_ms())?;
         let open = self.goal_open;
-        let (hover, focus) = (look.hover, look.accent_ink);
-        let end = match shown.stand {
-            Stand::Paused => Some(tr!("Paused").to_owned()),
-            Stand::Reached => Some(tr!("Reached").to_owned()),
-            _ => shown.used.clone(),
+        let (text, focus) = (look.text_2, look.accent_ink);
+        let (name, line) = (shown.name(), shown.line().to_owned());
+        let stop = if name.ends_with('?') { "" } else { "." };
+        let named = match &shown.used {
+            Some(used) => format!("{name}{stop} {line}, {used}"),
+            None => format!("{name}{stop} {line}"),
         };
-        let said = shown.word.as_ref().map(said);
         let mark = if shown.stand == Stand::Reached {
-            icon("check", look.text_2)
+            "check"
         } else {
-            icon("target", look.text_2)
+            "target"
         };
-        let named = [Some(&shown.text), end.as_ref()];
-        let named = named.into_iter().flatten().cloned().collect::<Vec<_>>();
-        let head = self
-            .bar(look)
+        let head = div()
             .id("goal")
             .role(Role::Button)
-            .named(tr!("Goal. {facts}", facts = named.join(", ")))
+            .named(named)
             .aria_expanded(open)
             .tab_index(0)
             .flex_1()
             .min_w_0()
-            .pr(px(13.))
-            .rounded(look.round(11.))
+            .h(look.space(36.))
+            .pl(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(look.round(9.))
+            .text_color(look.text_3)
             .cursor_pointer()
-            .hover(move |style| style.bg(hover))
+            .hover(move |style| style.text_color(text))
             .focus_visible(move |style| style.border_1().border_color(focus))
-            .child(mark)
+            .child(icon_at(mark, px(15.), look.text_2))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(relative(0.6))
+                    .truncate()
+                    .text_color(look.text)
+                    .child(name),
+            )
+            // Opened, the whole goal stands above.
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .line_height(relative(1.45))
-                    .when(open, |text| text.py(look.space(9.)))
-                    .when(!open, |text| text.truncate())
-                    .child(shown.text.clone()),
+                    .truncate()
+                    .when(!open, |words| words.child(line)),
             )
-            .children(end.map(|end| {
+            .children(shown.used.clone().map(|used| {
                 div()
                     .flex_none()
-                    .text_size(look.size(12.))
-                    .text_color(look.text_3)
-                    .child(end)
+                    .min_w(px(28.))
+                    .text_right()
+                    .text_size(look.size(12.5))
+                    .child(used)
             }))
-            .child(crate::icons::icon_at(
-                if open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                px(14.),
-                look.text_3,
-            ))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.goal_open = !this.goal_open;
                 cx.notify();
             }));
-        let answers = self.goal_answers(&shown, cx);
-        let beside = said.is_none();
-        let (right, under) = if beside {
-            (answers, Vec::new())
-        } else {
-            (Vec::new(), answers)
-        };
-        let has_right = !right.is_empty();
         Some(
             div()
                 .w_full()
+                .when(open, |slot| slot.child(self.goal_more(&shown, look)))
                 .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .child(head)
-                        .when(has_right, |row| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .px(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .children(right),
-                            )
-                        }),
+                    div().w_full().flex().items_center().child(head).child(
+                        div()
+                            .flex_none()
+                            .pl(px(8.))
+                            .pr(px(5.))
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(self.goal_buttons(&shown, look, cx)),
+                    ),
                 )
-                .when(open, |slot| slot.child(self.goal_more(&shown, look, cx)))
-                .children(said.map(|said| {
-                    div()
-                        .pl(px(39.))
-                        .pr(px(6.))
-                        .pb(look.space(7.))
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x(px(12.))
-                        .gap_y(px(6.))
-                        .child(
-                            div()
-                                .id("goal says")
-                                .role(Role::Status)
-                                .named(said.clone())
-                                .flex_1()
-                                .min_w(px(220.))
-                                .max_h(look.size(13. * 1.45 * 6.))
-                                .overflow_y_scroll()
-                                .line_height(relative(1.45))
-                                .text_color(look.text_2)
-                                .child(said),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .children(under),
-                        )
-                })),
+                .into_any_element(),
         )
     }
 
-    /// The buttons that answer what was said about the goal.
-    fn goal_answers(&self, shown: &Shown, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let go_on = |cx: &mut Context<Self>| {
-            button("goal on", tr!("Continue"), cx)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.desk.go_on(now_ms());
-                    this.chat.update(cx, |chat, cx| chat.go_to_end(cx));
-                    this.settle(cx);
-                    cx.notify();
-                }))
-                .into_any_element()
+    fn goal_buttons(&self, shown: &Shown, look: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let size = look.space(28.);
+        let small = |id: &'static str, name: &'static str, label: &'static str, cx: &App| {
+            icon_button(id, name, label, cx).size(size)
         };
-        let close = |label: &'static str, cx: &mut Context<Self>| {
-            icon_button("goal close", "x", label, cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.answer_goal(false, cx)))
-                .into_any_element()
-        };
-        match (&shown.word, shown.stand) {
-            (Some(Word::Reached(_) | Word::Passes), _) => vec![
+        if matches!(shown.word, Some(Word::Reached(_) | Word::Passes)) {
+            return vec![
                 button("goal yes", tr!("Confirm"), cx)
+                    .h(size)
                     .on_click(cx.listener(|this, _, _, cx| this.answer_goal(true, cx)))
                     .into_any_element(),
                 quiet("goal no", tr!("Not yet"), cx)
                     .on_click(cx.listener(|this, _, _, cx| this.answer_goal(false, cx)))
                     .into_any_element(),
-            ],
-            (Some(Word::Asks(_)), _) => vec![close(tr!("Dismiss"), cx)],
-            (Some(Word::Left(_) | Word::Stopped(_)), _) => {
-                vec![go_on(cx), close(tr!("Dismiss"), cx)]
-            }
-            (None, Stand::Waits | Stand::Paused) => vec![go_on(cx)],
-            (None, Stand::Reached) => vec![
-                icon_button("goal close", "x", tr!("Remove goal"), cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.remove_goal(cx)))
+            ];
+        }
+        match shown.stand {
+            Stand::Working => vec![
+                small("goal pause", "pause", tr!("Pause goal"), cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.desk.pause_goal();
+                        this.settle(cx);
+                        cx.notify();
+                    }))
                     .into_any_element(),
             ],
-            (None, Stand::Working) => Vec::new(),
+            Stand::Reached => vec![
+                small("goal close", "x", tr!("Remove goal"), cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.remove_goal(false, cx)))
+                    .into_any_element(),
+            ],
+            Stand::Waits | Stand::Paused => {
+                let mut all = vec![
+                    small("goal remove", "trash", tr!("Remove goal"), cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.remove_goal(true, cx)))
+                        .into_any_element(),
+                ];
+                if shown.goes {
+                    let on = small("goal on", "play", tr!("Continue goal"), cx);
+                    let on = on.on_click(cx.listener(|this, _, _, cx| {
+                        this.desk.go_on(now_ms());
+                        this.chat.update(cx, |chat, cx| chat.go_to_end(cx));
+                        this.settle(cx);
+                        cx.notify();
+                    }));
+                    all.push(on.into_any_element());
+                }
+                // While another run works, the goal can only stay as it is written.
+                if !self.desk.is_busy() {
+                    let edit = small("goal edit", "pencil", tr!("Edit goal"), cx);
+                    let edit = edit.on_click(cx.listener(|this, _, window, cx| {
+                        this.write_goal(window, cx);
+                    }));
+                    all.push(edit.into_any_element());
+                }
+                all
+            }
         }
     }
 
@@ -221,15 +195,70 @@ impl Shell {
         cx.notify();
     }
 
-    fn remove_goal(&mut self, cx: &mut Context<Self>) {
+    /// A goal that is not reached can come back.
+    fn remove_goal(&mut self, back: bool, cx: &mut Context<Self>) {
+        let known = self.desk.open().zip(self.desk.goal().map(Aim::of));
         self.goal_open = false;
         self.desk.remove_goal();
+        if let Some((chat, aim)) = known.filter(|_| back) {
+            self.goal_gone = Some(aim);
+            self.say(tr!("Goal removed").into(), Some(Undo::Goal(chat)), cx);
+        }
         self.settle(cx);
         cx.notify();
     }
 
-    /// What the goal used, its checks, and what can be done with it.
-    fn goal_more(&self, shown: &Shown, look: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn can_return_goal(&self, chat: SessionId) -> bool {
+        self.goal_gone.is_some()
+            && self.desk.open() == Some(chat)
+            && self.desk.goal().is_none()
+            && !self.desk.is_busy()
+    }
+
+    pub(super) fn return_goal(&mut self, cx: &mut Context<Self>) {
+        if let Some(aim) = self.goal_gone.take() {
+            self.desk.return_goal(aim);
+            self.settle(cx);
+        }
+    }
+
+    /// What the message "/goal" alone asks for.
+    pub(super) fn show_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.desk.goal().is_some() {
+            self.goal_open = true;
+            cx.notify();
+        } else {
+            self.write_goal(window, cx);
+        }
+    }
+
+    /// The seconds of a goal go on while nothing else happens.
+    pub(super) fn watch_goal(&mut self, cx: &mut Context<Self>) {
+        let ticks =
+            |this: &Self, cx: &App| this.desk.goal_ticks() && this.is_shown("shown.goal", cx);
+        if self.goal_ticks.is_some() || !ticks(self, cx) {
+            return;
+        }
+        self.goal_ticks = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let goes = this.update(cx, |this, cx| {
+                    let goes = ticks(this, cx);
+                    if !goes {
+                        this.goal_ticks = None;
+                    }
+                    cx.notify();
+                    goes
+                });
+                if !goes.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// The whole goal, what was said about it, what it used, and its checks.
+    fn goal_more(&self, shown: &Shown, look: &Theme) -> impl IntoElement + use<> {
         let facts = self.desk.goal_facts(now_ms()).into_iter().map(|fact| {
             div()
                 .flex()
@@ -265,16 +294,33 @@ impl Shell {
                 .child(check.name)
         });
         let checks: Vec<_> = checks.collect();
-        let pauses =
-            shown.stand == Stand::Working || (shown.stand == Stand::Waits && shown.word.is_none());
-        let works = self.desk.is_busy();
+        let words = |id: &'static str, text: String, color: gpui::Hsla| {
+            div()
+                .id(id)
+                .role(Role::Status)
+                .named(text.clone())
+                .max_h(look.size(13. * 1.45 * 6.))
+                .overflow_y_scroll()
+                .line_height(relative(1.45))
+                .text_color(color)
+                .child(text)
+        };
         div()
-            .pl(px(39.))
-            .pr(px(13.))
-            .pb(look.space(9.))
+            .px(px(12.))
+            .pt(look.space(11.))
+            .pb(look.space(10.))
+            .border_b_1()
+            .border_color(look.line)
             .flex()
             .flex_col()
             .gap(look.space(9.))
+            .child(words("goal text", shown.text.clone(), look.text))
+            .children(
+                shown
+                    .word
+                    .as_ref()
+                    .map(|word| words("goal says", word.said(), look.text_2)),
+            )
             .child(
                 div()
                     .flex()
@@ -296,32 +342,6 @@ impl Shell {
                         .children(checks),
                 )
             })
-            .child(
-                div()
-                    .ml(px(-9.))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .when(pauses, |row| {
-                        row.child(quiet("goal pause", tr!("Pause"), cx).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.desk.pause_goal();
-                                this.settle(cx);
-                                cx.notify();
-                            },
-                        )))
-                    })
-                    // While a run works for it, a goal stays as it is.
-                    .when(!works, |row| {
-                        row.child(quiet("goal edit", tr!("Edit"), cx).on_click(
-                            cx.listener(|this, _, window, cx| this.write_goal(window, cx)),
-                        ))
-                        .child(
-                            quiet("goal remove", tr!("Remove"), cx)
-                                .on_click(cx.listener(|this, _, _, cx| this.remove_goal(cx))),
-                        )
-                    }),
-            )
     }
 
     // The dialog
@@ -791,15 +811,5 @@ impl Shell {
         fields
             .1
             .update(cx, |field, cx| field.put("60 min", window, cx));
-    }
-}
-
-fn said(word: &Word) -> String {
-    match word {
-        Word::Reached(text) => tr!("The agent says it is done. {text}", text),
-        Word::Left(text) => tr!("Not done yet. {text}", text),
-        Word::Asks(text) => text.clone(),
-        Word::Passes => tr!("Every check passes.").to_owned(),
-        Word::Stopped(why) => why.clone(),
     }
 }

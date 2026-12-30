@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use std::net::TcpListener;
 use std::sync::mpsc as sync_mpsc;
 
+#[path = "goal_integration.rs"]
+mod goal_integration;
 #[path = "../../tests/support/http.rs"]
 mod http_support;
 #[path = "review_integration.rs"]
@@ -767,11 +769,8 @@ async fn f07a_goal_queue_preserves_entry_identity_and_requires_explicit_funded_c
     assert_eq!(final_goal.iteration, 2);
     assert_eq!(final_goal.lifecycle, argentum_domain::GoalLifecycle::Active);
     let (state, tasks, terminals) = harness.finish().await;
-    assert!(state
-        .goal_accounting_summary
-        .as_deref()
-        .unwrap()
-        .contains("observed tokens 75"));
+    let account = state.goals.now.unwrap().accounting.unwrap();
+    assert_eq!(account.counters.observed_tokens, 75);
     assert_eq!(tasks.iter().filter(|task| task.id == entry).count(), 1);
     assert_eq!(terminals.len(), 2);
 }
@@ -1155,7 +1154,7 @@ impl Server {
                 {
                     Reply::Call(name, arguments) => {
                         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
-                        let frame = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":RunId::new_v4().to_string(),"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]},"finish_reason":"tool_calls"}]});
+                        let frame = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":RunId::new_v4().to_string(),"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":10}});
                         write!(stream, "data: {frame}\n\ndata: [DONE]\n\n").unwrap();
                     }
                     Reply::HeldDelta => {
@@ -1299,6 +1298,10 @@ struct View {
     paused_a: bool,
     switching: bool,
     supervision_active: bool,
+    /// The line of the goal, and the question that waits.
+    goal: String,
+    asks: String,
+    said: String,
 }
 
 struct Harness {
@@ -1414,6 +1417,9 @@ impl Harness {
                         paused_a: state.followups.pause_reason(&target_a).is_some(),
                         switching: state.session_transition,
                         supervision_active: state.followups.has_active_invocation(&target_a),
+                        goal: state.goal_row(100).map(|row| row.text).unwrap_or_default(),
+                        asks: state.question_lines().join("\n"),
+                        said: state.body_lines(100).join("\n"),
                     });
                     Ok(())
                 },
@@ -1443,16 +1449,18 @@ impl Harness {
     }
 
     async fn view(&mut self, predicate: impl Fn(&View) -> bool) -> View {
-        tokio::time::timeout(WATCHDOG, async {
+        let mut last = String::new();
+        let view = tokio::time::timeout(WATCHDOG, async {
             loop {
                 let view = self.views.recv().await.expect("production loop view");
                 if predicate(&view) {
                     break view;
                 }
+                last = format!("{}\n{}\n{}", view.status, view.goal, view.said);
             }
         })
-        .await
-        .expect("controller settlement watchdog")
+        .await;
+        view.unwrap_or_else(|_| panic!("controller settlement watchdog, last view: {last}"))
     }
 
     async fn finish(mut self) -> (TuiState, Vec<Task>, Vec<(RunId, TaskLifecycle)>) {

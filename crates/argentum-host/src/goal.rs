@@ -4,7 +4,10 @@
 //! Goals, as the runtime takes them: one step after the other, in the chat they are for.
 
 use argentum_view::domain::goal_supervision::SupervisionRequest;
-use argentum_view::{desk::ToGoal, goal::Aim};
+use argentum_view::{
+    desk::ToGoal,
+    goal::{Aim, MAX_TEXT},
+};
 
 use super::*;
 
@@ -17,17 +20,29 @@ const LAST_CHECK: u64 = 1_800;
 impl Desk {
     pub(super) async fn goal(self: &Arc<Self>, order: ToGoal, runs: &mut JoinSet<()>) {
         match order {
-            ToGoal::Set { by, chat, aim } => {
+            ToGoal::Set {
+                by,
+                chat,
+                aim,
+                anew,
+            } => {
                 let made = match chat {
                     Some(chat) => self.select(chat).await.map(|()| chat),
                     None => self.new_chat().await,
                 };
                 let (chat, error) = match made {
-                    Ok(made) => (Some(made), self.write_down(&aim).await.err()),
+                    Ok(made) => (Some(made), self.write_down(&aim, anew).await.err()),
                     Err(error) => (chat, Some(error)),
                 };
                 self.say(News::GoalSet { by, chat, error });
             }
+            ToGoal::Tell { chat, what } => match self.select(chat).await {
+                Ok(()) => self.app(what).await,
+                Err(error) => self.say(News::Failed {
+                    order: Box::new(what),
+                    error,
+                }),
+            },
             ToGoal::Work {
                 chat,
                 goal,
@@ -69,9 +84,19 @@ impl Desk {
             .map_err(|error| error.to_string())
     }
 
-    async fn write_down(&self, aim: &Aim) -> Result<(), String> {
+    /// `anew` counts from nothing, so a goal from before goes away first.
+    async fn write_down(&self, aim: &Aim, anew: bool) -> Result<(), String> {
         let words = |error: HostError| error.to_string();
-        let known = self.local.goal_accounting_snapshot().map_err(words)?;
+        // Before the goal the chat has goes away for one that is refused.
+        if aim.text.trim().len() > MAX_TEXT {
+            return Err("goal objective exceeds the byte limit".into());
+        }
+        let mut known = self.local.goal_accounting_snapshot().map_err(words)?;
+        if anew && known.is_some() {
+            let clear = self.local.dispatch(AppCommand::ClearGoal);
+            clear.await.map_err(words)?;
+            known = None;
+        }
         let before = known.as_ref().map(Aim::of);
         let limits = aim.limits(known.as_ref().is_some_and(Aim::had_limits));
         // A goal whose limits were taken away takes no single one before all are set.

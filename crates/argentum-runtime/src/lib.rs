@@ -810,7 +810,7 @@ struct RoundOutcomes {
     results: Vec<ModelToolResult>,
     observations: Vec<argentum_domain::working_context::Observation>,
     settlement: Option<Result<RunCompletion, RuntimeError>>,
-    question: Option<plan::Question>,
+    question: Option<plan::Questions>,
 }
 
 /// Tool ids whose calls only read, so a round may run them at the same time.
@@ -4041,22 +4041,26 @@ impl RuntimeService {
                 supervisor.cancellation.cancel();
                 supervisor.current_run
             });
-        if let Some(run_id) = supervisor_run.flatten() {
-            self.cancel(run_id)?;
-        } else if self
-            .active_session_runs
-            .lock()
-            .map_err(|_| RuntimeError::StateLockPoisoned)?
-            .contains_key(&session_id)
-        {
-            return Err(RuntimeError::GoalRunActive);
-        }
         let mut goal = self
             .store
             .goal(self.project_id, session_id)?
             .ok_or(RuntimeError::GoalMissing)?;
         if goal.lifecycle != GoalLifecycle::Active {
             return Err(RuntimeError::GoalNotResumable);
+        }
+        let session_run = self
+            .active_session_runs
+            .lock()
+            .map_err(|_| RuntimeError::StateLockPoisoned)?
+            .get(&session_id)
+            .copied();
+        if let Some(run_id) = supervisor_run.flatten() {
+            self.cancel(run_id)?;
+        } else if let Some(run_id) = session_run {
+            // The run that works for the goal stops with it. Any other goes on.
+            if self.goal_scope(run_id)?.is_some() {
+                self.cancel(run_id)?;
+            }
         }
         goal.lifecycle = GoalLifecycle::Paused;
         goal.next_action = "Resume the goal when ready".into();
@@ -4097,13 +4101,42 @@ impl RuntimeService {
             .store
             .goal(self.project_id, session_id)?
             .ok_or(RuntimeError::GoalMissing)?;
+        // The owner goes on although it is not known what a request of it used.
+        let unknown = goal
+            .accounting
+            .as_ref()
+            .is_some_and(|account| account.counters.unresolved_tokens > 0);
+        let mut counted = None;
+        if unknown {
+            if expected.is_some_and(|expected| expected.as_ref() != Some(&goal)) {
+                return Err(durable_snapshot_store_error(
+                    StoreError::CommandExecutionSnapshotChanged,
+                ));
+            }
+            if self
+                .store
+                .count_unknown_goal_usage(self.project_id, session_id, goal.id)?
+            {
+                counted = self.store.goal(self.project_id, session_id)?;
+                goal = counted.clone().ok_or(RuntimeError::GoalMissing)?;
+            }
+        }
         if !goal.lifecycle.can_resume() {
-            return Err(RuntimeError::GoalNotResumable);
+            return if counted.is_some() {
+                self.publish_goal_snapshot(session_id)
+            } else {
+                Err(RuntimeError::GoalNotResumable)
+            };
         }
         goal.lifecycle = GoalLifecycle::Active;
         goal.next_action = "Run the next task".into();
         goal.updated_at = now();
         if let Some(expected) = expected {
+            let expected = if counted.is_some() {
+                &counted
+            } else {
+                expected
+            };
             self.store
                 .save_goal_if_current(&goal, expected)
                 .map_err(durable_snapshot_store_error)?;
