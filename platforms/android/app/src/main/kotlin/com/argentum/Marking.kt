@@ -8,12 +8,17 @@ import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.TextToolbar
@@ -33,6 +38,10 @@ private class Catcher(private val real: ClipboardManager) : ClipboardManager by 
 /** The menu over marked words: copy, quote and a question of its own. */
 private class MarkedMenu(private val view: View, private val catcher: Catcher) : TextToolbar {
     private var mode: ActionMode? = null
+
+    /** Something is marked, and Back takes that away first. */
+    var marks by mutableStateOf(false)
+        private set
     private var place = Rect.Zero
     private var copies: (() -> Unit)? = null
     private var all: (() -> Unit)? = null
@@ -43,6 +52,7 @@ private class MarkedMenu(private val view: View, private val catcher: Catcher) :
     override fun hide() {
         mode?.finish()
         mode = null
+        marks = false
     }
 
     override fun showMenu(
@@ -55,6 +65,7 @@ private class MarkedMenu(private val view: View, private val catcher: Catcher) :
         place = rect
         copies = onCopyRequested
         all = onSelectAllRequested
+        marks = true
         val open = mode
         if (open == null) {
             mode = view.startActionMode(Does(), ActionMode.TYPE_FLOATING)
@@ -101,6 +112,7 @@ private class MarkedMenu(private val view: View, private val catcher: Catcher) :
 
         override fun onDestroyActionMode(mode: ActionMode) {
             this@MarkedMenu.mode = null
+            marks = false
         }
 
         override fun onGetContentRect(mode: ActionMode, view: View, area: Area) {
@@ -127,9 +139,11 @@ fun QuoteToolbar(content: @Composable () -> Unit) {
     val real = LocalClipboardManager.current
     val catcher = remember(real) { Catcher(real) }
     val menu = remember(view, catcher) { MarkedMenu(view, catcher) }
+    val focus = LocalFocusManager.current
     CompositionLocalProvider(
         LocalClipboardManager provides catcher,
         LocalTextToolbar provides menu,
         content = content,
     )
+    BackHandler(menu.marks) { focus.clearFocus() }
 }

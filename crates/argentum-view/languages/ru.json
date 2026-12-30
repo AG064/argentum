@@ -1774,6 +1774,8 @@
   "{minutes}m": "{minutes} мин",
   "{minutes}m {seconds}s": "{minutes} мин {seconds} с",
   "{model} is working": "{model} работает",
+  "{model}, stopped": "{model}, остановлено",
+  "{model}, stopped after {time}": "{model}, остановлено через {time}",
   "{month} {day}": "{day} {month}",
   "{month} {day}, {year}": "{day} {month} {year}",
   "{name} (removed)": "{name} (удален)",

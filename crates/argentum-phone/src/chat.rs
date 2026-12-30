@@ -613,23 +613,20 @@ impl Writer<'_> {
         let Some(entry) = desk.entries().get(ix) else {
             return;
         };
+        if turn.is_asking() {
+            return;
+        }
         let last = ix + 1 == desk.entries().len();
         // The button beside the problem already does it.
         let helps = turn.problem.as_ref().and_then(|problem| problem.act) == Some(Act::TryAgain);
         let model = desk.short_name(&entry.profile, &entry.model, false);
-        let model = match (text, turn.seconds) {
-            (None, _) => String::new(),
-            (_, _) if model.is_empty() => model,
-            (_, 0) => model,
-            (_, seconds) => format!("{model}, {}", took(seconds)),
-        };
         let item = Item::Foot {
             copies: text.is_some(),
             reads: self.chat.speaks && text.is_some(),
             reading: self.chat.reading == Some(run),
             again: last && !helps,
             goes_on: desk.can_continue(ix),
-            model,
+            model: turn.foot(&model),
         };
         self.put(format!("{run}:foot"), 0, item);
     }
