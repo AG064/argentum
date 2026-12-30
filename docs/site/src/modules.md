@@ -50,6 +50,23 @@ yes. Removing something and turning something off can be undone.
 | Hooks | Your own commands run before or after a step |
 | Learn from corrections | Tries new instructions on past mistakes before you use them |
 
+## The skills
+
+Argentum brings six of its own. They are there at once, without a download.
+
+| Skill | What the agent does with it |
+| --- | --- |
+| Change review | Reads a change and the code around it, and says whether it can go in |
+| Bug hunt | Makes a bug happen again and finds the cause before it fixes anything |
+| Release notes | Writes what changed since the last release, for your users |
+| Project instructions | Writes `AGENTS.md`, the file that tells agents how your project works |
+| Skill writer | Writes down how you do a kind of task, as a skill |
+| Widget design | Plans a [widget](widgets.md) that answers one question |
+
+The agent uses a skill by itself when a request fits it. To choose one, type `/` at the
+start of a message. The Marketplace also has skills of others. Their files come from GitHub,
+and Argentum compares each with the checksum it knows.
+
 ## Add your own
 
 **Add your own** takes an MCP server by its address or command, and a skill from a folder.

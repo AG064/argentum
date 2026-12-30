@@ -35,7 +35,7 @@ everything that comes from a model, a tool or a web page as untrusted.
 - the provider of the model you chose
 - services and servers that you turned on in the Marketplace
 - websites that you or the agent open, after your yes
-- GitHub, when you press **Check for updates** or get a skill
+- GitHub, when you press **Check for updates** or get a skill that others publish
 - Hugging Face, GitHub and npm, when you download a model, a voice, the engine or a server
 
 There is no telemetry, and nothing is contacted in the background.
