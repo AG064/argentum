@@ -13,10 +13,12 @@ use std::time::Duration;
 
 use argentum_domain::session_work::CARRY_OUT_PLAN;
 use argentum_domain::summary_ask::SummaryAsk;
+#[cfg(test)]
+use argentum_domain::ConversationRole;
 use argentum_domain::{
-    AppCommand, AppEvent, ApprovalRequest, ApprovalScope, ConversationRole,
-    PlatformAuthoritySnapshot, ProviderProfile, RunId, SessionSummary, TaskLifecycle, ToolCallId,
-    ToolResultState, WorkspaceSnapshot,
+    AppCommand, AppEvent, ApprovalRequest, ApprovalScope, PlatformAuthoritySnapshot,
+    ProviderProfile, RunId, SessionSummary, TaskLifecycle, ToolCallId, ToolResultState,
+    WorkspaceSnapshot,
 };
 use crossterm::{
     cursor::Show,
