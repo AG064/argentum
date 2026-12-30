@@ -52,12 +52,14 @@ val sampleArgs: Array<String> =
         emptyArray()
     }
 
+fun abis(property: String): List<String> =
+    (providers.gradleProperty(property).orNull ?: "arm64-v8a,x86_64")
+        .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
 // Debug builds make both ABIs unless -PdebugAbis names fewer, such as x86_64
 // for the emulator tests.
-val debugAbiArgs: Array<String> =
-    (providers.gradleProperty("debugAbis").orNull ?: "arm64-v8a,x86_64")
-        .split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        .flatMap { listOf("-t", it) }.toTypedArray()
+val debugAbis = abis("debugAbis")
+val debugAbiArgs = debugAbis.flatMap { listOf("-t", it) }.toTypedArray()
 
 // -PuiTests=true runs the emulator UI tests on the debug APK. Without it, the
 // instrumentation is the on-device inference evidence suite on the evidence build.
@@ -99,10 +101,8 @@ val buildRustEvidence by tasks.registering(Exec::class) {
 
 // The release APK ships the ABIs in -PreleaseAbis (default arm64-v8a,x86_64).
 // The release workflow passes arm64-v8a so the published APK is arm64 only.
-val releaseAbiArgs: Array<String> =
-    (providers.gradleProperty("releaseAbis").orNull ?: "arm64-v8a,x86_64")
-        .split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        .flatMap { listOf("-t", it) }.toTypedArray()
+val releaseAbis = abis("releaseAbis")
+val releaseAbiArgs = releaseAbis.flatMap { listOf("-t", it) }.toTypedArray()
 
 val buildRustRelease by tasks.registering(Exec::class) {
     workingDir(rootProject.projectDir.resolve("../.."))
@@ -144,9 +144,19 @@ android {
         }
     }
 
+    // Compose brings native code for every kind of phone. Without these filters the APK
+    // would also install on phones that Argentum's own library is not built for.
     buildTypes {
+        getByName("debug") {
+            ndk.abiFilters += debugAbis
+        }
+        getByName("release") {
+            ndk.abiFilters += releaseAbis
+        }
         create("evidence") {
             initWith(getByName("debug"))
+            ndk.abiFilters.clear()
+            ndk.abiFilters += listOf("arm64-v8a", "x86_64")
             isDebuggable = true
             matchingFallbacks += listOf("debug")
         }
