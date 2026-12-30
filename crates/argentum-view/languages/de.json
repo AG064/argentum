@@ -1756,6 +1756,8 @@
   "{minutes}m": "{minutes} min",
   "{minutes}m {seconds}s": "{minutes} min {seconds} s",
   "{model} is working": "{model} arbeitet",
+  "{model}, stopped": "{model}, gestoppt",
+  "{model}, stopped after {time}": "{model}, gestoppt nach {time}",
   "{month} {day}": "{day}. {month}",
   "{month} {day}, {year}": "{day}. {month} {year}",
   "{name} (removed)": "{name} (entfernt)",

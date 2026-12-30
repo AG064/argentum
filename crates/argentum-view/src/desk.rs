@@ -270,6 +270,17 @@ pub struct Skill {
 pub struct Question {
     pub text: String,
     pub choices: Vec<String>,
+    run: RunId,
+}
+
+/// A question as the runtime keeps it in the chat.
+fn written(question: &str, choices: &[String]) -> String {
+    let mut text = question.to_owned();
+    for (ix, choice) in choices.iter().enumerate() {
+        text.push_str(if ix == 0 { "\n\n- " } else { "\n- " });
+        text.push_str(choice);
+    }
+    text
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1024,7 +1035,9 @@ impl Desk {
     ) -> RunId {
         let (run, task) = (Uuid::new_v4(), Uuid::new_v4());
         if let Some(chat) = self.open {
-            self.questions.remove(&chat);
+            if let Some(question) = self.questions.remove(&chat) {
+                self.change(question.run, Change::Heard);
+            }
             self.plans.remove(&chat);
             if let Some(row) = self.rows.iter_mut().find(|row| row.id == chat) {
                 row.updated = now;
@@ -2088,8 +2101,10 @@ impl Desk {
                         Question {
                             text: question.clone(),
                             choices: choices.clone(),
+                            run: *run_id,
                         },
                     );
+                    self.change(*run_id, Change::Asks(written(question, choices)));
                     self.dirty.head = true;
                     self.dirty.list = true;
                 }

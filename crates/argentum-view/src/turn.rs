@@ -184,6 +184,10 @@ pub enum Change {
     /// What a helper answered, or why it could not.
     Answered(Key, String),
     Waiting(bool),
+    /// The run ends with a question to the person.
+    Asks(String),
+    /// They answered it.
+    Heard,
     Ended(Outcome, u32),
 }
 
@@ -212,6 +216,9 @@ pub struct Turn {
     pub left: Option<Vec<Changed>>,
     /// What the run did beyond files, where that can be taken back.
     pub undos: Vec<ActionUndo>,
+    /// The question that stands above the message box. It becomes the answer of the run
+    /// once somebody replied.
+    asks: Option<String>,
     steps: Vec<(Key, Step)>,
 }
 
@@ -301,6 +308,12 @@ impl Turn {
         !matches!(self.phase, Phase::Ended(_))
     }
 
+    /// Whether the run asked something and waits for the reply. There is nothing to do with
+    /// its answer yet.
+    pub const fn is_asking(&self) -> bool {
+        self.asks.is_some()
+    }
+
     /// The place of the answer. While the run works nobody knows which text is the
     /// last, so there is none until it ends.
     pub fn answer(&self) -> Option<usize> {
@@ -310,6 +323,27 @@ impl Turn {
         self.steps.iter().rposition(
             |(_, step)| matches!(step, Step::Said { text, .. } if !text.trim().is_empty()),
         )
+    }
+
+    /// What stands under an answer: who gave it, how long it took, and whether somebody
+    /// stopped it before its end.
+    pub fn foot(&self, model: &str) -> String {
+        let stopped = self.phase == Phase::Ended(Outcome::Stopped);
+        if self.answer().is_none() {
+            // The line above the steps says it where there are steps.
+            return if stopped && self.steps.is_empty() {
+                self.title()
+            } else {
+                String::new()
+            };
+        }
+        match (model, stopped, self.seconds) {
+            ("", true, _) => self.title(),
+            ("", ..) | (_, false, 0) => model.to_owned(),
+            (_, true, 0) => tr!("{model}, stopped", model),
+            (_, true, some) => tr!("{model}, stopped after {time}", model, time = took(some)),
+            (_, false, some) => format!("{model}, {}", took(some)),
+        }
     }
 
     /// What the run does now, or how it went.
@@ -504,6 +538,14 @@ impl Turn {
                 };
             }
             Change::Waiting(_) => {}
+            Change::Asks(question) => self.asks = Some(question),
+            Change::Heard => {
+                if let Some(question) = self.asks.take() {
+                    let key = Key::new("question");
+                    self.apply(Change::Say(key.clone(), question));
+                    self.apply(Change::SayEnded(key));
+                }
+            }
             Change::Ended(result, seconds) => {
                 self.phase = Phase::Ended(result);
                 self.seconds = seconds;
@@ -858,6 +900,27 @@ mod tests {
             before = now;
         }
         assert_eq!(before.len(), 8);
+    }
+
+    #[test]
+    fn a_stopped_answer_does_not_pass_for_a_whole_one() {
+        let after = |changes: Vec<Change>| {
+            let mut turn = Turn::new("Fix it");
+            changes.into_iter().for_each(|change| turn.apply(change));
+            turn.foot("V4.1 Flash")
+        };
+        let says = || Change::Say(key("1/say"), "Half of".into());
+        let ended = Change::Ended;
+        assert_eq!(
+            after(vec![says(), ended(Outcome::Done, 3)]),
+            "V4.1 Flash, 3s"
+        );
+        assert_eq!(
+            after(vec![says(), ended(Outcome::Stopped, 3)]),
+            "V4.1 Flash, stopped after 3s"
+        );
+        assert_eq!(after(vec![ended(Outcome::Stopped, 0)]), "Stopped");
+        assert_eq!(after(vec![ended(Outcome::Failed, 2)]), "");
     }
 
     #[test]

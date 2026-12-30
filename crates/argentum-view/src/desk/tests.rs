@@ -722,8 +722,15 @@ fn a_question_waits_for_the_next_message() {
         1,
         "a waiting message is not the answer"
     );
+    let asked = stage.desk.turn(0).unwrap();
+    assert!(asked.is_asking() && asked.answer().is_none());
     stage.send("A");
     assert_eq!(stage.desk.question(), None);
+    // What was asked stays in the chat, above what was replied.
+    let asked = stage.desk.turn(0).unwrap();
+    let (_, step) = &asked.steps()[asked.answer().unwrap()];
+    assert!(!asked.is_asking());
+    assert!(matches!(step, Step::Said { text, .. } if text == "Which one?\n\n- A\n- B"));
 }
 
 #[test]

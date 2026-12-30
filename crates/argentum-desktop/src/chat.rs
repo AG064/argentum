@@ -1100,7 +1100,9 @@ impl Chat {
             column = column
                 .children(self.changed(row, &turn, cx))
                 .children(self.problem(row, &turn, cx))
-                .child(self.footer(row, &turn, text.map(|(_, text)| text), last, cx));
+                .when(!turn.is_asking(), |column| {
+                    column.child(self.footer(row, &turn, text.map(|(_, text)| text), last, cx))
+                });
         }
         let mut column = whole()
             .max_w(width)
@@ -2450,25 +2452,22 @@ impl Chat {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::GoOn(row)))),
                 )
             })
-            .when(
-                text.is_some() && !self.models[row].short.is_empty() && !in_card,
-                |line| {
-                    let ModelName { short, full } = self.models[row].clone();
-                    let words = match turn.seconds {
-                        0 => short.clone(),
-                        seconds => format!("{short}, {}", took(seconds)).into(),
-                    };
-                    line.child(
-                        div()
-                            .id(("model", ix))
-                            .pl(px(8.))
-                            .text_size(look.size(12.))
-                            .text_color(look.text_3)
-                            .when(full != short, |line| line.tooltip(tip(full)))
-                            .child(words),
-                    )
-                },
-            )
+            .when(!in_card, |line| {
+                let ModelName { short, full } = self.models[row].clone();
+                let words = turn.foot(&short);
+                if words.is_empty() {
+                    return line;
+                }
+                line.child(
+                    div()
+                        .id(("model", ix))
+                        .pl(px(8.))
+                        .text_size(look.size(12.))
+                        .text_color(look.text_3)
+                        .when(full != short, |line| line.tooltip(tip(full)))
+                        .child(words),
+                )
+            })
     }
 }
 
