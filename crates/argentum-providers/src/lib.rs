@@ -9459,9 +9459,9 @@ Connection: close
             let plain = count(&request);
             request.prompt_images = vec![large_picture(), large_picture()];
             let with = count(&request);
-            assert!(with.fits, "{id}: {}", with.accounted_input);
+            assert!(with.fits, "{id}");
             let more = with.accounted_input - plain.accounted_input;
-            assert!((8_536..8_800).contains(&more), "{id}: {more}");
+            assert!((8_536..8_800).contains(&more), "{id}");
             // The whole body is still accounted for, byte by byte.
             assert!(with.wire_bytes() > Some(1_000_000), "{id}");
             assert_eq!(with.pictures().tokens, 8_536, "{id}");
