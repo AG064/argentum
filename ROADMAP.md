@@ -411,26 +411,44 @@ A new interface on every platform, and more control over how a chat works. This 
 - [ ] Guides and pictures of the new interface.
 - [ ] A new product video.
 
-## After 0.2.0
+## In 0.2.1
+
+- **As many folders as you want:** chats in different folders work at the same time, and one
+  project or chat can use more than one folder.
+- **Audio, video and other files:** sent to the model as they are, where the model and its
+  provider take them.
+- **Linux like Windows:** voice, computer use, local models, code checks, MCP servers that
+  run on the computer, limits for commands, supplemental Rust checks and installing updates
+  from the app.
+- **For every project or for one:** each MCP server, skill and widget is turned on for all
+  projects or for the folders you choose.
+- **MCP servers with a sign-in:** servers that ask you to sign in on a web page.
+- **Approvals for what was shown:** "This run" and "This chat" allow the action that was
+  shown, and no longer every action of that kind.
+- **The same on every phone:** the Android app checked on more screen sizes, Android
+  versions and system settings in the emulator. Phones that nobody here has stay untested.
+
+## By 0.2.5
+
+- **Browser use:** the agent opens and works in web pages, with the same approvals as other
+  tools.
+- **Subagents:** they build on the helpers of 0.2.0.
+
+## After 0.2.0, without a version yet
 
 - **Checks on the phone:** a way for the agent to run and verify its work on Android, as it
   can on Windows.
 - **The phone as an assistant:** phone use and voice that build toward an assistant you can
   talk to while it works in your apps.
-- **Several folders at once:** chats in different folders that work at the same time.
 
 ## Planned for future builds
 
-- **Computer use on Linux:** Windows and Android have it from 0.1.9.
-- **More folders:** add more than one folder to a project or session.
 - **A local model for Argentum:** a small local model trained for working in
   Argentum. Any training data comes only from use the owner chooses to share,
   and nothing is collected without that choice.
 - **Browser:** a full web browser in the side panel, with normal pages and
   sign-in, in its own profile separate from your usual browser. The Page reader
   shows pages as text until then.
-- **Browser use:** the agent opens and works in web pages, with the same
-  approvals as other tools.
 - **Longer sessions:** sessions that keep working well over many more turns
   before they need compaction.
 - **Saved setups:** presets of model, thinking level, permission profile and
@@ -438,9 +456,7 @@ A new interface on every platform, and more control over how a chat works. This 
   a careful refactorer.
 - **Android:** working with folders on shared storage, and a full shell and
   terminal for the agent, with Termux as one option.
-- **Platforms:** Windows features on Linux (resource limits for
-  commands, supplemental Rust checks, the local model add-on, installing
-  updates from the app). macOS development stopped with 0.1.9.
+- **Platforms:** macOS development stopped with 0.1.9.
 - **Signing:** code-signed Windows releases.
 - **More agent modules:** scheduled tasks, an approval reviewer that only
   suggests and never approves, a timeline of a run, and fork or replay of a
