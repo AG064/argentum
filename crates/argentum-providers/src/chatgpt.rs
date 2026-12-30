@@ -271,7 +271,7 @@ impl ChatGptProvider {
             reasoning_effort(request),
         )
     }
-    pub(super) fn account_request(
+    pub(super) fn count_request(
         profile: &ProviderProfile,
         budget: &argentum_domain::context_budget::ModelBudget,
         request: &ModelRequest,
@@ -1386,7 +1386,7 @@ mod tests {
             requested_output_tokens: 0,
             uncertainty_tokens: 1024,
         };
-        let accounting = ChatGptProvider::account_request(&profile, &budget, &request).unwrap();
+        let accounting = ChatGptProvider::count_request(&profile, &budget, &request).unwrap();
         assert_eq!(accounting.wire_bytes(), Some(bytes.len() as u64));
         assert_eq!(accounting.output_reserve, 128000);
         assert!(ChatGptProvider::wire_body(&request, Some((binding, "wrong_account"))).is_err());
@@ -1521,7 +1521,7 @@ mod tests {
             uncertainty_tokens: 1024,
         };
         assert_eq!(
-            ChatGptProvider::account_request(&profile, &budget, &request)
+            ChatGptProvider::count_request(&profile, &budget, &request)
                 .unwrap()
                 .wire_bytes(),
             Some(wire.len() as u64)
