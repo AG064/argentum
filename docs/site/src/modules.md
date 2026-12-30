@@ -1,7 +1,7 @@
 # Marketplace
 
 The Marketplace has everything that can be added to Argentum: modules, MCP servers,
-skills, models for your own computer, and themes. Open it in the sidebar, or press
+skills, models for your own computer, and themes. Open it in the menu under **Argentum**, or press
 `Ctrl K` and type what you look for.
 
 ![The Marketplace](images/marketplace.webp)

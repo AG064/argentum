@@ -35,6 +35,8 @@ Useful commands inside chat:
 | `/providers`, `/models` | Pick a provider or model |
 | `/new`, `/sessions`, `/resume SESSION_ID` | Start, list or reopen sessions |
 | `/steer TEXT` | Adds your text to the running task at its next step |
+| `/goal TEXT` | Works until something is reached. See [Goals](goals.md) |
+| `/skip` | Leaves a question of the agent to the agent. A number or your own words answer it |
 | `/attach PATH...` | Attaches files to your next message. Ctrl+V or Alt+V attaches copied files and pictures |
 | `/detach [N]` | Removes all attachments, or number N |
 | `/stop` or Esc | Cancels the run and waits for its work to finish |

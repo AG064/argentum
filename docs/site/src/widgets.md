@@ -19,6 +19,9 @@ message box, the side panel, the status bar, the new chat page, and over the win
 menu of a widget does the same with **Move to**, and also refreshes it, shows it in every
 project, or removes it.
 
+Above the message box a widget is one line: the sign for widgets, its title, and the first
+number, such as "Pull requests, 2 waiting for review". A click opens the rest.
+
 **Settings > Appearance > Widgets** lists all of them.
 
 ## What it can do

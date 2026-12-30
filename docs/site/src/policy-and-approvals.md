@@ -41,7 +41,7 @@ exactly what will happen: the whole command, the difference in a file, or the ad
 
 - A changed command, argument or address asks again.
 - The question never takes the keyboard while you type.
-- You can look at another chat first. A chat that waits for you is marked in the sidebar.
+- You can look at another chat first. A chat that waits for you is marked in the list of chats.
 
 ## See and take back what you allowed
 
