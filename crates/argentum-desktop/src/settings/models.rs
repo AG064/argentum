@@ -8,6 +8,7 @@ use argentum_view::{
     domain::{AppCommand, DEFAULT_PROVIDER_ID, ProviderPresetSummary, ProviderProfile},
     forms::{Form, shown_tokens},
     jobs::{Job, LocalModel, SignIn, Speed, Start},
+    known::set_compact_point,
     market::{ENGINE, Kind as MarketKind, size},
     settings::{Place, Unit},
 };
@@ -54,8 +55,73 @@ impl Settings {
         let mut sections = Vec::new();
         sections.extend(self.group(Place::Models, said!("For each task"), Vec::new(), cx));
         sections.push(self.section(tr!("Providers"), providers, cx));
-        sections.extend(self.group(Place::Models, said!("Chats"), Vec::new(), cx));
+        let points = self.compact_points(cx);
+        sections.extend(self.group(Place::Models, said!("Chats"), points, cx));
         sections
+    }
+
+    /// The models whose chats are summarized at a percentage of their own, and a way to
+    /// give one to another.
+    fn compact_points(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = Vec::new();
+        for (model, short, percent) in self.known.compact_points() {
+            let label = SharedString::from(tr!("With {model} at", model = short));
+            let key = Key::CompactAt(model.clone().into());
+            let shown = Unit::Percent.show(i64::from(percent));
+            let value = self.text_value(
+                key.clone(),
+                &label,
+                shown.into(),
+                false,
+                Stands::Number(px(72.)),
+                cx,
+            );
+            let remove = tr!("Remove {label}", label = short);
+            let id = format!("no compact {model}");
+            let bin = self.bin(id, remove, cx, move |this, _, cx| {
+                if let Some(command) = set_compact_point(&model, None) {
+                    this.command(command, cx);
+                }
+            });
+            let control = div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(value)
+                .child(bin);
+            rows.push(self.with_refusal(&key, row(name(label, None, cx), control, cx), cx));
+        }
+        let others: Vec<Choice> = self
+            .known
+            .without_compact_point()
+            .map(|(value, name, provider)| Choice {
+                value: value.into(),
+                label: name.to_owned().into(),
+                detail: provider.to_owned().into(),
+            })
+            .collect();
+        if !others.is_empty() {
+            let label = if rows.is_empty() {
+                tr!("With one model at")
+            } else {
+                tr!("With another model at")
+            };
+            let choose = self.pick(
+                Key::CompactWith,
+                label,
+                tr!("Choose a model"),
+                (false, "".into()),
+                others,
+                cx,
+                |this, model, cx| {
+                    if let Some(command) = this.known.start_compact_point(&model) {
+                        this.command(command, cx);
+                    }
+                },
+            );
+            rows.push(row(name(label, None, cx), choose, cx).into_any_element());
+        }
+        rows
     }
 
     /// Every provider but this computer, which has a page of its own.

@@ -569,6 +569,7 @@ fn in_order(order: &Order) -> bool {
                     | AppCommand::SetModuleSetting { .. }
                     | AppCommand::SetLocalPreset { .. }
                     | AppCommand::SaveLimits { .. }
+                    | AppCommand::SetCompactAt { .. }
                     | AppCommand::SaveUsageSettings { .. }
                     | AppCommand::SaveModelTiers { .. }
                     | AppCommand::SetPlanFirst { .. }
@@ -596,6 +597,7 @@ fn in_order(order: &Order) -> bool {
                     | AppCommand::SetSessionArchived { .. }
                     | AppCommand::ForkSession { .. }
                     | AppCommand::KeepFromModel { .. }
+                    | AppCommand::TakeBackSummary { .. }
                     | AppCommand::SaveDrafts { .. }
                     | AppCommand::PauseGoal
                     | AppCommand::ResumeGoal

@@ -6,8 +6,10 @@
 use std::collections::HashMap;
 
 use argentum_domain::{
-    context_summary::{CompactionResult, CompactionStatus},
-    session_work::{CompactionMark, RequestWork, RunWork, SessionWork, WorkKind, WorkPiece},
+    context_summary::{CompactionResult, CompactionStatus, SummaryNarrative},
+    session_work::{
+        CompactionMark, RequestWork, RunWork, SessionWork, SummarizedPart, WorkKind, WorkPiece,
+    },
     AppEvent, ApprovalId, RunId, SessionId,
 };
 use argentum_store::{SessionEventWindow, StoredEventRecord};
@@ -181,6 +183,7 @@ impl RuntimeService {
         &self,
         session_id: SessionId,
         run_id: Option<RunId>,
+        before: Option<RunId>,
         result: &CompactionResult,
     ) {
         if result.status != CompactionStatus::Success {
@@ -203,12 +206,47 @@ impl RuntimeService {
             id: checkpoint.id,
             session_id,
             run_id,
+            before,
             created_at: OffsetDateTime::now_utc(),
             before_tokens: tokens(&result.before),
             after_tokens: tokens(&result.after),
             summary: (&checkpoint.narrative).into(),
+            part: None,
+            in_use: false,
+            until: None,
         };
+        self.keep_mark(mark);
+    }
+
+    /// The same for a summary of the messages from one on.
+    pub(super) fn mark_part(
+        &self,
+        session_id: SessionId,
+        result: &CompactionResult,
+        narrative: &SummaryNarrative,
+        part: SummarizedPart,
+    ) {
+        let Some(id) = result.checkpoint_id else {
+            return;
+        };
+        self.keep_mark(CompactionMark {
+            id,
+            session_id,
+            run_id: None,
+            before: None,
+            created_at: OffsetDateTime::now_utc(),
+            before_tokens: result.before.as_ref().map(|side| side.accounted_input),
+            after_tokens: result.after.as_ref().map(|side| side.accounted_input),
+            summary: narrative.into(),
+            part: Some(part),
+            in_use: false,
+            until: None,
+        });
+    }
+
+    fn keep_mark(&self, mut mark: CompactionMark) {
         if self.store.record_compaction(self.project_id, &mark).is_ok() {
+            mark.in_use = true;
             self.publish_transient(AppEvent::SessionCompacted(Box::new(mark)));
         }
     }

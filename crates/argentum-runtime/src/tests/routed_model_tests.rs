@@ -167,7 +167,10 @@ async fn the_steps_of_one_run_can_use_two_models() {
     asked.lock().unwrap().clear();
     // Whether the summary is a good one is not the question here.
     let _ = runtime
-        .dispatch(AppCommand::CompactContext { deactivate: false })
+        .dispatch(AppCommand::CompactContext {
+            deactivate: false,
+            ask: Default::default(),
+        })
         .await;
     assert_eq!(
         asked.lock().unwrap().first().map(String::as_str),

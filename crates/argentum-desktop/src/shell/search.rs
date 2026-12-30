@@ -182,8 +182,7 @@ impl Shell {
             }
             Deed::SumUp => {
                 self.back_to_chat(window, cx);
-                self.desk.sum_up();
-                self.settle(cx);
+                self.ask_to_sum(SummaryPart::Older, window, cx);
             }
             Deed::GoOn => {
                 self.back_to_chat(window, cx);

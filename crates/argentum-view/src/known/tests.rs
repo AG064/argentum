@@ -54,6 +54,7 @@ fn known() -> (Known, Book) {
             tool_limits: ToolLimitOverrides::default(),
             command_line: ToolLimitOverrides::default(),
             run_budget: RunBudget::default(),
+            compact_at: Vec::new(),
             can_save_tool_limits: true,
         },
         AppEvent::UsageSettingsLoaded {
@@ -200,6 +201,7 @@ fn a_refused_change_goes_back_to_what_is_stored() {
         tool_limits: ToolLimitOverrides::default(),
         command_line: ToolLimitOverrides::default(),
         run_budget: RunBudget::default(),
+        compact_at: Vec::new(),
         can_save_tool_limits: true,
     });
     assert_eq!(took, VALUES);
@@ -542,4 +544,66 @@ fn a_new_project_has_nothing_to_take_back() {
     for page in Place::PAGES {
         assert!(!book.is_changed(page), "{page:?}");
     }
+}
+
+#[test]
+fn one_model_gets_a_percentage_of_its_own() {
+    let (mut known, _) = known();
+    let provider = |id: &str, model: &str| Provider {
+        id: id.into(),
+        name: id.to_uppercase(),
+        models: vec![Choice {
+            id: model.into(),
+            name: model.to_uppercase(),
+            picked: false,
+            free: false,
+            pictures: false,
+            window: None,
+        }],
+        mark: None,
+        selected: false,
+        local: false,
+        trouble: None,
+    };
+    known.providers = vec![provider("one", "alpha"), provider("two", "vendor/beta")];
+    let free = |known: &Known| -> Vec<String> {
+        let models = known.without_compact_point();
+        models.map(|(value, ..)| value).collect()
+    };
+    assert_eq!(free(&known), ["one/alpha", "two/vendor/beta"]);
+    let own = |command: Option<AppCommand>| match command {
+        Some(AppCommand::SetCompactAt {
+            profile_id,
+            model,
+            percent,
+        }) => (profile_id, model, percent),
+        other => panic!("{other:?}"),
+    };
+    // It starts with that of all chats, and a name may hold a slash.
+    let usual = RunBudget::default().compact_percent;
+    let start = own(known.start_compact_point("two/vendor/beta"));
+    assert_eq!(start, ("two".into(), "vendor/beta".into(), Some(usual)));
+
+    known.take(&AppEvent::LimitsLoaded {
+        tool_limits: ToolLimitOverrides::default(),
+        command_line: ToolLimitOverrides::default(),
+        run_budget: RunBudget::default(),
+        compact_at: vec![CompactPoint {
+            profile_id: "two".into(),
+            model: "vendor/beta".into(),
+            percent: 45,
+        }],
+        can_save_tool_limits: true,
+    });
+    assert_eq!(free(&known), ["one/alpha"]);
+    let points: Vec<_> = known.compact_points().collect();
+    assert_eq!(
+        (points.len(), points[0].0.as_str(), points[0].2),
+        (1, "two/vendor/beta", 45)
+    );
+
+    let read = |text| Known::read_compact_point("two/vendor/beta", text);
+    assert_eq!(own(read("60%").unwrap()).2, Some(60));
+    assert_eq!(own(read("60").unwrap()).2, Some(60));
+    assert!(read("5").is_err() && read("all").is_err());
 }

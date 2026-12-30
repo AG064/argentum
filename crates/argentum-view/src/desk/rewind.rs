@@ -167,7 +167,7 @@ impl Desk {
     }
 
     /// Whether this message was written in this chat, and not in the one it goes on from.
-    fn is_own(&self, ix: usize) -> bool {
+    pub(super) fn is_own(&self, ix: usize) -> bool {
         self.entries
             .get(ix)
             .is_some_and(|entry| entry.message.is_some() && !entry.lost && !entry.inherited)
@@ -408,20 +408,25 @@ impl Desk {
         };
         if changed {
             self.dirty.head = true;
-            self.rewinding.changes = true;
-            if self.is_measured(session_id) {
-                let took = self.meter().map(|(used, _)| used);
-                let next = self.side.context().and_then(|next| next.as_ref().ok());
-                if let (Some(took), Some(next)) = (took, next) {
-                    let known = (took, next.used.max(1));
-                    self.rewinding.unmeasured.insert(session_id, known);
-                }
-            }
+            self.holds_other(session_id);
             self.out.push(Order::App(AppCommand::KeepFromModel {
                 session_id,
                 run_id,
                 left_out,
             }));
+        }
+    }
+
+    /// The next request of the chat holds something else than the last one did.
+    pub(super) fn holds_other(&mut self, session_id: SessionId) {
+        self.rewinding.changes = true;
+        if self.is_measured(session_id) {
+            let took = self.meter().map(|(used, _)| used);
+            let next = self.side.context().and_then(|next| next.as_ref().ok());
+            if let (Some(took), Some(next)) = (took, next) {
+                let known = (took, next.used.max(1));
+                self.rewinding.unmeasured.insert(session_id, known);
+            }
         }
     }
 
@@ -533,7 +538,9 @@ impl Desk {
         match order {
             AppCommand::ForkSession { .. } => self.rewinding.from = None,
             // What is on screen was only a guess.
-            AppCommand::KeepFromModel { .. } => self.read_again(),
+            AppCommand::KeepFromModel { .. } | AppCommand::TakeBackSummary { .. } => {
+                self.read_again();
+            }
             AppCommand::BringBack { .. } => self.side.set_back(None),
             _ => {}
         }

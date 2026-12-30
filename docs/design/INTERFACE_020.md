@@ -120,6 +120,7 @@ three bars, and Argentum itself is the logo.
 | download | Save to a file | refresh | Load or try again |
 | layout-dashboard | Widgets | arrow-right-left | Web requests; move to another place |
 | git-merge | Bring changes into the project | code | Code checks |
+| fold-vertical | One summary for messages | ellipsis | More for this |
 
 `scripts/validate-icon-system.ps1` checks that every icon is recorded, unchanged and used.
 
@@ -214,7 +215,7 @@ Each has a place:
 | Message box | 20 | Send, stop, drafts, attachments, skills, model, thinking, mode, voice |
 | Above the message box | 12 | Waiting messages, steering a run, limits, approvals |
 | Goal | 11 | Set, limits, what counts as done, pause, work until the checks pass, confirm, report |
-| Conversation | 15 | Copy, quote, ask on the side, send again, read aloud, older messages, latest message, tables |
+| Conversation | 19 | Copy, quote, ask on the side, send again, read aloud, older messages, latest message, tables, summarize up to or from a message, undo a summary, hide a message from the model |
 | Panel, Work | 6 | Plan, time, steps, requests and cost of a run |
 | Panel, Changes | 7 | Differences, restore, recovery, Git |
 | Panel, Files | 3 | Browse and preview |

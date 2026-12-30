@@ -191,7 +191,7 @@ private fun Own(line: ChatLine, own: Item.Own) {
             }
             if (own.text.isNotEmpty()) Say(own.text, look.body)
         }
-        if (own.copies || own.rewrites || own.before != null) {
+        if (own.copies || own.rewrites || own.more || own.before != null) {
             DisableSelection {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     own.before?.let { words ->
@@ -203,6 +203,11 @@ private fun Own(line: ChatLine, own: Item.Own) {
                     if (own.rewrites) {
                         Small("pencil", Screen.say("edit")) {
                             Core.act("rewrite", "run" to line.run)
+                        }
+                    }
+                    if (own.more) {
+                        Small("ellipsis", Screen.say("message-menu")) {
+                            Core.act("more", "run" to line.run)
                         }
                     }
                 }
@@ -306,6 +311,7 @@ private fun StepLine(
     time: String = "",
     open: Boolean? = null,
     mono: Boolean = false,
+    lines: Int = 1,
     press: (() -> Unit)? = null,
 ) {
     val look = LocalLook.current
@@ -321,13 +327,14 @@ private fun StepLine(
                         Modifier.press(open = open, does = press)
                     },
                 )
-                .heightIn(min = if (press == null) 34.dp else TOUCH),
+                .heightIn(min = if (press == null) 34.dp else TOUCH)
+                .padding(vertical = if (lines > 1) 6.dp else 0.dp),
             Arrangement.spacedBy(10.dp),
             Alignment.CenterVertically,
         ) {
             Icon(icon, look.text3, 17.dp)
             val style = if (mono) look.mono.copy(color = look.text2) else look.type(15f, look.text2)
-            Say(name, style, Modifier.weight(1f, false), 1)
+            Say(name, style, Modifier.weight(1f, false), lines)
             if (detail.isNotEmpty()) Say(detail, look.note, Modifier.weight(1f), 1)
             if (detail.isEmpty()) Spacer(Modifier.weight(0.001f))
             ending?.let {
@@ -615,7 +622,18 @@ private fun FromLine(from: Item.From) {
 private fun SummedUp(line: ChatLine, mark: Item.Mark) {
     val look = LocalLook.current
     Column(Modifier.animateContentSize()) {
-        StepLine("align-left", mark.line, "", null, open = mark.open) { fold(line) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f, mark.undoes)) {
+                StepLine("fold-vertical", mark.line, "", null, open = mark.open, lines = 3) {
+                    fold(line)
+                }
+            }
+            if (mark.undoes) {
+                PushButton(Screen.say("undo"), Tone.Quiet) {
+                    Core.act("take-back", "id" to mark.id)
+                }
+            }
+        }
         if (!mark.open) return@Column
         val shape = look.corner(12f)
         Column(

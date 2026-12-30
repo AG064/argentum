@@ -80,6 +80,7 @@ mod run_outcomes;
 mod run_places;
 mod session_forks;
 mod session_work;
+mod summarized_parts;
 pub use history::{HistoryMessage, HistoryPage};
 pub use message_attachments::StoredAttachment;
 pub use review::{ReviewCursor, ReviewRecord, ReviewRun, ReviewRuns};
@@ -106,6 +107,7 @@ pub use command_identity::{
 pub use context_summary::{ContextCommitToken, SummarySnapshot};
 pub use devices::PairedDeviceRecord;
 pub use recovery::{StartupRecovery, StoreHostOwner};
+pub use summarized_parts::{NewPart, MAX_PART_TEXT_BYTES};
 pub use working_context::{ContextSource, ContextSourceWindow, CoveredSpan, UncoveredPick};
 
 #[derive(Debug, Error)]
@@ -4401,6 +4403,7 @@ impl Store {
         agent_hooks::migrate(&additive)?;
         compaction_marks::migrate(&additive)?;
         run_places::migrate(&additive)?;
+        summarized_parts::migrate(&additive)?;
         plans::migrate(&additive)?;
         recaps::migrate(&additive)?;
         undos::migrate(&additive)?;
@@ -6668,7 +6671,7 @@ mod tests {
         // messages are a table with an index by session, and so are the runs that were
         // taken back or are kept from the model. The widgets are one table. The worktrees
         // of chats are one, and where new chats work another.
-        assert_eq!((tables, indexes), (62, 35));
+        assert_eq!((tables, indexes), (66, 37));
         let store = Store::open(&database).expect("reopened store");
         let connection = store.connection.lock().expect("connection");
         let reopened: String = connection

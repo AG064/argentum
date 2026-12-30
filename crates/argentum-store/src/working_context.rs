@@ -66,6 +66,14 @@ pub enum ContextSource {
         text: String,
         complete: bool,
     },
+    /// One text for several messages, see [`super::summarized_parts`].
+    Summary {
+        session_id: SessionId,
+        id: uuid::Uuid,
+        /// The run of the last message it stands for.
+        last_run: RunId,
+        text: String,
+    },
     Unavailable {
         reason: &'static str,
         source: String,
@@ -97,6 +105,7 @@ impl ContextSource {
                     }
                 ),
             ),
+            Self::Summary { session_id, id, .. } => (*session_id, format!("{id}:0:part")),
             Self::Unavailable { source, .. } => return source.clone(),
         };
         if own == session {
@@ -126,6 +135,18 @@ impl std::fmt::Debug for ContextSource {
                 .field("role", role)
                 .field("text_bytes", &text.len())
                 .field("complete", complete)
+                .finish(),
+            Self::Summary {
+                session_id,
+                id,
+                last_run,
+                text,
+            } => formatter
+                .debug_struct("Summary")
+                .field("session_id", session_id)
+                .field("id", id)
+                .field("last_run", last_run)
+                .field("text_bytes", &text.len())
                 .finish(),
             Self::Unavailable { reason, source } => formatter
                 .debug_struct("Unavailable")
@@ -992,6 +1013,8 @@ impl Store {
             JOIN conversation_messages c ON c.id = r.user_message_id
             WHERE r.project_id = ?1 AND r.session_id = ?2 AND (?3 IS NULL OR r.run_id <> ?3) AND",
             super::run_places::for_model!("r.run_id"),
+            "AND",
+            super::summarized_parts::not_in_part!("r.run_id"),
             "UNION ALL
             SELECT c.rowid, 0, CASE c.role WHEN 'user' THEN 'user' WHEN 'assistant' THEN 'assistant' ELSE 'invalid' END,
                 CASE WHEN length(CAST(c.run_id AS BLOB)) = 36 THEN c.run_id ELSE '' END,
@@ -1000,7 +1023,14 @@ impl Store {
             FROM conversation_messages c
             WHERE c.project_id = ?1 AND c.session_id = ?2 AND (?3 IS NULL OR c.run_id <> ?3)
             AND NOT EXISTS(SELECT 1 FROM context_runs r WHERE r.run_id = c.run_id) AND",
-            super::run_places::for_model!("c.run_id")
+            super::run_places::for_model!("c.run_id"),
+            "AND",
+            super::summarized_parts::not_in_part!("c.run_id"),
+            "UNION ALL
+            SELECT (SELECT MIN(c.rowid) FROM conversation_messages c WHERE c.run_id = p.last_run),
+                0, 'part', p.last_run, 'complete', '', p.id, 1
+            FROM shown_parts p
+            WHERE p.project_id = ?1 AND p.session_id = ?2 AND (?3 IS NULL OR p.last_run <> ?3)"
         );
         let total_sources: u64 = connection.query_row(
             &format!("SELECT COUNT(*) FROM ({source_sql})"),
@@ -1136,6 +1166,13 @@ impl Store {
                     params![run, ordinal, room as i64],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?
+                } else if kind == "part" {
+                    connection.query_row(
+                    "SELECT length(CAST(text AS BLOB)), CASE WHEN length(CAST(text AS BLOB)) <= ?2 THEN text END
+                     FROM summarized_parts WHERE id = ?1",
+                    params![source_id, room as i64],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?
                 } else {
                     connection.query_row(
                     "SELECT length(CAST(text AS BLOB)), CASE WHEN length(CAST(text AS BLOB)) <= ?4 THEN text END
@@ -1170,6 +1207,17 @@ impl Store {
                             reason: "invalid_context_group",
                             source: source_key,
                         },
+                    }
+                } else if kind == "part" {
+                    ContextSource::Summary {
+                        session_id,
+                        id: source_id.parse().map_err(|_| {
+                            StoreError::InvalidRecord("a summary identity is invalid".into())
+                        })?,
+                        last_run: run.parse().map_err(|_| {
+                            StoreError::InvalidRecord("a run identity is invalid".into())
+                        })?,
+                        text: body,
                     }
                 } else {
                     let run_id = run.parse().map_err(|_| {

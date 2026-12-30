@@ -5,8 +5,9 @@
 //! A checkpoint holds only the newest summary. These records keep every place,
 //! so the chat can show them for as long as the session is there.
 
-use argentum_domain::{session_work::CompactionMark, ProjectId, SessionId};
-use rusqlite::{params, Connection};
+use argentum_domain::{session_work::CompactionMark, ProjectId, RunId, SessionId};
+use rusqlite::{params, Connection, OptionalExtension};
+use uuid::Uuid;
 
 use super::{Store, StoreError};
 
@@ -25,6 +26,17 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
             ON session_compactions(session_id, created_at);",
     )?;
     Ok(())
+}
+
+impl super::Store {
+    /// The summaries of a session, oldest first.
+    pub fn summaries(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+    ) -> Result<Vec<CompactionMark>, StoreError> {
+        between_on(&*self.reader()?, project, session, i64::MIN, i64::MAX)
+    }
 }
 
 /// The marks made from `from` on and before `until`, in seconds since 1970.
@@ -52,7 +64,126 @@ pub(crate) fn between_on(
             marks.push(mark);
         }
     }
+    if marks.is_empty() {
+        return Ok(marks);
+    }
+    let parts = super::summarized_parts::shown_on(connection, session)?;
+    // The messages of a part that is not read are in the chat as before, so a line that
+    // says something else about them would be wrong.
+    marks.retain(|mark| mark.part.is_none() || parts.contains(&mark.id));
+    let start = start_summary_on(connection, session)?;
+    for mark in &mut marks {
+        mark.in_use = is_read_on(connection, session, mark.id)?;
+        mark.until = match (&mark.part, &start) {
+            _ if !mark.in_use => None,
+            (Some(part), _) => Some(part.last),
+            (None, Some(start)) => run_at_on(connection, start.through)?,
+            (None, None) => None,
+        };
+    }
     Ok(marks)
+}
+
+fn run_at_on(connection: &Connection, place: Option<i64>) -> Result<Option<RunId>, StoreError> {
+    let Some(place) = place else {
+        return Ok(None);
+    };
+    let run = connection
+        .query_row(
+            "SELECT run_id FROM conversation_messages WHERE rowid = ?1",
+            [place],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(run.and_then(|run| run.parse().ok()))
+}
+
+/// Whether the model reads this summary itself, and not another one that took it in.
+pub(crate) fn is_read_on(
+    connection: &Connection,
+    session: SessionId,
+    id: Uuid,
+) -> Result<bool, StoreError> {
+    let start = start_summary_on(connection, session)?;
+    if start.as_ref().is_some_and(|start| start.id == id) {
+        return Ok(true);
+    }
+    Ok(
+        super::summarized_parts::shown_on(connection, session)?.contains(&id)
+            && place_on(connection, &id.to_string())? > start.and_then(|start| start.through),
+    )
+}
+
+/// Whether the model reads this run through a summary.
+pub(crate) fn is_summarized_on(
+    connection: &Connection,
+    session: SessionId,
+    run: RunId,
+) -> Result<bool, StoreError> {
+    let in_part: bool = connection.query_row(
+        concat!("SELECT NOT", super::summarized_parts::not_in_part!("?1")),
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    let start = start_summary_on(connection, session)?;
+    Ok(in_part || place_on(connection, &run.to_string())? <= start.and_then(|start| start.through))
+}
+
+/// The summary of the start of a session that the model reads.
+struct Start {
+    id: Uuid,
+    /// The place of the last message it stands for, if that is one of this session.
+    through: Option<i64>,
+}
+
+fn start_summary_on(
+    connection: &Connection,
+    session: SessionId,
+) -> Result<Option<Start>, StoreError> {
+    let found = connection
+        .query_row(
+            "SELECT payload FROM context_checkpoints WHERE session_id = ?1",
+            [session.to_string()],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(checkpoint) = found.and_then(|text| {
+        serde_json::from_str::<argentum_domain::context_summary::SummaryCheckpoint>(&text).ok()
+    }) else {
+        return Ok(None);
+    };
+    // The name of a source begins with its run, its message or its part. One that a new
+    // session took over names the old session first, and has no place in this one.
+    let last = checkpoint.sources.last();
+    let named = last.and_then(|source| source.identity.split(':').next());
+    Ok(Some(Start {
+        id: checkpoint.id,
+        through: match named {
+            Some(name) => place_on(connection, name)?,
+            None => None,
+        },
+    }))
+}
+
+/// The row of the first message of a run, or of a message, or of the last message of a part.
+fn place_on(connection: &Connection, name: &str) -> Result<Option<i64>, StoreError> {
+    Ok(connection.query_row(
+        "SELECT MIN(rowid) FROM conversation_messages
+         WHERE id = ?1 OR run_id = ?1
+            OR run_id = (SELECT last_run FROM summarized_parts WHERE id = ?1)",
+        [name],
+        |row| row.get(0),
+    )?)
+}
+
+/// Removes the line of a summary that was taken back.
+pub(crate) fn forget_on(connection: &Connection, id: Uuid) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM session_compactions WHERE id = ?1",
+        [id.to_string()],
+    )?;
+    Ok(())
 }
 
 impl Store {
@@ -97,7 +228,6 @@ impl Store {
 mod tests {
     use argentum_domain::session_work::SummaryText;
     use time::OffsetDateTime;
-    use uuid::Uuid;
 
     use super::*;
 
@@ -119,6 +249,7 @@ mod tests {
             id: Uuid::new_v4(),
             session_id: session,
             run_id: None,
+            before: None,
             created_at: OffsetDateTime::from_unix_timestamp(second).unwrap(),
             before_tokens: Some(148_000),
             after_tokens: Some(31_000),
@@ -126,6 +257,9 @@ mod tests {
                 objective: "Make the import fast".into(),
                 ..SummaryText::default()
             },
+            part: None,
+            in_use: false,
+            until: None,
         };
         let marks = [mark(10), mark(20), mark(30)];
         for mark in marks.iter().rev() {

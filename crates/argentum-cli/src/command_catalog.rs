@@ -249,7 +249,7 @@ pub const COMMANDS: &[CommandEntry] = &[
     cmd(
         "core",
         &["compact"],
-        "Compact or deactivate the active session context",
+        "Summarize messages of the active session, take a summary back, or set when it happens",
         Gate::None,
         true,
     ),

@@ -29,7 +29,7 @@ use argentum_domain::{
         WEB_REQUEST, WEB_SEARCH,
     },
     recap::RecapAfter,
-    run_budget::RunBudget,
+    run_budget::{CompactPoint, RunBudget},
     tool_limits::ToolLimitOverrides,
     usage_settings::{StatusBarItem, UsageSettings, UsageSourceReading},
     widgets::KeptWidget,
@@ -45,7 +45,7 @@ use crate::{
     access::Mode,
     desk::{News, Order, Provider},
     jobs::{Devices, Engine, Job, Pairing, Report, SignIn, Speed, Start, Update},
-    settings::{look_change, Book, By, Place, Value, SETTINGS},
+    settings::{find, look_change, Book, By, Place, Value, SETTINGS},
     voice::OwnVoice,
 };
 
@@ -117,6 +117,8 @@ pub struct Known {
     /// Which chats work in a worktree, and whether new ones do.
     pub worktrees: Option<Worktrees>,
     limits: Option<Limits>,
+    /// The models whose chats are summarized at a percentage of their own.
+    compact_at: Vec<CompactPoint>,
     usage: Option<UsageSettings>,
     local: Option<BTreeMap<String, String>>,
     preset: Option<Option<String>>,
@@ -426,6 +428,7 @@ impl Known {
                 tool_limits,
                 command_line,
                 run_budget,
+                compact_at,
                 ..
             } => self.values(|known| {
                 let limits = Limits {
@@ -433,7 +436,8 @@ impl Known {
                     forced: *command_line,
                     run: *run_budget,
                 };
-                put(&mut known.limits, Some(limits))
+                let points = put(&mut known.compact_at, compact_at.clone());
+                put(&mut known.limits, Some(limits)) | points
             }),
             AppEvent::UsageSettingsLoaded { settings } => {
                 self.values(|known| put(&mut known.usage, Some(settings.clone())))
@@ -742,7 +746,9 @@ impl Known {
             AppCommand::SaveModelTiers { .. }
             | AppCommand::SetPlanModel { .. }
             | AppCommand::SetRecapAfter { .. } => AppCommand::LoadModelTiers,
-            AppCommand::SaveLimits { .. } => AppCommand::LoadLimits,
+            AppCommand::SaveLimits { .. } | AppCommand::SetCompactAt { .. } => {
+                AppCommand::LoadLimits
+            }
             AppCommand::SetWorktreesAlways { .. } | AppCommand::RemoveWorktree { .. } => {
                 AppCommand::ListWorktrees
             }
@@ -1389,6 +1395,41 @@ impl Known {
         short_model_name_among(&self.model_name(provider, model), false, others)
     }
 
+    /// The models whose chats are summarized at a percentage of their own: the value of
+    /// each, its short name and its percentage.
+    pub fn compact_points(&self) -> impl Iterator<Item = (String, String, u8)> + '_ {
+        self.compact_at.iter().map(|point| {
+            (
+                choice(&point.profile_id, &point.model),
+                self.short_model_name(&point.profile_id, &point.model),
+                point.percent,
+            )
+        })
+    }
+
+    /// The models that can still get one, as [`Self::models`] gives them.
+    pub fn without_compact_point(&self) -> impl Iterator<Item = (String, &str, &str)> {
+        let has = |value: &str| self.compact_points().any(|(own, _, _)| own == value);
+        self.models("models.compact")
+            .filter(move |(value, _, _)| !has(value))
+    }
+
+    /// Gives a model a percentage of its own. A new one starts with that of all chats.
+    pub fn start_compact_point(&self, model: &str) -> Option<AppCommand> {
+        let usual = self.limits.as_ref()?.run.compact_percent;
+        set_compact_point(model, Some(usual))
+    }
+
+    /// Reads a typed percentage for one model.
+    pub fn read_compact_point(model: &str, text: &str) -> Result<Option<AppCommand>, String> {
+        let setting = find("models.compact").ok_or_else(String::new)?;
+        let value = setting
+            .read(text)
+            .map_err(|refused| refused.why(setting.id))?;
+        let percent = value.amount().and_then(|value| u8::try_from(value).ok());
+        Ok(percent.and_then(|percent| set_compact_point(model, Some(percent))))
+    }
+
     /// The models a setting can use, by their value, with their name and their provider.
     /// A step of the work stays with the provider of the chat.
     pub fn models(&self, id: &str) -> impl Iterator<Item = (String, &str, &str)> {
@@ -1406,6 +1447,16 @@ impl Known {
             })
         })
     }
+}
+
+/// When chats with one model are summarized. None is as with all others.
+pub fn set_compact_point(model: &str, percent: Option<u8>) -> Option<AppCommand> {
+    let (profile_id, model) = model.split_once('/')?;
+    Some(AppCommand::SetCompactAt {
+        profile_id: profile_id.to_owned(),
+        model: model.to_owned(),
+        percent,
+    })
 }
 
 /// Gives a step a model, or takes its own away. The choices are kept as named models,

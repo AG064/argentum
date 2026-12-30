@@ -783,6 +783,7 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::GoBack { .. }
         | AppCommand::BringBack { .. }
         | AppCommand::KeepFromModel { .. }
+        | AppCommand::TakeBackSummary { .. }
         | AppCommand::SetPlanFirst { .. }
         | AppCommand::MakeRecap { .. }
         | AppCommand::CloseRecap { .. }
@@ -912,6 +913,7 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         // Tool limits and the run budget are set on the owner's Limits page.
         | AppCommand::LoadLimits
         | AppCommand::SaveLimits { .. }
+        | AppCommand::SetCompactAt { .. }
         // Prices and the status bar are the owner's settings in the app.
         | AppCommand::LoadUsageSettings
         | AppCommand::SaveUsageSettings { .. }
@@ -965,6 +967,7 @@ fn protected_command_kind(command: &AppCommand) -> Option<&'static str> {
         AppCommand::GoBack { .. } => Some("go_back"),
         AppCommand::BringBack { .. } => Some("bring_back"),
         AppCommand::KeepFromModel { .. } => Some("keep_from_model"),
+        AppCommand::TakeBackSummary { .. } => Some("take_back_summary"),
         AppCommand::SetPlanFirst { .. } => Some("set_plan_first"),
         AppCommand::MakeRecap { .. } => Some("make_recap"),
         AppCommand::CloseRecap { .. } => Some("close_recap"),
@@ -3427,7 +3430,13 @@ mod tests {
             elapsed_seconds: 30,
         }));
         assert!(!jsonl_command_is_permitted(&AppCommand::CompactContext {
-            deactivate: true
+            deactivate: true,
+            ask: argentum_domain::summary_ask::SummaryAsk::default(),
+        }));
+        assert!(!jsonl_command_is_permitted(&AppCommand::SetCompactAt {
+            profile_id: "own".into(),
+            model: "one".into(),
+            percent: Some(50),
         }));
     }
 

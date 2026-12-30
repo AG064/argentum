@@ -9,7 +9,8 @@
 use std::{collections::BTreeMap, fmt, path::PathBuf};
 
 use argentum_domain::{
-    added::AddedState, session_work::SessionWork, FileChangeId, SessionId, SessionModelUsage,
+    added::AddedState, session_work::SessionWork, summary_ask::SummaryAsk, FileChangeId, SessionId,
+    SessionModelUsage,
 };
 
 use crate::{
@@ -188,9 +189,10 @@ pub enum Job {
         chat: Option<SessionId>,
         text: String,
     },
-    /// Sums up the older messages of a chat now.
+    /// Sums up messages of a chat now.
     SumUp {
         chat: SessionId,
+        ask: SummaryAsk,
     },
     /// Writes a chat into a file the owner chose, without saved keys.
     Export {

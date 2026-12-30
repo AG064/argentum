@@ -3034,11 +3034,26 @@ impl RuntimeService {
                 self.publish_context_snapshot();
                 Ok(())
             }
-            AppCommand::CompactContext { deactivate } => {
+            AppCommand::CompactContext { deactivate, ask } => {
                 let session = self.active_session()?;
-                self.compact_context(session, RunId::new_v4(), deactivate)
-                    .await?;
+                Box::pin(self.compact_context_scoped(
+                    session,
+                    RunId::new_v4(),
+                    deactivate,
+                    &ask,
+                    self.shutdown_cancellation.child_token(),
+                    None,
+                ))
+                .await?;
                 self.publish_goal_snapshot(session)?;
+                self.publish_context_snapshot();
+                Ok(())
+            }
+            AppCommand::TakeBackSummary {
+                session_id,
+                summary_id,
+            } => {
+                self.take_back_summary(session_id, summary_id)?;
                 self.publish_context_snapshot();
                 Ok(())
             }
@@ -3519,6 +3534,11 @@ impl RuntimeService {
             } => self.save_limits(tool_limits, run_budget),
             AppCommand::LoadUsageSettings => self.publish_usage_settings(),
             AppCommand::SaveUsageSettings { settings } => self.save_usage_settings(&settings),
+            AppCommand::SetCompactAt {
+                profile_id,
+                model,
+                percent,
+            } => self.set_compact_at(&profile_id, &model, percent),
             AppCommand::SetProviderSpendLimit {
                 profile_id,
                 monthly_tokens,
@@ -6464,12 +6484,13 @@ impl RuntimeService {
                         self.apply_provider_request_validation(&budget,&mut accounting,&request_validation)?;
                     }
                 }
+                let compact_percent = self.compact_percent(&profile)?;
                 // Compaction starts before the window is full, with the free
                 // step: at the owner's percentage, or when the request does not
                 // fit, older tool output is shortened with no model call. When
                 // that is not enough, the model summary below follows.
                 if !accounting.fits
-                    || trim::near_full(&accounting, run_budget.compact_percent)
+                    || trim::near_full(&accounting, compact_percent)
                     || request_near_history_bounds(prepared.request(), bounds)
                 {
                     if let Some((shorter, shortened)) =
@@ -6509,7 +6530,7 @@ impl RuntimeService {
                 let bounds_only = accounting.fits;
                 if !accounting.fits
                     || (!bounds_compaction_failed
-                        && (trim::near_full(&accounting, run_budget.compact_percent)
+                        && (trim::near_full(&accounting, compact_percent)
                             || request_near_history_bounds(prepared.request(), bounds)))
                 {
                   'compaction: {
@@ -6558,7 +6579,9 @@ impl RuntimeService {
                         compaction::CompactionNeed {
                             host_fallback: true,
                             must_fit: !bounds_only,
-                            percent: run_budget.compact_percent,
+                            percent: compact_percent,
+                            note: None,
+                            until: None,
                         },
                     ))
                     .await;
@@ -12202,6 +12225,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             | AppCommand::GoBack { session_id, .. }
             | AppCommand::BringBack { session_id }
             | AppCommand::KeepFromModel { session_id, .. }
+            | AppCommand::TakeBackSummary { session_id, .. }
             | AppCommand::SetPlanFirst { session_id, .. }
             | AppCommand::MakeRecap { session_id, .. }
             | AppCommand::UndoAction { session_id, .. }
@@ -15769,6 +15793,7 @@ mod tests {
     mod routed_model_tests;
     mod session_title_tests;
     mod steering_tests;
+    mod summary_ask_tests;
     mod text_tests;
     mod tool_feedback_tests;
     mod undo_tests;
@@ -21783,6 +21808,7 @@ mod tests {
                     command_line,
                     run_budget,
                     can_save_tool_limits,
+                    ..
                 } => Some((tool_limits, command_line, run_budget, can_save_tool_limits)),
                 _ => None,
             })

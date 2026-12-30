@@ -153,7 +153,7 @@ impl Deed {
             Self::Panel(Tab::Reader) => "globe",
             Self::Panel(Tab::Widgets) => "layout-dashboard",
             Self::Recap => "align-left",
-            Self::SumUp => "archive",
+            Self::SumUp => "fold-vertical",
             Self::GoOn => "git-fork",
             Self::Aside => "message-circle-question",
             Self::Export => "download",
@@ -242,9 +242,7 @@ impl Around<'_> {
                 self.desk.ready() && tab.shown_by().iter().any(|id| self.book.get(id).on())
             }
             Deed::Recap => self.desk.can_recap(),
-            Deed::SumUp => {
-                self.desk.open().is_some() && !self.desk.is_busy() && !self.desk.is_summing()
-            }
+            Deed::SumUp => self.desk.can_sum_up(),
             Deed::Aside => self.desk.can_ask_aside(),
             Deed::Export => self.desk.open().is_some() && !self.desk.entries().is_empty(),
             Deed::GoOn => {

@@ -45,6 +45,7 @@ pub fn allowed_remotely(command: &AppCommand) -> bool {
             | AppCommand::GoBack { .. }
             | AppCommand::BringBack { .. }
             | AppCommand::KeepFromModel { .. }
+            | AppCommand::TakeBackSummary { .. }
             | AppCommand::SetPlanFirst { .. }
             | AppCommand::MakeRecap { .. }
             | AppCommand::CloseRecap { .. }

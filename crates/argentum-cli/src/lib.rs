@@ -2761,6 +2761,7 @@ impl LocalCommandHandle {
                 session,
                 operation,
                 false,
+                &argentum_domain::summary_ask::SummaryAsk::default(),
                 tokio_util::sync::CancellationToken::new(),
                 Some(argentum_domain::goal_accounting::GoalBinding {
                     goal_id,
@@ -2874,17 +2875,34 @@ impl LocalCommandHandle {
             },
         }
     }
-    pub async fn compact_context_with_cancellation(
+    /// Makes one summary the way the owner asked for it.
+    pub async fn summarize(
         &self,
         session: argentum_domain::SessionId,
         operation: argentum_domain::RunId,
-        deactivate: bool,
+        ask: &argentum_domain::summary_ask::SummaryAsk,
         cancellation: tokio_util::sync::CancellationToken,
     ) -> Result<argentum_domain::context_summary::CompactionResult, HostError> {
         Ok(self
             .runtime
-            .compact_context_with_cancellation(session, operation, deactivate, cancellation)
+            .summarize(session, operation, ask, cancellation)
             .await?)
+    }
+    /// Lets the model read the messages of the newest summary again.
+    pub fn take_back_last_summary(
+        &self,
+        session: argentum_domain::SessionId,
+    ) -> Result<argentum_domain::session_work::CompactionMark, HostError> {
+        Ok(self.runtime.take_back_last_summary(session)?)
+    }
+    /// When sessions with the model this one uses are summarized. None is the point of
+    /// the project. Returns the model.
+    pub fn set_compact_at_here(
+        &self,
+        session: argentum_domain::SessionId,
+        percent: Option<u8>,
+    ) -> Result<String, HostError> {
+        Ok(self.runtime.set_compact_at_here(session, percent)?)
     }
     pub fn declare_model_budget(
         &self,
@@ -3295,17 +3313,34 @@ impl InProcessClient {
             .validate_durable_command_scope(command, scope)?)
     }
 
-    pub async fn compact_context_with_cancellation(
+    /// Makes one summary the way the owner asked for it.
+    pub async fn summarize(
         &self,
         session: argentum_domain::SessionId,
         operation: argentum_domain::RunId,
-        deactivate: bool,
+        ask: &argentum_domain::summary_ask::SummaryAsk,
         cancellation: tokio_util::sync::CancellationToken,
     ) -> Result<argentum_domain::context_summary::CompactionResult, HostError> {
         Ok(self
             .runtime
-            .compact_context_with_cancellation(session, operation, deactivate, cancellation)
+            .summarize(session, operation, ask, cancellation)
             .await?)
+    }
+    /// Lets the model read the messages of the newest summary again.
+    pub fn take_back_last_summary(
+        &self,
+        session: argentum_domain::SessionId,
+    ) -> Result<argentum_domain::session_work::CompactionMark, HostError> {
+        Ok(self.runtime.take_back_last_summary(session)?)
+    }
+    /// When sessions with the model this one uses are summarized. None is the point of
+    /// the project. Returns the model.
+    pub fn set_compact_at_here(
+        &self,
+        session: argentum_domain::SessionId,
+        percent: Option<u8>,
+    ) -> Result<String, HostError> {
+        Ok(self.runtime.set_compact_at_here(session, percent)?)
     }
     pub async fn compact_context(
         &self,

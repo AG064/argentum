@@ -38,6 +38,14 @@ pub struct RunBudget {
     pub compact_percent: u8,
 }
 
+/// The percentage of its window at which sessions with one model are summarized.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactPoint {
+    pub profile_id: String,
+    pub model: String,
+    pub percent: u8,
+}
+
 fn default_compact_percent() -> u8 {
     DEFAULT_COMPACT_PERCENT
 }

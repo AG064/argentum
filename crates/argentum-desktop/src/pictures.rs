@@ -551,6 +551,33 @@ fn marks(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     });
 }
 
+/// The menu of a sent message.
+fn message_menu(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.chat().update(cx, |chat, cx| {
+        chat.go_to_end(cx);
+        chat.open_more(1, cx);
+    });
+}
+
+fn asks_to_sum(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.ask_to_sum_at(1, true, window, cx);
+}
+
+fn asks_to_sum_with_note(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    asks_to_sum(shell, window, cx);
+    let note = "The numbers of the measurements, and why the loop was not split.";
+    shell.note_for_test(note, window, cx);
+}
+
+/// A summary of the last messages, which can be undone.
+fn part_summed(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.sum_part_for_picture(1, window, cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
 fn selected(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     first(shell, window, cx);
     shell.chat().update(cx, |chat, cx| chat.select_all(cx));
@@ -1012,6 +1039,9 @@ page!(fonts, Appearance, settings, window, cx, {
 });
 page!(model_list, Models, settings, window, cx, {
     settings.open_for_picture("models.planning", window, cx)
+});
+page!(compact_at, Models, settings, _window, cx, {
+    settings.compact_for_picture(cx)
 });
 page!(picker, YourTheme, settings, window, cx, {
     settings.pick_for_picture(window, cx)
@@ -1651,6 +1681,25 @@ const SCENES: &[Scene] = &[
     scene("goal-done", "argentum", 1., WIDE, goal_done),
     scene("goal-done-light", "silver", 1., WIDE, goal_done),
     scene("goal-dialog", "argentum", 1., WIDE, goal_dialog),
+    scene("message-menu", "argentum", 1., WIDE, message_menu),
+    scene("message-menu-light", "silver", 1.25, WIDE, message_menu),
+    scene("sum-dialog", "argentum", 1., WIDE, asks_to_sum),
+    scene(
+        "sum-dialog-light",
+        "silver",
+        1.25,
+        WIDE,
+        asks_to_sum_with_note,
+    ),
+    scene(
+        "sum-dialog-small",
+        "argentum",
+        2.,
+        (520., 760.),
+        asks_to_sum_with_note,
+    ),
+    scene("part-summed", "argentum", 1., WIDE, part_summed),
+    scene("part-summed-light", "silver", 1.25, WIDE, part_summed),
     scene("goal-limits-light", "silver", 1., WIDE, goal_limits),
     scene("goal-small", "argentum", 1.5, (520., 760.), goal_limits),
     scene("goal-done-small", "argentum", 1.5, (520., 760.), goal_done),
@@ -1675,6 +1724,9 @@ const SCENES: &[Scene] = &[
     scene("scope-dark", "argentum", 1., WIDE, scope),
     scene("models-dark", "argentum", 1., WIDE, models),
     scene("models-light", "silver", 1., WIDE, models),
+    scene("compact-at", "argentum", 1., WIDE, compact_at),
+    scene("compact-at-light", "silver", 1.25, WIDE, compact_at),
+    scene("compact-at-small", "argentum", 2., (520., 760.), compact_at),
     scene("typed-dark", "argentum", 1., WIDE, typed),
     scene("selected-dark", "argentum", 1., WIDE, selected),
     scene("narrow-dark", "argentum", 1., (520., 760.), chat),

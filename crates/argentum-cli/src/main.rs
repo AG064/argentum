@@ -1907,6 +1907,9 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
             deactivate,
             goal_id,
             percent,
+            model_percent,
+            undo,
+            ask,
         } => {
             with_one_shot_host(options.host_config()?, move |host| {
                 Box::pin(async move {
@@ -1915,10 +1918,25 @@ async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
                         println!("{}", serde_json::json!({"compact_percent": percent}));
                         return Ok(());
                     }
+                    let session = host.workspace_snapshot()?.active_session_id.ok_or("no active session")?;
+                    if let Some(percent) = model_percent {
+                        let model = host.local_handle().set_compact_at_here(session, percent)?;
+                        println!("{}", serde_json::json!({"model": model, "compact_percent": percent}));
+                        return Ok(());
+                    }
+                    if undo {
+                        let summary = host.local_handle().take_back_last_summary(session)?;
+                        println!("{}", serde_json::json!({"taken_back": summary.id}));
+                        return Ok(());
+                    }
                     if !deactivate { eprintln!("Context compaction uses the selected model and may consume usage; tools remain disabled. Accounting scope: {}.", goal_id.map_or_else(|| "owner-initiated maintenance outside goal quotas".into(), |id| format!("goal {id}"))); }
                     let outcome = if let Some(goal_id) = goal_id {
-                        host.local_handle().compact_goal_context(host.workspace_snapshot()?.active_session_id.ok_or("no active session")?, argentum_domain::RunId::new_v4(), goal_id).await
-                    } else { host.compact_context(deactivate).await };
+                        host.local_handle().compact_goal_context(session, argentum_domain::RunId::new_v4(), goal_id).await
+                    } else if deactivate {
+                        host.compact_context(true).await
+                    } else {
+                        host.local_handle().summarize(session, argentum_domain::RunId::new_v4(), &ask, tokio_util::sync::CancellationToken::new()).await
+                    };
                     match outcome {
                         Ok(result) => {
                             let mut output = serde_json::to_value(&result)?;
@@ -8252,6 +8270,10 @@ enum Arguments {
         deactivate: bool,
         goal_id: Option<argentum_domain::GoalId>,
         percent: Option<u8>,
+        /// The point of the model in use. The inner None takes it away.
+        model_percent: Option<Option<u8>>,
+        undo: bool,
+        ask: argentum_domain::summary_ask::SummaryAsk,
     },
     ProviderAdd {
         options: CommonOptions,
@@ -9214,6 +9236,10 @@ where
     let mut provider_preset_changes: Vec<(String, String)> = Vec::new();
     let mut deactivate_summary = false;
     let mut compact_percent = None;
+    let mut compact_model_percent = None;
+    let mut compact_undo = false;
+    let mut compact_note = String::new();
+    let mut compact_part = argentum_domain::summary_ask::SummaryPart::Older;
     let mut select_saved_provider = false;
     let mut provider_free_only = false;
     let mut goal_action = None;
@@ -9362,6 +9388,33 @@ where
                 );
             }
             "--deactivate" if command == "compact" => deactivate_summary = true,
+            "--undo" if command == "compact" => compact_undo = true,
+            "--note" if command == "compact" => {
+                index += 1;
+                required_value(&values, index, "--note")?.clone_into(&mut compact_note);
+            }
+            option @ ("--before" | "--from") if command == "compact" => {
+                use argentum_domain::summary_ask::SummaryPart;
+                if !compact_part.is_older() {
+                    return Err("compact takes one of --before and --from".into());
+                }
+                index += 1;
+                let run = required_value(&values, index, option)?
+                    .parse::<argentum_domain::RunId>()
+                    .map_err(|_| format!("{option} requires the run ID of a message"))?;
+                compact_part = if option == "--before" {
+                    SummaryPart::Before(run)
+                } else {
+                    SummaryPart::From(run)
+                };
+            }
+            "--model-at" if command == "compact" => {
+                index += 1;
+                compact_model_percent = Some(match required_value(&values, index, "--model-at")? {
+                    "off" => None,
+                    value => Some(parse_compact_percent(value)?),
+                });
+            }
             "--at" if command == "compact" => {
                 index += 1;
                 compact_percent = Some(parse_compact_percent(required_value(
@@ -10099,9 +10152,31 @@ where
         "context" => Ok(Arguments::Context { options }),
         "compact" if prompt.is_some() => Err("compact does not accept a prompt".into()),
         "compact" if values.iter().any(|value| matches!(value.as_str(), "--model" | "--endpoint")) => Err("compact uses the saved selected profile; configure/select a profile separately".into()),
-        "compact" if deactivate_summary && associated_goal.is_some() => Err("--deactivate is provider-free; omit --goal".into()),
-        "compact" if compact_percent.is_some() && (deactivate_summary || associated_goal.is_some()) => Err("compact --at only saves the setting; omit --deactivate and --goal".into()),
-        "compact" => Ok(Arguments::Compact { options, deactivate: deactivate_summary, goal_id: associated_goal, percent: compact_percent }),
+        "compact" => {
+            let ask = argentum_domain::summary_ask::SummaryAsk::new(&compact_note, compact_part);
+            ask.check()?;
+            // Everything but a summary with a note is a thing of its own.
+            let kinds = [
+                deactivate_summary,
+                compact_undo,
+                compact_percent.is_some(),
+                compact_model_percent.is_some(),
+                associated_goal.is_some(),
+                ask != argentum_domain::summary_ask::SummaryAsk::default(),
+            ];
+            if kinds.iter().filter(|kind| **kind).count() > 1 {
+                return Err("compact does one thing at a time: a summary with --note, --before or --from, or one of --goal, --undo, --deactivate, --at, --model-at".into());
+            }
+            Ok(Arguments::Compact {
+                options,
+                deactivate: deactivate_summary,
+                goal_id: associated_goal,
+                percent: compact_percent,
+                model_percent: compact_model_percent,
+                undo: compact_undo,
+                ask,
+            })
+        }
         "chat" if prompt.is_some() => Err("chat does not accept a prompt; use 'run'".into()),
         "chat" => Ok(Arguments::Interactive { options }),
         "commands" if prompt.is_some() => Err("commands does not accept a prompt".into()),
@@ -11193,6 +11268,35 @@ mod changes_page_cli_tests {
         ));
         assert!(parse_args(["compact", "--at", "10", "--json"]).is_err());
         assert!(parse_args(["compact", "--at", "70", "--deactivate", "--json"]).is_err());
+        let Ok(Arguments::Compact { ask, .. }) =
+            parse_args(["compact", "--from", run, "--note", " the names ", "--json"])
+        else {
+            panic!("a summary with a note");
+        };
+        assert_eq!(ask.note.as_deref(), Some("the names"));
+        assert!(matches!(
+            ask.part,
+            argentum_domain::summary_ask::SummaryPart::From(_)
+        ));
+        for (value, percent) in [("40", Some(40)), ("off", None)] {
+            let parsed = parse_args(["compact", "--model-at", value, "--json"]);
+            assert!(matches!(
+                parsed,
+                Ok(Arguments::Compact { model_percent: Some(at), .. }) if at == percent
+            ));
+        }
+        assert!(matches!(
+            parse_args(["compact", "--undo", "--json"]),
+            Ok(Arguments::Compact { undo: true, .. })
+        ));
+        for wrong in [
+            &["compact", "--undo", "--note", "names", "--json"] as &[&str],
+            &["compact", "--from", run, "--before", run, "--json"],
+            &["compact", "--from", "2", "--json"],
+            &["compact", "--model-at", "5", "--json"],
+        ] {
+            assert!(parse_args(wrong.iter().copied()).is_err(), "{wrong:?}");
+        }
         let default_page = parse_args(["changes", "page", "--run-id", run, "--json"]).unwrap();
         assert!(matches!(
             default_page,
@@ -12107,7 +12211,8 @@ argentum provider budget PROFILE_ID --limits TOTAL,INPUT,MAX_OUTPUT,REQUESTED_OU
 argentum provider context llama-cpp [--size 8k|16k|32k|64k|128k|256k] [OPTIONS]\n  \
 argentum context --json [OPTIONS]\n  \
 argentum instructions [--directory RELATIVE_DIRECTORY] [OPTIONS]\n  \
-argentum compact [--deactivate | --goal GOAL_ID | --at PERCENT] --json [OPTIONS]\n  \
+argentum compact [--note TEXT] [--before RUN_ID | --from RUN_ID] --json [OPTIONS]\n  \
+argentum compact --undo | --at PERCENT | --model-at PERCENT|off | --deactivate | --goal GOAL_ID --json [OPTIONS]\n  \
 argentum provider credential set PROFILE_ID < credential.txt\n  \
 argentum provider credential clear PROFILE_ID [--yes] [OPTIONS]\n  \
 argentum workspace status [OPTIONS]\n  \

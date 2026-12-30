@@ -46,6 +46,7 @@ pub mod run_budget;
 pub mod secret_mask;
 pub mod session_work;
 mod standing;
+pub mod summary_ask;
 pub mod supplemental;
 pub mod text_contract;
 pub mod tool_limits;
@@ -3182,6 +3183,19 @@ pub enum AppCommand {
     LoadContextSnapshot,
     CompactContext {
         deactivate: bool,
+        #[serde(default)]
+        ask: summary_ask::SummaryAsk,
+    },
+    /// Lets the model read the messages again that one summary stands for.
+    TakeBackSummary {
+        session_id: SessionId,
+        summary_id: uuid::Uuid,
+    },
+    /// Where summaries start for one model. `None` is where they start for the others.
+    SetCompactAt {
+        profile_id: String,
+        model: String,
+        percent: Option<u8>,
     },
     ListExtensions,
     ProbeProvider {
@@ -4126,6 +4140,9 @@ pub enum AppEvent {
     },
     /// The owner's limits as runs use them now.
     LimitsLoaded {
+        /// Models that are summarized at a point of their own.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        compact_at: Vec<run_budget::CompactPoint>,
         /// The values saved in `tool-limits.json`. An unset value follows the
         /// model's context window.
         tool_limits: tool_limits::ToolLimitOverrides,

@@ -21,6 +21,7 @@ mod page;
 mod panel;
 mod parts;
 mod settings;
+mod sum;
 #[cfg(test)]
 mod tests;
 mod widgets;

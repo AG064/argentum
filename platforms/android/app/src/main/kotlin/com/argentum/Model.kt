@@ -752,6 +752,7 @@ sealed interface Item {
         val id: String,
         val line: String,
         val open: Boolean,
+        val undoes: Boolean,
         val parts: List<Pair<String, List<String>>>,
     ) : Item
 
@@ -767,6 +768,7 @@ sealed interface Item {
         val skill: String?,
         val copies: Boolean,
         val rewrites: Boolean,
+        val more: Boolean,
         val before: String?,
     ) : Item
 
@@ -868,6 +870,7 @@ sealed interface Item {
                     json.word("id"),
                     json.word("line"),
                     json.flag("open"),
+                    json.flag("undoes"),
                     List(parts.length()) {
                         val part = parts.getJSONArray(it)
                         part.getString(0) to part.getJSONArray(1).words()
@@ -891,6 +894,7 @@ sealed interface Item {
                 json.wordOrNull("skill"),
                 json.flag("copies"),
                 json.flag("rewrites"),
+                json.flag("more"),
                 json.wordOrNull("before"),
             )
             "work" -> Work(

@@ -99,6 +99,13 @@ messages (`history_messages`), in `limits`. `closest_limit` names the one neares
 Compaction starts at 80 percent of the token budget, or the percentage saved with
 `argentum compact --at PERCENT --json`, and at 85 percent of a byte or message bound. The byte
 and message bounds grow with the model's window above 131,072 input tokens.
+`argentum compact --model-at PERCENT --json` saves a percentage for the model in use, and
+`--model-at off` removes it.
+
+`argentum compact --json` summarizes the older messages of the active session. `--note TEXT`
+says what to keep in detail. `--before RUN_ID` summarizes everything before a message, and
+`--from RUN_ID` that message and everything after it. `argentum compact --undo --json` lets
+the model read the messages of the last summary again.
 
 `status` checks local configuration only. It does not contact the provider.
 
@@ -205,8 +212,16 @@ In chat:
   model reasons. The composer offers the levels the selected model supports. For a model whose
   support Argentum cannot tell, it offers Low, Medium and High, and `max` is sent as `high`.
   See the Thinking levels section of `docs/PROVIDERS.md`.
-- `/compact` summarizes the session context to free space. It uses the selected model and
-  can consume usage. `/compact deactivate` turns the summary off without calling a model.
+- `/compact [NOTE]` replaces the older messages with one summary for the model. The words
+  after it say what to keep in detail, for example `/compact keep the API names`.
+  `/compact to N` summarizes everything before one of your messages, and `/compact from N`
+  that message and everything after it. 1 is your last message, 2 the one before. Both take a
+  note too. The session keeps every message, and `/compact undo` lets the model read the
+  messages of the last summary again. A summary uses the selected model and can cost money.
+  `/compact deactivate` turns the summary off without calling a model.
+- `/compact at 70` sets the percentage of the context window at which sessions of this
+  project are summarized. `/compact model 60` sets it for the model this session uses, and
+  `/compact model off` goes back to that of the project.
 - `/steer TEXT` applies your text to the active run at its next request.
 - `/live` sends each phrase you speak as you finish it, as a new message or as a note to the
   active run. Say "stop" to end the run and use `/live` again to close the microphone. It needs
@@ -693,7 +708,7 @@ few suggest. Shell completion is not included.
 | `local-text` | core | Open explicit text-only local chat |  |
 | `context` | core | Preview selected working-context metadata |  |
 | `instructions` | core | Preview selected project instruction metadata |  |
-| `compact` | core | Compact or deactivate the active session context |  |
+| `compact` | core | Summarize messages of the active session, take a summary back, or set when it happens |  |
 | `workspace status` | core | Show the persisted workspace selection |  |
 | `workspace set` | core | Set the persisted workspace selection, or the one kept beside a --database |  |
 | `workspace list` | core | List your projects |  |

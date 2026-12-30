@@ -571,17 +571,35 @@ pub fn summary_parts(mark: &CompactionMark) -> Vec<(&'static str, Vec<String>)> 
     parts
 }
 
-/// Where older messages were summed up, in one line.
+/// Where messages were summed up, in one line.
 pub fn summed_up(mark: &CompactionMark) -> String {
+    let messages = mark.part.map(|part| part.messages);
     match (mark.before_tokens, mark.after_tokens) {
         (Some(before), Some(after)) if after < before => {
+            let (before, after) = (short(before), short(after));
+            if let Some(messages) = messages {
+                return count!(
+                    messages,
+                    "The message above summarized, {before} to {after} tokens",
+                    "The {n} messages above summarized, {before} to {after} tokens",
+                    before,
+                    after
+                );
+            }
             tr!(
                 "Earlier messages summarized, {before} to {after} tokens",
-                before = short(before),
-                after = short(after)
+                before,
+                after
             )
         }
-        _ => tr!("Earlier messages summarized").to_owned(),
+        _ => match messages {
+            Some(messages) => count!(
+                messages,
+                "The message above summarized",
+                "The {n} messages above summarized"
+            ),
+            None => tr!("Earlier messages summarized").to_owned(),
+        },
     }
 }
 

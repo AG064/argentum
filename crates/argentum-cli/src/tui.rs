@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use argentum_domain::session_work::CARRY_OUT_PLAN;
+use argentum_domain::summary_ask::SummaryAsk;
 use argentum_domain::{
     AppCommand, AppEvent, ApprovalRequest, ApprovalScope, ConversationRole,
     PlatformAuthoritySnapshot, ProviderProfile, RunId, SessionSummary, TaskLifecycle, ToolCallId,
@@ -36,6 +37,7 @@ use crate::{CommandHost, HostError, InProcessClient, LocalCommandHandle};
 use argentum_runtime::{SubmissionTarget, TaskSubmission, TaskSubmissionResult};
 mod aside;
 mod attach;
+mod compact;
 mod credential_input;
 mod recap;
 mod undo;
@@ -131,10 +133,15 @@ pub enum TuiAction {
     CompactContext {
         session: argentum_domain::SessionId,
         operation: RunId,
-        deactivate: bool,
+        /// None turns the summary off.
+        ask: Option<SummaryAsk>,
     },
+    /// Lets the model read the messages of the newest summary again.
+    TakeBackSummary(argentum_domain::SessionId),
     /// Saves the percentage of the window at which sessions are compacted.
     SetCompactPercent(u8),
+    /// The same for the model of this session. None is the one of the project.
+    SetCompactAtHere(argentum_domain::SessionId, Option<u8>),
     /// Whether the next messages only plan.
     PlanFirst {
         session: argentum_domain::SessionId,
@@ -2299,50 +2306,7 @@ impl TuiState {
                 self.code_servers_asked = true;
                 TuiAction::Dispatch(AppCommand::ListCodeServers)
             }
-            "/compact" => {
-                let argument = parts.next();
-                if argument == Some("at") {
-                    use argentum_domain::run_budget::{MAX_COMPACT_PERCENT, MIN_COMPACT_PERCENT};
-                    let percent = parts
-                        .next()
-                        .and_then(|text| text.trim_end_matches('%').parse::<u8>().ok())
-                        .filter(|value| {
-                            (MIN_COMPACT_PERCENT..=MAX_COMPACT_PERCENT).contains(value)
-                        });
-                    let (Some(percent), None) = (percent, parts.next()) else {
-                        self.append_system("Usage: /compact at PERCENT, from 20 to 95.");
-                        return TuiAction::Redraw;
-                    };
-                    return TuiAction::SetCompactPercent(percent);
-                }
-                if !matches!(argument, None | Some("deactivate")) || parts.next().is_some() {
-                    self.append_system("Usage: /compact [deactivate | at PERCENT]");
-                    return TuiAction::Redraw;
-                }
-                if self.active_run_id.is_some()
-                    || self.manual_compaction.is_some()
-                    || self.pending_approval.is_some()
-                    || self
-                        .submission_target()
-                        .as_ref()
-                        .is_some_and(|target| self.followups.has_in_flight(target))
-                {
-                    self.append_system("Session is busy; compaction did not start.");
-                    return TuiAction::Redraw;
-                }
-                let Some(session) = self.active_session_id else {
-                    return TuiAction::Redraw;
-                };
-                let operation = RunId::new_v4();
-                self.manual_compaction = Some(operation);
-                self.manual_cancellation = Some(tokio_util::sync::CancellationToken::new());
-                self.append_system("Compaction is selected-model work and may consume usage. Tools are disabled; original evidence is retained.");
-                TuiAction::CompactContext {
-                    session,
-                    operation,
-                    deactivate: argument.is_some(),
-                }
-            }
+            "/compact" => self.compact_command(prompt),
             "/quit" | "/exit" => {
                 if self.followups.pending_count() > 0 && !self.quit_armed {
                     self.quit_armed = true;
@@ -2441,6 +2405,19 @@ impl TuiState {
 
     /// `/back [N]`: takes the last own message, or the Nth last, and all after it back.
     /// Its text comes to the composer, to be sent again. Files stay as they are.
+    /// A message the user sent. 1 is the last one.
+    fn sent_message(&self, which: usize) -> Option<&TimelineEntry> {
+        self.timeline
+            .iter()
+            .rev()
+            .filter(|entry| {
+                entry.kind == TimelineKind::User
+                    && entry.state != STEERING_STATE
+                    && entry.message_id.is_some()
+            })
+            .nth(which.checked_sub(1)?)
+    }
+
     fn go_back(&mut self, which: Option<&str>) -> TuiAction {
         let which = match which.map(str::parse::<usize>) {
             None => 1,
@@ -2455,15 +2432,7 @@ impl TuiState {
             return TuiAction::Redraw;
         }
         let sent = self
-            .timeline
-            .iter()
-            .rev()
-            .filter(|entry| {
-                entry.kind == TimelineKind::User
-                    && entry.state != STEERING_STATE
-                    && entry.message_id.is_some()
-            })
-            .nth(which - 1)
+            .sent_message(which)
             .and_then(|entry| Some((entry.run_id?, entry.text.clone())));
         let (Some(session_id), Some((run_id, text))) = (self.active_session_id, sent) else {
             self.append_system("There is no such message here.");
@@ -3155,6 +3124,12 @@ where
         TuiAction::SetCompactPercent(percent) => {
             append_compact_percent(state, percent, client.set_compact_percent(percent));
         }
+        TuiAction::SetCompactAtHere(session, percent) => {
+            state.compact_point_saved(percent, client.set_compact_at_here(session, percent));
+        }
+        TuiAction::TakeBackSummary(session) => {
+            state.summary_taken_back(client.take_back_last_summary(session));
+        }
         TuiAction::AskAside { session, question } => {
             let (earlier, stop) = state.asides.next(session, &question);
             let answer = client.ask_aside(session, &earlier, &question, &stop, |_| ());
@@ -3167,12 +3142,13 @@ where
         TuiAction::CompactContext {
             session,
             operation,
-            deactivate,
+            ask,
         } => {
             let cancellation = state.manual_cancellation.clone().unwrap_or_default();
-            let result = client
-                .compact_context_with_cancellation(session, operation, deactivate, cancellation)
-                .await;
+            let result = match ask {
+                Some(ask) => client.summarize(session, operation, &ask, cancellation).await,
+                None => client.compact_context(session, operation, true).await,
+            };
             state.manual_compaction = None;
             state.manual_cancellation = None;
             match result {
@@ -3699,6 +3675,14 @@ fn dispatch_tui_action(
             append_compact_percent(state, percent, local.set_compact_percent(percent));
             false
         }
+        TuiAction::SetCompactAtHere(session, percent) => {
+            state.compact_point_saved(percent, local.set_compact_at_here(session, percent));
+            false
+        }
+        TuiAction::TakeBackSummary(session) => {
+            state.summary_taken_back(local.take_back_last_summary(session));
+            false
+        }
         TuiAction::AskAside { session, question } => {
             let local = local.clone();
             let (earlier, stop) = state.asides.next(session, &question);
@@ -3719,14 +3703,19 @@ fn dispatch_tui_action(
         TuiAction::CompactContext {
             session,
             operation,
-            deactivate,
+            ask,
         } => {
             let local = local.clone();
             let cancellation = state.manual_cancellation.clone().unwrap_or_default();
             command_tasks.spawn(async move {
-                let outcome = local
-                    .compact_context_with_cancellation(session, operation, deactivate, cancellation)
-                    .await;
+                let outcome = match ask {
+                    Some(ask) => {
+                        local
+                            .summarize(session, operation, &ask, cancellation)
+                            .await
+                    }
+                    None => local.compact_context(session, operation, true).await,
+                };
                 let detail = outcome
                     .as_ref()
                     .ok()
