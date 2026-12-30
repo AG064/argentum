@@ -13,10 +13,10 @@ use std::{
 
 use argentum_view::say;
 use argentum_view::{
-    desk::{WIDGETS, in_short},
+    desk::{WIDGETS, in_short, in_short_named},
     domain::widgets::{
         DrawnPart, KeptWidget, WidgetAct, WidgetPlace, WidgetShape, WidgetSource, WidgetState,
-        WidgetTone,
+        WidgetTone, figure_text, goes_on,
     },
     known::host,
     panel::Tab,
@@ -867,6 +867,9 @@ impl Shell {
                 DrawnPart::Value { label, value, note } if alone => {
                     figure(label, value, note, look)
                 }
+                DrawnPart::Value { label, value, note } if note.is_empty() && goes_on(label) => {
+                    said(&figure_text(label, value), WidgetTone::Plain, look)
+                }
                 DrawnPart::Value { label, value, note } => pair(label, value, note, look),
                 DrawnPart::Progress {
                     label,
@@ -1031,6 +1034,7 @@ impl Shell {
                 .gap(px(10.))
                 .cursor_pointer()
                 .focus_visible(move |style| style.border_1().border_color(focus))
+                .child(icon("layout-dashboard", look.text_3))
                 .child(div().flex_none().child(kept.widget.title.clone()))
                 .child(
                     div()
@@ -1094,7 +1098,8 @@ impl Shell {
             let title = kept.widget.title.clone();
             let words = match self.desk.widget_shows(id) {
                 Some(reading) if reading.state == WidgetState::Ready => {
-                    let short: String = in_short(&reading.parts).chars().take(40).collect();
+                    let short = in_short_named(&title, &reading.parts);
+                    let short: String = short.chars().take(40).collect();
                     if short.is_empty() {
                         title.clone()
                     } else {

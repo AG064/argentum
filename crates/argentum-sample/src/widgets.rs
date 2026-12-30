@@ -64,16 +64,16 @@ pub fn examples() -> Vec<KeptWidget> {
             ],
         })),
         widget(json!({
-            "id": "review", "title": "To review", "place": "above-message",
+            "id": "review", "title": "Pull requests", "place": "above-message",
             "source": {"file": "target/review.json"},
             "parts": [
-                {"kind": "value", "label": "Open", "value": "{{count}}"},
+                {"kind": "value", "label": "waiting for review", "value": "{{count}}"},
                 {"kind": "list", "each": "requests", "items": ["{{.}}"]},
             ],
         })),
         widget(json!({
-            "id": "branch", "title": "Branch", "place": "status-bar",
-            "source": {"command": ["git", "branch", "--show-current"]}, "every": 30,
+            "id": "commit", "title": "Last commit", "place": "status-bar",
+            "source": {"command": ["git", "log", "-1", "--format=%ar"]}, "every": 30,
             "parts": [{"kind": "text", "text": "{{text}}"}],
         })),
         widget(json!({
@@ -121,7 +121,7 @@ fn data(id: &str) -> Value {
         "review" => json!({"count": 2, "requests": [
             "Import in one transaction, by Mira", "Shorter names in the log, by Tom",
         ]}),
-        "branch" => json!({"text": "faster-import"}),
+        "commit" => json!({"text": "12 minutes ago"}),
         "week" => json!({"days": [
             {"day": "Sat", "tokens": 120}, {"day": "Sun", "tokens": 36},
             {"day": "Mon", "tokens": 310}, {"day": "Tue", "tokens": 284},

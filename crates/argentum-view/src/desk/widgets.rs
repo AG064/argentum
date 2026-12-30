@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 
 use argentum_domain::widgets::{
-    DrawnPart, KeptWidget, WidgetChange, WidgetPlace, WidgetReading, WidgetSource, WidgetState,
+    figure_text, DrawnPart, KeptWidget, WidgetChange, WidgetPlace, WidgetReading, WidgetSource,
+    WidgetState,
 };
 use argentum_domain::{AppCommand, AppEvent};
 
@@ -22,7 +23,7 @@ const LONGEST: i64 = 90_000;
 pub fn in_short(parts: &[DrawnPart]) -> String {
     let line = |part: &DrawnPart| match part {
         DrawnPart::Value { label, value, .. } | DrawnPart::Progress { label, value, .. } => {
-            Some(format!("{label} {value}").trim().to_owned())
+            Some(figure_text(label, value))
         }
         _ => None,
     };
@@ -36,13 +37,27 @@ pub fn in_short(parts: &[DrawnPart]) -> String {
         DrawnPart::Table { rows, .. } => rows.first().map(|row| row.join(" ")),
         DrawnPart::Chart { points, unit, .. } => points
             .last()
-            .map(|(name, value)| format!("{name} {value}{unit}").trim().to_owned()),
+            .map(|(name, value)| figure_text(name, &format!("{value}{unit}"))),
         _ => None,
     };
     let first = parts.iter().find_map(line);
     first
         .or_else(|| parts.iter().find_map(words))
         .unwrap_or_default()
+}
+
+/// The same where the title does not stand beside it. What has no name takes the title.
+pub fn in_short_named(title: &str, parts: &[DrawnPart]) -> String {
+    let label = parts.iter().find_map(|part| match part {
+        DrawnPart::Value { label, .. } | DrawnPart::Progress { label, .. } => Some(label.trim()),
+        _ => None,
+    });
+    let short = in_short(parts);
+    match label {
+        _ if short.is_empty() => short,
+        Some(label) if !label.is_empty() => short,
+        _ => figure_text(title, &short),
+    }
 }
 
 #[derive(Debug, Default)]

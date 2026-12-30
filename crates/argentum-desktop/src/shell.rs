@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! The window: sidebar, conversation or start page, message box and questions.
+//! The window: the bar at its top, the list of chats, the conversation or start page, the
+//! message box and questions.
 
 use std::{
     cell::Cell,
@@ -13,7 +14,10 @@ use std::{
 use argentum_sample::Stage;
 use argentum_view::{
     access::Mode,
-    desk::{Desk, EXPLAIN, Order, Told},
+    desk::{
+        Desk, EXPLAIN, Order, Told,
+        list::{Line, Unfolding},
+    },
     domain::{
         AppCommand, ApprovalId, ApprovalScope, RunId, SessionId, UiPreferences,
         summary_ask::SummaryPart,
@@ -48,6 +52,7 @@ mod above;
 mod aside;
 mod ask;
 mod attach;
+mod bar;
 mod changes;
 mod composer;
 mod goal;
@@ -74,8 +79,8 @@ use link::Link;
 pub use link::now_ms;
 use panel::Beside;
 use question::Answering;
-use side::{Line, Renaming};
-pub use side::{column, head};
+use side::Renaming;
+pub use side::{chosen_row, column, placed};
 use sum::Summing;
 use viewer::Viewed;
 use widgets::Widgets;
@@ -135,6 +140,8 @@ pub enum Open {
     /// The wider answers to a question.
     Wider,
     Projects,
+    /// The menu under the name of the app.
+    App,
     /// The menu of a chat in the list, or of the open one in its title.
     Chat(SessionId),
     Title(SessionId),
@@ -160,6 +167,8 @@ enum Undo {
     Back,
     /// Closes the window although a run works.
     Close,
+    /// Opens the folder that is wanted although a run works.
+    Leave,
     /// Shows the file a chat was written into.
     Exported,
     Widget,
@@ -173,6 +182,7 @@ impl Undo {
     fn word(self) -> &'static str {
         match self {
             Self::Close => tr!("Close"),
+            Self::Leave => tr!("Open"),
             Self::Exported => tr!("Show in folder"),
             _ => tr!("Undo"),
         }
@@ -211,9 +221,13 @@ pub struct Shell {
     field: Entity<Field>,
     lines: Vec<Line>,
     list: ListState,
-    archived: bool,
+    unfolding: Unfolding,
     renaming: Option<Renaming>,
     sidebar: bool,
+    /// The chats in the bar while the list is folded away.
+    chats: Vec<SessionId>,
+    /// The folder that is opened although a run works, once the person says so.
+    leaves_for: Option<(PathBuf, Option<SessionId>)>,
     /// In a small window the sidebar opens over the conversation.
     drawer: bool,
     pub open: Option<Open>,
@@ -469,9 +483,11 @@ impl Shell {
             field,
             lines: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(300.)),
-            archived: false,
+            unfolding: Unfolding::default(),
             renaming: None,
             sidebar: true,
+            chats: Vec::new(),
+            leaves_for: None,
             drawer: false,
             open: None,
             closed: None,
@@ -800,14 +816,42 @@ impl Shell {
         window.focus(&self.field.focus_handle(cx), cx);
     }
 
-    /// Works in another folder. The window starts over with what is there.
+    /// Opens a chat of another folder, or a new one there. What works in this folder
+    /// would stop, so that is asked first.
+    fn go_to(&mut self, folder: PathBuf, chat: Option<SessionId>, cx: &mut Context<Self>) {
+        if !self.desk.is_working() {
+            return self.move_to(folder, chat, cx);
+        }
+        self.open = None;
+        let name = self.desk.folder_name(&folder.display().to_string());
+        let name = match name.is_empty() {
+            true => panel::name_of(&folder.display().to_string()).to_owned(),
+            false => name,
+        };
+        self.leaves_for = Some((folder, chat));
+        let text = tr!("Opening {name} stops the work here", name);
+        self.say(text.into(), Some(Undo::Leave), cx);
+    }
+
+    /// Opens a chat of any folder that is listed.
+    fn show_any_chat(&mut self, chat: SessionId, cx: &mut Context<Self>) {
+        match self.desk.other_folder(chat) {
+            Some(folder) => self.go_to(PathBuf::from(&folder.path), Some(chat), cx),
+            None => self.show_chat(chat, cx),
+        }
+    }
+
     fn show_project(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.go_to(folder, None, cx);
+    }
+
+    /// The window starts over with what is in the other folder.
+    fn move_to(&mut self, folder: PathBuf, chat: Option<SessionId>, cx: &mut Context<Self>) {
+        self.leaves_for = None;
         self.leave_place();
         self.close_file(cx);
         self.store_drafts(cx);
-        self.desk = Desk::default();
-        self.desk.compose.turn();
-        self.desk.out.push(Order::Project(folder));
+        self.desk.move_to(folder, chat);
         self.start_again(cx);
     }
 
@@ -1194,6 +1238,14 @@ impl Shell {
         cx.notify();
     }
 
+    /// Starts a run that stays at its beginning while a picture is taken.
+    #[cfg(feature = "pictures")]
+    pub fn start_for_picture(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.desk.send(text, now_ms());
+        self.settle(cx);
+        cx.notify();
+    }
+
     #[cfg(all(feature = "pictures", windows))]
     pub fn has_sidebar(&self) -> bool {
         self.sidebar
@@ -1352,71 +1404,6 @@ impl Shell {
 
     // Main
 
-    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = theme(cx).clone();
-        let open = self.desk.open().filter(|_| !self.in_market);
-        let closed = self.is_closed();
-        let title = (open.is_some() && !self.desk.is_home())
-            .then(|| SharedString::from(self.desk.title().to_owned()));
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(HEAD))
-            .pl(px(12.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .moves_window()
-            .when((!self.sidebar || narrow(window)) && !closed, |row| {
-                row.child(
-                    icon_button("show", "panel-left", tr!("Show sidebar"), cx)
-                        .stands_in_bar()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_sidebar(true, window);
-                            cx.notify();
-                        })),
-                )
-            })
-            .children(title.map(|title| {
-                div()
-                    .pl(px(6.))
-                    .min_w_0()
-                    .truncate()
-                    .text_size(look.size(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(title)
-            }))
-            .children(open.filter(|_| !self.desk.is_home()).map(|chat| {
-                let opens = Open::Title(chat);
-                div()
-                    .relative()
-                    .child(
-                        icon_button("more", "ellipsis", tr!("More"), cx)
-                            .stands_in_bar()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.toggle(opens, window, cx)
-                            })),
-                    )
-                    .when(self.open == Some(opens), |slot| {
-                        slot.child(side::under(self.chat_menu(chat, cx)))
-                    })
-            }))
-            .child(div().flex_1())
-            .when(!self.tabs(cx).is_empty(), |row| {
-                let open = self.tab(cx).is_some();
-                row.child(
-                    icon_button("side panel", "panel-right", tr!("Side panel (Ctrl .)"), cx)
-                        .stands_in_bar()
-                        .aria_expanded(open)
-                        .when(open, |button| button.bg(look.hover))
-                        .on_click(cx.listener(|this, _, _, cx| this.turn_panel(cx))),
-                )
-            })
-            .child(window_buttons(window, cx))
-    }
-
     /// Whether there is no project to work in. The sidebar would have nothing in it.
     fn is_closed(&self) -> bool {
         self.desk.needs_project() || self.desk.not_started().is_some()
@@ -1511,10 +1498,8 @@ impl Shell {
             .children(self.above(cx))
             .child(self.composer(cx))
             .children(self.beneath(cx))
-            // The sidebar has them already.
-            .when(!self.sidebar || narrow(window), |page| {
-                page.child(self.recent(cx))
-            })
+            // In a larger window they stand beside the page or above it.
+            .when(narrow(window), |page| page.child(self.recent(cx)))
             .children(self.home_widgets(cx));
         div()
             .id("home")
@@ -1615,6 +1600,11 @@ impl Shell {
                 self.store_drafts(cx);
                 window.remove_window();
             }
+            Undo::Leave => {
+                if let Some((folder, chat)) = self.leaves_for.take() {
+                    self.move_to(folder, chat, cx);
+                }
+            }
             Undo::Widget => self.undo_widget(cx),
             Undo::Brought(chat) => {
                 self.desk.take_changes_back(chat);
@@ -1645,6 +1635,7 @@ impl Shell {
             Undo::Archive(chat) => self.desk.row(*chat).is_some_and(|row| row.archived),
             Undo::Back => !self.beside.back.is_empty() && self.desk.can_put_back(),
             Undo::Close => true,
+            Undo::Leave => self.leaves_for.is_some() && self.desk.is_working(),
             Undo::Exported => self.exported.is_some(),
             Undo::Widget => self.can_undo_widget(),
             Undo::Brought(_) => true,
@@ -1717,7 +1708,7 @@ impl Shell {
                 let height = bounds.size.height;
                 if dock.replace(height) != height {
                     window.defer(cx, move |_, cx| {
-                        let _ = chat.update(cx, |chat, cx| chat.set_under(px(HEAD), height, cx));
+                        let _ = chat.update(cx, |chat, cx| chat.set_under(px(0.), height, cx));
                     });
                 }
             },
@@ -1739,8 +1730,22 @@ impl Shell {
     }
 }
 
+/// The page beside the list of chats. Where something stands beside it, its corner there
+/// is round.
+pub fn sheet<E: Styled>(page: E, (left, right): (bool, bool), look: &Theme) -> E {
+    let round = look.round(12.);
+    let mut page = page.bg(look.sheet());
+    if left {
+        page = page.rounded_tl(round);
+    }
+    if right {
+        page = page.rounded_tr(round);
+    }
+    page
+}
+
 /// The height of the bar at the top of the window.
-pub const HEAD: f32 = 52.;
+pub const HEAD: f32 = 44.;
 
 /// Seconds between the local time and UTC.
 fn offset() -> i32 {
@@ -1774,6 +1779,7 @@ impl Render for Shell {
         self.watch_widgets(window, cx);
         self.watch_goal(cx);
         self.watch_question(window, cx);
+        self.keep_tabs(window, cx);
         let small = narrow(window);
         let takes = self.desk.ready() && !self.in_market;
         let main: AnyElement = if self.in_settings {
@@ -1792,14 +1798,8 @@ impl Render for Shell {
                 .flex()
                 .flex_col()
                 .child(
-                    // It runs under the title and the message box.
-                    div()
-                        .absolute()
-                        .top(px(-HEAD))
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .child(self.chat.clone()),
+                    // It runs under the message box.
+                    div().absolute().inset_0().child(self.chat.clone()),
                 )
                 .child(
                     div()
@@ -1819,6 +1819,7 @@ impl Render for Shell {
             .relative()
             .size_full()
             .flex()
+            .flex_col()
             .bg(look.base())
             .text_color(look.text)
             .font_family(look.ui.clone())
@@ -1906,54 +1907,46 @@ impl Render for Shell {
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
             .children(look.backdrop(1.))
-            .map(|row| {
+            .map(|whole| {
                 if self.in_settings {
-                    return row.child(self.settings.clone());
+                    return whole.child(self.settings.clone());
                 }
-                let shown = self.sidebar && !small && !self.is_closed();
-                row.when(shown, |row| row.child(self.sidebar(cx))).child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .pt(px(HEAD))
-                        .child({
-                            let covers = self.covers(window, cx);
-                            let panel = self.panel(covers, cx);
-                            let left = look.panel_left && !covers;
-                            let (before, after) = if left { (panel, None) } else { (None, panel) };
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_h_0()
-                                .w_full()
-                                .flex()
-                                .children(before)
-                                .child(
-                                    self.takes_floating(div().id("page"), cx)
-                                        .relative()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .h_full()
-                                        .flex()
-                                        .flex_col()
-                                        .child(main)
-                                        .when(takes, |page| {
-                                            page.children(self.floating_widgets(cx))
-                                        }),
-                                )
-                                .when(takes, |row| row.children(self.panel_zone(cx)))
-                                .children(after)
-                        })
-                        // After the page, which runs under it.
-                        .child(self.header(window, cx))
-                        .when(takes && cx.has_active_drag() && !self.carries(cx), |page| {
-                            page.child(self.drop_place(cx))
-                        }),
-                )
+                let has_list = self.has_list(window);
+                let covers = self.covers(window, cx);
+                let panel = self.panel(covers, cx);
+                let left = look.panel_left && !covers;
+                let (before, after) = if left { (panel, None) } else { (None, panel) };
+                let page = self
+                    .takes_floating(div().id("page"), cx)
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .map(|page| {
+                        let beside = (has_list || before.is_some(), after.is_some() && !covers);
+                        sheet(page, beside, &look)
+                    })
+                    .child(main)
+                    .when(takes, |page| page.children(self.floating_widgets(cx)));
+                let row = div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .when(has_list, |row| {
+                        row.child(self.sidebar(self.flows(window, cx), cx))
+                    })
+                    .children(before)
+                    .child(page)
+                    .when(takes, |row| row.children(self.panel_zone(cx)))
+                    .children(after)
+                    .when(takes && cx.has_active_drag() && !self.carries(cx), |row| {
+                        row.child(self.drop_place(cx))
+                    });
+                whole.child(self.title_bar(window, cx)).child(row)
             })
             .when(self.drawer && small, |row| {
                 row.child(
@@ -1974,7 +1967,7 @@ impl Render for Shell {
                                 .w(look.sidebar_width)
                                 .occlude()
                                 .shadow(look.floating())
-                                .child(self.sidebar(cx))
+                                .child(self.sidebar(false, cx))
                                 .with_animation("drawer-opens", arrive(), |body, time| {
                                     body.ml(px(-28. * (1. - time))).opacity(time)
                                 }),

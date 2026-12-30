@@ -39,7 +39,7 @@ opened. Every part can be switched off by itself. Modules are harness surfaces
 
 | Module ID | Region | What it adds |
 | --- | --- | --- |
-| `sessions` | Sidebar | Sessions for this workspace, new chat, workspace entry |
+| `sessions` | Sidebar | The chats, under the folder each one works in or by day (`chat_list`) |
 | `context-meter` | Composer | A ring and the tokens used over the context window, such as 13.8k / 100k. Click it for used, free and the distance to compaction |
 | `reasoning` | Message | Each step's provider reasoning in order with its answer, a one-line step summary, and changed files with diffs on each response |
 | `goal` | Above composer | Session objective, state, progress against limits, Pause, Resume and Clear. Composer tasks run toward an active goal. The Goal tab in the side panel shows only while a goal is set |
@@ -205,6 +205,10 @@ by its title, or open its menu and choose **Move to**. The menu also refreshes i
 it in every project, removes it, and opens the chat it was made in. A change by the
 agent is shown as a notice with **Undo**. Settings > Appearance > Widgets lists all of
 them.
+
+A row above the message box starts with the icon for widgets, then the title and the
+first figure. A label with a small first letter is read after its number, as in
+"2 waiting for review".
 
 A project shows up to 24 widgets.
 

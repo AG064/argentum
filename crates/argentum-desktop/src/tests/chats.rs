@@ -183,7 +183,7 @@ fn a_chat_is_exported_to_where_the_person_says() {
     desk.shell(|shell, _, cx| shell.show_session(1, cx));
     let chat = desk.first_chat();
     desk.sent();
-    desk.click("More");
+    desk.click("More for Slow session import");
     assert!(desk.spot("Export").is_some());
     desk.keys("escape");
     // The system's own window gives the place.
@@ -212,7 +212,7 @@ fn a_chat_is_renamed_pinned_and_put_away_from_its_menu() {
     desk.shell(|shell, _, cx| shell.show_session(1, cx));
     let chat = desk.first_chat();
     desk.sent();
-    desk.click("More");
+    desk.click("More for Slow session import");
     desk.click("Rename");
     desk.keys("ctrl-a");
     desk.types("Faster import");
@@ -227,14 +227,14 @@ fn a_chat_is_renamed_pinned_and_put_away_from_its_menu() {
     assert!(desk.spot("Faster import").is_some());
     assert!(desk.shell(|shell, _, _| shell.open.is_none()));
 
-    desk.click("More");
+    desk.click("More for Faster import");
     desk.click("Pin");
     assert!(matches!(
         desk.commands()[..],
         [AppCommand::SetSessionPinned { pinned: true, .. }]
     ));
 
-    desk.click("More");
+    desk.click("More for Faster import");
     desk.click("Archive");
     assert!(desk.spot("Faster import").is_none());
     assert!(desk.shell(|shell, _, _| shell.desk().open().is_none()));
@@ -243,7 +243,7 @@ fn a_chat_is_renamed_pinned_and_put_away_from_its_menu() {
 
     // Later it is found below the list.
     desk.shell(|shell, _, cx| shell.show_chat(chat, cx));
-    desk.click("More");
+    desk.click("More for Faster import");
     desk.click("Archive");
     desk.click("Archived, 1");
     assert!(desk.spot("Faster import").is_some());

@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 
 use argentum_domain::{
     AppCommand, AppEvent, BrowserPage, BrowserPageState, GitDiffSnapshot, GitStatusSnapshot,
-    GitViewState, SessionId, SurfaceId, UiBackdrop, UiChangeSource, UiLanguage, UiMaterial,
-    UiPanelSide, UiPanes, UiPatch, UiPreferences, UI_CHAT_WIDTH_RANGE, UI_COLOR_TOKENS,
+    GitViewState, SessionId, SurfaceId, UiBackdrop, UiChangeSource, UiChatList, UiLanguage,
+    UiMaterial, UiPanelSide, UiPanes, UiPatch, UiPreferences, UI_CHAT_WIDTH_RANGE, UI_COLOR_TOKENS,
     UI_FONT_PERCENT_RANGE, UI_PANEL_WIDTH_RANGE, UI_PRESETS, UI_RADIUS_PERCENT_RANGE,
     UI_SIDEBAR_WIDTH_RANGE,
 };
@@ -55,6 +55,7 @@ pub(super) fn ui_update_schema() -> serde_json::Value {
             "backdrop": { "type": "string", "enum": words(UiBackdrop::ALL, UiBackdrop::id) },
             "panes": { "type": "string", "enum": words(UiPanes::ALL, UiPanes::id) },
             "language": { "type": "string", "enum": words(UiLanguage::ALL, UiLanguage::id) },
+            "chat_list": { "type": "string", "enum": words(UiChatList::ALL, UiChatList::id) },
             "modules": {
                 "type": "object",
                 "description": "IDs from ui_inspect to on or off.",
@@ -135,6 +136,8 @@ fn inverse_patch(previous: &UiPreferences, next: &UiPreferences) -> UiPatch {
         panes: changed(&previous.style().panes, &next.style().panes),
         language: changed(&previous.language, &next.language)
             .map(|language| language.unwrap_or(UiLanguage::System)),
+        chat_list: changed(&previous.chat_list, &next.chat_list)
+            .map(|list| list.unwrap_or(UiChatList::Folder)),
         ..UiPatch::default()
     }
 }
@@ -303,8 +306,8 @@ impl RuntimeService {
             "about": "Argentum's native interface. The core is the conversation, composer, provider chooser, and approval prompt. Everything else is an optional module. Use ui_update to change anything marked changeable. Each change asks the user to approve it.",
             "layout": {
                 "regions": {
-                    "sidebar": "Left column, present when the sessions module is on.",
-                    "main": "Conversation with the composer below it. Empty sessions center the composer.",
+                    "sidebar": "Left column with the chats, under their folders or by day (chat_list). Search, Marketplace and Settings are in the menu under Argentum, top left.",
+                    "main": "Conversation with the composer below it, and the folder and branch under that. Empty sessions center the composer.",
                     "side-panel": "Resizable tabbed column. Holds every module with this region.",
                     "bottom": "Status bar, when on.",
                     "overlay": "Settings, command palette, provider menu, and approval prompt.",
@@ -320,6 +323,7 @@ impl RuntimeService {
                 "chat_width": preferences.chat_width,
             },
             "language": preferences.language.unwrap_or(UiLanguage::System).id(),
+            "chat_list": preferences.chat_list.unwrap_or(UiChatList::Folder).id(),
             "modules": modules,
             "module_profile": snapshot.selected_profile_id,
             "module_profiles": profiles,

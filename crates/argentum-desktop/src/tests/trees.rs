@@ -36,9 +36,10 @@ fn a_new_chat_gets_a_worktree_when_it_is_chosen() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| shell.show_home(cx));
     desk.arrive();
-    desk.click("Project folder");
+    desk.click("main");
     desk.click("New worktree");
     assert!(desk.spot("Project folder").is_none(), "the menu is closed");
+    assert!(desk.spot("main").is_none());
     desk.sent();
     desk.write("Try another way");
     desk.keys("enter");
@@ -52,7 +53,7 @@ fn a_new_chat_gets_a_worktree_when_it_is_chosen() {
     // The next chat begins in the project again.
     desk.shell(|shell, _, cx| shell.show_home(cx));
     desk.arrive();
-    assert!(desk.spot("Project folder").is_some());
+    assert!(desk.spot("main").is_some());
 }
 
 #[test]

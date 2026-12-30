@@ -46,7 +46,7 @@ fn every_button_in_the_bar_gets_its_press() {
     desk.shell(|shell, _, cx| shell.show_home(cx));
     desk.bar_works("a new chat");
     desk.shell(|shell, _, cx| shell.show_session(0, cx));
-    for name in ["Hide sidebar", "More", "Side panel (Ctrl .)"] {
+    for name in ["Argentum menu", "Hide sidebar", "Side panel (Ctrl .)"] {
         assert!(desk.spot(name).is_some(), "{name}");
     }
     desk.bar_works("a chat");
@@ -58,7 +58,7 @@ fn every_button_in_the_bar_gets_its_press() {
     assert!(desk.spot("Show sidebar").is_some());
     desk.bar_works("without the sidebar");
     desk.click("Show sidebar");
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.bar_works("the Marketplace");
     for place in Place::PAGES.into_iter().chain(Place::INSIDE) {
         desk.page(place);

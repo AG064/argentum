@@ -109,6 +109,7 @@ fn what_the_core_did_is_said_in_every_language() {
         backdrop: Some(argentum_domain::UiBackdrop::Plain),
         panes: Some(argentum_domain::UiPanes::Joined),
         language: Some(argentum_domain::UiLanguage::System),
+        chat_list: Some(argentum_domain::UiChatList::Day),
         reset: true,
         ..Default::default()
     };
@@ -139,7 +140,7 @@ fn what_the_core_did_is_said_in_every_language() {
         line: None,
     };
     let mut lines: Vec<String> = look.describe().split(", ").map(str::to_owned).collect();
-    assert_eq!(lines.len(), 20);
+    assert_eq!(lines.len(), 21);
     lines.extend(apps.iter().flat_map(|app| {
         app.describe()
             .lines()

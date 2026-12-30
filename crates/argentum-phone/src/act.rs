@@ -169,6 +169,18 @@ pub enum Act {
     ChatMenu {
         id: SessionId,
     },
+    /// Folds a folder of the list, or opens it again.
+    FoldFolder {
+        path: String,
+    },
+    /// Shows all chats of a folder, or only the newest again.
+    RestOfFolder {
+        path: String,
+    },
+    /// Starts a chat in a folder of the list.
+    NewIn {
+        path: PathBuf,
+    },
     /// A folder that was chosen, for a project or as the place of a skill.
     Folder {
         path: PathBuf,
@@ -334,7 +346,16 @@ impl Phone {
                 }
             }
             Act::Show { what } => self.show(&what),
-            Act::Chat { id } => self.show_chat(id),
+            Act::Chat { id } => self.show_any_chat(id),
+            Act::FoldFolder { path } => {
+                self.unfolding.fold(&path);
+                self.listed = true;
+            }
+            Act::RestOfFolder { path } => {
+                self.unfolding.show_rest(&path);
+                self.listed = true;
+            }
+            Act::NewIn { path } => self.new_in(path),
             Act::ChatMenu { id } => self.chat_menu(id),
             Act::Folder { path, skill: true } => self.skill_folder(&path.to_string_lossy()),
             Act::Folder { path, .. } => self.open_project(path),
@@ -569,11 +590,53 @@ impl Phone {
         self.desk.show_side(None);
     }
 
+    /// Opens a chat of any folder that is listed.
+    pub(crate) fn show_any_chat(&mut self, chat: SessionId) {
+        match self.desk.other_folder(chat) {
+            Some(folder) => self.go_to_folder(PathBuf::from(&folder.path), Some(chat)),
+            None => self.show_chat(chat),
+        }
+    }
+
+    pub(crate) fn new_in(&mut self, path: PathBuf) {
+        if self.desk.is_open_folder(&path.display().to_string()) {
+            self.new_chat();
+        } else {
+            self.open_project(path);
+        }
+    }
+
     pub(crate) fn open_project(&mut self, path: PathBuf) {
+        self.go_to_folder(path, None);
+    }
+
+    /// Opens a chat of another folder, or a new one there. What works in this folder
+    /// would stop, so that is asked first.
+    fn go_to_folder(&mut self, path: PathBuf, chat: Option<SessionId>) {
+        if !self.desk.is_working() {
+            return self.move_to(path, chat);
+        }
+        let name = self.desk.folder_name(&path.display().to_string());
+        let name = match name.is_empty() {
+            true => path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            false => Some(crate::called(&name, &path).to_owned()),
+        };
+        let name = name.unwrap_or_default();
+        self.close_all();
+        self.say_with(
+            tr!("Opening {name} stops the work here", name),
+            tr!("Open"),
+            move |phone| phone.move_to(path.clone(), chat),
+        );
+    }
+
+    fn move_to(&mut self, path: PathBuf, chat: Option<SessionId>) {
         self.leave();
         self.leave_voice();
         self.close_all();
-        self.desk = argentum_view::desk::Desk::default();
+        self.desk.move_to(path, chat);
         self.known = argentum_view::known::Known::default();
         self.voice.start_over();
         self.sent = None;
@@ -582,19 +645,20 @@ impl Phone {
             first.stands(argentum_view::first::Folder::Opening);
         }
         self.read_modules();
-        self.pass(Order::Project(path));
     }
 
     /// Opens what was chosen in the drawer or beside the message box.
-    fn show(&mut self, what: &str) {
+    pub(crate) fn show(&mut self, what: &str) {
         match what {
             "new" => self.new_chat(),
+            "app" => self.app_menu(),
+            "folders" => self.folder_menu(),
             "settings" => self.settings_list(),
             "market" => self.market(None),
             "search" => self.search_page(),
             "projects" => self.go(Place::Projects),
             "archived" => {
-                self.archived = !self.archived;
+                self.unfolding.archived = !self.unfolding.archived;
                 self.listed = true;
             }
             "usage" => self.go(Place::Usage),

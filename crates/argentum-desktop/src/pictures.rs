@@ -207,6 +207,93 @@ fn goal_works(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.unfold_goal(cx);
 }
 
+/// Four chats at once: one works, one has a goal, one asks, and one was just started.
+fn at_work(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    shell.show_session(0, cx);
+    shell.give_goal(&an_aim(), 12, |_| {}, cx);
+    shell.start_for_picture("Go through the checklist", cx);
+    shell.show_session(3, cx);
+    shell.start_for_picture("Which lint is it, and is it right?", cx);
+    shell.show_session(2, cx);
+    shell.start_for_picture("Try the provider check three times", cx);
+    let run_id = shell.desk().working().expect("a run that works");
+    let question = ApprovalRequest {
+        id: Uuid::new_v4(),
+        run_id,
+        tool_id: "execute_shell".into(),
+        action: "Run a command".into(),
+        target: "cargo test -p argentum-providers".into(),
+        binding: Sha256Digest(String::new()),
+        reason: String::new(),
+        capabilities: vec![Capability::ExecuteShell],
+        scope: ApprovalScope::Once,
+        expires_at: None,
+    };
+    let lifecycle = TaskLifecycle::WaitingForApproval;
+    event(shell, AppEvent::RunStatusChanged { run_id, lifecycle }, cx);
+    event(shell, AppEvent::ApprovalRequested(question), cx);
+    shell.show_session(1, cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
+/// The same with the list folded away.
+fn folded(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    at_work(shell, window, cx);
+    shell.show_sidebar(false, window);
+}
+
+fn folded_home(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    at_work(shell, window, cx);
+    shell.show_home(cx);
+    shell.show_sidebar(false, window);
+}
+
+fn drawer_at_work(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    at_work(shell, window, cx);
+    shell.show_sidebar(true, window);
+}
+
+fn list_and_panel(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    at_work(shell, window, cx);
+    shell.show_panel(Some(Tab::Work), cx);
+}
+
+fn app_menu(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    at_work(shell, window, cx);
+    shell.show_open(Open::App, window, cx);
+}
+
+fn folder_menu(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    at_work(shell, window, cx);
+    shell.show_open(Open::Projects, window, cx);
+}
+
+/// All chats by day, those of other folders with the folder's name.
+fn list_by_day(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let settings = shell.settings().clone();
+    settings.update(cx, |settings, cx| {
+        settings.choose_word("look.chats", "day", cx);
+    });
+    at_work(shell, window, cx);
+}
+
+fn list_apart(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let settings = shell.settings().clone();
+    settings.update(cx, |settings, cx| {
+        settings.choose_word("look.panes", "separate", cx);
+    });
+    list_and_panel(shell, window, cx);
+}
+
+fn panel_at_left(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let settings = shell.settings().clone();
+    settings.update(cx, |settings, cx| {
+        settings.choose_word("look.side-panel", "left", cx);
+    });
+    list_and_panel(shell, window, cx);
+}
+
 fn goal_waits(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_session(1, cx);
     shell.give_goal(&an_aim(), 12, |_| {}, cx);
@@ -335,11 +422,11 @@ fn show_widgets(shell: &mut Shell, ids: &[&str], allowed: &[&str], cx: &mut Cont
 }
 
 const AROUND: [&str; 7] = [
-    "tests", "release", "import", "size", "review", "branch", "build",
+    "tests", "release", "import", "size", "review", "commit", "build",
 ];
 
 fn widgets(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
-    show_widgets(shell, &AROUND[..6], &["branch"], cx);
+    show_widgets(shell, &AROUND[..6], &["commit"], cx);
     shell.show_session(1, cx);
     shell.show_panel(Some(Tab::Widgets), cx);
     shell.open_row("review", cx);
@@ -350,8 +437,8 @@ fn widgets_home(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
 }
 
 fn widgets_ask(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
-    show_widgets(shell, &["week", "issues", "branch", "build"], &[], cx);
-    shell.peek_at("branch", cx);
+    show_widgets(shell, &["week", "issues", "commit", "build"], &[], cx);
+    shell.peek_at("commit", cx);
 }
 
 fn widgets_menu(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
@@ -1665,6 +1752,30 @@ const SCENES: &[Scene] = &[
     scene("glass-home", "liquid-glass", 1., WIDE, home),
     scene("glass-chat", "liquid-glass", 1., WIDE, first),
     scene("glass-title", "liquid-glass", 2., (1000., 600.), middle),
+    scene("list-dark", "argentum", 1.5, WIDE, at_work),
+    scene("list-light", "silver", 1.5, WIDE, at_work),
+    scene("list-glass", "liquid-glass", 1.5, WIDE, at_work),
+    scene("list-large", "argentum", 2., (820., 620.), at_work),
+    scene("list-folded", "argentum", 1.5, WIDE, folded),
+    scene("list-folded-light", "silver", 1.5, WIDE, folded),
+    scene("list-folded-glass", "liquid-glass", 1.5, WIDE, folded),
+    scene("list-folded-home", "argentum", 1.5, WIDE, folded_home),
+    scene("list-folded-small", "argentum", 1.5, (820., 620.), folded),
+    scene("list-menu", "argentum", 1.5, (1280., 728.), app_menu),
+    scene(
+        "list-menu-light",
+        "argentum-light",
+        1.5,
+        (1280., 728.),
+        app_menu,
+    ),
+    scene("list-folders", "argentum", 1.5, (1280., 728.), folder_menu),
+    scene("list-day", "argentum", 1.5, (1280., 728.), list_by_day),
+    scene("list-drawer", "argentum", 1.5, (520., 760.), drawer_at_work),
+    scene("list-panel", "argentum", 1.5, WIDE, list_and_panel),
+    scene("list-panel-left", "argentum", 1.5, WIDE, panel_at_left),
+    scene("list-apart", "argentum", 1.5, WIDE, list_apart),
+    scene("list-apart-light", "silver", 1.5, WIDE, list_apart),
     scene("glass-menu", "liquid-glass", 1., WIDE, models),
     scene("glass-panel", "liquid-glass", 1., WIDE, panel_work),
     scene("glass-settings", "liquid-glass", 1., TALL, appearance),

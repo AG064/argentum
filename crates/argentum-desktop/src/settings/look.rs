@@ -50,7 +50,11 @@ pub fn small_window(look: &Theme, round: Pixels, height: Pixels) -> impl IntoEle
         .relative()
         .overflow_hidden()
         .rounded(round)
-        .bg(look.canvas)
+        .bg(if look.apart() {
+            look.canvas
+        } else {
+            look.sidebar
+        })
         .children(look.backdrop(0.12))
         .child(
             div()
@@ -61,11 +65,11 @@ pub fn small_window(look: &Theme, round: Pixels, height: Pixels) -> impl IntoEle
                             .ml(px(4.))
                             .rounded(look.round(5.))
                             .border_1()
+                            .bg(look.small_pane())
                     } else {
-                        side.h_full().border_r_1().rounded_l(round)
+                        side.h_full()
                     }
                 })
-                .bg(look.small_pane())
                 .border_color(look.line)
                 .p(px(7.))
                 .flex()
@@ -78,6 +82,12 @@ pub fn small_window(look: &Theme, round: Pixels, height: Pixels) -> impl IntoEle
         .child(
             div()
                 .flex_1()
+                .when(!look.apart(), |page| {
+                    page.mt(px(9.))
+                        .rounded_tl(look.round(5.))
+                        .rounded_br(round)
+                        .bg(look.sheet())
+                })
                 .p(px(8.))
                 .flex()
                 .flex_col()

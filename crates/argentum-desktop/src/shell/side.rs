@@ -1,30 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! The sidebar: the project, the chats and what this month used.
+//! The list of chats beside the page. The open one flows into the page, and those at work
+//! say what they do.
 
 use argentum_view::{
-    desk::{State, ago, group},
+    desk::{State, ago},
     domain::SessionId,
     known,
 };
-use gpui::{MouseButton, Stateful, list};
+use gpui::{ElementId, MouseButton, Stateful, list};
 
 use super::*;
 use crate::{
-    kit::{OnPane, below, input, ring, tip},
+    kit::{FLOW, OnPane, below, flow, input, ring, tip},
     theme::Theme,
 };
 
-/// One line of the list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Line {
-    Heading(&'static str),
-    Chat(SessionId),
-    /// Opens the chats that were put away.
-    Archived(usize),
-}
-
+/// The new name of a chat, while it is written.
 pub struct Renaming {
     pub chat: SessionId,
     pub field: Entity<Field>,
@@ -74,8 +67,9 @@ pub fn apart(panel: Stateful<Div>, look: &Theme) -> Stateful<Div> {
         .shadow(look.standing())
 }
 
-/// The column at the left, of the chat and of the settings. In a drawer it lies over the
-/// page, so nothing may show through.
+/// The column at the left, of the chats and of the settings. It lies on the window
+/// itself, or stands apart as a card. In a drawer it lies over the page, so nothing may
+/// show through.
 pub fn column(width: Pixels, drawer: bool, look: &Theme) -> Stateful<Div> {
     let column = div()
         .id("column")
@@ -86,45 +80,56 @@ pub fn column(width: Pixels, drawer: bool, look: &Theme) -> Stateful<Div> {
         .w(width);
     match (drawer, look.apart()) {
         (true, _) => column.h_full().bg(look.sidebar),
-        (false, true) => apart(column, look).my(px(APART)).ml(px(APART)),
-        (false, false) => column
-            .h_full()
-            .bg(look.pane().square())
-            .border_r_1()
-            .border_color(look.line),
+        (false, true) => apart(column, look).mb(px(APART)).ml(px(APART)),
+        (false, false) => column.h_full(),
     }
 }
 
-/// The height of its first row, so that its middle is that of the window's own buttons.
-pub fn head(look: &Theme, drawer: bool) -> Pixels {
-    if look.apart() && !drawer {
-        px(HEAD - 2. * APART)
-    } else {
-        px(HEAD)
+/// The place of a row in the column. One that is chosen flows into the page at its right.
+pub fn placed(chosen: bool, flows: bool, look: &Theme) -> Div {
+    let round = look.round(FLOW);
+    let slot = div().relative().w_full().pl(px(8.));
+    if !(chosen && flows) {
+        return slot.pr(px(10.));
     }
+    slot.child(flow(true, true, look).right_0().top(-round))
+        .child(flow(false, true, look).right_0().bottom(-round))
+}
+
+/// The row in such a place.
+pub fn chosen_row<E: Styled>(row: E, flows: bool, look: &Theme) -> E {
+    if flows {
+        let row = row.bg(look.sheet()).rounded_l(look.round(FLOW));
+        // At the right it goes on in the page.
+        row.rounded_r(px(0.))
+    } else {
+        row.bg(look.pressed).rounded(look.round(8.))
+    }
+}
+
+/// What opens the menu of a chat. It is seen only where the pointer or the keyboard is.
+pub(super) fn more_button(
+    name: &SharedString,
+    chat: SessionId,
+    open: bool,
+    group: SharedString,
+    cx: &App,
+) -> Stateful<Div> {
+    let label = tr!("More for {name}", name);
+    icon_button(key("chat more", chat), "ellipsis", label, cx)
+        .size(theme(cx).space(25.))
+        .when(!open, |button| {
+            button
+                .opacity(0.)
+                .group_hover(group, |style| style.opacity(1.))
+                .focus_visible(|style| style.opacity(1.))
+        })
 }
 
 impl Shell {
     /// Puts the chats in order, and keeps the place in the list.
     pub(super) fn sort_chats(&mut self) {
-        let (now, offset) = (now_ms(), offset());
-        let mut lines = Vec::new();
-        let mut heading = "";
-        for row in self.desk.rows() {
-            let group = group(row, now, offset);
-            if group != heading {
-                heading = group;
-                lines.push(Line::Heading(group));
-            }
-            lines.push(Line::Chat(row.id));
-        }
-        let archived = self.desk.archived();
-        if !archived.is_empty() {
-            lines.push(Line::Archived(archived.len()));
-            if self.archived {
-                lines.extend(archived.iter().map(|row| Line::Chat(row.id)));
-            }
-        }
+        let lines = self.desk.list(&self.unfolding, now_ms(), offset());
         if lines != self.lines {
             let top = self.list.logical_scroll_top();
             self.list.reset(lines.len());
@@ -133,128 +138,112 @@ impl Shell {
         }
     }
 
-    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar(&self, flows: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let shown = self.is_shown("shown.sessions", cx);
         let lines = list(
             self.list.clone(),
-            cx.processor(|this, ix: usize, _, cx| this.line(ix, cx)),
+            cx.processor(move |this, ix: usize, _, cx| this.line(ix, flows, cx)),
         );
-        column(look.sidebar_width, self.drawer, &look)
-            .child(
-                div()
-                    .h(head(&look, self.drawer))
-                    .pl(px(16.))
-                    .pr(px(9.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .moves_window()
-                    .child(logo(px(22.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(look.size(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr!("Argentum")),
-                    )
-                    .child(
-                        icon_button("hide", "panel-left", tr!("Hide sidebar"), cx)
-                            .stands_in_bar()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_sidebar(false, window);
-                                cx.notify();
-                            })),
-                    ),
+        let home = self.desk.is_home() && !self.in_market;
+        let widgets = self.sidebar_widgets(cx);
+        let any = widgets.is_some();
+        let new = self
+            .entry(
+                "new",
+                "square-pen",
+                tr!("New chat"),
+                Some(tr!("Ctrl N")),
+                cx,
             )
-            .children(self.desk.project().map(|_| self.project(cx)))
+            .when(home, |entry| chosen_row(entry, flows, &look))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.new_chat(window, cx);
+            }));
+        column(look.sidebar_width, self.drawer, &look)
+            .when(self.drawer, |side| side.child(self.drawer_head(cx)))
             .child(
                 div()
-                    .px(px(8.))
-                    .pt(look.space(8.))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        self.entry(
-                            "new",
-                            "square-pen",
-                            tr!("New chat"),
-                            Some(tr!("Ctrl N")),
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.new_chat(window, cx);
-                        })),
-                    )
-                    .children(self.is_shown("shown.command-palette", cx).then(|| {
-                        self.entry("search", "search", tr!("Search"), Some(tr!("Ctrl K")), cx)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_search(window, cx);
-                            }))
-                    }))
-                    .child(
-                        self.entry("market", "boxes", tr!("Marketplace"), None, cx)
-                            .aria_selected(self.in_market)
-                            .when(self.in_market, |entry| entry.bg(look.pressed))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_market(At::Home, window, cx);
-                            })),
-                    ),
+                    .flex_none()
+                    .pt(px(if self.drawer { 4. } else { 12. }))
+                    .child(placed(home, flows, &look).child(new)),
             )
             .child(
                 div()
                     .id("sessions")
                     .flex_1()
                     .min_h_0()
-                    .px(px(8.))
                     .when(shown, |slot| slot.child(lines.size_full())),
             )
-            .children(self.sidebar_widgets(cx))
-            .child(
+            .children(widgets)
+            .children(self.budget(cx).map(|budget| {
+                // What runs out of sight above it ends at a line.
+                let runs = shown && self.list.max_offset_for_scrollbar().y > px(0.);
+                let line = if runs || any {
+                    look.line
+                } else {
+                    look.line.opacity(0.)
+                };
                 div()
-                    .px(px(8.))
-                    .py(look.space(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(
-                        self.entry("settings", "settings", tr!("Settings"), None, cx)
-                            .flex_1()
-                            .min_w_0()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_settings(None, window, cx);
-                            })),
-                    )
-                    .children(self.budget(cx)),
-            )
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(line)
+                    .child(budget)
+            }))
             .when(!self.drawer, |side| {
                 side.child(self.edge(argentum_view::settings::Width::Sidebar, true, cx))
             })
     }
 
-    fn line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn drawer_head(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex_none()
+            .h(px(HEAD))
+            .pl(px(15.))
+            .pr(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .moves_window()
+            .child(self.app_button(cx))
+            .child(div().flex_1())
+            .child(
+                icon_button("hide", "panel-left", tr!("Hide sidebar"), cx)
+                    .stands_in_bar()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_sidebar(false, window);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn line(&self, ix: usize, flows: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
         let last = ix + 1 == self.lines.len();
         let line = match self.lines.get(ix) {
             Some(Line::Heading(heading)) => div()
                 .pt(look.space(18.))
                 .pb(look.space(5.))
-                .px(px(9.))
+                .px(px(17.))
                 .text_size(look.size(12.))
                 .text_color(look.text_3)
                 .child(*heading)
                 .into_any_element(),
-            Some(Line::Chat(chat)) => self.row(*chat, cx).into_any_element(),
+            Some(Line::Folder(path)) => self.folder(path, cx).into_any_element(),
+            Some(Line::Rest(path, left)) => self.rest(path, *left, cx).into_any_element(),
+            Some(Line::Chat(chat)) => self.row(*chat, flows, cx).into_any_element(),
             Some(Line::Archived(count)) => {
                 let hover = look.hover;
                 div()
                     .pt(look.space(14.))
+                    .pl(px(8.))
+                    .pr(px(10.))
                     .child(
                         div()
                             .id("archived")
                             .role(Role::Button)
                             .named(tr!("Archived, {count}", count))
-                            .aria_expanded(self.archived)
+                            .aria_expanded(self.unfolding.archived)
                             .tab_index(0)
                             .h(look.space(30.))
                             .px(px(9.))
@@ -269,7 +258,7 @@ impl Shell {
                             .child(div().flex_1().child(tr!("Archived")))
                             .child(count!(*count, "{n} chat", "{n} chats"))
                             .child(crate::icons::icon_at(
-                                if self.archived {
+                                if self.unfolding.archived {
                                     "chevron-down"
                                 } else {
                                     "chevron-right"
@@ -278,7 +267,7 @@ impl Shell {
                                 look.text_3,
                             ))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.archived = !this.archived;
+                                this.unfolding.archived = !this.unfolding.archived;
                                 this.sort_chats();
                                 cx.notify();
                             })),
@@ -294,103 +283,214 @@ impl Shell {
             .into_any_element()
     }
 
-    fn row(&self, chat: SessionId, cx: &mut Context<Self>) -> Div {
+    /// A folder over its chats. It folds, and starts a new chat in it.
+    fn folder(&self, path: &str, cx: &mut Context<Self>) -> Div {
         let look = theme(cx).clone();
-        let Some(row) = self.desk.row(chat) else {
+        let hover = look.hover;
+        let here = self.desk.is_open_folder(path);
+        let folded = self.unfolding.folded.contains(path);
+        let name = SharedString::from(self.desk.folder_name(path));
+        let group = SharedString::from(format!("folder {path}"));
+        let (to_fold, to_open) = (path.to_owned(), PathBuf::from(path));
+        let new = icon_button(
+            ElementId::Name(format!("new in {path}").into()),
+            "square-pen",
+            tr!("New chat in {name}", name),
+            cx,
+        )
+        .size(look.space(25.))
+        .opacity(0.)
+        .group_hover(group.clone(), |style| style.opacity(1.))
+        .focus_visible(|style| style.opacity(1.))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            if here {
+                this.new_chat(window, cx);
+            } else {
+                this.go_to(to_open.clone(), None, cx);
+            }
+        }));
+        div()
+            .w_full()
+            .pt(look.space(10.))
+            .pl(px(8.))
+            .pr(px(10.))
+            .child(
+                div()
+                    .id(ElementId::Name(group.clone()))
+                    .group(group)
+                    .role(Role::Button)
+                    .named(name.clone())
+                    .aria_description(shown_folder(path))
+                    .aria_expanded(!folded)
+                    .tab_index(0)
+                    .h(look.space(31.))
+                    .pl(px(9.))
+                    .pr(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(look.round(8.))
+                    .text_size(look.size(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if here { look.text } else { look.text_2 })
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .tooltip(tip(shown_folder(path)))
+                    .child(crate::icons::icon_at("folder", px(14.), look.text_3))
+                    .child(div().min_w_0().truncate().child(name))
+                    .when(folded, |line| {
+                        let icon = crate::icons::icon_at("chevron-right", px(13.), look.text_3);
+                        line.child(div().flex_none().child(icon))
+                    })
+                    .child(div().flex_1())
+                    .child(new)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.unfolding.fold(&to_fold);
+                        this.sort_chats();
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// Shows the other chats of a folder, or only the newest again.
+    fn rest(&self, path: &str, left: usize, cx: &mut Context<Self>) -> Div {
+        let look = theme(cx).clone();
+        let (hover, focus) = (look.hover, look.accent_ink);
+        let path = path.to_owned();
+        let label = match left {
+            0 => tr!("Show less").to_owned(),
+            left => count!(left, "Show {n} more", "Show {n} more"),
+        };
+        div().w_full().pl(px(8.)).pr(px(10.)).child(
+            div()
+                .id(ElementId::Name(format!("rest of {path}").into()))
+                .role(Role::Button)
+                .named(label.clone())
+                .tab_index(0)
+                .h(look.space(28.))
+                .px(px(9.))
+                .flex()
+                .items_center()
+                .rounded(look.round(8.))
+                .text_size(look.size(12.5))
+                .text_color(look.text_3)
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .focus_visible(move |style| style.border_1().border_color(focus))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.unfolding.show_rest(&path);
+                    this.sort_chats();
+                    cx.notify();
+                })),
+        )
+    }
+
+    fn row(&self, chat: SessionId, flows: bool, cx: &mut Context<Self>) -> Div {
+        let look = theme(cx).clone();
+        let Some(row) = self.desk.any_row(chat) else {
             return div();
         };
-        let active = self.desk.open() == Some(chat) && !self.in_market;
+        let near = self.desk.other_folder(chat).is_none();
+        let active = (self.desk.open() == Some(chat) || self.desk.opening() == Some(chat))
+            && !self.in_market;
         let opens = Open::Chat(chat);
         let menu = self.open == Some(opens);
         let hover = look.hover;
         let name = SharedString::from(row.name().to_owned());
         let state = self.desk.state(chat);
+        let doing = self.desk.under(chat, now_ms()).map(SharedString::from);
         let group = SharedString::from(format!("chat {chat}"));
-        let quiet = state == State::Quiet;
         let more = div()
             .absolute()
-            .right(px(4.))
+            .right(px(if active && flows { 14. } else { 4. }))
             .child(
-                icon_button(
-                    key("chat more", chat),
-                    "ellipsis",
-                    tr!("More for {name}", name),
-                    cx,
-                )
-                .size(look.space(25.))
-                // Seen only where the pointer or the keyboard is.
-                .when(!menu, |button| {
-                    button
-                        .opacity(0.)
-                        .group_hover(group.clone(), |style| style.opacity(1.))
-                        .focus_visible(|style| style.opacity(1.))
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.toggle(opens, window, cx);
-                })),
+                more_button(&name, chat, menu, group.clone(), cx).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle(opens, window, cx);
+                    },
+                )),
             )
             .when(menu, |slot| slot.child(below(self.chat_menu(chat, cx))));
-        div().relative().child(
-            div()
-                .id(key("chat", chat))
-                .group(group.clone())
-                .role(Role::Button)
-                .named(name.clone())
-                .aria_selected(active)
-                .tab_index(0)
-                .h(look.space(33.))
-                .pl(px(9.))
-                .pr(px(6.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .rounded(look.round(8.))
-                .text_size(look.size(13.5))
-                .text_color(if active { look.text } else { look.text_2 })
-                .cursor_pointer()
-                .when(active, |row| row.bg(look.pressed))
-                .when(menu && !active, |row| row.bg(look.hover))
-                .when(!active && !menu, |row| {
-                    row.hover(move |style| style.bg(hover))
-                })
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .when(self.desk.worktrees().of(chat).is_some(), |line| {
-                    line.child(div().flex_none().mr(px(-2.)).child(crate::icons::icon_at(
-                        "git-branch",
-                        px(12.),
-                        look.text_3,
-                    )))
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .when(menu, |slot| slot.invisible())
-                        .group_hover(group, |style| style.invisible())
-                        .child(match state {
-                            State::Live => live_dot(key("live", chat), cx).into_any_element(),
-                            State::NeedsYou => dot(look.warn).into_any_element(),
-                            State::Quiet => div()
-                                .pr(px(3.))
-                                .text_size(look.size(11.5))
-                                .text_color(look.text_3)
-                                .child(ago(row.updated, now_ms(), offset()))
-                                .into_any_element(),
-                        }),
-                )
-                .when(!quiet, |line| {
-                    line.aria_description(match state {
-                        State::Live => tr!("Working"),
-                        _ => tr!("Needs you"),
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .truncate()
+                    .when(active, |name| name.font_weight(FontWeight::MEDIUM))
+                    .child(name.clone()),
+            )
+            .children(doing.clone().map(|doing| {
+                div()
+                    .truncate()
+                    .text_size(look.size(12.))
+                    .line_height(relative(1.3))
+                    .text_color(if active { look.text_2 } else { look.text_3 })
+                    .child(doing)
+            }));
+        let line = div()
+            .id(key("chat", chat))
+            .group(group.clone())
+            .role(Role::Button)
+            .named(name)
+            .aria_selected(active)
+            .tab_index(0)
+            .relative()
+            .h(look.space(if doing.is_some() { 49. } else { 33. }))
+            .pl(px(9.))
+            // The page begins where the row ends, so the rest stays where it is.
+            .pr(px(if active && flows { 16. } else { 6. }))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(look.round(8.))
+            .text_size(look.size(13.5))
+            .text_color(if active { look.text } else { look.text_2 })
+            .cursor_pointer()
+            .when(active, |row| chosen_row(row, flows, &look))
+            .when(menu && !active, |row| row.bg(look.hover))
+            .when(!active && !menu, |row| {
+                row.hover(move |style| style.bg(hover))
+            })
+            .child(words)
+            .when(self.desk.worktrees().of(chat).is_some(), |line| {
+                line.child(div().flex_none().mr(px(-2.)).child(crate::icons::icon_at(
+                    "git-branch",
+                    px(12.),
+                    look.text_3,
+                )))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .when(menu, |slot| slot.invisible())
+                    .when(near, |slot| {
+                        slot.group_hover(group, |style| style.invisible())
                     })
-                })
-                .child(more)
-                .on_mouse_down(
+                    .child(match state {
+                        State::Live => live_dot(key("live", chat), cx).into_any_element(),
+                        State::NeedsYou => dot(look.warn).into_any_element(),
+                        State::Quiet => div()
+                            .pr(px(3.))
+                            .text_size(look.size(11.5))
+                            .text_color(look.text_3)
+                            .child(ago(row.updated, now_ms(), offset()))
+                            .into_any_element(),
+                    }),
+            )
+            .when_some(doing, |line, doing| line.aria_description(doing))
+            // What the menu does, only the open folder can.
+            .when(near, |line| {
+                line.child(more).on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, _, window, cx| this.show_open(opens, window, cx)),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.show_chat(chat, cx))),
-        )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.show_any_chat(chat, cx)));
+        placed(active, flows, &look).child(line)
     }
 
     /// Rename, pin and archive.
@@ -535,15 +635,9 @@ impl Shell {
         cx.notify();
     }
 
-    fn project(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = theme(cx).clone();
-        let hover = look.raised;
-        let project = self.desk.project();
-        let name: SharedString = project
-            .map_or("", |project| &project.name)
-            .to_owned()
-            .into();
-        let git = self.desk.git().map(|(branch, changed)| {
+    /// Where the project stands in Git, in a few words.
+    pub(super) fn git_line(&self) -> Option<String> {
+        self.desk.git().map(|(branch, changed)| {
             let branch = place::short(branch);
             match changed {
                 0 => branch.to_owned(),
@@ -554,118 +648,66 @@ impl Shell {
                     branch
                 ),
             }
-        });
-        div()
-            .mx(px(10.))
-            .mt(px(4.))
-            .relative()
-            .child(
+        })
+    }
+
+    /// The folders to work in, for a new chat.
+    pub(super) fn projects(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = theme(cx).clone();
+        let home = self.desk.is_home() && !self.in_market;
+        let rows = self
+            .desk
+            .folders()
+            .into_iter()
+            .enumerate()
+            .map(|(ix, path)| {
+                let here = self.desk.is_open_folder(&path);
+                let chosen = here && home;
+                let folder = shown_folder(&path);
+                let name = SharedString::from(self.desk.folder_name(&path));
+                let (hover, focus) = (look.hover, look.accent_ink);
                 div()
-                    .id("project")
-                    .role(Role::Button)
-                    .named(tr!("Project {name}", name))
+                    .id(("project", ix))
+                    .role(Role::MenuItemRadio)
+                    .named(name.clone())
+                    .aria_description(folder.clone())
+                    .aria_selected(chosen)
                     .tab_index(0)
-                    .min_h(look.space(48.))
+                    .min_h(look.space(46.))
+                    .py(px(5.))
+                    .px(px(9.))
                     .flex()
                     .items_center()
-                    .gap(px(11.))
-                    .px(px(11.))
-                    .py(look.space(7.))
-                    .rounded(look.round(10.))
-                    .bg(look.surface)
-                    .border_1()
-                    .border_color(look.line)
-                    .shadow(vec![look.edge()])
+                    .gap(px(10.))
+                    .rounded(look.round(8.))
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
-                    .child(icon("folder", look.silver))
+                    .focus_visible(move |style| style.border_1().border_color(focus))
+                    .child(icon("folder", look.text_2))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .line_height(relative(1.35))
+                            .child(div().truncate().child(name))
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(look.size(13.5))
-                                    .line_height(relative(1.3))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(name),
-                            )
-                            .children(git.map(|git| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
                                     .text_size(look.size(12.))
-                                    .line_height(relative(1.4))
                                     .text_color(look.text_3)
-                                    .child(crate::icons::icon_at(
-                                        "git-branch",
-                                        px(12.),
-                                        look.text_3,
-                                    ))
-                                    .child(div().min_w_0().truncate().child(git))
-                            })),
+                                    .child(folder),
+                            ),
                     )
-                    .child(crate::icons::icon_at("chevron-down", px(14.), look.text_3))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle(Open::Projects, window, cx);
-                    })),
-            )
-            .when(self.open == Some(Open::Projects), |slot| {
-                slot.child(under(self.projects(cx)))
-            })
-    }
-
-    fn projects(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = theme(cx).clone();
-        let mut all: Vec<_> = self.desk.projects().iter().collect();
-        all.sort_by_key(|project| (!project.current, std::cmp::Reverse(project.last_activity)));
-        let rows = all.into_iter().enumerate().map(|(ix, project)| {
-            let folder = shown_folder(&project.workspace_root);
-            let (path, current) = (project.workspace_root.clone(), project.current);
-            let name = SharedString::from(project.name.clone());
-            let (hover, focus) = (look.hover, look.accent_ink);
-            div()
-                .id(("project", ix))
-                .role(Role::MenuItemRadio)
-                .named(name.clone())
-                .aria_description(folder.clone())
-                .aria_selected(current)
-                .tab_index(0)
-                .min_h(look.space(46.))
-                .px(px(9.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .rounded(look.round(8.))
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .focus_visible(move |style| style.border_1().border_color(focus))
-                .child(icon("folder", look.text_2))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .line_height(relative(1.35))
-                        .child(div().truncate().child(name))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(look.size(12.))
-                                .text_color(look.text_3)
-                                .child(folder),
-                        ),
-                )
-                .when(current, |row| row.child(icon("check", look.text)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if current {
+                    .when(chosen, |row| row.child(icon("check", look.text)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.dismiss(cx);
-                    } else {
-                        this.show_project(path.clone().into(), cx);
-                    }
-                }))
-        });
+                        match here {
+                            true if home => {}
+                            true => this.new_chat(window, cx),
+                            false => this.go_to(path.clone().into(), None, cx),
+                        }
+                    }))
+            });
         let body = div()
             .id("projects")
             .role(Role::Menu)
@@ -674,32 +716,27 @@ impl Shell {
             .text_size(look.size(13.5))
             .child(
                 div()
-                    .id("known projects")
-                    .max_h(px(380.))
-                    .overflow_y_scroll()
-                    .children(rows),
+                    .px(px(9.))
+                    .py(px(5.))
+                    .text_size(look.size(12.))
+                    .text_color(look.text_3)
+                    .child(if home {
+                        tr!("Work in")
+                    } else {
+                        tr!("New chat in")
+                    }),
             )
             .child(
                 div()
-                    .mt(px(5.))
-                    .pt(px(5.))
-                    .border_t_1()
-                    .border_color(look.line)
-                    .child(
-                        self.choice("another", "plus", tr!("Open another folder"), cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
-                    )
-                    .when(self.desk.is_working(), |foot| {
-                        foot.child(
-                            div()
-                                .px(px(9.))
-                                .pt(px(4.))
-                                .pb(px(5.))
-                                .text_size(look.size(12.))
-                                .text_color(look.text_3)
-                                .child(tr!("Another project stops the work in this one")),
-                        )
-                    }),
+                    .id("known projects")
+                    .max_h(px(330.))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(div().my(px(5.)).h(px(1.)).bg(look.line))
+            .child(
+                self.choice("another", "plus", tr!("Open another folder"), cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
             )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(cx)));
         floating("projects-open", body, cx)
@@ -765,17 +802,30 @@ impl Shell {
                 .role(Role::Button)
                 .named(lines.join(", "))
                 .flex_none()
-                .h(look.space(34.))
+                .ml(px(8.))
+                .mr(px(10.))
+                .my(look.space(8.))
+                .min_h(look.space(34.))
                 .px(px(9.))
                 .flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(9.))
                 .rounded(look.round(8.))
                 .text_size(look.size(12.))
                 .text_color(look.text_2)
                 .tooltip(tip(about.join("\n")))
                 .children(part.map(|part| ring(part, px(15.), cx)))
-                .child(div().flex().flex_col().children(shown))
+                .child(
+                    // Side by side where there is room, and under each other where not.
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap_x(px(12.))
+                        .children(shown),
+                )
                 .tab_index(0)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))

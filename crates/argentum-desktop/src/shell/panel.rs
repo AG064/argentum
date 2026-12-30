@@ -418,18 +418,8 @@ impl Shell {
                             false => panel.mr(px(APART)),
                         }
                     }),
-                    (false, true) => panel
-                        .h_full()
-                        .bg(look.pane().square())
-                        .w(width)
-                        .border_r_1()
-                        .border_color(look.line),
-                    (false, false) => panel
-                        .h_full()
-                        .bg(look.pane().square())
-                        .w(width)
-                        .border_l_1()
-                        .border_color(look.line),
+                    // It lies on the window itself, as the list of chats does.
+                    (false, _) => panel.h_full().w(width),
                 })
                 .child(head)
                 .child(body)

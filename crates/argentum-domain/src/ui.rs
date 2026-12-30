@@ -216,12 +216,22 @@ words! {
 }
 
 words! {
-    /// How the sidebar and the side panel stand beside the conversation.
+    /// How the list of chats and the side panel stand beside the conversation.
     UiPanes {
-        /// From edge to edge, with a line between them.
+        /// They lie on the window, and the open chat flows into the conversation.
         Joined = "joined",
         /// As cards of their own.
         Separate = "separate",
+    }
+}
+
+words! {
+    /// How the list of chats is sorted.
+    UiChatList {
+        /// Under the folder that each chat works in.
+        Folder = "folder",
+        /// All of them together, the newest first.
+        Day = "day",
     }
 }
 
@@ -234,6 +244,15 @@ words! {
         German = "de",
         Russian = "ru",
     }
+}
+
+/// A project of the owner's list with its newest chats, for a list that shows several.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectChats {
+    pub name: String,
+    pub workspace_root: String,
+    /// Those that something was written to and that were not put away.
+    pub chats: Vec<crate::SessionSummary>,
 }
 
 /// How a theme is built, besides its colors.
@@ -400,11 +419,11 @@ const fn style(material: UiMaterial, backdrop: UiBackdrop, panes: UiPanes) -> Ui
     }
 }
 
-const METAL: UiStyle = style(UiMaterial::Frosted, UiBackdrop::Colors, UiPanes::Separate);
-const RAISED: UiStyle = style(UiMaterial::Frosted, UiBackdrop::Plain, UiPanes::Separate);
-const JOINED: UiStyle = style(UiMaterial::Solid, UiBackdrop::Plain, UiPanes::Joined);
-const GLASS: UiStyle = style(UiMaterial::Glass, UiBackdrop::Colors, UiPanes::Separate);
-const MICA: UiStyle = style(UiMaterial::Frosted, UiBackdrop::Desktop, UiPanes::Separate);
+const METAL: UiStyle = style(UiMaterial::Frosted, UiBackdrop::Colors, UiPanes::Joined);
+const RAISED: UiStyle = style(UiMaterial::Frosted, UiBackdrop::Plain, UiPanes::Joined);
+const FLAT: UiStyle = style(UiMaterial::Solid, UiBackdrop::Plain, UiPanes::Joined);
+const GLASS: UiStyle = style(UiMaterial::Glass, UiBackdrop::Colors, UiPanes::Joined);
+const MICA: UiStyle = style(UiMaterial::Frosted, UiBackdrop::Desktop, UiPanes::Joined);
 
 pub const UI_PRESETS: &[UiPreset] = &[
     UiPreset {
@@ -454,7 +473,7 @@ pub const UI_PRESETS: &[UiPreset] = &[
         label: "Obsidian",
         detail: "True black for OLED screens.",
         colors: OBSIDIAN_COLORS,
-        style: JOINED,
+        style: FLAT,
     },
     UiPreset {
         id: "graphite",
@@ -601,6 +620,9 @@ pub struct UiPreferences {
     /// Nothing follows the system.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<UiLanguage>,
+    /// Nothing sorts by folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_list: Option<UiChatList>,
 }
 
 /// How much reasoning to request from a provider that supports it.
@@ -707,6 +729,7 @@ impl Default for UiPreferences {
             backdrop: None,
             panes: None,
             language: None,
+            chat_list: None,
         }
     }
 }
@@ -752,6 +775,8 @@ pub struct UiPatch {
     pub panes: Option<UiPanes>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<UiLanguage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_list: Option<UiChatList>,
     /// Optional modules to turn on or off, by stable surface ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub modules: BTreeMap<String, bool>,
@@ -1035,6 +1060,9 @@ impl UiPreferences {
         if let Some(value) = patch.language {
             next.language = (value != UiLanguage::System).then_some(value);
         }
+        if let Some(value) = patch.chat_list {
+            next.chat_list = (value != UiChatList::Folder).then_some(value);
+        }
         next.version = UI_PREFERENCES_VERSION;
         next.validate()?;
         Ok(next)
@@ -1129,6 +1157,9 @@ impl UiPatch {
                 UiLanguage::Russian => "Russian",
             };
             parts.push(format!("language to {name}"));
+        }
+        if let Some(value) = self.chat_list {
+            parts.push(format!("chat list to {}", value.id()));
         }
         if parts.is_empty() {
             "no change".to_owned()
@@ -1826,6 +1857,24 @@ mod tests {
             .expect("reset");
         assert_eq!(reset.font_percent, 100);
         assert!(reset.first_run_complete);
+    }
+
+    #[test]
+    fn a_chat_list_is_kept_until_it_is_the_usual_one_again() {
+        let usual = UiPreferences::default();
+        let choose = |chat_list| UiPatch {
+            chat_list: Some(chat_list),
+            ..UiPatch::default()
+        };
+        assert_eq!(choose(UiChatList::Day).describe(), "chat list to day");
+        let by_day = usual.with_patch(&choose(UiChatList::Day)).unwrap();
+        let stored = serde_json::to_value(&by_day).unwrap();
+        assert_eq!(stored["chat_list"], "day");
+        let back = by_day.with_patch(&choose(UiChatList::Folder)).unwrap();
+        assert_eq!(back, usual);
+        // What an older version can still read.
+        let stored = serde_json::to_value(&back).unwrap();
+        assert!(stored.get("chat_list").is_none());
     }
 
     #[test]

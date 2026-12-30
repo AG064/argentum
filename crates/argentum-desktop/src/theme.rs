@@ -49,11 +49,6 @@ pub enum Paper {
 }
 
 impl Paper {
-    /// For a panel with square corners.
-    pub fn square(self) -> Background {
-        self.fill(0.)
-    }
-
     /// Draws the panel as one piece. GPUI cuts a round quad into five, and glass that
     /// looks at what is behind it would see its own other pieces. So a pane is drawn
     /// without corners, and the last stop tells our renderer how round it is.
@@ -157,14 +152,44 @@ pub fn family(font: &str) -> SharedString {
     }
 }
 
+/// The page is the lighter of the two colors, and the window around it the darker one,
+/// far enough from each other to tell them apart. A page that is meant to be black stays
+/// black.
+fn sheet_and_ground(canvas: Hsla, sidebar: Hsla) -> (Hsla, Hsla) {
+    const APART: f32 = 0.046;
+    if canvas.l < 0.012 {
+        let l = sidebar.l.max(APART + 0.01);
+        return (canvas, Hsla { l, ..sidebar });
+    }
+    let (sheet, ground) = if canvas.l < sidebar.l {
+        (sidebar, canvas)
+    } else {
+        (canvas, sidebar)
+    };
+    // What is missing is taken from both, so neither goes far from its own color.
+    let missing = (APART - (sheet.l - ground.l)).max(0.);
+    let lift = (missing * 0.6).min(1. - sheet.l);
+    let of = |color: Hsla, l: f32| Hsla {
+        l: l.clamp(0., 1.),
+        ..color
+    };
+    (
+        of(sheet, sheet.l + lift),
+        of(ground, ground.l - missing + lift),
+    )
+}
+
 impl Theme {
     pub fn new(preferences: &UiPreferences) -> Self {
         let colors = preferences.resolved_colors();
         let get = |name: &str| colors.get(name).copied().map_or(gpui::white(), shown);
-        let canvas = get("canvas");
+        let (canvas, sidebar) = match preferences.style().panes {
+            UiPanes::Joined => sheet_and_ground(get("canvas"), get("sidebar")),
+            UiPanes::Separate => (get("canvas"), get("sidebar")),
+        };
         Self {
             canvas,
-            sidebar: get("sidebar"),
+            sidebar,
             surface: get("surface"),
             raised: get("raised"),
             overlay: get("overlay"),
@@ -239,11 +264,29 @@ impl Theme {
     /// The color of the window itself. The desktop shines through it only where Windows
     /// has already mixed it with dark or light.
     pub fn base(&self) -> Hsla {
-        if self.shows_desktop() {
-            self.canvas.opacity(if self.light { 0.62 } else { 0.66 })
-        } else {
+        let color = if self.apart() {
             self.canvas
+        } else {
+            self.sidebar
+        };
+        if self.shows_desktop() {
+            color.opacity(if self.light { 0.62 } else { 0.66 })
+        } else {
+            color
         }
+    }
+
+    /// The page, where the list of chats lies on the window itself. What is behind the
+    /// window shines through it a little.
+    pub fn sheet(&self) -> Hsla {
+        if self.apart() {
+            return gpui::transparent_black();
+        }
+        self.canvas.opacity(match self.style.material {
+            UiMaterial::Glass => 0.62,
+            _ if self.style.backdrop == UiBackdrop::Plain => 1.,
+            _ => 0.9,
+        })
     }
 
     /// Whether something else than one color is behind the panels.
@@ -312,8 +355,18 @@ impl Theme {
         let (from, to) = if top { (1., 0.) } else { (0., 1.) };
         let (from, to) = (self.canvas.opacity(from), self.canvas.opacity(to));
         if self.blurs() {
-            // The first stop says how much of the canvas is mixed in.
-            let canvas = if self.sees_through() { 0.12 } else { 0.7 };
+            // The first stop says how much of the canvas is mixed in. At the top nothing
+            // stands over the text, so it only goes out there.
+            let bright = self.is_glass() || self.style.backdrop == UiBackdrop::Desktop;
+            let canvas = match (self.sees_through(), top) {
+                (true, true) if bright => 0.6,
+                // Cards that stand apart leave the lights between them bare.
+                (true, true) if self.apart() => 0.75,
+                (true, true) => 0.92,
+                (true, false) => 0.12,
+                (false, true) => 0.96,
+                (false, false) => 0.7,
+            };
             pane(Pane::Melt, canvas, from, to, 1.)
         } else {
             linear_gradient(
@@ -529,7 +582,7 @@ pub mod trust {
 #[cfg(test)]
 mod tests {
     use argentum_view::{
-        domain::{UI_PRESETS, UiColor, UiMaterial, UiPreferences},
+        domain::{UI_PRESETS, UiColor, UiMaterial, UiPanes, UiPreferences},
         settings::themes,
     };
     use gpui::Hsla;
@@ -641,6 +694,23 @@ mod tests {
                 ..UiPreferences::default()
             });
             assert!(contrast(look.text, look.canvas) >= 7., "{}", preset.id);
+        }
+    }
+
+    #[test]
+    fn the_page_and_the_list_can_be_told_apart_in_every_theme() {
+        for preset in themes() {
+            let look = Theme::new(&UiPreferences {
+                preset: preset.id.into(),
+                panes: Some(UiPanes::Joined),
+                ..UiPreferences::default()
+            });
+            let apart = (look.canvas.l - look.sidebar.l).abs();
+            assert!(apart >= 0.04, "{}: {apart}", preset.id);
+            for under in [look.canvas, look.sidebar] {
+                let reads = contrast(look.text_3, under);
+                assert!(reads >= 3., "{}: {reads:.2}", preset.id);
+            }
         }
     }
 }

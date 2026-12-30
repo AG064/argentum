@@ -201,7 +201,7 @@ pub struct Phone {
     asked: Option<(uuid::Uuid, Instant)>,
     /// The plan, the goal and other rows above the message box that are open.
     unfolded: Vec<&'static str>,
-    archived: bool,
+    unfolding: argentum_view::desk::list::Unfolding,
     /// The list of chats has to be written again.
     listed: bool,
     turned: u64,
@@ -310,7 +310,7 @@ impl Phone {
             wrote: String::new(),
             asked: None,
             unfolded: Vec::new(),
-            archived: false,
+            unfolding: Default::default(),
             listed: true,
             turned: 0,
             count: 0,

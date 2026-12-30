@@ -170,12 +170,16 @@ private fun Drawered(edges: PaddingValues, width: Dp) {
             go(if (speed > 600 || (speed > -600 && open.value > 0.5f)) 1f else 0f)
         },
     )
+    // A page that was opened from the list takes its place.
+    val covered = Screen.page != null
+    LaunchedEffect(covered) { if (covered && open.value > 0f) go(0f) }
     Box(Modifier.fillMaxSize().then(drags)) {
         Box(Modifier.fillMaxSize().under(open.value > 0f)) {
             Front(edges) { go(1f) }
         }
         if (open.value > 0f) {
-            BackHandler { go(0f) }
+            // What lies over the list goes first.
+            BackHandler(Screen.sheet == null && Screen.asks == null) { go(0f) }
             Scrim(open.value) { go(0f) }
             Box(
                 Modifier

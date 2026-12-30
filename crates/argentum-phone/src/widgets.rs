@@ -11,7 +11,7 @@ use argentum_view::{
     desk::{WIDGETS, in_short},
     domain::widgets::{
         DrawnPart, KeptWidget, WidgetAct, WidgetPlace, WidgetShape, WidgetSource, WidgetState,
-        WidgetTone,
+        WidgetTone, figure_text, goes_on,
     },
     known::host,
     panel::Tab,
@@ -109,6 +109,14 @@ fn part(paper: &mut Paper, part: &DrawnPart, alone: bool) {
                 WidgetTone::Strong => "strong",
                 WidgetTone::Quiet => "quiet",
             });
+        }
+        DrawnPart::Value { label, value, note } if !alone && note.is_empty() && goes_on(label) => {
+            let id = paper.place("value");
+            let row = Row::Words {
+                bad: false,
+                exact: false,
+            };
+            paper.row(id, figure_text(label, value), row);
         }
         DrawnPart::Value { label, value, note } => {
             let value = value.clone();

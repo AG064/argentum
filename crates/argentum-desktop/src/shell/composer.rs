@@ -209,8 +209,8 @@ impl Shell {
                 )
                 .when(self.open == Some(Open::Modes), |slot| {
                     slot.child(match self.wanted {
-                        Some(mode) => self.over(self.wants_mode(mode, cx)).into_any_element(),
-                        None => self.over(self.modes(mode, cx)).into_any_element(),
+                        Some(mode) => self.over_end(self.wants_mode(mode, cx)).into_any_element(),
+                        None => self.over_end(self.modes(mode, cx)).into_any_element(),
                     })
                 }),
         )

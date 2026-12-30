@@ -2326,6 +2326,14 @@ impl LocalCommandHandle {
         names.truncate(128);
         Ok(names)
     }
+    /// The projects of the owner's list with their newest chats, for a list that shows
+    /// more than the project that is open.
+    pub fn project_chats(
+        &self,
+        most: u16,
+    ) -> Result<Vec<argentum_domain::ProjectChats>, HostError> {
+        Ok(self.runtime.project_chats(most)?)
+    }
     /// Names a provider's catalog gives its models, where it gives any.
     pub fn model_labels(
         &self,

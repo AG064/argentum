@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use argentum_view::{
-    desk::{State, ago, group},
+    desk::{State, ago, list},
     domain::SessionId,
     known::standing,
     panel::short,
@@ -14,7 +14,7 @@ use argentum_view::{
 };
 use serde::Serialize;
 
-use crate::{Phone, is_own, now_ms, seconds};
+use crate::{Phone, called, is_own, now_ms, seconds};
 
 #[derive(Debug, PartialEq, Serialize)]
 struct Head<'a> {
@@ -46,8 +46,7 @@ struct Meter {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
-struct Side<'a> {
-    project: &'a str,
+struct Side {
     lines: Vec<Line>,
     /// How many chats are put away. Nothing when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,9 +80,27 @@ enum Line {
     Heading {
         heading: &'static str,
     },
+    Folder {
+        folder: String,
+        name: String,
+        /// It is the open one.
+        #[serde(skip_serializing_if = "is_false")]
+        here: bool,
+        #[serde(skip_serializing_if = "is_false")]
+        folded: bool,
+        new: String,
+    },
+    /// Shows the other chats of a folder, or only the newest again.
+    Rest {
+        rest: String,
+        name: String,
+    },
     Chat {
         id: SessionId,
         name: String,
+        /// What it does, or where it is.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        under: String,
         ago: String,
         state: &'static str,
         #[serde(skip_serializing_if = "is_false")]
@@ -167,7 +184,7 @@ impl Phone {
         };
         let shows = self.is_shown("shown.context-meter");
         Head {
-            title: if home { project } else { desk.title() },
+            title: if home { tr!("New chat") } else { desk.title() },
             project,
             home,
             asks: match (home, project) {
@@ -192,39 +209,59 @@ impl Phone {
         Line::Chat {
             id: row.id,
             name: row.name().to_owned(),
+            under: self.desk.under(row.id, now).unwrap_or_default(),
             ago: ago(row.updated, now, self.offset()),
             state: state_name(self.desk.state(row.id)),
-            open: self.desk.open() == Some(row.id),
+            open: self.desk.open() == Some(row.id) || self.desk.opening() == Some(row.id),
             pinned: row.pinned,
         }
     }
 
-    fn side(&self) -> Side<'_> {
+    /// A line of the list. The chats that were put away have their own place.
+    fn listed(&self, line: list::Line, now: i64) -> Option<Line> {
+        Some(match line {
+            list::Line::Heading(heading) => Line::Heading { heading },
+            list::Line::Folder(folder) => {
+                let name = self.desk.folder_name(&folder);
+                let name = called(&name, folder.as_ref()).to_owned();
+                Line::Folder {
+                    here: self.desk.is_open_folder(&folder),
+                    folded: self.unfolding.folded.contains(&folder),
+                    new: tr!("New chat in {name}", name),
+                    name,
+                    folder,
+                }
+            }
+            list::Line::Chat(chat) => self.line(self.desk.any_row(chat)?, now),
+            list::Line::Rest(rest, left) => Line::Rest {
+                rest,
+                name: match left {
+                    0 => tr!("Show less").to_owned(),
+                    left => count!(left, "Show {n} more", "Show {n} more"),
+                },
+            },
+            list::Line::Archived(_) => return None,
+        })
+    }
+
+    fn side(&self) -> Side {
         let now = now_ms();
         let mut lines = Vec::new();
-        let mut heading = "";
         if self.is_shown("shown.sessions") {
-            for row in self.desk.rows() {
-                let group = group(row, now, self.offset());
-                if group != heading {
-                    heading = group;
-                    lines.push(Line::Heading { heading });
-                }
-                lines.push(self.line(row, now));
-            }
+            let all = self.desk.list(&self.unfolding, now, self.offset());
+            lines.extend(all.into_iter().map_while(|line| self.listed(line, now)));
         }
         let archived = self.desk.archived();
-        let away = if self.archived {
+        let away = if self.unfolding.archived {
             archived.iter().map(|row| self.line(row, now)).collect()
         } else {
             Vec::new()
         };
         Side {
-            project: self.here(),
             lines,
             archived: (!archived.is_empty())
                 .then(|| count!(archived.len(), "{n} chat", "{n} chats")),
-            unfolded: self.archived,
+            unfolded: self.unfolding.archived,
             away,
             used: self.used(),
         }

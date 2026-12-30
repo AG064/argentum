@@ -266,10 +266,10 @@ impl Around<'_> {
         Row {
             go: Go::Chat(chat.id),
             name: chat.name().to_owned(),
-            note: if chat.archived {
-                tr!("Archived").to_owned()
-            } else {
-                ago(chat.updated, self.now, self.offset)
+            note: match self.desk.other_folder(chat.id) {
+                Some(folder) => self.desk.folder_name(&folder.path),
+                None if chat.archived => tr!("Archived").to_owned(),
+                None => ago(chat.updated, self.now, self.offset),
             },
             quotes: false,
         }
@@ -297,7 +297,8 @@ impl Around<'_> {
     }
 
     fn chats(&self, terms: &[String]) -> Vec<Ranked> {
-        let all = self.desk.rows().into_iter().chain(self.desk.archived());
+        let here = self.desk.rows().into_iter().chain(self.desk.archived());
+        let all = here.chain(self.desk.rows_elsewhere());
         all.filter_map(|row| Some((rank(terms, row.name(), "")?, self.chat(row))))
             .collect()
     }

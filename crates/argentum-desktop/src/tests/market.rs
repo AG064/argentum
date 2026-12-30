@@ -78,7 +78,7 @@ impl Desk {
 fn it_opens_beside_the_chats_and_goes_back_step_by_step() {
     let mut desk = Desk::new();
     let there = |desk: &mut Desk| desk.shell(|shell, _, _| shell.is_in_market());
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     assert!(there(&mut desk));
     // The sidebar stays.
     assert!(desk.sees("Release checklist"));
@@ -95,7 +95,7 @@ fn it_opens_beside_the_chats_and_goes_back_step_by_step() {
     desk.types("hello");
     assert_eq!(desk.written(), "hello");
 
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Release checklist");
     assert!(!there(&mut desk));
 }
@@ -105,7 +105,7 @@ fn it_opens_beside_the_chats_and_goes_back_step_by_step() {
 fn nothing_is_on_before_its_access_was_read() {
     let mut desk = Desk::new();
     let id = "desktop.control";
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Turn on Computer use");
     assert!(desk.sees("Turn on Computer use?") && !desk.on(id));
     desk.keys("escape");
@@ -130,7 +130,7 @@ fn nothing_is_on_before_its_access_was_read() {
 #[test]
 fn tab_stays_inside_a_question() {
     let mut desk = Desk::new();
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Turn on GitHub");
     let inside = |desk: &mut Desk| {
         desk.shell(|shell, window, cx| shell.market().read(cx).asks_with_the_keyboard(window, cx))
@@ -150,7 +150,7 @@ fn tab_stays_inside_a_question() {
 fn a_key_is_needed_and_never_shown() {
     let mut desk = Desk::new();
     let id = "server.github";
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Turn on GitHub");
     desk.keys("enter");
     assert!(desk.sees("Enter the GitHub token") && !desk.on(id));
@@ -178,7 +178,7 @@ fn a_key_is_needed_and_never_shown() {
 #[test]
 fn a_tool_of_a_server_is_left_out_by_itself() {
     let mut desk = Desk::new();
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Context7");
     desk.click("Turn query-docs off");
     assert!(desk.sees("Turn query-docs on") && desk.sees("Turn resolve-library-id off"));
@@ -192,7 +192,7 @@ fn a_tool_of_a_server_is_left_out_by_itself() {
 #[test]
 fn a_search_server_is_the_one_in_the_settings() {
     let mut desk = Desk::new();
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Web search");
     desk.click("Brave Search");
     desk.click("Switch");
@@ -240,7 +240,7 @@ fn an_update_that_reaches_more_is_read_first() {
     };
     let (plain, more) = ("skill.frontend-design", "skill.webapp-testing");
     let old = version(&mut desk, plain);
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Installed, 2 updates");
     desk.click("Update Frontend design");
     assert_eq!(version(&mut desk, plain), old, "it is still coming");
@@ -263,7 +263,7 @@ fn an_update_that_reaches_more_is_read_first() {
 fn what_is_removed_was_asked_about_first() {
     let mut desk = Desk::new();
     let id = "server.context7";
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Context7");
     desk.click("Remove Context7");
     assert!(desk.sees("Remove Context7?"));
@@ -279,7 +279,7 @@ fn what_is_removed_was_asked_about_first() {
 fn a_theme_is_used_and_taken_back() {
     let mut desk = Desk::new();
     let first = desk.accent();
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Themes");
     desk.click("Use Gruvbox");
     let worn = desk.accent();
@@ -296,7 +296,7 @@ fn a_theme_is_used_and_taken_back() {
 fn a_model_comes_starts_and_chats() {
     let mut desk = Desk::new();
     let id = "model.qwen3.5-9b";
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Models");
     desk.click("Get Qwen3.5 9B");
     assert!(desk.sees("Downloading Qwen3.5 9B") && !desk.here(id));
@@ -362,7 +362,7 @@ fn a_module_that_is_off_leaves_nothing_behind() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| shell.show_session(0, cx));
     assert!(desk.sees("Dictate") && desk.sees("Read aloud"));
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Installed, 2 updates");
     for name in ["Voice input", "Read aloud"] {
         desk.click(&format!("Turn {name} off"));
@@ -381,7 +381,7 @@ fn a_module_that_is_off_leaves_nothing_behind() {
 fn hugging_face_is_asked_only_by_its_button() {
     let mut desk = Desk::new();
     let name = "Devstral-Small-2-24B-Instruct-2512";
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.keys("ctrl-f");
     desk.types("devstral");
     assert!(desk.sees("Nothing found") && !desk.sees("Searching"));
@@ -403,7 +403,7 @@ fn hugging_face_is_asked_only_by_its_button() {
 fn an_own_server_arrives_off() {
     let mut desk = Desk::new();
     let id = "own.server.notes";
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Add your own");
     desk.click("Add");
     assert!(desk.sees("Enter a name"));
@@ -435,7 +435,7 @@ fn an_own_program_is_told_its_key_by_name() {
     }
     let mut desk = Desk::new();
     let variable = "Variable the program reads the key from";
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Add your own");
     desk.types("Tickets");
     desk.keys("tab");
@@ -458,7 +458,7 @@ fn an_own_program_is_told_its_key_by_name() {
 #[cfg_attr(not(windows), ignore = "the voice modules are there on Windows only")]
 fn settings_and_marketplace_lead_to_each_other() {
     let mut desk = Desk::new();
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Read aloud");
     desk.click("Settings");
     assert!(desk.shell(|shell, _, _| shell.is_in_settings()) || desk.sees("Back to Marketplace"));
@@ -519,7 +519,7 @@ fn a_module_takes_what_needs_it_along_and_brings_it_back() {
         "server.context7",
         "skill.webapp-testing",
     ];
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("MCP servers and skills");
     desk.click("Turn MCP servers and skills off");
     assert!(all.into_iter().all(|id| !desk.on(id)));
@@ -532,7 +532,7 @@ fn a_module_takes_what_needs_it_along_and_brings_it_back() {
 #[test]
 fn undo_leaves_alone_what_went_off_later() {
     let mut desk = Desk::new();
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Installed, 2 updates");
     desk.click("Turn MCP servers and skills off");
     assert!(desk.on("module.web-fetch"));

@@ -72,6 +72,8 @@ use self::{
 /// Between two tries to add to a run that is busy.
 const AGAIN: Duration = Duration::from_millis(150);
 const CLOSED: &str = "Argentum is closing";
+/// How many chats of a project that is not open are listed.
+const CHATS_OF_ANOTHER: u16 = 40;
 
 /// Where the data and the first project come from.
 pub enum Source {
@@ -442,6 +444,11 @@ async fn work(
                 names,
             });
         }
+    }
+    match local.project_chats(CHATS_OF_ANOTHER) {
+        Ok(projects) => drop(news.send(News::Folders(projects))),
+        // The list then shows the open project alone.
+        Err(error) => eprintln!("The chats of other projects could not be read: {error}"),
     }
     let _ = news.send(News::Ready);
 
