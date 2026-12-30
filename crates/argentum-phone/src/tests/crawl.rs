@@ -147,7 +147,9 @@ fn is_whole(dead: Vec<String>) {
 fn every_row_of_the_settings_does_something() {
     let mut seen = BTreeSet::new();
     let mut dead = Vec::new();
-    for place in settings::PLACES {
+    // The samples take the voice modules from the machine the tests run on.
+    let here = |place: &Place| cfg!(windows) || *place != Place::Voice;
+    for place in settings::PLACES.into_iter().filter(here) {
         let from = || {
             let mut rig = Rig::new();
             rig.go(place);
