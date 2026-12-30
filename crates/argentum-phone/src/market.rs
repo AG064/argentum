@@ -64,7 +64,11 @@ fn table(paper: &mut Paper, title: &str, entries: &[Entry]) {
         if !lines.is_empty() {
             let value = lines.join("\n");
             let id = paper.place("reach");
-            paper.row(id, area.label(), Row::Fact { value });
+            let label = match area {
+                Area::Device => tr!("This phone"),
+                _ => area.label(),
+            };
+            paper.row(id, label, Row::Fact { value });
         }
     }
 }

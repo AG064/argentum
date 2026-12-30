@@ -16,7 +16,16 @@ pub(super) const KNOWN: &[&str] = &[
     said!("It does not use password fields, terminals, password managers, administrator windows or its own window."),
     said!("After this, it looks at windows without asking."),
     said!("Pressing, clicking or typing still asks, unless you use Full Access, Developer or your own Custom set."),
-    said!("You can turn computer use off in the capabilities at any time."),
+    said!("You can turn computer use off in the Marketplace at any time."),
+    said!("Phone use starts here for the first time."),
+    said!("Argentum can open your apps and read the text they show, and what it reads goes to the model you chose."),
+    said!("No picture of the screen is taken."),
+    said!("Argentum can also press controls and type in your apps."),
+    said!("It does not use password fields, Android settings, permission questions, terminals, password managers or itself."),
+    said!("While it uses the phone, a frame and a Stop button show on the screen."),
+    said!("After this, it opens and reads apps without asking."),
+    said!("Pressing or typing still asks, unless you use Full Access, Developer or your own Custom set."),
+    said!("You can turn phone use off in the Marketplace or in the Android settings at any time."),
     // Changes to the settings
     said!("This ends Full Access: commands and changes ask again, inside the workspace."),
     said!("You chose not to be asked, so what this turns on works without asking."),
@@ -141,6 +150,9 @@ fn one(sentence: &str) -> String {
     let between = |start: &str| sentence.strip_prefix(start)?.strip_suffix('.');
     if let Some(label) = between("The window is ") {
         return tr!("The window is {label}.", label);
+    }
+    if let Some(label) = between("The app is ") {
+        return tr!("The app is {label}.", label);
     }
     if let Some(code) = between("The server answered with status ") {
         return tr!("The server answered with status {code}.", code);

@@ -222,6 +222,77 @@ fn what_the_core_did_is_said_in_every_language() {
     speak_here(None);
 }
 
+/// What the agent would do in another app: the first word is said, and what it names or
+/// types stays to the letter.
+#[test]
+fn a_step_in_another_app_is_said_in_every_language() {
+    use argentum_domain::desktop::{DesktopStep, DesktopStepKind as Kind};
+    let step = |kind, on: &str, text: &str| DesktopStep {
+        kind,
+        on: (!on.is_empty()).then(|| on.to_owned()),
+        text: (!text.is_empty()).then(|| text.to_owned()),
+    };
+    let steps = [
+        (step(Kind::Press, "Save: all", ""), "Press Save: all"),
+        (step(Kind::Click, "120,340", ""), "Click 120,340"),
+        (step(Kind::Set, "Name", "a\nb"), r#"Fill in Name: "a\nb""#),
+        (
+            step(Kind::Check, "Wi-Fi: \"on\"", "off"),
+            "Turn off Wi-Fi: \"on\"",
+        ),
+        (step(Kind::Check, "Wi-Fi", "on"), "Turn on Wi-Fi"),
+        (step(Kind::Expand, "File", ""), "Open File"),
+        (step(Kind::Collapse, "File", ""), "Close File"),
+        (step(Kind::Scroll, "", "down"), "Scroll down"),
+        (step(Kind::Scroll, "List", "up"), "Scroll up in List"),
+        (step(Kind::Keys, "", "Ctrl+S"), "Press the keys \"Ctrl+S\""),
+        (step(Kind::Type, "", "press OK"), "Type \"press OK\""),
+        (step(Kind::Wait, "Done", ""), "Wait for Done"),
+    ];
+    let names = ["app \"Clock\"", "window \"Clock\""];
+    speak_here(Some(Language::English));
+    for (step, said) in &steps {
+        assert_eq!(of_use(&step.describe()), *said);
+    }
+    for language in [Language::German, Language::Russian] {
+        speak_here(Some(language));
+        for line in names
+            .map(str::to_owned)
+            .into_iter()
+            .chain(steps.iter().map(|one| one.0.describe()))
+        {
+            let said = of_use(&line);
+            assert_ne!(said, line, "{language:?}");
+            let first = line.split([' ', ':']).next().unwrap();
+            assert!(!said.starts_with(first), "{said}");
+        }
+        for name in [
+            "Save: all",
+            "120,340",
+            r#"Name: "a\nb""#,
+            "\"Ctrl+S\"",
+            "\"press OK\"",
+        ] {
+            assert!(
+                steps
+                    .iter()
+                    .any(|one| of_use(&one.0.describe()).contains(name)),
+                "{name}"
+            );
+        }
+    }
+    for whole in [
+        "",
+        "press",
+        "press ",
+        "dance Save",
+        "check Wi-Fi: \"maybe\"",
+    ] {
+        assert_eq!(of_use(whole), whole);
+    }
+    speak_here(None);
+}
+
 /// A text in the code or in a table: the singular, where it is one for a number, and
 /// where it stands.
 #[derive(Clone, Debug, Default)]

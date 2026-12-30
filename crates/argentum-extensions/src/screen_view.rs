@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use argentum_domain::desktop::{DesktopStep, DesktopStepKind};
 
+use crate::sign::{say, Doing, Text};
+
 const MAX_LINES: usize = 300;
 const MAX_VIEW_BYTES: usize = 24 * 1024;
 pub(crate) const MAX_NAME: usize = 160;
@@ -494,8 +496,6 @@ pub(crate) fn one_line(text: &str, limit: usize) -> String {
     )
 }
 
-/// Beside the cursor while the model decides what to do next.
-pub(crate) const THINKING: &str = "Thinking about the next step";
 const MAX_WORDS_NAME: usize = 32;
 
 /// What a step does, in a few words for the person at the screen. It never says
@@ -513,27 +513,27 @@ pub(crate) fn words(step: &DesktopStep, name: &str, number: usize, steps: usize)
         MAX_WORDS_NAME,
     );
     let text = step.text.as_deref().unwrap_or("");
+    let keys = one_line(text, MAX_WORDS_NAME);
     let doing = match step.kind {
-        K::Press => format!("Pressing {name}"),
-        K::Click => format!("Clicking {name}"),
-        K::Set => format!("Filling in {name}"),
-        K::Check => format!(
-            "Turning {} {name}",
-            if text == "off" { "off" } else { "on" }
-        ),
-        K::Expand => format!("Opening {name}"),
-        K::Collapse => format!("Closing {name}"),
-        K::Scroll => format!("Scrolling {}", one_line(text, 8)),
-        K::Wait => format!("Waiting for {name}"),
-        K::Keys => format!("Pressing {}", one_line(text, MAX_WORDS_NAME)),
-        K::Type if name.is_empty() => "Typing".to_owned(),
-        K::Type => format!("Typing in {name}"),
+        K::Press => Doing::Press(&name),
+        K::Click => Doing::Click(&name),
+        K::Set => Doing::Fill(&name),
+        K::Check if text == "off" => Doing::TurnOff(&name),
+        K::Check => Doing::TurnOn(&name),
+        K::Expand => Doing::Open(&name),
+        K::Collapse => Doing::Close(&name),
+        K::Scroll => match text {
+            "up" => Doing::ScrollUp,
+            "left" => Doing::ScrollLeft,
+            "right" => Doing::ScrollRight,
+            _ => Doing::ScrollDown,
+        },
+        K::Wait => Doing::WaitFor(&name),
+        K::Keys => Doing::Press(&keys),
+        K::Type if name.is_empty() => Doing::Type,
+        K::Type => Doing::TypeIn(&name),
     };
-    if steps > 1 {
-        format!("{doing} ({number} of {steps})")
-    } else {
-        doing
-    }
+    say(Text::Step(doing, number, steps))
 }
 
 pub(crate) fn clip(text: &str, limit: usize) -> String {

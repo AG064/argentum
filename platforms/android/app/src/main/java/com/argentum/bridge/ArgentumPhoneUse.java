@@ -242,10 +242,9 @@ public final class ArgentumPhoneUse extends AccessibilityService {
         JSONArray place = request.optJSONArray("place");
         Rect rect = place == null ? null : new Rect(
                 place.getInt(0), place.getInt(1), place.getInt(2), place.getInt(3));
-        String words = request.optString("words", "");
         main.post(() -> {
             if (on) {
-                sign.show(rect, words);
+                sign.show(rect, request);
             } else {
                 sign.hide();
             }

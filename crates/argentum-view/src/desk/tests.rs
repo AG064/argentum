@@ -618,6 +618,27 @@ fn a_question_about_a_server_shows_what_the_tool_gets() {
     assert!(cut.what.ends_with("[12 more bytes not shown]"));
 }
 
+/// The question names what is read: every app, one app, every window or one window.
+#[test]
+fn a_look_says_what_is_looked_at() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    for (target, title, what) in [
+        ("apps on this phone", "See which apps you have?", ""),
+        ("app \"Clock\"", "Read this app?", "App \"Clock\""),
+        ("open windows", "Look at your open windows?", ""),
+        ("window \"Clock\"", "Read this window?", "Window \"Clock\""),
+    ] {
+        let id = stage.approval(run, "desktop_look", target, Capability::ControlDesktop);
+        let ask = stage.desk.ask().unwrap();
+        assert_eq!((ask.title.as_str(), ask.what.as_str()), (title, what));
+        stage.event(AppEvent::ApprovalResolved {
+            approval_id: id,
+            approved: false,
+        });
+    }
+}
+
 /// A longer answer must say everything it lets happen.
 #[test]
 fn wide_answers_are_labeled_as_wide() {

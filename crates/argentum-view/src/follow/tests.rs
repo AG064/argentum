@@ -5,7 +5,7 @@ use argentum_domain::reply_steps::{step_start, thought_mark, tool_mark};
 use uuid::Uuid;
 
 use super::*;
-use crate::turn::Step;
+use crate::turn::{Step, With};
 
 fn trace(id: Uuid, tool: &str, summary: &str, result: ToolResultState) -> ToolTrace {
     ToolTrace {
@@ -308,9 +308,35 @@ fn typed_text_and_hashes_never_show() {
     );
     let shown = format!("{:?}", run.turn.steps());
     assert!(
-        !shown.contains("hunter2") && !shown.contains("9f86"),
+        !shown.contains("hunter2") && !shown.contains("9f86") && shown.contains("Bank"),
         "{shown}"
     );
+}
+
+/// A computer has windows and a phone has apps.
+#[test]
+fn what_was_read_goes_by_its_name() {
+    let mut run = Run::default();
+    let targets = [
+        "apps on this phone",
+        "app \"Clock\"",
+        "open windows",
+        "window \"Bank \\\"A\\\"\"",
+    ];
+    for target in targets {
+        run.call("desktop_look", target, target, ToolResultState::Succeeded);
+    }
+    let shown = format!("{:?}", run.turn.steps());
+    for words in [
+        "Looked at your apps",
+        "Read an app",
+        "Clock",
+        "Looked at the open windows",
+        "Read a window",
+        "Bank ",
+    ] {
+        assert!(shown.contains(words), "{words}: {shown}");
+    }
 }
 
 #[test]
@@ -398,11 +424,16 @@ fn a_code_check_says_what_it_looked_at_and_what_it_found() {
         .iter()
         .filter_map(|(_, step)| match step {
             Step::Used {
-                code,
+                with,
                 name,
                 detail,
                 outcome,
-            } => Some((*code, name.as_str(), detail.as_str(), *outcome)),
+            } => Some((
+                *with == With::Code,
+                name.as_str(),
+                detail.as_str(),
+                *outcome,
+            )),
             _ => None,
         })
         .collect();

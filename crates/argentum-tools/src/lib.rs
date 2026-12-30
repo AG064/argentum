@@ -2400,6 +2400,14 @@ fn phone_tool_error(error: argentum_extensions::phone::PhoneError) -> ToolError 
     }
 }
 
+/// The sign on the screen takes this color of the theme.
+pub fn desktop_use_wears(color: argentum_domain::UiColor) {
+    #[cfg(feature = "desktop-control")]
+    argentum_extensions::sign::wear(color);
+    #[cfg(not(feature = "desktop-control"))]
+    let _ = color;
+}
+
 /// Takes the sign off the screen, when the run that used it is over.
 pub fn desktop_use_finished(run_id: argentum_domain::RunId) {
     #[cfg(all(windows, feature = "desktop-control"))]

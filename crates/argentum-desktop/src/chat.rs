@@ -23,7 +23,9 @@ use argentum_view::{
     markdown::{Align, Block, Rich, blocks},
     panel::only_lines,
     say,
-    turn::{Act, Key, Look as Looking, Looked, Outcome, Phase, Step, Turn, looked_line, took},
+    turn::{
+        Act, Key, Look as Looking, Looked, Outcome, Phase, Step, Turn, With, looked_line, took,
+    },
 };
 use gpui::{
     Anchor, AnimationExt, AnyElement, Bounds, ClipboardItem, Context, Div, EventEmitter,
@@ -1598,8 +1600,11 @@ impl Chat {
             Step::Ran { .. } => "terminal",
             Step::Edited { .. } => "file-diff",
             Step::Helped(_) => "users",
-            Step::Used { code: true, .. } => "code",
-            Step::Used { .. } => "boxes",
+            Step::Used { with, .. } => match with {
+                With::Code => "code",
+                With::Apps => "mouse-pointer",
+                With::Other => "boxes",
+            },
         };
         let failed = step.has_failed();
         // One line runs from the mark of the run through every step.
@@ -1657,8 +1662,9 @@ impl Chat {
                 name,
                 detail,
                 outcome,
-                code,
+                with,
             } => {
+                let code = *with == With::Code;
                 let failed = *outcome == Outcome::Failed;
                 let detail = (!detail.is_empty()).then(|| {
                     div()

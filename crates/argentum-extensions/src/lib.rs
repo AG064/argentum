@@ -22,6 +22,8 @@ pub mod package;
 pub mod phone;
 #[cfg(feature = "desktop-control")]
 mod screen_view;
+#[cfg(feature = "desktop-control")]
+pub mod sign;
 pub mod wire;
 
 /// The first-party desktop path exists only when the optional Windows feature

@@ -18,7 +18,7 @@ use argentum_view::{
     markdown::{Block, blocks},
     panel::{only_lines, summary_parts, summed_up},
     say,
-    turn::{Act, Key, Look, Outcome, Phase, Problem, Step, Turn, looked_line, took},
+    turn::{Act, Key, Look, Outcome, Phase, Problem, Step, Turn, With, looked_line, took},
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -470,20 +470,24 @@ impl Writer<'_> {
                 self.put(key.to_owned(), depth, Item::Told { text: text.clone() });
             }
             Step::Used {
-                code,
+                with,
                 name,
                 detail,
                 outcome,
             } => {
                 let words = |text: &String| {
-                    if *code {
+                    if *with == With::Code {
                         say::of_step(text)
                     } else {
                         text.clone()
                     }
                 };
                 let item = Item::Used {
-                    icon: if *code { "code" } else { "boxes" },
+                    icon: match with {
+                        With::Code => "code",
+                        With::Apps => "pointer",
+                        With::Other => "boxes",
+                    },
                     name: words(name),
                     detail: words(detail),
                     ending: Ending::of(*outcome),

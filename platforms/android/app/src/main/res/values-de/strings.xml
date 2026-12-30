@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 AG064 -->
+<resources>
+    <string name="phone_use_name">Argentum: Telefonnutzung</string>
+    <string name="phone_use_summary">Lässt den Agenten deine Apps benutzen, wenn du ihn darum bittest</string>
+    <string name="phone_use_description">Wenn du Argentum bittest, etwas in einer anderen App zu tun, liest es den Text und die Bedienelemente auf dem Bildschirm und drückt sie für dich. Was es liest, geht an das Modell, das du gewählt hast. Es macht keine Bilder vom Bildschirm und benutzt keine Passwortfelder, keine Android-Einstellungen, keine Berechtigungsfragen, keine Terminals, keine Passwortmanager und nicht sich selbst. Solange es das Telefon benutzt, sind ein Rahmen und eine Schaltfläche zum Stoppen zu sehen. Es tut nichts, bis die Telefonnutzung auch in Argentum eingeschaltet ist und du sie dort erlaubt hast.</string>
+</resources>
