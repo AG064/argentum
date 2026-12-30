@@ -5,7 +5,7 @@
 # needs a newer Rust and faster development builds than the rest.
 [package]
 name = "argentum-desktop"
-version = "0.2.0-dev"
+version = "0.2.0-rc.1"
 edition = "2024"
 rust-version = "1.101"
 license = "AGPL-3.0-only"
