@@ -4,7 +4,7 @@
 //! A setting of the phone's looks that changes nothing has no place there.
 
 use argentum_view::{
-    domain::{AppEvent, PlanStep},
+    domain::{AppCommand, AppEvent, PlanStep},
     goal::Aim,
     settings::{SETTINGS, Setting, Value},
 };
@@ -104,5 +104,27 @@ fn every_look_reaches_the_screen() {
     ];
     for (id, value) in looks {
         assert!(changes(id, value), "{id}");
+    }
+}
+
+/// A phone has no status bar and no window for a widget to stand over.
+#[test]
+fn the_list_says_where_a_widget_stands_on_a_phone() {
+    let mut rig = Rig::new();
+    let kept = argentum_sample::widgets::examples();
+    assert!(
+        kept.iter()
+            .any(|kept| kept.widget.place.id() == "status-bar")
+    );
+    for kept in kept {
+        let kept = Box::new(kept);
+        rig.phone.command(AppCommand::SaveWidget { kept });
+    }
+    rig.settle();
+    rig.go(Place::Widgets);
+    let page = rig.page().to_string();
+    assert!(page.contains("Side panel"), "{page}");
+    for word in ["Status bar", "Over the window"] {
+        assert!(!page.contains(word), "{word}");
     }
 }

@@ -16,6 +16,7 @@ use crate::{
     Layer, Phone,
     look::swatch,
     page::{Input, Paper, Row, Swatch, Tone},
+    widgets::place_here,
 };
 
 impl Phone {
@@ -192,7 +193,7 @@ impl Phone {
                 .open(
                     format!("widget:{id}"),
                     title,
-                    say::widget_place(kept.widget.place),
+                    say::widget_place(place_here(kept.widget.place)),
                     move |phone| phone.widget_menu(&id),
                 )
                 .note(note)
