@@ -163,6 +163,10 @@ fn nothing_works_before_the_first_message() {
 }
 
 #[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "the samples have the voice modules on Windows only"
+)]
 fn the_microphone_closes_when_the_app_is_left() {
     let mut rig = Rig::new();
     rig.act(json!({ "do": "show", "what": "new" }));
@@ -260,6 +264,7 @@ fn folders_of_the_phone_wait_for_android() {
 
 /// The module is on, and Android still has the last word.
 #[test]
+#[cfg_attr(not(windows), ignore = "the samples have computer use on Windows only")]
 fn phone_use_says_that_android_has_it_off() {
     let mut rig = Rig::new();
     let page = |rig: &mut Rig| {

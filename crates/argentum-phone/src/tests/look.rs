@@ -85,7 +85,9 @@ fn every_part_that_can_be_hidden_is_hidden() {
 #[test]
 fn what_is_left_out_is_a_setting() {
     for id in settings::LEFT_OUT {
-        assert!(argentum_view::settings::find(id).is_some(), "{id}");
+        // Only the window for Windows has this one.
+        let known = argentum_view::settings::find(id).is_some();
+        assert!(known || (!cfg!(windows) && id == "look.panels"), "{id}");
     }
 }
 
