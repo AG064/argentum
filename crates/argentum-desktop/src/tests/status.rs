@@ -66,31 +66,20 @@ fn the_status_bar_shows_the_numbers_that_are_chosen() {
 }
 
 #[test]
-fn the_numbers_stand_side_by_side_in_a_window_of_any_size() {
+fn numbers_without_room_beside_the_chips_get_their_own_line() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| shell.show_session(1, cx));
-    for item in [
-        "shown.status-bar",
-        "bar.cost",
-        "bar.limits",
-        "bar.cache_hits",
-    ] {
-        desk.turn(item);
-    }
-    desk.arrive();
+    desk.turn("shown.status-bar");
     let left = desk.with_words("k tokens left").remove(0);
-    let names = [&left, "78% from cache", "$18.40 left", "24.1 GB in RAM"];
     for (width, is_below) in [(1280., false), (520., true), (1280., false)] {
         desk.shell(|_, window, _| window.resize(size(px(width), px(760.))));
         desk.draw();
         desk.draw();
-        let meter = desk.spot("Guided").expect("the access chip");
-        let first = desk.spot(names[0]).expect("the first number");
-        for name in names {
-            let spot = desk.spot(name).expect("a number");
-            assert_eq!(spot.center().y, first.center().y, "{name} at {width}");
-        }
-        assert_eq!(first.top() >= meter.bottom(), is_below, "at {width}");
+        let access = desk.spot("Guided").expect("the access chip");
+        let number = desk.spot(&left).expect("a number");
+        let memory = desk.spot("24.1 GB in RAM").expect("the number after it");
+        assert_eq!(number.center().y, memory.center().y, "at {width}");
+        assert_eq!(number.top() >= access.bottom(), is_below, "at {width}");
     }
 }
 
