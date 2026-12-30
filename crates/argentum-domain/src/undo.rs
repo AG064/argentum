@@ -79,7 +79,7 @@ pub fn shown_actions(all: &[ActionUndo]) -> impl DoubleEndedIterator<Item = &Act
 
 /// Whether a letter turns the direction of the text after it, so that a line reads other
 /// than it is written.
-pub(crate) const fn turns_direction(letter: char) -> bool {
+pub const fn turns_direction(letter: char) -> bool {
     matches!(letter, '\u{200e}' | '\u{200f}' | '\u{061c}'
         | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }

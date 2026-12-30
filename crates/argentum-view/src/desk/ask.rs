@@ -7,11 +7,13 @@
 //! either exactly this call, or every call that needs the same permission, and the
 //! labels say which.
 
+use super::changing::{changing, Changing};
 use crate::say::{of_core, of_step};
 use argentum_domain::{
     code::CODE_TOOL,
     modules::{WEB_FETCH_TOOL, WEB_REQUEST_TOOL, WEB_SEARCH_TOOL},
-    ApprovalId, ApprovalRequest, ApprovalScope, Capability, RunId, SessionId,
+    ApprovalId, ApprovalRequest, ApprovalScope, Capability, ChangePreview, FileChangeKind, RunId,
+    SessionId,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,8 @@ pub struct Ask {
     pub title: String,
     /// The command, the files or the address, exactly.
     pub what: String,
+    /// What would become of each file, where that is known.
+    pub changes: Vec<Changing>,
     /// What else belongs to the decision.
     pub notes: Vec<String>,
     /// The answer that stays, if there is an honest one.
@@ -56,6 +60,7 @@ pub struct Ask {
     pub wider: Vec<Offer>,
     /// What was asked for, to be put into words again.
     request: ApprovalRequest,
+    previews: Vec<ChangePreview>,
 }
 
 impl Ask {
@@ -224,12 +229,30 @@ impl Ask {
             always,
             wider,
             request: request.clone(),
+            changes: Vec::new(),
+            previews: Vec::new(),
         }
+    }
+
+    /// What a yes would do to the files, as the runtime worked it out.
+    pub(super) fn show(&mut self, previews: Vec<ChangePreview>) {
+        self.changes = changing(&previews);
+        if let ([one], Kind::Files) = (&previews[..], self.kind) {
+            self.title = match one.kind {
+                FileChangeKind::Added => tr!("Create this file?"),
+                FileChangeKind::Modified => tr!("Change this file?"),
+                FileChangeKind::Deleted => tr!("Delete this file?"),
+            }
+            .to_owned();
+        }
+        self.previews = previews;
     }
 
     /// The same question in the language that is spoken now.
     pub(super) fn anew(&self) -> Self {
-        Self::new(&self.request, self.chat)
+        let mut ask = Self::new(&self.request, self.chat);
+        ask.show(self.previews.clone());
+        ask
     }
 }
 

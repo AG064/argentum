@@ -2,6 +2,7 @@
 // Copyright (C) 2026 AG064
 
 use super::*;
+use argentum_domain::ChangePreview;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalFailureContext {
@@ -113,6 +114,66 @@ pub(super) fn unavailable(
     RuntimeError::ApprovalRequired(ApprovalFailureContext::new(approval, call_id))
 }
 
+/// A preview is for reading. What is longer is read in the file after the change.
+const PREVIEW_BYTES: usize = 16 * 1024;
+const PREVIEWS_BYTES: usize = 64 * 1024;
+
+/// The text with what a reader cannot see written out, so that a change never looks
+/// other than it is.
+fn seen(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, letter) in text.char_indices() {
+        let hidden = letter.is_control() && !matches!(letter, '\n' | '\t')
+            || argentum_domain::undo::turns_direction(letter)
+            || matches!(letter, '\u{200b}' | '\u{2060}' | '\u{feff}');
+        // The end of a line in a file from Windows is no letter.
+        if letter == '\r' && text[at + 1..].starts_with('\n') {
+            continue;
+        }
+        if hidden {
+            out.extend(letter.escape_unicode());
+        } else {
+            out.push(letter);
+        }
+    }
+    out
+}
+
+/// What the prepared change does to each file. A file that only moves or is copied keeps
+/// its text, so its names say all there is.
+fn previews(input: &ToolInput, patch: &PreparedWorkspacePatch) -> Vec<ChangePreview> {
+    if !matches!(
+        input,
+        ToolInput::WriteText { .. }
+            | ToolInput::EditText { .. }
+            | ToolInput::ApplyPatch { .. }
+            | ToolInput::DeleteFile { .. }
+    ) {
+        return Vec::new();
+    }
+    let mut room = PREVIEWS_BYTES;
+    let all = patch.mutations.iter().filter_map(|one| {
+        let change = argentum_changes::prepare_change(
+            &one.relative_path,
+            one.before.as_deref(),
+            one.after.as_deref(),
+            MAX_SNAPSHOT_BYTES,
+        )
+        .ok()?;
+        let diff = load_unified_diff(&change, PREVIEW_BYTES.min(room.max(1))).ok();
+        room = room.saturating_sub(diff.as_ref().map_or(0, |diff| diff.text.len()));
+        Some(ChangePreview {
+            relative_path: seen(&change.relative_path),
+            kind: change.kind,
+            additions: change.additions,
+            removals: change.removals,
+            truncated: diff.as_ref().is_some_and(|diff| diff.truncated),
+            diff: diff.map(|diff| seen(&diff.text)),
+        })
+    });
+    all.collect()
+}
+
 impl RuntimeService {
     pub(super) fn register_pending_restore(
         &self,
@@ -147,7 +208,12 @@ impl RuntimeService {
             ));
         }
         let approval = pending.approval.clone();
-        let run_id = approval.run_id;
+        let (approval_id, run_id) = (approval.id, approval.run_id);
+        let changes = pending
+            .prepared_patch
+            .as_ref()
+            .map(|patch| previews(&pending.request.input, patch))
+            .unwrap_or_default();
         let uses_applications = matches!(
             pending.request.input,
             ToolInput::DesktopLook { .. } | ToolInput::DesktopRun { .. }
@@ -156,6 +222,13 @@ impl RuntimeService {
         // Publication precedes any close/approve taking this continuation. This
         // keeps Requested/Waiting before Resolved/terminal events in close races.
         self.emit(AppEvent::ApprovalRequested(approval))?;
+        if !changes.is_empty() {
+            self.publish_transient(AppEvent::ApprovalPreview {
+                approval_id,
+                run_id,
+                changes,
+            });
+        }
         if uses_applications {
             argentum_tools::desktop_approval_waits();
         }

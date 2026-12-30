@@ -224,6 +224,23 @@ fn approval_rows(state: &TuiState, columns: usize, limit: usize) -> Vec<Row> {
             rows.push(boxed_text(first, Tone::Muted, Tone::Danger, columns));
         }
     }
+    // As much of the change as there is room for. The rest is counted, never dropped.
+    if let Some(change) = state.change_previews.get(&request.id) {
+        let change: Vec<String> = change.iter().flat_map(|line| wrap(line, inner)).collect();
+        let room = limit.saturating_sub(rows.len() + 1);
+        let shown = if change.len() > room {
+            room.saturating_sub(1)
+        } else {
+            change.len()
+        };
+        for line in &change[..shown] {
+            rows.push(boxed_text(line, Tone::Plain, Tone::Danger, columns));
+        }
+        if shown < change.len() && room > 0 {
+            let rest = format!("{} more lines", change.len() - shown);
+            rows.push(boxed_text(&rest, Tone::Muted, Tone::Danger, columns));
+        }
+    }
     rows.push(boxed(None, Tone::Danger, columns));
     rows
 }
@@ -263,7 +280,13 @@ pub(super) fn frame(state: &TuiState, width: u16, height: u16) -> Frame {
     let shown = composer_end - start;
     let bottom = shown + reserved;
     let approval = if state.overlay.is_none() {
-        approval_rows(state, columns, height.saturating_sub(bottom + 1).min(7))
+        // A change is read where it is answered, so it may take more room.
+        let most = if state.change_previews.is_empty() {
+            7
+        } else {
+            18
+        };
+        approval_rows(state, columns, height.saturating_sub(bottom + 1).min(most))
     } else {
         Vec::new()
     };

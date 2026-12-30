@@ -65,6 +65,12 @@ struct Trust {
     yes_text: &'static str,
     other: &'static str,
     mark: &'static str,
+    added: &'static str,
+    #[serde(rename = "added-back")]
+    added_back: &'static str,
+    removed: &'static str,
+    #[serde(rename = "removed-back")]
+    removed_back: &'static str,
 }
 
 const TRUST: Trust = Trust {
@@ -77,6 +83,10 @@ const TRUST: Trust = Trust {
     yes_text: "#0B0B0D",
     other: "#2C2C33",
     mark: "#D9B36A",
+    added: "#93D5A8",
+    added_back: "#93D5A81C",
+    removed: "#F0A3A0",
+    removed_back: "#F0A3A01C",
 };
 
 /// What a theme looks like at a glance.

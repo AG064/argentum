@@ -21,7 +21,7 @@ use argentum_view::{
 };
 
 use crate::{
-    Layer, Phone,
+    Layer, Phone, called,
     market::At,
     page::{Input, Paper, Row},
     seconds,
@@ -313,7 +313,9 @@ impl Phone {
 
     pub(crate) fn project_name(&self) -> &str {
         let here = self.known.projects.iter().find(|project| project.current);
-        here.map_or("", |project| project.name.as_str())
+        here.map_or("", |project| {
+            called(&project.name, project.workspace_root.as_ref())
+        })
     }
 
     pub(crate) fn setting_by(&self, paper: &mut Paper, id: &str) {

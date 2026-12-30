@@ -2,6 +2,7 @@
 // Copyright (C) 2026 AG064
 
 pub mod attach_input;
+pub mod change_preview;
 pub mod clipboard;
 pub mod code_servers;
 #[cfg(all(windows, feature = "desktop-control"))]

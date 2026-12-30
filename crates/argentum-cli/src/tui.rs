@@ -320,6 +320,8 @@ pub struct TuiState {
     code_servers_asked: bool,
     pending_approval: Option<ApprovalRequest>,
     session_approvals: BTreeMap<argentum_domain::SessionId, ApprovalRequest>,
+    /// What each waiting approval would change, for as long as it waits.
+    change_previews: BTreeMap<argentum_domain::ApprovalId, Vec<String>>,
     followups: queue::FollowUps,
     pending_steering: BTreeMap<argentum_domain::SteeringEntryId, RunId>,
     observed_runs: BTreeMap<argentum_domain::SessionId, RunId>,
@@ -419,6 +421,7 @@ impl TuiState {
             code_servers_asked: false,
             pending_approval: None,
             session_approvals: BTreeMap::new(),
+            change_previews: BTreeMap::new(),
             followups: queue::FollowUps::default(),
             pending_steering: BTreeMap::new(),
             observed_runs: BTreeMap::new(),
@@ -1210,10 +1213,20 @@ impl TuiState {
                     settings::approval(self, &request);
                 }
             }
+            AppEvent::ApprovalPreview {
+                approval_id,
+                changes,
+                ..
+            } => {
+                let lines = crate::change_preview::lines(&changes);
+                settings::preview(self, approval_id, &lines);
+                self.change_previews.insert(approval_id, lines);
+            }
             AppEvent::ApprovalResolved {
                 approval_id,
                 approved,
             } => {
+                self.change_previews.remove(&approval_id);
                 review::approval_resolved(self, approval_id, approved);
                 self.session_approvals
                     .retain(|_, request| request.id != approval_id);

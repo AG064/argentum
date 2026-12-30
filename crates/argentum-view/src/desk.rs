@@ -19,9 +19,9 @@ use argentum_domain::{
     model_names::{model_maker, provider_mark, short_model_name_among, Maker},
     AppCommand, AppEvent, ConversationMessageStatus, ConversationRole, ConversationSnapshot,
     FileChangeOrigin, FileChangeRecord, GitStatusSnapshot, GitViewState, GoalId, MessageId,
-    ModelUsage, PlanStep, Project, ProjectOverview, ProviderKind, ProviderModel, ProviderProfile,
-    RunId, SessionArchiveFilter, SessionId, SteeringLifecycle, TaskId, TaskLifecycle, ThinkingMode,
-    ToolCallId, UiPreferences, WorkspaceSnapshot,
+    ModelUsage, PlanStep, Project, ProjectOverview, ProviderCatalogSource, ProviderKind,
+    ProviderModel, ProviderProfile, RunId, SessionArchiveFilter, SessionId, SteeringLifecycle,
+    TaskId, TaskLifecycle, ThinkingMode, ToolCallId, UiPreferences, WorkspaceSnapshot,
 };
 use uuid::Uuid;
 
@@ -38,6 +38,7 @@ use crate::{
 
 mod aside;
 mod ask;
+mod changing;
 mod goal;
 mod planning;
 mod reader;
@@ -51,6 +52,7 @@ pub mod widgets;
 
 pub use aside::{quoted, quotes, Aside, Heard, Redraw, EXPLAIN};
 pub use ask::{Ask, Kind, Offer};
+pub use changing::{Changing, Sign};
 pub use goal::ToGoal;
 pub use reader::{Reader, Sheet, READER};
 pub use rewind::{Before, Rewind, Rewriting, Taken};
@@ -364,6 +366,8 @@ pub struct Desk {
     lists: HashMap<String, Vec<ProviderModel>>,
     /// Why a provider did not say which models it has.
     unlisted: HashMap<String, String>,
+    /// The provider whose old list was kept. The runtime says why right after.
+    kept_list: Option<String>,
     /// The names kept from the last time a provider was asked, by model.
     names: HashMap<String, BTreeMap<String, String>>,
     /// Providers that were asked for them.
@@ -2051,6 +2055,16 @@ impl Desk {
                 self.dirty.head = true;
                 self.dirty.list = true;
             }
+            AppEvent::ApprovalPreview {
+                approval_id,
+                changes,
+                ..
+            } => {
+                if let Some(ask) = self.asks.iter_mut().find(|ask| ask.id == *approval_id) {
+                    ask.show(changes.clone());
+                    self.dirty.head = true;
+                }
+            }
             AppEvent::ApprovalResolved { approval_id, .. } => {
                 let run = self.asks.iter().find(|ask| ask.id == *approval_id);
                 let run = run.map(|ask| ask.run);
@@ -2112,10 +2126,13 @@ impl Desk {
             AppEvent::ProviderModelsSnapshot {
                 provider_id,
                 models,
+                source,
                 ..
             } => {
                 self.lists.insert(provider_id.clone(), models.clone());
                 self.unlisted.remove(provider_id);
+                self.kept_list =
+                    (*source == ProviderCatalogSource::Cached).then(|| provider_id.clone());
                 self.dirty.head = true;
             }
             AppEvent::SessionModelChanged {
@@ -2195,13 +2212,17 @@ impl Desk {
             }
             AppEvent::BrowserPageLoaded(page) => self.take_page(page),
             AppEvent::Error { message, .. } => {
+                self.dirty.head = true;
+                if let Some(provider) = self.kept_list.take() {
+                    self.unlisted.insert(provider, message.clone());
+                    return;
+                }
                 let mut notice = problem(message);
                 if self.failed.is_none() {
                     // Without the order there is nothing to try again.
                     notice.act = notice.act.filter(|act| *act != Act::TryAgain);
                 }
                 self.notice = Some(notice);
-                self.dirty.head = true;
             }
             _ => {}
         }

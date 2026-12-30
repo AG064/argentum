@@ -185,6 +185,10 @@ class Trust(
     val yesText: Color,
     val other: Color,
     val mark: Color,
+    val added: Color,
+    val addedBack: Color,
+    val removed: Color,
+    val removedBack: Color,
 ) {
     companion object {
         val FIRST = Trust(
@@ -197,6 +201,10 @@ class Trust(
             yesText = Color(0xFF0B0B0D),
             other = Color(0xFF2C2C33),
             mark = Color(0xFFD9B36A),
+            added = Color(0xFF93D5A8),
+            addedBack = Color(0x1C93D5A8),
+            removed = Color(0xFFF0A3A0),
+            removedBack = Color(0x1CF0A3A0),
         )
 
         fun of(json: JSONObject): Trust {
@@ -211,6 +219,10 @@ class Trust(
                 color("yes-text"),
                 color("other"),
                 color("mark"),
+                color("added"),
+                color("added-back"),
+                color("removed"),
+                color("removed-back"),
             )
         }
     }

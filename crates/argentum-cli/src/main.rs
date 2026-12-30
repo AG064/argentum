@@ -8073,6 +8073,11 @@ fn print_human_event(event: argentum_domain::AppEvent) {
                 println!("{:?}: {}", change.kind, change.relative_path);
             }
         }
+        argentum_domain::AppEvent::ApprovalPreview { changes, .. } => {
+            for line in argentum_cli::change_preview::lines(&changes) {
+                eprintln!("{line}");
+            }
+        }
         argentum_domain::AppEvent::UnifiedDiffLoaded(diff) => {
             if diff.available {
                 print!("{}", diff.text);

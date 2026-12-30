@@ -3,8 +3,8 @@
 
 use argentum_domain::{
     reply_steps::{step_start, thought_mark, tool_mark},
-    ApprovalRequest, ApprovalScope, Capability, ConversationMessage, SessionSummary, Sha256Digest,
-    SteeringStatus, Task, ToolResultState, ToolTrace,
+    ApprovalRequest, ApprovalScope, Capability, ChangePreview, ConversationMessage, FileChangeKind,
+    SessionSummary, Sha256Digest, SteeringStatus, Task, ToolResultState, ToolTrace,
 };
 use time::OffsetDateTime;
 
@@ -538,6 +538,41 @@ fn an_answer_is_sent_once() {
         approved: true,
     });
     assert_eq!(stage.desk.ask(), None);
+}
+
+#[test]
+fn a_question_about_files_shows_what_would_change() {
+    let mut stage = Stage::new();
+    let run_id = stage.send("Work");
+    let id = stage.approval(run_id, "edit_text", "src/a.rs", Capability::WriteFiles);
+    assert_eq!(stage.desk.ask().unwrap().title, "Change these files?");
+    let preview = |kind| ChangePreview {
+        relative_path: "src/a.rs".into(),
+        kind,
+        additions: 1,
+        removals: 1,
+        diff: Some("--- src/a.rs\n+++ src/a.rs\n@@ -7 +7 @@\n-old\n+new\n".into()),
+        truncated: false,
+    };
+    let shows = |stage: &mut Stage, approval_id, changes| {
+        stage.event(AppEvent::ApprovalPreview {
+            approval_id,
+            run_id,
+            changes,
+        });
+    };
+    // One that belongs to another question changes nothing here.
+    let one = vec![preview(FileChangeKind::Modified)];
+    shows(&mut stage, Uuid::new_v4(), one.clone());
+    assert!(stage.desk.ask().unwrap().changes.is_empty());
+    shows(&mut stage, id, one);
+    let ask = stage.desk.ask().unwrap();
+    assert_eq!(ask.title, "Change this file?");
+    let lines: Vec<&str> = ask.changes[0].lines.iter().map(|line| &*line.1).collect();
+    assert_eq!(lines, ["Line 7", "old", "new"]);
+    // It is still there when everything is said anew.
+    stage.desk.say_anew();
+    assert_eq!(stage.desk.ask().unwrap().changes.len(), 1);
 }
 
 #[test]
@@ -1219,4 +1254,52 @@ mod goals {
         assert!(stage.desk.notice().is_some());
         assert!(!stage.desk.is_busy());
     }
+}
+
+/// A provider that does not say its models has its reason beside its name. Nobody asked
+/// for the list by hand, so nothing else speaks of it.
+#[test]
+fn a_list_that_did_not_come_is_said_beside_its_provider() {
+    let mut stage = Stage::new();
+    let id = stage.desk.providers()[0].id.clone();
+    let beside = |stage: &Stage| {
+        let all = stage.desk.providers();
+        let one = all.into_iter().find(|one| one.id == id);
+        one.and_then(|one| one.trouble)
+    };
+    let order = AppCommand::ListProviderModels {
+        provider_id: id.clone(),
+    };
+    let error = "Cloud did not return its models within 20 s.".to_owned();
+    stage.desk.news(
+        News::Failed {
+            order: Box::new(order),
+            error: error.clone(),
+        },
+        NOW,
+    );
+    assert!(beside(&stage).is_some());
+    assert!(stage.desk.notice().is_none());
+
+    // The list from before stays, and the reason still stands there only.
+    let list = |source| AppEvent::ProviderModelsSnapshot {
+        provider_id: id.clone(),
+        selected_model: "big".into(),
+        models: Vec::new(),
+        source,
+    };
+    let failed = || AppEvent::Error {
+        message: error.clone(),
+        recoverable: true,
+    };
+    stage.event(list(ProviderCatalogSource::Live));
+    assert!(beside(&stage).is_none());
+    stage.event(list(ProviderCatalogSource::Cached));
+    stage.event(failed());
+    assert!(beside(&stage).is_some());
+    assert!(stage.desk.notice().is_none());
+
+    // Any other trouble is said where the work is.
+    stage.event(failed());
+    assert!(stage.desk.notice().is_some());
 }

@@ -421,6 +421,15 @@ impl Phone {
         }
     }
 
+    /// The page before the list has the new provider on it.
+    pub(crate) fn leave_presets(&mut self) {
+        let list = format!("settings:{}", Place::AddProvider.label());
+        if self.pages.last().is_some_and(|page| page.name == list) {
+            self.pages.pop();
+            self.say(tr!("Provider added"));
+        }
+    }
+
     pub(crate) fn preset_row(&self, paper: &mut Paper, preset: &ProviderPresetSummary) {
         let id = preset.id.clone();
         let endpoint = preset.endpoint.as_deref().unwrap_or_default();

@@ -724,6 +724,60 @@ fn asks_for_tool(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
 }
 
+/// Two files that would change, one of them new.
+fn asks_for_files(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    use argentum_view::domain::{ChangePreview, FileChangeKind};
+    shell.show_live(cx);
+    let run_id = shell.desk().working().expect("a run that works");
+    let id = Uuid::new_v4();
+    let question = ApprovalRequest {
+        id,
+        run_id,
+        tool_id: "apply_patch".into(),
+        action: "Apply a patch".into(),
+        target: "src/import.rs, docs/import.md".into(),
+        binding: Sha256Digest(String::new()),
+        reason: "Argentum requested permission to apply a patch.".into(),
+        capabilities: vec![Capability::WriteFiles],
+        scope: ApprovalScope::Once,
+        expires_at: None,
+    };
+    let lifecycle = TaskLifecycle::WaitingForApproval;
+    event(shell, AppEvent::RunStatusChanged { run_id, lifecycle }, cx);
+    event(shell, AppEvent::ApprovalRequested(question), cx);
+    let change = |path: &str, kind, additions, removals, diff: &str| ChangePreview {
+        relative_path: path.into(),
+        kind,
+        additions,
+        removals,
+        diff: Some(diff.into()),
+        truncated: false,
+    };
+    let changes = vec![
+        change(
+            "src/import.rs",
+            FileChangeKind::Modified,
+            3,
+            2,
+            "@@ -41,6 +41,7 @@\n let mut batch = Vec::with_capacity(200);\n for session in sessions {\n-    store.write(&session)?;\n+    batch.push(session);\n+    if batch.len() == 200 {\n+        store.write_all(batch.drain(..).map(|session| session.with_the_messages_that_belong_to_it()))?;\n     }\n-}\n",
+        ),
+        change(
+            "docs/import.md",
+            FileChangeKind::Added,
+            2,
+            0,
+            "@@ -0,0 +1,2 @@\n+# Import\n+Sessions are written 200 at a time.\n",
+        ),
+    ];
+    let preview = AppEvent::ApprovalPreview {
+        approval_id: id,
+        run_id,
+        changes,
+    };
+    event(shell, preview, cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
 fn failed(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_live(cx);
     let run = shell.desk().working().expect("a run that works");
@@ -1430,6 +1484,8 @@ const SCENES: &[Scene] = &[
     scene("plan-light", "silver", 1., WIDE, plan),
     scene("tool-dark", "argentum", 1., WIDE, asks_for_tool),
     scene("tool-light", "silver", 1., WIDE, asks_for_tool),
+    scene("files-asks-dark", "argentum", 1., WIDE, asks_for_files),
+    scene("files-asks-light", "silver", 1., WIDE, asks_for_files),
     scene("code-asks", "argentum", 1., WIDE, asks_for_code),
     scene("code-asks-light", "silver", 1., WIDE, asks_for_code),
     scene("asks-dark", "argentum", 1., WIDE, asks_back),

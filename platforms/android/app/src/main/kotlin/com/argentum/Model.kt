@@ -650,6 +650,7 @@ data class Ask(
     val icon: String,
     val title: String,
     val what: String,
+    val files: List<Touched>,
     val notes: List<String>,
     val sent: Boolean,
     val project: String,
@@ -661,10 +662,33 @@ data class Ask(
             json.word("icon"),
             json.word("title"),
             json.word("what"),
+            json.optJSONArray("files").all(Touched::of),
             json.getJSONArray("notes").words(),
             json.flag("sent"),
             json.word("project"),
             json.getJSONArray("answers").all(Answer::of),
+        )
+    }
+}
+
+/** A file that would change. Each of its lines stands behind its sign. */
+@Immutable
+data class Touched(
+    val path: String,
+    val word: String?,
+    val added: Int,
+    val removed: Int,
+    val lines: List<String>,
+    val note: String?,
+) {
+    companion object {
+        fun of(json: JSONObject) = Touched(
+            json.word("path"),
+            json.wordOrNull("word"),
+            json.getInt("added"),
+            json.getInt("removed"),
+            json.getJSONArray("lines").words(),
+            json.wordOrNull("note"),
         )
     }
 }

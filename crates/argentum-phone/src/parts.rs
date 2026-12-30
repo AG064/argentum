@@ -14,7 +14,7 @@ use argentum_view::{
 };
 use serde::Serialize;
 
-use crate::{Phone, now_ms, seconds};
+use crate::{Phone, is_own, now_ms, seconds};
 
 #[derive(Debug, PartialEq, Serialize)]
 struct Head<'a> {
@@ -153,8 +153,11 @@ const fn state_name(state: State) -> &'static str {
 impl Phone {
     fn head(&self) -> Head<'_> {
         let desk = &self.desk;
-        let project = desk.project().map_or("", |project| &project.name);
+        let project = self.here();
         let home = desk.is_home();
+        let own = desk
+            .project()
+            .is_some_and(|one| is_own(&one.workspace_root));
         let closed = match (desk.project(), desk.not_started()) {
             (Some(_), _) => None,
             (None, why) => Some(why.unwrap_or("")),
@@ -166,6 +169,7 @@ impl Phone {
             home,
             asks: match (home, project) {
                 (false, _) => String::new(),
+                _ if own => tr!("What should we do?").to_owned(),
                 (true, "") => tr!("What should we do?").to_owned(),
                 (true, name) => tr!("What should we do in {name}?", name),
             },
@@ -211,7 +215,7 @@ impl Phone {
             lines.extend(archived.iter().map(|row| self.line(row, now)));
         }
         Side {
-            project: self.desk.project().map_or("", |project| &project.name),
+            project: self.here(),
             lines,
             archived: (!archived.is_empty())
                 .then(|| count!(archived.len(), "{n} chat", "{n} chats")),

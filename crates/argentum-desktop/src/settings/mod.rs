@@ -338,7 +338,14 @@ impl Settings {
     /// Takes what the runtime says.
     pub fn hear(&mut self, news: &News, cx: &mut Context<Self>) {
         let look = self.book.look().clone();
+        let gained = self.known.gains_provider(news);
         let took = self.known.hear(news, &mut self.book);
+        if gained && self.place == Place::AddProvider && self.first.is_none() {
+            // The page with the new provider on it.
+            self.place = Place::Models;
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            self.say(tr!("Provider added"), false, cx);
+        }
         match news {
             News::Ready => cx.emit(SettingsEvent::Order(Known::first())),
             News::Report(Report::Done(job)) => {

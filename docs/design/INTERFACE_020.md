@@ -290,6 +290,14 @@ On a phone the time is chosen first, in one row: "Once", "This run", "This chat"
 choice covers, with a warning sign where that is more than this one command, and the
 button repeats the choice: "Allow once", "Allow in this chat".
 
+**Approving a change to files.** The question shows the change itself: each file with
+its added and removed lines, worked out from the very bytes that are written after a yes.
+Long lines wrap, so nothing hides at the side. Characters nobody can see, such as those
+that turn a line around, are written out. A question holds the first 16 KB of each file
+and 400 lines, and says where it shows only the start. A file that is not text is named
+with what happens to it. The change is part of the question and is not stored. The window,
+the phone and the terminal show the same.
+
 A standing approval names what it covers, and the runtime checks exactly that. The
 wider form is new in the runtime, so it needs its own record type, tests and a
 security review before the button exists:
@@ -534,7 +542,7 @@ box stays as it was typed.
   English.
 - Names stay as they are: models, providers, themes, programs, files. So does what a
   person, a model, a tool or a server wrote.
-- An approval shows the exact command, address or path. Only the words around it are
+- An approval shows the exact command, address or change. Only the words around it are
   translated.
 - The core speaks English, as the command line does. The window translates the sentences
   of the core that it knows and shows every other one as it came. Rare errors of a

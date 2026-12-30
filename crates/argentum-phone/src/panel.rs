@@ -130,7 +130,7 @@ impl Phone {
         let tabs = self.tabs();
         let tab = self.tab(&tabs)?;
         let title = if self.desk.is_home() {
-            self.desk.project().map_or("", |project| &project.name)
+            self.here()
         } else {
             self.desk.title()
         };
