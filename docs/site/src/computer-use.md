@@ -18,8 +18,18 @@ what it reads goes to the model you chose.
 ## While it works
 
 The window in use has an outline, and a cursor of its own shows what the agent does and
-says the step beside it. Your own mouse does not move, and most apps can stay behind
-others while it works. Press **Stop**, or say "stop", to end it at once.
+says the step beside it, in the color of your theme. Your own mouse does not move, and most
+apps can stay behind others while it works. Press **Stop**, or say "stop", to end it at
+once.
+
+If the agent needs your yes, the question stands beside the app: **Allow once**, **Allow in
+this run** or **Deny**. The same question is in the chat.
+
+## On the phone
+
+Choose **Phone use** in the Marketplace. Android asks for a second yes under
+**Accessibility** in its own settings. While the agent works, a frame and a **Stop** button
+show on the screen, and Argentum comes to the front when it needs your yes.
 
 ## What it leaves alone
 
