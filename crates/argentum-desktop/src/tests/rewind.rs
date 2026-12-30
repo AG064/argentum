@@ -246,6 +246,19 @@ fn a_model_gets_a_percentage_of_its_own_and_loses_it() {
     desk.keys("enter");
     desk.arrive();
     assert_eq!(points(&mut desk)[0].2, 60);
+
+    // What was typed is taken when the page is left. Only an active window tells a field
+    // that it lost the keyboard.
+    desk.shell(|_, window, _| window.activate_window());
+    let row = format!("With {} at: 60%", all[0].1);
+    desk.click(&row);
+    desk.keys("ctrl-a");
+    desk.types("70");
+    desk.click("Back to the chat");
+    desk.arrive();
+    desk.page(Place::Models);
+    assert_eq!(points(&mut desk)[0].2, 70);
+    desk.comes("Own value for a model");
     desk.click(&format!("Remove {}", all[0].1));
     desk.arrive();
     assert!(points(&mut desk).is_empty());

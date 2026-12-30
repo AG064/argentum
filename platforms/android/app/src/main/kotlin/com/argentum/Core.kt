@@ -42,13 +42,53 @@ object Core {
         }
     }
 
-    /** Tells the core what was done, with the fields of the act. */
+    /** Tells the core what was done, with the fields of the act. A field is handed over first. */
     fun act(what: String, vararg fields: Pair<String, Any?>) {
+        Unsaved.give()
+        tell(what, *fields)
+    }
+
+    /** One step back. If what was typed last does not fit, the page stays and says why. */
+    fun back() {
+        val typed = Unsaved.give()
+        tell("back", "typed" to typed)
+    }
+
+    /** Tells the core of an act while a field may still be written in. */
+    fun tell(what: String, vararg fields: Pair<String, Any?>) {
         val json = JSONObject().put("do", what)
         for ((name, value) in fields) {
             json.put(name, value ?: JSONObject.NULL)
         }
         act(json.toString())
+    }
+}
+
+/**
+ * What was typed in a field and is not handed over yet. Whatever is done next is told
+ * after it, so nothing typed is lost with the page. Used on the main thread.
+ */
+object Unsaved {
+    private var of: Any? = null
+    private var hands: (() -> Unit)? = null
+
+    fun hold(field: Any, gives: () -> Unit) {
+        of = field
+        hands = gives
+    }
+
+    fun drop(field: Any) {
+        if (of !== field) return
+        of = null
+        hands = null
+    }
+
+    fun give(): Boolean {
+        val gives = hands ?: return false
+        of = null
+        hands = null
+        gives()
+        return true
     }
 }
 

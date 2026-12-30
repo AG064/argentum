@@ -138,7 +138,7 @@ private fun PageHead(page: Page, back: Boolean) {
     ) {
         if (back) {
             IconButton("chevron-left", Screen.say("back"), color = look.text, size = 22.dp) {
-                Core.act("back")
+                Core.back()
             }
         } else {
             Spacer(Modifier.padding(start = 14.dp))

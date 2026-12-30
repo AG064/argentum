@@ -178,6 +178,8 @@ pub struct Phone {
     /// The provider that is tried out now.
     testing: Option<String>,
     first: Option<First>,
+    /// The last act was a field that was not taken.
+    just_refused: bool,
     /// Whether it is known if this project was set up.
     first_known: bool,
     /// What can be connected beside the model that answers already is shown.
@@ -295,6 +297,7 @@ impl Phone {
             pictures,
             testing: None,
             first: None,
+            just_refused: false,
             first_known: false,
             first_more: false,
             pages: Vec::new(),
@@ -711,6 +714,7 @@ impl Phone {
 
     fn refuse(&mut self, field: &str, why: impl Into<String>) {
         let why = why.into();
+        self.just_refused = true;
         if let Some(layer) = self.top() {
             layer.refused = Some((field.to_owned(), why));
         }
