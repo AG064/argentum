@@ -36,10 +36,11 @@ impl Settings {
     pub(super) fn permissions(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let look = theme(cx).clone();
         let small = narrow(window);
+        let marks = window.viewport_size().width >= px(1200.);
         let mut sections = vec![
             div()
                 .pt(look.space(20.))
-                .child(panel(vec![self.table(small, cx)], cx))
+                .child(panel(vec![self.table(small, marks, cx)], cx))
                 .into_any_element(),
         ];
         if let Some(Asked::Mode(mode)) = self.asked {
@@ -161,8 +162,9 @@ impl Settings {
         }
     }
 
-    /// Four modes side by side, from careful to free.
-    fn table(&self, small: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// Four modes side by side, from careful to free. The chosen column is brighter, and
+    /// has a mark where long names leave room for one.
+    fn table(&self, small: bool, marks: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
         let head = look.space(44.);
         let height = look.space(38.);
@@ -220,7 +222,7 @@ impl Settings {
                             FontWeight::NORMAL
                         })
                         .text_color(if chosen { look.text } else { look.text_2 })
-                        .when(chosen && !small, |head| {
+                        .when(chosen && marks, |head| {
                             head.child(icon_at("check", px(14.), look.text))
                         })
                         .child(mode.label()),
