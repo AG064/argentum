@@ -5,9 +5,11 @@ package com.argentum.uitest;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.app.UiAutomation;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
@@ -107,7 +109,7 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
 
     /** The app opens and shows the first start, or the message box. */
     private void openTest() throws Exception {
-        waitFor("open", START_TIMEOUT_MS, () -> isThere("Start in a new folder")
+        waitFor("open", START_TIMEOUT_MS, () -> isThere("Connect a model")
                 || isThere("Message Argentum"));
         screenshot("01-open");
         results.put("open", "pass");
@@ -120,12 +122,11 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
             results.put(test, "skipped");
             return;
         }
-        press(test, "Start in a new folder");
-        press(test, "Continue");
         press(test, "More providers and your own server");
         press(test, "Your own server");
         write(test, "Address", endpoint);
         write(test, "Model", "fixture");
+        write(test, "Context size", "32000");
         screenshot("02-server");
         press(test, "Add");
         for (int step = 0; step < 6 && !isThere("Message Argentum"); step++) {
@@ -254,9 +255,20 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
                 || text != null && text.toString().equals(name);
     }
 
+    /** What is on screen now. Android would hand out what it read before. */
+    private AccessibilityNodeInfo root() {
+        UiAutomation automation = getUiAutomation();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            automation.clearCache();
+        } else {
+            automation.setServiceInfo(automation.getServiceInfo());
+        }
+        return automation.getRootInActiveWindow();
+    }
+
     /** The control with exactly this name, or one that says it among other words. */
     private AccessibilityNodeInfo find(String name) {
-        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        AccessibilityNodeInfo root = root();
         if (root == null) {
             return null;
         }
@@ -283,9 +295,48 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
         return find(name) != null;
     }
 
+    /** Waits for what has this name, and scrolls down to it. A list holds only what is on screen. */
+    private void reach(String test, String name) throws Exception {
+        long scrollsFrom = SystemClock.uptimeMillis() + 2_000;
+        waitFor(test, STEP_TIMEOUT_MS, () -> {
+            if (isThere(name)) {
+                return true;
+            }
+            AccessibilityNodeInfo list = SystemClock.uptimeMillis() < scrollsFrom
+                    ? null : tallestList(root(), null);
+            if (list != null) {
+                list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                SystemClock.sleep(400);
+            }
+            return false;
+        });
+    }
+
+    private static AccessibilityNodeInfo tallestList(
+            AccessibilityNodeInfo node, AccessibilityNodeInfo tallest) {
+        if (node == null) {
+            return tallest;
+        }
+        if (node.isVisibleToUser() && node.getActionList()
+                .contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+                && (tallest == null || height(node) > height(tallest))) {
+            tallest = node;
+        }
+        for (int index = 0; index < node.getChildCount(); index++) {
+            tallest = tallestList(node.getChild(index), tallest);
+        }
+        return tallest;
+    }
+
+    private static int height(AccessibilityNodeInfo node) {
+        Rect place = new Rect();
+        node.getBoundsInScreen(place);
+        return place.height();
+    }
+
     /** Presses what has this name, or what it stands on. */
     private void press(String test, String name) throws Exception {
-        waitFor(test, STEP_TIMEOUT_MS, () -> isThere(name));
+        reach(test, name);
         long deadline = SystemClock.uptimeMillis() + STEP_TIMEOUT_MS;
         while (SystemClock.uptimeMillis() < deadline) {
             AccessibilityNodeInfo node = find(name);
@@ -317,12 +368,14 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
     }
 
     private AccessibilityNodeInfo field(String name) {
-        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        AccessibilityNodeInfo root = root();
         return root == null ? null : field(root, name);
     }
 
     private static AccessibilityNodeInfo field(AccessibilityNodeInfo node, String name) {
-        if (node.isEditable() && says(node, name)) {
+        // The name of a field stands on a node in it.
+        if (node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+                && find(node, name, false) != null) {
             return node;
         }
         for (int index = 0; index < node.getChildCount(); index++) {
@@ -337,7 +390,7 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
 
     /** What a screen reader would find, for a failure message. */
     private String screen() {
-        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        AccessibilityNodeInfo root = root();
         if (root == null) {
             return "nothing";
         }

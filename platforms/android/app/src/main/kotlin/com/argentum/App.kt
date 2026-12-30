@@ -100,7 +100,7 @@ fun App() {
             if (!Screen.ready) return@BoxWithConstraints
             val wide = maxWidth >= WIDE
             val edges = WindowInsets.safeDrawing.union(WindowInsets.ime).asPaddingValues()
-            Row {
+            Row(Modifier.under(Screen.sheet != null || Screen.asks != null)) {
                 if (wide) {
                     Box(Modifier.width(300.dp).background(look.side())) { SideView(edges) {} }
                 }
@@ -171,7 +171,9 @@ private fun Drawered(edges: PaddingValues, width: Dp) {
         },
     )
     Box(Modifier.fillMaxSize().then(drags)) {
-        Front(edges) { go(1f) }
+        Box(Modifier.fillMaxSize().under(open.value > 0f)) {
+            Front(edges) { go(1f) }
+        }
         if (open.value > 0f) {
             BackHandler { go(0f) }
             Scrim(open.value) { go(0f) }
@@ -262,7 +264,7 @@ private fun Talk(edges: PaddingValues, menu: (() -> Unit)?) {
     val below = with(density) { dockHeight.toDp() }
     val top = edges.calculateTopPadding() + 52.dp
     val bottom = edges.calculateBottomPadding()
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().under(Screen.page != null)) {
         Box(Modifier.fillMaxSize().isBehind(behind, look)) {
             if (blurs(look)) Box(Modifier.fillMaxSize().background(look.canvas).fields(look))
             when {
@@ -430,7 +432,7 @@ private fun Sheets(edges: PaddingValues) {
         exit = if (look.calm) ExitTransition.None else fadeOut(tween(180)),
         label = "",
     ) {
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().under(Screen.asks != null)) {
             Scrim(1f) { Core.act("close-sheet") }
             val shown = last ?: return@Box
             var down by remember(shown.name) { mutableFloatStateOf(0f) }
