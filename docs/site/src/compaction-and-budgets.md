@@ -18,10 +18,22 @@ keeps every message. A line marks the place, and opens the summary.
 
 - **Settings > Models > Summarize older messages at** changes the share, from 20 to 95
   percent. A lower number keeps requests small and quick. A higher one keeps more of the
-  chat word for word.
+  chat word for word. **With one model at** gives a single model its own share.
 - **Summarize now** in the Context tab does it at once.
 - The same tab lists the largest messages. The model no longer reads one that you leave
   out, and it stays in the chat.
+
+### Summarize only a part
+
+1. Point at one of your messages and open **More for this message**. On the phone, press the
+   three dots under it.
+2. Choose **Summarize up to here** for everything before it, or **Summarize from here on**
+   for the message and everything after it.
+3. Write what must stay in detail, such as names or numbers, or leave it empty. Press
+   **Summarize**.
+
+A line in the chat says how many tokens it saved. **Undo** on that line lets the model read
+the messages again. Each summary is a request to the model, so it can cost money.
 
 ## Come back to a chat
 
@@ -50,5 +62,5 @@ It asks **How much can the model hold?** the first time you use it. The number i
 provider's documentation. You can change it later on the page of the provider, under
 **Context size**.
 
-In a terminal, `argentum compact --at 70` sets the share and `argentum context --json`
-shows how close each limit is.
+In a terminal, `argentum compact --at 70` sets the share, `--model-at 60` sets it for the
+model in use, and `argentum context --json` shows how close each limit is.
