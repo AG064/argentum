@@ -33,7 +33,7 @@ use argentum_update::{
 };
 use argentum_view::{
     desk::problem,
-    jobs::{Added, Fit, FoundModel, Job, ModelFacts, ModelFile, ProjectSkill, Step},
+    jobs::{Added, Fit, FoundModel, Job, ModelFacts, ModelFile, PicturePart, ProjectSkill, Step},
     market::{agreed_to, catalog, Item, Kind, Run, Sign, Variant, EXTENSIONS},
 };
 use argentum_workspaces::{check_skill_document, SkillFile, MAX_ADDED_SKILL_BYTES};
@@ -42,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     extension_folder::{private_directory, project_folder},
-    local_setup, LocalCommandHandle,
+    local_setup, local_use, LocalCommandHandle,
 };
 
 pub mod commands;
@@ -1119,8 +1119,11 @@ pub fn fit(fit: LocalModelFit) -> Fit {
     }
 }
 
-fn fit_of(bytes: u64, memory: &MemoryFacts) -> Fit {
-    fit(local_model_fit(bytes, false, launcher_context_tokens(), memory).fit)
+/// `pictures` is the size of what lets it read them.
+fn fit_of(bytes: u64, pictures: Option<u64>, memory: &MemoryFacts) -> Fit {
+    let whole = bytes + pictures.unwrap_or_default();
+    let context = launcher_context_tokens();
+    fit(local_model_fit(whole, pictures.is_some(), context, memory).fit)
 }
 
 /// The same for every model file of the list, by its name.
@@ -1130,7 +1133,8 @@ pub fn fits(memory: &MemoryFacts) -> BTreeMap<String, Fit> {
         .flat_map(|item| &item.variants)
         .filter_map(|variant| {
             let file = variant.file()?.to_owned();
-            Some((file, fit_of(variant.bytes?, memory)))
+            let pictures = variant.pictures.as_ref().map(|part| part.bytes);
+            Some((file, fit_of(variant.bytes?, pictures, memory)))
         })
         .collect()
 }
@@ -1143,6 +1147,7 @@ pub async fn find_models(token: Option<HubToken>, text: &str) -> Result<Vec<Foun
         repo: one.id,
         license: one.license.unwrap_or_default(),
         gated: one.gated,
+        pictures: one.reads_pictures,
     });
     Ok(found.collect())
 }
@@ -1166,6 +1171,10 @@ pub async fn look_at_model(
 
 fn described(variant: &HubVariant, memory: &MemoryFacts) -> ModelFile {
     let bytes = variant.size_bytes();
+    let pictures = variant.projector.as_ref().map(|file| PicturePart {
+        bytes: file.size_bytes,
+        sha256: file.sha256.clone(),
+    });
     ModelFile {
         name: variant.label(),
         file: variant.model_file().to_owned(),
@@ -1174,15 +1183,31 @@ fn described(variant: &HubVariant, memory: &MemoryFacts) -> ModelFile {
             .files
             .first()
             .map_or_else(String::new, |file| file.sha256.clone()),
-        fit: fit_of(bytes, memory),
+        fit: fit_of(bytes, pictures.as_ref().map(|part| part.bytes), memory),
+        pictures,
     }
+}
+
+/// Which file of which model and its checksum, where one is known. `pictures` is the
+/// checksum of what lets it read them, or nothing for text only.
+#[derive(Clone, Copy)]
+pub struct Wanted<'a> {
+    pub repo: &'a str,
+    pub file: &'a str,
+    pub sha256: &'a str,
+    pub pictures: Option<&'a str>,
 }
 
 /// Gets one model file. What was downloaded before a stop is kept and goes on later.
 pub async fn get_model(
     layout: &Layout,
     token: Option<HubToken>,
-    (repo, file, sha256): (&str, &str, &str),
+    Wanted {
+        repo,
+        file,
+        sha256,
+        pictures,
+    }: Wanted<'_>,
     tell: Tell<'_>,
     stop: &CancellationToken,
 ) -> Result<(), String> {
@@ -1191,18 +1216,22 @@ pub async fn get_model(
         let found = hub.repo(repo).await.map_err(|error| error.to_string())?;
         let mut variants = found.variants.iter();
         let variant = variants.find(|variant| variant.model_file() == file);
-        let variant = variant.ok_or("The file is no longer there.")?;
+        let mut variant = variant.ok_or("The file is no longer there.")?.clone();
+        if pictures.is_none() {
+            variant = variant.text_only();
+        }
         // A file of the list has to be the one that was read for it.
         let first = variant.files.first().map(|file| file.sha256.as_str());
-        if !sha256.is_empty() && first != Some(sha256) {
+        let eyes = variant.projector.as_ref().map(|file| file.sha256.as_str());
+        if (!sha256.is_empty() && first != Some(sha256)) || eyes != pictures {
             return Err(
                 "The file there is not the one in the list, so nothing was downloaded.".to_owned(),
             );
         }
-        let total = variant.size_bytes();
-        let sizes: Vec<u64> = variant.files.iter().map(|file| file.size_bytes).collect();
+        let sizes: Vec<u64> = variant.downloads().map(|file| file.size_bytes).collect();
+        let total: u64 = sizes.iter().sum();
         let mut last = (u64::MAX, false);
-        let download = hub.download(&found, variant, &layout.models_dir, |at| {
+        let download = hub.download(&found, &variant, &layout.models_dir, |at| {
             let earlier: u64 = sizes.iter().take(at.file).sum();
             let done = earlier + at.received;
             // A step for every thousandth is enough for a bar.
@@ -1220,6 +1249,10 @@ pub async fn get_model(
         download.await.map_err(|error| error.to_string())?;
         for file in &variant.files {
             crate::speed::record_source(&layout.models_dir, &file.local_name, repo);
+        }
+        if let Some(eyes) = &variant.projector {
+            local_use::set_projector(&layout.models_dir, file, Some(&eyes.local_name))
+                .map_err(|error| error.to_string())?;
         }
         Ok(())
     };

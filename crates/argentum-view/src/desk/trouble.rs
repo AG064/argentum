@@ -8,6 +8,17 @@ use crate::{
     turn::{Act, Problem},
 };
 
+/// What a run failed with when a provider refused a message with a picture and nobody knew
+/// whether its model reads any.
+pub(super) const PICTURE_REFUSED: &str = "picture_refused";
+
+/// Whether the provider did not take the request as it was.
+pub(super) fn is_refused(message: &str) -> bool {
+    ["HTTP 400", "HTTP 404", "HTTP 415", "HTTP 422"]
+        .iter()
+        .any(|code| message.contains(code))
+}
+
 /// Turns the runtime's message into what happened and what can be done.
 pub fn problem(message: &str) -> Problem {
     Problem {
@@ -39,6 +50,16 @@ fn in_words(message: &str) -> Problem {
             &["provider credentials are required"],
             tr!("This provider needs a key."),
             Some(Act::AddProvider),
+        ),
+        (
+            &[PICTURE_REFUSED],
+            tr!("The provider refused the picture. This model may not read pictures."),
+            Some(Act::ChooseModel),
+        ),
+        (
+            &["pictures, because this model runs without"],
+            tr!("This model runs without what it needs to read pictures. Get that in the Marketplace, then start it again."),
+            Some(Act::ChooseModel),
         ),
         (
             &["HTTP 401", "HTTP 403"],

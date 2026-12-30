@@ -1065,26 +1065,6 @@ impl LocalRuntimeModule {
         &self.config.models_dir
     }
 
-    /// Names only. Selection/activation still validates the held model artifact.
-    pub fn installed_model_names(&self) -> Vec<String> {
-        let Ok(entries) = std::fs::read_dir(&self.config.models_dir) else {
-            return Vec::new();
-        };
-        let mut names: Vec<_> = entries
-            .take(128)
-            .filter_map(Result::ok)
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file() && !t.is_symlink()))
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| {
-                n.len() <= 256
-                    && !n.chars().any(char::is_control)
-                    && n.to_ascii_lowercase().ends_with(".gguf")
-            })
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    }
     /// Last successful activation metadata only. No probe, model load or lease
     /// renewal is performed; the active request path still revalidates its lease.
     pub fn cached_model_identity(&self, model: &str) -> Option<(String, String)> {
@@ -2729,7 +2709,7 @@ fn disabled_runtime_features() -> Vec<String> {
         "mcp",
         "agent",
         "router",
-        "media",
+        "local-media-files",
         "reasoning",
     ]
     .into_iter()
@@ -4223,6 +4203,75 @@ two
             .clone()
             .expect("launched fake identity");
         (client, identity, launcher, authority)
+    }
+
+    /// Starts the pinned engine with a model of yours and asks it about a picture.
+    /// Set `ARGENTUM_TEST_LOCAL_ENGINE` to the engine's archive,
+    /// `ARGENTUM_TEST_LOCAL_MODEL` to a model with its `.adapters` list beside it, and
+    /// `ARGENTUM_TEST_PICTURE` to a PNG that shows a red circle. A model without its
+    /// projector has to refuse the picture.
+    #[tokio::test]
+    #[ignore = "starts a real local model; explicit offline qualification"]
+    async fn a_real_local_model_reads_a_picture_only_with_its_projector() {
+        let path = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+        let model = path("ARGENTUM_TEST_LOCAL_MODEL");
+        let (folder, name) = (model.parent().expect("a folder"), model.file_name());
+        let name = name.and_then(|name| name.to_str()).expect("a model");
+        let has_eyes = crate::local_model_adapters(folder, name)
+            .expect("the list beside it")
+            .iter()
+            .any(|one| one.kind == LocalModelComponentKind::Mmproj);
+
+        let authority = TestRuntimeAuthority::new().await;
+        let config = LocalRuntimeConfig::new(path("ARGENTUM_TEST_LOCAL_ENGINE"), folder);
+        let broker = Arc::clone(&authority.broker);
+        let module = LocalRuntimeModule::new(config.expect("a configuration"), broker);
+        let prepared = module.prepare(&local_profile(name)).await.expect("a plan");
+        let approval = authority.approval(prepared.plan());
+        let client = module
+            .activate(prepared, Some(approval), CancellationToken::new())
+            .await
+            .expect("a running engine");
+
+        let picture = std::fs::read(path("ARGENTUM_TEST_PICTURE")).expect("a picture");
+        let request = crate::ModelRequest {
+            model: name.to_owned(),
+            prompt: "What shape and color is in this picture? One short sentence.".into(),
+            prompt_images: vec![crate::ModelImage::from_attachment(&picture).expect("a PNG")],
+            output_limit: 256,
+            ..crate::tests::empty_model_request()
+        };
+        let provider = client.provider();
+        // Every request is checked like this before it goes out.
+        let checked = provider.validate_request(&request).await;
+        if !has_eyes {
+            module
+                .shutdown(CancellationToken::new())
+                .await
+                .expect("the engine stops");
+            assert!(matches!(
+                checked,
+                Err(ProviderError::LocalCapabilityUnsupported { .. })
+            ));
+            return;
+        }
+        let counted = checked.expect("a request it takes").exact_input_tokens;
+        let (sender, mut events) = mpsc::channel(64);
+        let sent = tokio::spawn(async move { provider.stream(request, sender).await });
+        let mut said = String::new();
+        while let Some(event) = events.recv().await {
+            if let crate::ProviderEvent::Delta(text) = event {
+                said.push_str(&text);
+            }
+        }
+        let sent = sent.await.expect("the request");
+        module
+            .shutdown(CancellationToken::new())
+            .await
+            .expect("the engine stops");
+        sent.expect("an answer");
+        eprintln!("{counted:?} tokens, {said}");
+        assert!(said.to_lowercase().contains("red"), "{said}");
     }
 
     #[tokio::test]

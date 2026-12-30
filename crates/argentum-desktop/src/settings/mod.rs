@@ -48,7 +48,7 @@ use gpui::{
 
 use crate::{
     field::{Field, FieldEvent},
-    frame::{Bar, window_buttons},
+    frame::{Bar, room, window_buttons},
     icons::{icon, icon_at},
     kit::{Named, Places, icon_button, input},
     market::At,
@@ -187,6 +187,8 @@ pub struct Settings {
     testing: Option<SharedString>,
     /// In a small window: the list of pages, before one is chosen.
     list: bool,
+    /// How wide the window is.
+    across: Pixels,
     find: Entity<Field>,
     /// Narrows a long list or the approvals.
     narrow: Entity<Field>,
@@ -282,6 +284,7 @@ impl Settings {
             list: true,
             find,
             narrow,
+            across: px(0.),
             filter: Filter::All,
             unfolded: Vec::new(),
             open: None,
@@ -625,7 +628,7 @@ impl Settings {
     #[cfg(feature = "pictures")]
     pub fn compact_for_picture(&mut self, cx: &mut Context<Self>) {
         let model = self.known.without_compact_point().next();
-        let model = model.map(|(value, ..)| value.to_owned());
+        let model = model.map(|one| one.value);
         if let Some(command) = model.and_then(|model| self.known.start_compact_point(&model)) {
             self.command(command, cx);
         }
@@ -1375,6 +1378,7 @@ impl Settings {
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.across = room(window).width;
         let small = narrow(window);
         let finding = !self.find.read(cx).text().is_empty();
         let full = small && self.list && !finding;

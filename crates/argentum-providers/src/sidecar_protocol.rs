@@ -144,6 +144,11 @@ impl OpenAiCompatibleProvider {
                 capability: "tool definitions and results in this loaded model's chat template",
             });
         }
+        if !request.prompt_images.is_empty() && props["modalities"]["vision"] != true {
+            return Err(ProviderError::LocalCapabilityUnsupported {
+                capability: "pictures, because this model runs without the file that reads them",
+            });
+        }
         // Same chat-completions body and server template path as generation.
         // This endpoint counts the final prompt without running inference.
         let counted = self

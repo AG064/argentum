@@ -8,7 +8,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use argentum_view::{
     compose::about,
-    desk::{Ask, Back, Changing, Earlier, Rewriting, Sign},
+    desk::{Ask, Back, Blind, Changing, Earlier, Rewriting, Sign},
     domain::{
         DEFAULT_PROVIDER_ID, ThinkingMode, attachments::AttachmentKind, widgets::WidgetPlace,
     },
@@ -581,7 +581,7 @@ impl Phone {
             } else {
                 "talk"
             },
-            ready: compose.is_ready() && self.blind().is_none(),
+            ready: compose.is_ready() && !self.blind(),
             listens,
             dictates: match self.voice.ear() {
                 Ear::Dictating(since) => Some(since),
@@ -765,10 +765,10 @@ impl Phone {
                 .with(|bar| bar.whole = true)
                 .close(|phone| phone.desk.compose.close_trouble());
         }
-        if let Some((why, module)) = self.blind() {
+        if let Some((blind, why)) = self.desk.blind(&self.book) {
             rows.bar("pictures", "image", why)
                 .with(|bar| bar.whole = true);
-            if module {
+            if blind == Blind::Off {
                 rows.press("on", tr!("Turn on"), Tone::Plain, "", |phone| {
                     phone.turn_module_on("module.images");
                 });

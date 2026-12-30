@@ -98,7 +98,7 @@ The kind comes from the file's bytes, never from its name.
 
 | Kind | How it is sent | Preview |
 | --- | --- | --- |
-| Picture (PNG, JPEG, GIF, WebP or BMP, sent as PNG or JPEG) | Image part, only when Images in messages is on and the model reads images | Thumbnail, then the whole picture |
+| Picture (PNG, JPEG, GIF, WebP or BMP, sent as PNG or JPEG) | Image part, only when Images in messages is on and the model is not known to read text only | Thumbnail, then the whole picture |
 | Text and code (UTF-8) | Inline text block with the file name, language and size | First lines, then the file |
 | PDF | The text extracted by the isolated PDF reader, as an inline text block | Page count and first lines, then the text |
 | Anything else | Never sent. The message is refused with the reason until the file is removed | Name and size |

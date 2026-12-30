@@ -5028,17 +5028,20 @@ impl RuntimeService {
         Ok(())
     }
 
-    /// Whether the selected model reads images: its provider's model list says
-    /// so, or the owner listed it in the Images module settings. A list that
-    /// says it does not, wins over nothing; the owner's list wins over both.
-    fn selected_model_reads_images(&self, profile: &ProviderProfile) -> Result<bool, RuntimeError> {
+    /// Whether the selected model reads images: what its provider's model list
+    /// says, or nothing when it does not say. The owner's list in the settings
+    /// of the Images module wins over both.
+    fn selected_model_reads_images(
+        &self,
+        profile: &ProviderProfile,
+    ) -> Result<Option<bool>, RuntimeError> {
         let settings = self.store.load_module_settings(self.project_id)?;
         let owner_listed = settings
             .get(argentum_domain::modules::IMAGES.id)
             .and_then(|values| values.get(argentum_domain::modules::SETTING_IMAGE_MODELS))
             .is_some_and(|ids| ids.split(',').any(|id| id == profile.model));
         if owner_listed {
-            return Ok(true);
+            return Ok(Some(true));
         }
         Ok(self
             .cached_profile_model_catalog(&profile.id)?
@@ -5046,9 +5049,8 @@ impl RuntimeService {
                 models
                     .into_iter()
                     .find(|model| model.id == profile.model)
-                    .and_then(|model| model.accepts_images)
-            })
-            .unwrap_or(false))
+                    .and_then(|model| model.reads_pictures())
+            }))
     }
 
     /// Tells the owner why pictures were not attached, and the error to return.
@@ -5069,8 +5071,9 @@ impl RuntimeService {
         RuntimeError::FilesRefused(message.to_owned())
     }
 
-    /// Checks pictures for one message: the Images module must be on, the
-    /// model must read images, and every picture must be a bounded PNG or JPEG.
+    /// Checks pictures for one message: the Images module must be on, the model
+    /// must not be one that is known to read text only, and every picture must
+    /// be a bounded PNG or JPEG.
     fn admit_images(
         &self,
         images: &[argentum_domain::ImageAttachment],
@@ -5087,9 +5090,9 @@ impl RuntimeService {
         let Some(profile) = self.store.selected_provider_profile(self.project_id)? else {
             return Err(RuntimeError::NoProvider);
         };
-        if !self.selected_model_reads_images(&profile)? {
+        if self.selected_model_reads_images(&profile)? == Some(false) {
             return Err(self.refuse_images(
-                "The selected model does not read images, or its provider does not say. Choose a model that does, or add it to the Images module's list of models that read images.",
+                "The selected model does not read images. Choose a model that does, or add it to the Images module's list of models that read images.",
             ));
         }
         let mut admitted = Vec::with_capacity(images.len());
@@ -15197,7 +15200,7 @@ fn domain_provider_model(model: argentum_providers::ProviderModel) -> DomainProv
         label: model.label,
         context_window_tokens: model.context_window_tokens,
         thinking_levels: model.thinking_levels,
-        accepts_images: model.accepts_images,
+        inputs: model.inputs,
         release_date: model.release_date,
         canonical_id: model.canonical_id,
         maximum_output_tokens: model.maximum_output_tokens,
@@ -18492,7 +18495,7 @@ mod tests {
             .replace_profile_model_contexts(
                 &profile,
                 &[DomainProviderModel {
-                    accepts_images: None,
+                    inputs: None,
                     id: profile.model.clone(),
                     label: profile.model.clone(),
                     context_window_tokens: Some(1_000_000),
@@ -18632,7 +18635,7 @@ mod tests {
             .replace_profile_model_contexts(
                 &profile,
                 &[DomainProviderModel {
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: profile.model.clone(),
@@ -18688,7 +18691,7 @@ mod tests {
             .replace_profile_model_contexts(
                 &profile,
                 &[DomainProviderModel {
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: profile.model.clone(),
@@ -21538,7 +21541,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let models = vec![DomainProviderModel {
-            accepts_images: None,
+            inputs: None,
             release_date: None,
             canonical_id: None,
             id: profile.model.clone(),
@@ -25871,7 +25874,7 @@ mod tests {
             Ok(vec![
                 ProviderCatalogModel {
                     maximum_output_tokens: None,
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: "model-a".into(),
@@ -25883,7 +25886,7 @@ mod tests {
                 },
                 ProviderCatalogModel {
                     maximum_output_tokens: None,
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: "model-b".into(),
@@ -25895,7 +25898,7 @@ mod tests {
                 },
                 ProviderCatalogModel {
                     maximum_output_tokens: None,
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: "model-c".into(),
@@ -25958,7 +25961,7 @@ mod tests {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 Ok(vec![ProviderCatalogModel {
                     maximum_output_tokens: None,
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: "live-model".into(),
@@ -26003,7 +26006,7 @@ mod tests {
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 Ok(vec![ProviderCatalogModel {
                     maximum_output_tokens: None,
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: "live-model".into(),
@@ -26040,7 +26043,7 @@ mod tests {
         canonical_id: Option<&str>,
     ) -> ProviderCatalogModel {
         ProviderCatalogModel {
-            accepts_images: None,
+            inputs: None,
             id: id.into(),
             label: label.into(),
             context_window_tokens: Some(1_000_000),

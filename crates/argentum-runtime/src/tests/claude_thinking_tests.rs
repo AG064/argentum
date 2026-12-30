@@ -151,7 +151,10 @@ async fn a_claude_model_gets_its_thoughts_back_and_an_unchanged_beginning() {
         .unwrap();
     // The limits come from the provider's own list. Nobody types them.
     let listed = DomainProviderModel {
-        accepts_images: Some(true),
+        inputs: Some(vec![
+            argentum_domain::model_inputs::ModelInput::Text,
+            argentum_domain::model_inputs::ModelInput::Image,
+        ]),
         release_date: None,
         canonical_id: None,
         id: MODEL.into(),

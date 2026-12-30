@@ -294,7 +294,7 @@ impl ModelProvider for AndroidLlamaCppProvider {
     async fn list_models(&self) -> Result<Vec<ProviderModel>, ProviderError> {
         self.active_report().await?;
         Ok(vec![ProviderModel {
-            accepts_images: None,
+            inputs: Some(vec![argentum_domain::model_inputs::ModelInput::Text]),
             release_date: None,
             canonical_id: None,
             id: self.model.clone(),
@@ -396,6 +396,11 @@ pub(crate) fn build_native_request(
         return Err(ProviderError::InvalidRequest(
             "contained output limit is zero or exceeds the configured engine maximum",
         ));
+    }
+    if !request.prompt_images.is_empty() {
+        return Err(ProviderError::LocalCapabilityUnsupported {
+            capability: "pictures",
+        });
     }
     let catalog = serde_json::to_string(&request.tools)
         .map_err(|_| ProviderError::InvalidRequest("tool catalog serialization failed"))?;

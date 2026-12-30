@@ -11,8 +11,11 @@ use argentum_view::{
     known::set_compact_point,
     market::{ENGINE, Kind as MarketKind, size},
     settings::{Place, Unit},
+    takes::Takes,
 };
-use gpui::{AnyElement, Context, IntoElement, Role, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, IntoElement, Role, SharedString, Window, div, prelude::*, px, relative,
+};
 
 use super::{
     Asked, Key, Settings, SettingsEvent,
@@ -21,7 +24,7 @@ use super::{
 };
 use crate::{
     icons::{icon, icon_at, provider_icon},
-    kit::{Named, bar, button_for, icon_button, input, live_dot, name, row},
+    kit::{Named, bar, button_for, describes, icon_button, input, live_dot, name, row, takes},
     market::At,
     theme::theme,
 };
@@ -91,21 +94,11 @@ impl Settings {
                 .child(bin);
             rows.push(self.with_refusal(&key, row(name(label, None, cx), control, cx), cx));
         }
-        let others: Vec<Choice> = self
-            .known
-            .without_compact_point()
-            .map(|(value, name, provider)| Choice {
-                value: value.into(),
-                label: name.to_owned().into(),
-                detail: provider.to_owned().into(),
-            })
-            .collect();
+        let others = self.known.without_compact_point();
+        let others = others.map(|one| Choice::model(one, &self.book));
+        let others: Vec<Choice> = others.collect();
         if !others.is_empty() {
-            let label = if rows.is_empty() {
-                tr!("With one model at")
-            } else {
-                tr!("With another model at")
-            };
+            let label = tr!("Own value for a model");
             let choose = self.pick(
                 Key::CompactWith,
                 label,
@@ -475,6 +468,10 @@ impl Settings {
             );
         }
         let count = found.len();
+        let places = provider.models.iter();
+        let places =
+            places.map(|one| Takes::by(&self.book, &one.id, one.inputs.as_deref()).places());
+        let places = places.max().unwrap_or_default();
         for model in found.into_iter().take(if all { 400 } else { MODELS }) {
             let mut facts: Vec<String> = Vec::new();
             if model.free {
@@ -483,7 +480,25 @@ impl Settings {
             if let Some(window) = model.window {
                 facts.push(tr!("{amount} tokens", amount = shown_tokens(window)));
             }
-            rows.push(self.fact(model.name.clone(), facts.join(", "), cx));
+            let facts = SharedString::from(facts.join(", "));
+            let id = SharedString::from(format!("takes {}", model.id));
+            let end = div()
+                .id(SharedString::from(format!("fact {}", model.id)))
+                .role(Role::Label)
+                .aria_value(facts.clone())
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .text_size(look.size(13.))
+                .text_color(look.text_2)
+                .child(takes(
+                    id,
+                    Takes::by(&self.book, &model.id, model.inputs.as_deref()),
+                    places,
+                    cx,
+                ))
+                .child(facts);
+            rows.push(row(name(model.name.clone(), None, cx), end, cx).into_any_element());
         }
         if !all && count > MODELS {
             rows.push(
@@ -702,7 +717,7 @@ impl Settings {
             let file = model.to_string();
             let engine = &self.known.engine;
             let bytes = engine.models.iter().find(|one| one.name == file);
-            let bytes = size(bytes.map_or(0, |one| one.bytes));
+            let bytes = size(bytes.map_or(0, LocalModel::size));
             sections.push(self.asks(
                 Question {
                     title: tr!("Remove {file_name}?", file_name = file_name(model)).into(),
@@ -880,10 +895,24 @@ impl Settings {
             known.start,
             Start::Checking(_) | Start::Starting(_) | Start::Stopping
         );
-        let detail = format!("{}, {}", size(model.bytes), model.fit.label());
+        let detail = SharedString::from(format!("{}, {}", size(model.size()), model.fit.label()));
+        let reads = Takes::pictures(Some(model.pictures.is_some()));
         let gone = file.clone();
         row(
-            name(called.clone(), Some(detail.into()), cx),
+            div()
+                .child(name(called.clone(), None, cx))
+                .child(
+                    describes(
+                        SharedString::from(format!("takes {called}")),
+                        reads,
+                        detail,
+                        cx,
+                    )
+                    .text_size(look.size(12.))
+                    .line_height(relative(1.45))
+                    .text_color(look.text_3),
+                )
+                .into_any_element(),
             div()
                 .flex()
                 .items_center()
@@ -938,9 +967,8 @@ impl Settings {
             return None;
         }
         let list = room.choices.iter().map(|tokens| Choice {
-            value: tokens.to_string().into(),
             label: shown_tokens(u64::from(*tokens)).into(),
-            detail: "".into(),
+            ..Choice::new(&tokens.to_string(), "")
         });
         let key = Key::Room(DEFAULT_PROVIDER_ID.into());
         let list = self.pick(

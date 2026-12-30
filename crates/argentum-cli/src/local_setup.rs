@@ -230,7 +230,7 @@ pub struct UseCommand {
     pub database: Option<std::path::PathBuf>,
 }
 
-pub const LOCAL_USAGE: &str = "Usage: argentum local status [--json]\n       argentum local install-runtime [--yes]\n       argentum local models [--json]\n       argentum local download MODEL_ID [--yes]\n       argentum local search WORDS\n       argentum local download OWNER/NAME [FILE_OR_QUANTIZATION] [--yes]\n       argentum local use [MODEL_FILE] [--context 8K|16K|32K|64K|128K|256K] [--workspace PATH] [--database PATH]";
+pub const LOCAL_USAGE: &str = "Usage: argentum local status [--json]\n       argentum local install-runtime [--yes]\n       argentum local models [--json]\n       argentum local download MODEL_ID [--yes]\n       argentum local search WORDS\n       argentum local download OWNER/NAME [FILE_OR_QUANTIZATION] [--text-only] [--yes]\n       argentum local use [MODEL_FILE] [--context 8K|16K|32K|64K|128K|256K] [--workspace PATH] [--database PATH]";
 
 /// Parse the words after `argentum local`.
 pub fn parse_local_args(words: &[String]) -> Result<LocalCommand, String> {
@@ -239,11 +239,13 @@ pub fn parse_local_args(words: &[String]) -> Result<LocalCommand, String> {
     }
     let mut json = false;
     let mut yes = false;
+    let mut text_only = false;
     let mut positional = Vec::new();
     for word in words {
         match word.as_str() {
             "--json" => json = true,
             "--yes" | "-y" => yes = true,
+            "--text-only" => text_only = true,
             other if other.starts_with('-') => {
                 return Err(format!("Unknown option {other}.\n{LOCAL_USAGE}"));
             }
@@ -259,6 +261,8 @@ pub fn parse_local_args(words: &[String]) -> Result<LocalCommand, String> {
             ))
         }
     };
+    let is_hub = matches!(positional.as_slice(), ["download", repo, ..] if repo.contains('/'));
+    reject("--text-only", !text_only || is_hub)?;
     match positional.as_slice() {
         ["status"] => {
             reject("--yes", !yes)?;
@@ -284,6 +288,7 @@ pub fn parse_local_args(words: &[String]) -> Result<LocalCommand, String> {
             Ok(LocalCommand::Hub(crate::local_hub::HubCommand::Download {
                 repo: (*repo).to_owned(),
                 file: file.first().map(|file| (*file).to_owned()),
+                text_only,
                 yes,
             }))
         }
@@ -717,9 +722,18 @@ mod tests {
             Ok(LocalCommand::Hub(HubCommand::Download {
                 repo: "owner/name".into(),
                 file: Some("Q4_K_M".into()),
+                text_only: false,
                 yes: true,
             }))
         );
+        assert!(matches!(
+            parse("download owner/name Q4_K_M --text-only"),
+            Ok(LocalCommand::Hub(HubCommand::Download {
+                text_only: true,
+                ..
+            }))
+        ));
+        assert!(parse("download qwen --text-only").is_err());
         assert_eq!(
             parse("use model.gguf --context 32K"),
             Ok(LocalCommand::Use(UseCommand {

@@ -325,6 +325,36 @@ fn a_model_comes_starts_and_chats() {
 }
 
 #[test]
+fn a_model_says_what_it_takes_in_and_comes_with_or_without_pictures() {
+    let mut desk = Desk::new();
+    let shows = |desk: &mut Desk| {
+        desk.shell(|shell, _, cx| {
+            let shelf = shell.shelf().read(cx);
+            let item = shelf.find("model.qwen3.5-9b").expect("the model");
+            shelf.size(item, shelf.chosen(item)).expect("a size")
+        })
+    };
+    desk.picks_in_menu("Marketplace");
+    desk.click("Models");
+    assert!(desk.sees("Takes text, pictures") && desk.sees("Takes text"));
+    desk.click("Qwen3.5 9B");
+    let whole = shows(&mut desk);
+    desk.click("Read pictures");
+    assert!(shows(&mut desk) < whole);
+    assert!(desk.sees("Takes text") && !desk.sees("Takes text, pictures"));
+    desk.click("Read pictures");
+    assert_eq!(shows(&mut desk), whole);
+
+    // The menu of the chat has the same signs.
+    desk.shell(|shell, window, cx| {
+        shell.show_home(cx);
+        shell.show_open(crate::shell::Open::Models, window, cx);
+    });
+    desk.arrive();
+    assert!(desk.sees("Takes text, pictures, files") && desk.sees("Takes text"));
+}
+
+#[test]
 fn without_what_runs_it_no_other_model_takes_its_place() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, _| {

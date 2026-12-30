@@ -44,6 +44,7 @@ use argentum_android_inference::{
     ActivationApproval, AndroidInferenceModule, BackendReport, InferenceConfig, InferenceError,
     PreparedModel, VerifiedModelDescriptor,
 };
+use argentum_domain::model_inputs::ModelInput;
 use argentum_domain::ModelDiagnosticPhase as ModelPhase;
 use argentum_domain::{
     is_supported_hosted_credential_provider_id, AppCommand, AppEvent, Capability, Goal,
@@ -2318,7 +2319,9 @@ impl LocalCommandHandle {
         }
         if profile.kind == ProviderKind::LocalLlamaCpp {
             if let Some(module) = &self.local_runtime {
-                names.extend(module.installed_model_names());
+                // Without the files that only belong to a model.
+                let files = local_use::local_model_files(module.models_dir());
+                names.extend(files.into_iter().take(128).map(|file| file.name));
             }
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -2334,6 +2337,28 @@ impl LocalCommandHandle {
     ) -> Result<Vec<argentum_domain::ProjectChats>, HostError> {
         Ok(self.runtime.project_chats(most)?)
     }
+    /// What a model takes in: for one of this computer what lies beside its file, for the
+    /// others what their provider says. Nothing where nobody says it.
+    pub fn model_inputs(
+        &self,
+        profile: &ProviderProfile,
+    ) -> Result<std::collections::BTreeMap<String, Vec<ModelInput>>, HostError> {
+        let models = self.runtime.cached_profile_model_catalog(&profile.id)?;
+        let models = models.unwrap_or_default().into_iter();
+        let mut inputs: std::collections::BTreeMap<_, _> = models
+            .filter_map(|model| Some((model.id, model.inputs?)))
+            .collect();
+        if profile.kind == ProviderKind::LocalLlamaCpp {
+            if let Some(module) = &self.local_runtime {
+                for file in local_use::local_model_files(module.models_dir()) {
+                    let takes = argentum_view::takes::with_pictures(Some(file.reads_pictures()));
+                    inputs.extend(takes.map(|takes| (file.name, takes)));
+                }
+            }
+        }
+        Ok(inputs)
+    }
+
     /// Names a provider's catalog gives its models, where it gives any.
     pub fn model_labels(
         &self,

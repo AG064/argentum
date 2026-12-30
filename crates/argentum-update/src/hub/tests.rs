@@ -156,15 +156,18 @@ fn run<T>(future: impl std::future::Future<Output = T>) -> T {
 #[test]
 fn search_asks_for_gguf_repositories_without_a_token() {
     let body = serde_json::to_vec(&serde_json::json!([
-        { "id": "a/B-GGUF", "downloads": 10, "likes": 2, "tags": ["license:apache-2.0"], "gated": false },
+        { "id": "a/B-GGUF", "downloads": 10, "likes": 2, "tags": ["license:apache-2.0"], "gated": false, "pipeline_tag": "image-text-to-text" },
         { "id": "c/D-GGUF", "downloads": 5, "likes": 1, "tags": [], "gated": "manual" },
+        { "id": "e/F-GGUF", "downloads": 5, "likes": 1, "tags": [], "pipeline_tag": "text-generation" },
         { "id": "../escape", "downloads": 1, "likes": 0 }
     ]))
     .expect("json");
     let server = serve(vec![("/api/models", Route::Json(body))]);
     let hub = Hub::local(&server.base, None);
     let results = run(hub.search("qwen coder")).expect("search");
-    assert_eq!(results.len(), 2, "an invalid repository name is dropped");
+    assert_eq!(results.len(), 3, "an invalid repository name is dropped");
+    let reads: Vec<_> = results.iter().map(|one| one.reads_pictures).collect();
+    assert_eq!(reads, [Some(true), None, Some(false)]);
     assert_eq!(results[0].id, "a/B-GGUF");
     assert_eq!(results[0].license.as_deref(), Some("apache-2.0"));
     assert!(!results[0].gated);
@@ -209,6 +212,18 @@ fn a_repository_lists_its_quantizations_and_projector() {
     assert!(repo.gated);
     assert_eq!(repo.context_length, Some(131_072));
     assert_eq!(repo.parameters, Some(7_000_000_000));
+    // Every size gets the one file that reads pictures, under a name of its own.
+    for variant in &repo.variants[..3] {
+        let part = variant.projector.as_ref().expect("a projector");
+        assert_eq!(part.path, "mmproj-Tiny-F16.gguf");
+        assert_eq!(part.local_name, "mmproj-Tiny-ffffffff.gguf");
+        assert_eq!(variant.downloads().count(), variant.files.len() + 1);
+        assert_eq!(
+            variant.clone().text_only().downloads().count(),
+            variant.files.len()
+        );
+    }
+    assert!(repo.variants[3].projector.is_none());
     let labels: Vec<String> = repo.variants.iter().map(Variant::label).collect();
     assert_eq!(
         labels,
@@ -267,6 +282,99 @@ fn names_and_quantizations_are_read_strictly() {
         "HubToken(hidden)"
     );
     assert_eq!(HubToken::new("  "), None);
+}
+
+#[test]
+fn a_model_gets_the_projector_that_is_meant_for_it() {
+    let of = |files: &[&str]| -> Vec<(String, Option<String>)> {
+        let files: Vec<_> = files.iter().map(|name| (*name, name.as_bytes())).collect();
+        let repo = parse_repo(&repo_json(&files)).expect("repo");
+        let models = repo.variants.into_iter();
+        models
+            .filter(|variant| variant.kind == VariantKind::Model)
+            .map(|variant| {
+                let part = variant.projector.as_ref().map(|part| part.path.clone());
+                (variant.model_file().to_owned(), part)
+            })
+            .collect()
+    };
+    let is = |all: &[(String, Option<String>)], model: &str| {
+        let found = all.iter().find(|(name, _)| name == model);
+        found.expect("the model").1.clone()
+    };
+
+    // One in several precisions: half precision runs on every graphics card.
+    let all = of(&[
+        "Tiny-Q4_K_M.gguf",
+        "mmproj-BF16.gguf",
+        "mmproj-F32.gguf",
+        "mmproj-F16.gguf",
+    ]);
+    assert_eq!(
+        is(&all, "Tiny-Q4_K_M.gguf").as_deref(),
+        Some("mmproj-F16.gguf")
+    );
+
+    // Two models in one repository, one name inside the other.
+    let all = of(&[
+        "vee-Q4_K_M.gguf",
+        "vee-mini-Q4_K_M.gguf",
+        "other-Q4_K_M.gguf",
+        "mmproj-vee-F16.gguf",
+        "mmproj-vee-mini-F16.gguf",
+    ]);
+    assert_eq!(
+        is(&all, "vee-Q4_K_M.gguf").as_deref(),
+        Some("mmproj-vee-F16.gguf")
+    );
+    assert_eq!(
+        is(&all, "vee-mini-Q4_K_M.gguf").as_deref(),
+        Some("mmproj-vee-mini-F16.gguf")
+    );
+    // Nothing says which of the two it would be.
+    assert_eq!(is(&all, "other-Q4_K_M.gguf"), None);
+}
+
+#[test]
+fn a_model_comes_with_what_reads_pictures_or_without() {
+    let (body, eyes) = (tiny_model(), b"GGUF eyes".to_vec());
+    let at = |name: &str| format!("/tester/Tiny-GGUF/resolve/{COMMIT}/{name}");
+    let file = |body: &[u8]| Route::File {
+        body: body.to_vec(),
+        ranges: true,
+    };
+    let (model, part) = (at("Tiny-Q4_K_M.gguf"), at("mmproj-F16.gguf"));
+    let server = serve(vec![
+        (model.as_str(), file(&body)),
+        (part.as_str(), file(&eyes)),
+    ]);
+    let files: [(&str, &[u8]); 2] = [("Tiny-Q4_K_M.gguf", &body), ("mmproj-F16.gguf", &eyes)];
+    let repo = parse_repo(&repo_json(&files)).expect("repo");
+    let whole = &repo.variants[0];
+    let models = temp_dir("eyes");
+    let hub = Hub::local(&server.base, None);
+
+    let text = whole.clone().text_only();
+    let plan = plan_download(&repo, &text, &models).expect("plan");
+    assert_eq!(plan.remaining_bytes, body.len() as u64);
+    run(hub.download(&repo, &text, &models, |_| {})).expect("text only");
+    let name = whole
+        .projector
+        .as_ref()
+        .expect("a projector")
+        .local_name
+        .clone();
+    assert!(!models.join(&name).exists());
+
+    // Only what is missing is fetched, and the model is what is started.
+    let plan = plan_download(&repo, whole, &models).expect("plan");
+    assert_eq!(plan.remaining_bytes, eyes.len() as u64);
+    let before = server.heads().len();
+    let path = run(hub.download(&repo, whole, &models, |_| {})).expect("pictures");
+    assert_eq!(path, models.join("Tiny-Q4_K_M.gguf"));
+    assert_eq!(fs::read(models.join(&name)).expect("projector"), eyes);
+    assert_eq!(server.heads().len(), before + 1);
+    let _ = fs::remove_dir_all(&models);
 }
 
 fn tiny_model() -> Vec<u8> {

@@ -7,6 +7,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
+use argentum_view::takes::Takes;
 use serde::{Deserialize, Serialize};
 
 use crate::Phone;
@@ -79,6 +80,23 @@ pub struct Press {
 
 fn is_plain(tone: &Tone) -> bool {
     *tone == Tone::Plain
+}
+
+/// What a model takes in, as small icons.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Inputs {
+    pub icons: Vec<&'static str>,
+    /// The same in words, read out in their place.
+    pub words: String,
+}
+
+impl From<Takes> for Inputs {
+    fn from(takes: Takes) -> Self {
+        Self {
+            icons: takes.icons,
+            words: takes.words,
+        }
+    }
 }
 
 /// A theme as a small picture.
@@ -287,6 +305,8 @@ pub struct Line {
     /// The mark of a provider or of whoever made a model.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub mark: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub takes: Option<Inputs>,
     /// What the icon stands for, read out with the row.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub state: String,
@@ -338,6 +358,9 @@ pub struct Page {
     /// The picture of what it is about.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub icon: String,
+    /// What it takes in, when it is a model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub takes: Option<Inputs>,
     /// It asks for access, so it has the colors no theme can change.
     #[serde(skip_serializing_if = "is_false")]
     pub trust: bool,
@@ -455,6 +478,7 @@ impl Paper {
 
     pub fn row(&mut self, id: impl Into<String>, label: impl Into<String>, row: Row) -> Last<'_> {
         self.line(Line {
+            takes: None,
             id: id.into(),
             label: label.into(),
             note: String::new(),
@@ -662,6 +686,18 @@ impl Last<'_> {
 
     pub fn mark(self, mark: &str) -> Self {
         mark.clone_into(&mut self.line.mark);
+        self
+    }
+
+    /// What a model takes in, before its note.
+    pub fn takes(self, takes: Option<Takes>) -> Self {
+        if takes.as_ref().is_some_and(|takes| takes.unsure) {
+            let note = std::mem::take(&mut self.line.note);
+            let unsure = tr!("Pictures not known").to_owned();
+            let all = [unsure, note].into_iter().filter(|one| !one.is_empty());
+            self.line.note = all.collect::<Vec<_>>().join(", ");
+        }
+        self.line.takes = takes.map(Inputs::from);
         self
     }
 

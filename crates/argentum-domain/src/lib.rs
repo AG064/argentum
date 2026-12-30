@@ -35,6 +35,7 @@ pub mod hooks;
 pub mod imports;
 pub mod learning;
 pub mod memory;
+pub mod model_inputs;
 pub mod model_names;
 pub mod model_tiers;
 pub mod module_cards;
@@ -2863,10 +2864,10 @@ pub struct ProviderModel {
     /// the model has no thinking control here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thinking_levels: Vec<ThinkingMode>,
-    /// Whether the provider's model list says the model reads images.
-    /// `None` when it does not say.
+    /// What the model takes in, by its provider's list or documentation, or by the files
+    /// of a local model. `None` when neither says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accepts_images: Option<bool>,
+    pub inputs: Option<Vec<model_inputs::ModelInput>>,
     /// The release date the provider publishes for the build behind this ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
@@ -2893,6 +2894,13 @@ impl ProviderModel {
     #[must_use]
     pub fn lacks_tools(&self) -> bool {
         self.supports_tools == Some(false)
+    }
+
+    /// Whether the model reads pictures. `None` when it is not known.
+    #[must_use]
+    pub fn reads_pictures(&self) -> Option<bool> {
+        let inputs = self.inputs.as_ref()?;
+        Some(inputs.contains(&model_inputs::ModelInput::Image))
     }
 
     /// Whether the list prices this model at zero.
@@ -4556,7 +4564,7 @@ mod tests {
             AppEvent::ProviderModelsSnapshot {
                 provider_id: "deepseek".into(),
                 models: vec![ProviderModel {
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: "deepseek-chat".into(),

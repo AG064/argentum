@@ -13,8 +13,8 @@ mod stand;
 
 use std::borrow::Cow;
 
-use crate::say;
 pub use crate::settings::By;
+use crate::{jobs::PicturePart, say};
 
 pub use catalog::{
     catalog, offered, offered_on_phone, CHECKED, CONTROL, ENGINE, EXTENSIONS, PROGRAMS,
@@ -242,6 +242,8 @@ pub struct Variant {
     pub version: Text,
     /// Size of the download. Nothing where there is none.
     pub bytes: Option<u64>,
+    /// What a model needs besides, to read pictures. Nothing where it reads text only.
+    pub pictures: Option<PicturePart>,
     pub sha256: Option<Text>,
     pub cost: Option<Text>,
     /// What has to be there first, such as Node.js.
@@ -308,6 +310,8 @@ pub struct Item {
     pub own: bool,
     /// Found on another site and not in the list of the program.
     pub found: bool,
+    /// Whether its page there says that it reads pictures.
+    pub pictures: Option<bool>,
 }
 
 impl Item {

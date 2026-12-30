@@ -16,6 +16,7 @@ use argentum_view::{
     panel::holds,
     say,
     settings::{Place, find},
+    takes::Takes,
     turn::Step,
 };
 
@@ -112,6 +113,11 @@ impl Phone {
                     )
                     .at_once()
                     .note(facts)
+                    .takes(Some(Takes::by(
+                        &self.book,
+                        &model.id,
+                        model.inputs.as_deref(),
+                    )))
                     .mark(mark.map_or("", |maker| maker.mark()))
                     .icon("server")
                     .chosen(model.picked);

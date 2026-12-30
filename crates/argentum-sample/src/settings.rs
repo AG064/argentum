@@ -337,12 +337,14 @@ impl Kept {
                     LocalModel {
                         name: RUNS.into(),
                         bytes: 30_131_000_000,
+                        pictures: None,
                         context: 65_536,
                         fit: Fit::Shared,
                     },
                     LocalModel {
                         name: "gemma-4-12b-it-Q4_K_M.gguf".into(),
                         bytes: 7_300_000_000,
+                        pictures: Some(175_115_840),
                         context: 32_768,
                         fit: Fit::Graphics,
                     },

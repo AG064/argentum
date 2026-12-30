@@ -3,6 +3,7 @@
 
 //! Owner-driven settings. Labels are display data; actions are typed values.
 use super::*;
+use crate::local_use;
 use argentum_domain::{HarnessCapabilityKind, ProviderKind, VerificationRunnerId};
 use argentum_providers::PreparedLocalRuntime;
 use argentum_runtime::RuntimeError;
@@ -197,6 +198,7 @@ pub(super) fn open(
         menu::View::Model => {
             notice=format!("Provider: {}. Choose a model or enter its exact ID. Refresh asks the configured server for its catalog, not an answer.",profile.label);
             let labels = local.model_labels(&profile)?;
+            let inputs = local.model_inputs(&profile)?;
             for model in local.model_choices(&profile)? {
                 let name = argentum_domain::model_display_name(&profile.endpoint, &model);
                 let name = if name != model {
@@ -209,7 +211,8 @@ pub(super) fn open(
                 entry(
                     &mut entries,
                     format!(
-                        "{name}{}",
+                        "{name}, takes {}{}",
+                        local_use::takes(inputs.get(&model).map(Vec::as_slice)),
                         if model == profile.model {
                             " [selected]"
                         } else {

@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -269,7 +270,19 @@ private fun About(page: Page) {
                     .padding(12.dp),
             ) { Icon(page.icon, look.text, 26.dp) }
         }
-        Say(page.about, look.type(15.5f, look.text2, height = 1.45f), Modifier.weight(1f))
+        Column(Modifier.weight(1f), Arrangement.spacedBy(6.dp)) {
+            Say(page.about, look.type(15.5f, look.text2, height = 1.45f))
+            page.takes?.let {
+                Row(
+                    Modifier.clearAndSetSemantics { contentDescription = it.words },
+                    Arrangement.spacedBy(8.dp),
+                    Alignment.CenterVertically,
+                ) {
+                    Takes(it)
+                    Say(it.words, look.small)
+                }
+            }
+        }
     }
 }
 

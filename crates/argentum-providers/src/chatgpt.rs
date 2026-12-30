@@ -125,8 +125,9 @@ fn catalogue_models(
                 .collect::<Vec<_>>();
             thinking_levels.sort();
             efforts.insert(id.clone(), listed);
+            let entry = m.as_object();
             Ok(ProviderModel {
-                accepts_images: None,
+                inputs: entry.and_then(crate::listed_inputs::inputs),
                 release_date: None,
                 canonical_id: None,
                 id,
@@ -154,10 +155,10 @@ pub(super) struct ChatGptProvider {
     #[cfg(test)]
     test_endpoint: Option<Url>,
 }
-fn serialized_image_observations(body: &[u8]) -> Result<Vec<(String, u64)>, ProviderError> {
 /// The screenshots of tools in a prepared body, which leave a receipt once the
 /// provider took them. A picture the owner attached (`detail` is `auto`) was
 /// checked when it was attached and is no screenshot.
+fn serialized_image_observations(body: &[u8]) -> Result<Vec<(String, u64)>, ProviderError> {
     use base64::Engine;
     use sha2::Digest;
     let value: Value =
@@ -1224,6 +1225,12 @@ mod tests {
         assert_eq!(user["content"][0]["text"], "look");
         assert_eq!(user["content"][1]["type"], "input_image");
         assert_eq!(user["content"][1]["image_url"], image.data_url());
+
+        // A photo of any size may go. It is no screenshot of a tool, so it leaves
+        // no receipt of one.
+        request.prompt_images = vec![image, crate::tests::large_picture()];
+        let body = ChatGptProvider::wire_body(&request, None).unwrap();
+        assert!(serialized_image_observations(&body).unwrap().is_empty());
     }
 
     #[test]

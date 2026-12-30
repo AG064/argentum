@@ -25,6 +25,7 @@ use crate::{
     jobs::{Added, Engine, Fit, FoundModel, Job, ModelFacts, Report, Secret, Step},
     known::Known,
     say::listed_both,
+    takes::Takes,
     words::{rank, terms},
 };
 
@@ -55,6 +56,8 @@ enum Then {
     Key,
     Added,
     New,
+    /// Without what lets it read pictures.
+    Text,
     Gone,
 }
 
@@ -96,6 +99,10 @@ pub struct Shelf {
     left: BTreeMap<Text, usize>,
     /// The file of the model that runs.
     running: Option<String>,
+    /// The model files that are here, and the size of what lets one read pictures.
+    files: BTreeMap<String, Option<u64>>,
+    /// The models the owner wants for text only.
+    text_only: BTreeSet<Text>,
     /// The variants whose key or address is saved.
     answered: BTreeMap<Text, BTreeSet<Text>>,
     /// Modules that were turned here, until the runtime says the same.
@@ -245,6 +252,43 @@ impl Shelf {
             .is_some_and(|have| have.ready.iter().any(|one| one == variant))
     }
 
+    /// Whether a model reads pictures: the one that is here as it is, any other as it would
+    /// be fetched. Nothing where its page does not say.
+    pub fn reads_pictures(&self, item: &Item, variant: &Variant) -> Option<bool> {
+        if let Some(part) = variant.file().and_then(|file| self.files.get(file)) {
+            return Some(part.is_some());
+        }
+        if item.unread().is_some() {
+            return item.pictures;
+        }
+        Some(variant.pictures.is_some() && !self.text_only.contains(&item.id))
+    }
+
+    /// What a model takes in, for its row and its page.
+    pub fn takes(&self, item: &Item, variant: &Variant) -> Option<Takes> {
+        let is_model = item.kind == Kind::Model;
+        is_model.then(|| Takes::pictures(self.reads_pictures(item, variant)))
+    }
+
+    /// Whether the owner can choose if this model reads pictures, and what that takes.
+    pub fn picture_choice(&self, item: &Item, variant: &Variant) -> Option<(bool, u64)> {
+        let part = variant.pictures.as_ref()?;
+        Some((self.reads_pictures(item, variant)?, part.bytes))
+    }
+
+    /// The size of a model with what it needs to read pictures, where it does.
+    pub fn size(&self, item: &Item, variant: &Variant) -> Option<u64> {
+        let here = variant.file().and_then(|file| self.files.get(file));
+        let part = match here {
+            Some(part) => *part,
+            None if self.reads_pictures(item, variant) == Some(true) => {
+                variant.pictures.as_ref().map(|part| part.bytes)
+            }
+            None => None,
+        };
+        Some(variant.bytes? + part.unwrap_or_default())
+    }
+
     /// Whether the key or the address of a variant is saved.
     pub fn is_answered(&self, id: &str, variant: &str) -> bool {
         self.answered
@@ -299,11 +343,12 @@ impl Shelf {
     }
 
     fn begin(&mut self, id: &Text, variant: &Variant, step: Step, said: Then) {
+        let total = self.find(id).and_then(|item| self.size(item, variant));
         let started = Loading {
             variant: variant.id.clone(),
             step,
             done: 0,
-            total: variant.bytes.unwrap_or_default(),
+            total: total.or(variant.bytes).unwrap_or_default(),
             said,
         };
         self.failed.remove(id);
@@ -337,11 +382,14 @@ impl Shelf {
                 if self.have(ENGINE).is_none() && self.loading(ENGINE).is_none() {
                     orders.extend(self.get_engine(by));
                 }
+                let part = variant.pictures.as_ref();
+                let part = part.filter(|_| !self.text_only.contains(&item.id));
                 orders.push(Order::Job(Job::GetModel {
                     item: item.id.to_string(),
                     repo: repo.to_string(),
                     file: file.to_string(),
                     sha256: variant.sha256.clone().unwrap_or_default().into_owned(),
+                    pictures: part.map(|part| part.sha256.clone()),
                 }));
             }
             Run::Files { .. } | Run::Folder(_) | Run::Packed(_) => {
@@ -351,6 +399,38 @@ impl Shelf {
         }
         self.begin(&item.id, &variant, first_step(&variant), Then::Ready);
         Ok(orders)
+    }
+
+    /// Has a model read pictures, or text only. One that is here gets the file for it, or
+    /// loses it. Any other is fetched that way.
+    pub fn set_pictures(
+        &mut self,
+        id: &str,
+        variant: &str,
+        on: bool,
+        by: By,
+    ) -> Result<Vec<Order>, Refused> {
+        let item = self.known(id, by)?.clone();
+        let variant = item.variant(variant).ok_or(Refused::Unknown)?.clone();
+        let (now, _) = self
+            .picture_choice(&item, &variant)
+            .ok_or(Refused::Unknown)?;
+        if on {
+            self.text_only.remove(&item.id);
+        } else {
+            self.text_only.insert(item.id.clone());
+        }
+        if now == on || !self.is_ready(&item.id, &variant.id) {
+            return Ok(Vec::new());
+        }
+        if on {
+            return self.get(id, &variant.id, by);
+        }
+        self.begin(&item.id, &variant, Step::Removing, Then::Text);
+        Ok(vec![Order::Job(Job::LeavePictures {
+            item: item.id.to_string(),
+            file: variant.file().unwrap_or_default().to_owned(),
+        })])
     }
 
     fn get_engine(&mut self, by: By) -> Vec<Order> {
@@ -832,6 +912,7 @@ impl Shelf {
             id: file.name.clone().into(),
             name: file.name.clone().into(),
             bytes: Some(file.bytes),
+            pictures: file.pictures.clone(),
             sha256: Some(file.sha256.clone().into()),
             fits: Some(fits(file.fit)),
             run: Run::Hub {
@@ -906,6 +987,7 @@ impl Shelf {
             Job::GetEngine | Job::RemoveEngine => ENGINE.to_owned(),
             Job::PutItem { item, .. } => item.id.to_string(),
             Job::GetModel { item, .. }
+            | Job::LeavePictures { item, .. }
             | Job::SaveItemKey { item, .. }
             | Job::RemoveItemKey { item }
             | Job::SetTools { item, .. }
@@ -952,6 +1034,7 @@ impl Shelf {
             Then::Key => tr!("{name} has the new key", name),
             Then::Added => tr!("{name} added", name),
             Then::New => tr!("{name} updated", name),
+            Then::Text => tr!("{name} now reads text only", name),
             Then::Gone => tr!("{name} removed", name),
         })
     }
@@ -1037,6 +1120,8 @@ impl Shelf {
 
     fn see_engine(&mut self, engine: &Engine) {
         self.running.clone_from(&engine.running);
+        let files = engine.models.iter();
+        self.files = files.map(|one| (one.name.clone(), one.pictures)).collect();
         if let Some(item) = self.find(ENGINE) {
             let variant = item.best().clone();
             let update = engine
@@ -1297,6 +1382,7 @@ fn own(kind: Kind, name: &str, of: &str) -> Item {
         preset: None,
         own: true,
         found: false,
+        pictures: None,
     }
 }
 
@@ -1405,6 +1491,7 @@ fn from_hub(model: &FoundModel) -> Item {
     item.parent = Some(ENGINE.into());
     item.own = false;
     item.found = true;
+    item.pictures = model.pictures;
     let variant = &mut item.variants[0];
     variant.id = "".into();
     variant.run = Run::Hub {
