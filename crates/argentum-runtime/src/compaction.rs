@@ -1350,7 +1350,7 @@ impl RuntimeService {
             if prompt.len() > bounds.summary_prompt_bytes {
                 break;
             }
-            let (summary_profile, step_budget, summary_choice) = if use_side {
+            let (summary_profile, mut step_budget, summary_choice) = if use_side {
                 self.step_route(
                     argentum_domain::model_tiers::ModelStep::Summaries,
                     profile,
@@ -1368,6 +1368,7 @@ impl RuntimeService {
                     },
                 )
             };
+            super::model_tiers::room_to_think(&summary_profile, &mut step_budget);
             if provider_model != summary_profile.model {
                 provider =
                     self.provider_for_route(&selected_provider, profile, &summary_profile)?;
@@ -2245,7 +2246,9 @@ impl SummaryStream {
             ProviderEvent::Delta(delta) => {
                 self.content(&delta)?;
             }
-            ProviderEvent::AssistantContinuation(_) | ProviderEvent::ChatGptContinuation(_) => {
+            ProviderEvent::AssistantContinuation(_)
+            | ProviderEvent::ChatGptContinuation(_)
+            | ProviderEvent::ClaudeContinuation(_) => {
                 // A tools-disabled summary is terminal private provider state,
                 // not an active tool chain and not a durable summary field.
             }
@@ -3151,6 +3154,7 @@ mod tests {
             content: String::new(),
             tool_exchange: Some(argentum_providers::ModelToolExchange {
                 chatgpt_continuation: None,
+                claude_continuation: None,
                 assistant_continuation: None,
                 assistant_content: String::new(),
                 assistant_reasoning: String::new(),

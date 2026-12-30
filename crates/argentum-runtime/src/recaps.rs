@@ -336,6 +336,7 @@ impl RuntimeService {
                     self.session_model_route(ModelStep::Summaries, &selected, &budget, &model)?;
             }
         }
+        super::model_tiers::room_to_think(&profile, &mut limits);
         let provider = self.providers.provider_for_profile(&selected)?;
         let provider = self.provider_for_route(&provider, &selected, &profile)?;
         let request = ModelRequest {

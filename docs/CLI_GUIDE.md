@@ -134,7 +134,8 @@ provider was contacted.
 Two presets work a little differently:
 
 - Anthropic uses its native Messages API. Tools, approvals and output limits work the same
-  as with other providers.
+  as with other providers. The limits of each model come from Anthropic's model list, so
+  you do not set them.
 - Azure OpenAI has no default address. Save the profile with your own endpoint. The model
   is your deployment name. Keys are only sent to HTTPS hosts under `openai.azure.com`,
   `services.ai.azure.com` or `cognitiveservices.azure.com`, with the `/openai/v1/` path.

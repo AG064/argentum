@@ -14,6 +14,7 @@ use std::{
 };
 
 use argentum_domain::{
+    claude::claude_always_thinks,
     context_budget::ModelBudget,
     known_thinking_levels, model_display_name,
     model_names::{model_maker, provider_mark, short_model_name_among, Maker},
@@ -758,6 +759,21 @@ impl Desk {
         self.preferences.thinking
     }
 
+    /// The level this model gets. One that cannot stop thinking gets the lowest for Off.
+    pub fn thinking_of(&self, profile: &str, model: &str) -> ThinkingMode {
+        match self.preferences.thinking {
+            ThinkingMode::Off if self.always_thinks(profile, model) => ThinkingMode::Low,
+            level => level,
+        }
+    }
+
+    fn always_thinks(&self, profile: &str, model: &str) -> bool {
+        self.profiles
+            .iter()
+            .any(|known| known.id == profile && known.kind == ProviderKind::Anthropic)
+            && claude_always_thinks(model)
+    }
+
     /// What can be chosen for the model in use. Empty when it has no such control.
     pub fn levels(&self) -> Vec<ThinkingMode> {
         self.profile()
@@ -779,7 +795,10 @@ impl Desk {
         if levels.is_empty() {
             return levels;
         }
-        let mut all = vec![ThinkingMode::Off];
+        let mut all = Vec::new();
+        if !self.always_thinks(&profile.id, model) {
+            all.push(ThinkingMode::Off);
+        }
         all.extend(
             levels
                 .into_iter()

@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-fn read_request(stream: &mut TcpStream) -> Value {
+pub(super) fn read_request(stream: &mut TcpStream) -> Value {
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(40)))
@@ -348,4 +348,75 @@ async fn actual_minimax_runtime_chain_pairs_parallel_rejection_edit_verification
             ..
         }
     )));
+}
+
+/// What a provider keeps between two steps belongs to the model that answered. A chat can
+/// have another model than its provider's profile.
+#[tokio::test]
+async fn a_chat_with_its_own_model_goes_on_after_a_tool_call() {
+    const OWN: &str = "MiniMax-M2.5";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut requests = Vec::new();
+        while requests.len() < 2 && Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let calls = if requests.is_empty() {
+                vec![("read", "read_text", json!({"path": "notes.txt"}))]
+            } else {
+                Vec::new()
+            };
+            let reply = response(requests.len(), calls).replace("MiniMax-M2.7", OWN);
+            requests.push(read_request(&mut stream));
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+        requests
+    });
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("notes.txt"), "a note\n").unwrap();
+    let mut providers = ProviderRegistry::default();
+    providers.register(
+        argentum_providers::OpenAiCompatibleProvider::minimax_loopback_for_test(&endpoint, OWN)
+            .unwrap(),
+    );
+    let broker = CapabilityBroker::new(root.path(), ApprovalPolicy::default()).unwrap();
+    let workspace = WorkspaceManager::new(broker);
+    let tools = ToolRegistry::with_builtins(workspace.clone());
+    let runtime = test_runtime(
+        Store::open_in_memory().unwrap(),
+        providers,
+        tools,
+        workspace,
+    );
+    runtime
+        .dispatch(AppCommand::SaveProviderProfile {
+            profile: ProviderProfile {
+                id: "openai-compatible".into(),
+                label: "Synthetic MiniMax".into(),
+                kind: ProviderKind::OpenAiCompatible,
+                endpoint: "https://api.minimax.io/v1/".into(),
+                model: "MiniMax-M2.7".into(),
+                selected: true,
+            },
+        })
+        .await
+        .unwrap();
+    runtime
+        .set_session_model(runtime.session_id(), Some(OWN.into()))
+        .unwrap();
+    let result = runtime
+        .dispatch(AppCommand::SubmitTask {
+            prompt: "Read the note".into(),
+        })
+        .await;
+    assert!(result.is_ok(), "{result:?}");
+    let requests = worker.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["model"], OWN);
+    assert!(requests[1].to_string().contains("SYNTHETIC_REASONING_0"));
 }

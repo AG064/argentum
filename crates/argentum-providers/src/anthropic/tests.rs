@@ -7,6 +7,8 @@
 use super::*;
 use crate::tests::{empty_model_request, event_stream_response, spawn_mock_server_sequence};
 
+mod thinking;
+
 fn tool(name: &str) -> ModelToolDefinition {
     ModelToolDefinition {
         name: name.into(),
@@ -23,6 +25,7 @@ fn tool(name: &str) -> ModelToolDefinition {
 fn exchange(id: &str, path: &str, result: &str) -> ModelToolExchange {
     ModelToolExchange {
         chatgpt_continuation: None,
+        claude_continuation: None,
         assistant_continuation: None,
         assistant_content: String::new(),
         assistant_reasoning: String::new(),
@@ -155,7 +158,7 @@ fn expect_error(events: &[serde_json::Value]) -> String {
 #[test]
 fn request_maps_system_history_tools_and_exchanges_to_messages() {
     let mut request = empty_model_request();
-    request.model = "claude-sonnet-5-5".into();
+    request.model = "claude-opus-4-8".into();
     request.system = Some("Follow the workspace policy.".into());
     request.history = vec![
         ModelMessage {
@@ -180,12 +183,13 @@ fn request_maps_system_history_tools_and_exchanges_to_messages() {
     current.assistant_content = "Reading it.".into();
     request.tool_exchanges = vec![current];
     request.require_tool_call = true;
+    request.disable_thinking = true;
 
     let body = AnthropicProvider::encoded_body_for_test(request);
     assert_eq!(
         body,
         serde_json::json!({
-            "model": "claude-sonnet-5-5",
+            "model": "claude-opus-4-8",
             "max_tokens": 4096,
             "system": [{
                 "type": "text",
@@ -265,8 +269,8 @@ fn prompt_images_go_before_the_prompt_text() {
     request.prompt = "describe it".into();
     let image = ModelImage::from_attachment(&crate::tests::tiny_png(3, 3)).expect("png");
     request.prompt_images = vec![image.clone()];
-    let body =
-        serde_json::to_value(build_messages_request(request).expect("request")).expect("json");
+    let body = serde_json::to_value(build_messages_request(request, None).expect("request"))
+        .expect("json");
     let content = &body["messages"][0]["content"];
     assert_eq!(content[0]["type"], "image");
     assert_eq!(content[0]["source"]["type"], "base64");
@@ -280,18 +284,18 @@ fn prompt_images_go_before_the_prompt_text() {
 fn request_rejects_unsafe_or_unbound_input() {
     let mut zero = empty_model_request();
     zero.output_limit = 0;
-    assert!(build_messages_request(zero).is_err());
+    assert!(build_messages_request(zero, None).is_err());
 
     let mut required = empty_model_request();
     required.require_tool_call = true;
-    assert!(build_messages_request(required).is_err());
+    assert!(build_messages_request(required, None).is_err());
 
     let mut mismatched = empty_model_request();
     let mut bad = exchange("toolu_a", "a", "b");
     bad.results[0].call_id = "toolu_other".into();
     mismatched.tool_exchanges = vec![bad];
     assert!(matches!(
-        build_messages_request(mismatched),
+        build_messages_request(mismatched, None),
         Err(ProviderError::InvalidRequest(_))
     ));
 
@@ -299,7 +303,7 @@ fn request_rejects_unsafe_or_unbound_input() {
     let mut bad = exchange("toolu_a", "a", "b");
     bad.calls[0].arguments = "[1]".into();
     bad_arguments.tool_exchanges = vec![bad];
-    assert!(build_messages_request(bad_arguments).is_err());
+    assert!(build_messages_request(bad_arguments, None).is_err());
 
     let mut oversized = empty_model_request();
     oversized.tool_exchanges = vec![exchange(
@@ -307,7 +311,7 @@ fn request_rejects_unsafe_or_unbound_input() {
         "a",
         &"x".repeat(MAX_TOOL_RESULT_BYTES + 1),
     )];
-    assert!(build_messages_request(oversized).is_err());
+    assert!(build_messages_request(oversized, None).is_err());
 }
 
 #[test]
@@ -594,7 +598,8 @@ fn prepared_accounting_matches_the_exact_body() {
     request.model = profile.model.clone();
     request.tools = vec![tool("read_text")];
     request.system = Some("System".into());
-    let (body, accounting) = prepare_messages_wire(&profile, &budget, &request).expect("prepared");
+    let (body, accounting) =
+        prepare_messages_wire(&profile, &budget, &request, None).expect("prepared");
     assert_eq!(accounting.wire_bytes(), Some(body.len() as u64));
     assert!(accounting.serialized_catalog_bytes > 0);
     assert_eq!(
@@ -606,7 +611,7 @@ fn prepared_accounting_matches_the_exact_body() {
 
     let mut wrong_model = request.clone();
     wrong_model.model = "claude-other".into();
-    assert!(prepare_messages_wire(&profile, &budget, &wrong_model).is_err());
+    assert!(prepare_messages_wire(&profile, &budget, &wrong_model, None).is_err());
 
     let provider = AnthropicProvider::new(
         "https://api.anthropic.com/v1/",
@@ -765,7 +770,7 @@ async fn loopback_overload_is_retryable_and_hides_the_key() {
 
 #[tokio::test]
 async fn loopback_models_list_uses_the_credential_headers() {
-    let body = r#"{"data":[{"type":"model","id":"claude-sonnet-5-5","display_name":"Claude Sonnet 5.5","created_at":"2026-01-01T00:00:00Z"}],"has_more":false,"first_id":"claude-sonnet-5-5","last_id":"claude-sonnet-5-5"}"#;
+    let body = r#"{"data":[{"type":"model","id":"claude-sonnet-5-5","display_name":"Claude Sonnet 5.5","created_at":"2026-01-01T00:00:00Z","max_input_tokens":1000000,"max_tokens":128000,"capabilities":{"image_input":{"supported":true}}}],"has_more":false,"first_id":"claude-sonnet-5-5","last_id":"claude-sonnet-5-5"}"#;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -777,7 +782,10 @@ async fn loopback_models_list_uses_the_credential_headers() {
     assert_eq!(models[0].id, "claude-sonnet-5-5");
     assert_eq!(models[0].label, "Claude Sonnet 5.5");
     let request = requests.recv().expect("requests").remove(0);
-    assert!(request.starts_with("GET /v1/models "));
+    assert_eq!(models[0].context_window_tokens, Some(1_000_000));
+    assert_eq!(models[0].maximum_output_tokens, Some(128_000));
+    assert_eq!(models[0].accepts_images, Some(true));
+    assert!(request.starts_with("GET /v1/models?limit=1000 "));
     assert!(request
         .to_ascii_lowercase()
         .contains("anthropic-version: 2023-06-01"));

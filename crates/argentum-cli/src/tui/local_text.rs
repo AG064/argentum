@@ -216,6 +216,7 @@ mod tests {
             content: "synthetic".into(),
             tool_exchange: Some(argentum_providers::ModelToolExchange {
                 chatgpt_continuation: None,
+                claude_continuation: None,
                 assistant_continuation: None,
                 assistant_content: String::new(),
                 assistant_reasoning: String::new(),

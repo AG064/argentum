@@ -705,6 +705,29 @@ fn a_model_of_the_same_provider_is_for_this_chat() {
     assert!(providers[0].models[0].picked && !providers[1].models[0].picked);
 }
 
+/// Some Claude models cannot stop thinking, so Off is not offered for them. Whoever has it
+/// off gets the lowest level there and keeps Off everywhere else.
+#[test]
+fn off_is_offered_only_where_thinking_can_stop() {
+    let mut stage = Stage::new();
+    let mut claude = profile("anthropic", "claude-opus-5-6", true);
+    claude.kind = argentum_domain::ProviderKind::Anthropic;
+    claude.endpoint = "https://api.anthropic.com/v1/".into();
+    stage.event(AppEvent::ProviderProfilesSnapshot {
+        profiles: vec![claude],
+    });
+    let mut desk = stage.desk;
+    desk.preferences.thinking = ThinkingMode::Off;
+    let levels = |model| desk.levels_of("anthropic", model);
+    assert!(!levels("claude-opus-5-6").contains(&ThinkingMode::Off));
+    assert_eq!(levels("claude-opus-5-6").len(), 4);
+    assert!(levels("claude-opus-4-8").contains(&ThinkingMode::Off));
+    assert!(levels("claude-haiku-4-5").contains(&ThinkingMode::Off));
+    let now = |model| desk.thinking_of("anthropic", model);
+    assert_eq!(now("claude-opus-5-6"), ThinkingMode::Low);
+    assert_eq!(now("claude-opus-4-8"), ThinkingMode::Off);
+}
+
 #[test]
 fn a_question_waits_for_the_next_message() {
     let mut stage = Stage::new();

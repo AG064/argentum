@@ -69,6 +69,25 @@ pub(super) fn choose(
     }
 }
 
+/// Gives a small request, such as a title, room for thinking on a Claude model that cannot
+/// stop. Thinking counts towards the output, and would otherwise leave no answer.
+pub(super) fn room_to_think(profile: &ProviderProfile, budget: &mut ModelBudget) {
+    const ROOM: u32 = 8 * 1024;
+    let asked = budget.requested_output_tokens;
+    if asked == 0
+        || profile.kind != argentum_domain::ProviderKind::Anthropic
+        || !argentum_domain::claude::claude_always_thinks(&profile.model)
+    {
+        return;
+    }
+    let quarter = u32::try_from(budget.usable_context_tokens / 4).unwrap_or(u32::MAX);
+    budget.requested_output_tokens = asked
+        .saturating_add(ROOM)
+        .min(budget.maximum_output_tokens)
+        .min(quarter)
+        .max(asked);
+}
+
 impl RuntimeService {
     /// The model for one step of a run on `profile`.
     pub(super) fn step_model(
@@ -254,6 +273,38 @@ mod tests {
             model: "deepseek-reasoner".into(),
             selected: true,
         }
+    }
+
+    #[test]
+    fn a_claude_model_that_always_thinks_gets_room_for_it() {
+        let asked = |kind, model: &str, window| {
+            let profile = ProviderProfile {
+                kind,
+                model: model.into(),
+                ..profile()
+            };
+            let mut budget = ModelBudget {
+                revision: uuid::Uuid::new_v4(),
+                profile_id: profile.id.clone(),
+                provider_kind: kind,
+                endpoint: profile.endpoint.clone(),
+                model: profile.model.clone(),
+                usable_context_tokens: window,
+                input_limit_tokens: None,
+                maximum_output_tokens: 64_000,
+                requested_output_tokens: 600,
+                uncertainty_tokens: 0,
+            };
+            room_to_think(&profile, &mut budget);
+            budget.requested_output_tokens
+        };
+        use argentum_domain::ProviderKind::{Anthropic, OpenAiCompatible};
+        assert_eq!(asked(Anthropic, "claude-opus-5-6", 1_000_000), 600 + 8192);
+        // It can stop, so a short request does without.
+        assert_eq!(asked(Anthropic, "claude-haiku-5-5", 1_000_000), 600);
+        assert_eq!(asked(OpenAiCompatible, "claude-opus-5-6", 1_000_000), 600);
+        // Never more than a quarter of the window.
+        assert_eq!(asked(Anthropic, "claude-opus-5-6", 16_000), 4_000);
     }
 
     fn settings(profile_id: &str, model: &str) -> ModelTierSettings {

@@ -292,6 +292,8 @@ pub struct TuiState {
     /// What the footer shows. Requests keep using `model`.
     model_name: String,
     model_endpoint: String,
+    /// The selected model cannot stop thinking.
+    thinks_always: bool,
     served_model: Option<String>,
     permission_mode: String,
     goal_accounting_summary: Option<String>,
@@ -401,6 +403,7 @@ impl TuiState {
             model: "unknown".into(),
             model_name: String::new(),
             model_endpoint: String::new(),
+            thinks_always: false,
             served_model: None,
             permission_mode: "Guided".into(),
             goal_accounting_summary: None,
@@ -2277,6 +2280,11 @@ impl TuiState {
                 match argentum_domain::ThinkingMode::from_id(&requested) {
                     Some(mode) => {
                         self.status = format!("Thinking: {}", mode.id());
+                        if mode == argentum_domain::ThinkingMode::Off && self.thinks_always {
+                            self.append_system(
+                                "This model always thinks. It now uses the lowest level.",
+                            );
+                        }
                         TuiAction::Dispatch(AppCommand::SetThinkingMode { mode })
                     }
                     None => {
@@ -2718,6 +2726,8 @@ impl TuiState {
                 self.served_model = None;
             }
             self.model = model;
+            self.thinks_always = profile.kind == argentum_domain::ProviderKind::Anthropic
+                && argentum_domain::claude::claude_always_thinks(&profile.model);
             self.model_endpoint.clone_from(&profile.endpoint);
             self.refresh_model_name();
             // Only the selected profile, and only on its official host.
@@ -4420,6 +4430,26 @@ mod tests {
         // Another session has its own.
         state.active_session_id = Some(argentum_domain::SessionId::new_v4());
         assert!(!footer(&state).contains("plan first"));
+    }
+
+    #[test]
+    fn a_claude_model_that_cannot_stop_thinking_says_so() {
+        let said = |model: &str| {
+            let mut state = TuiState::new(PathBuf::from("workspace"), false);
+            let mut profile = deepseek_profile(model);
+            profile.kind = argentum_domain::ProviderKind::Anthropic;
+            state.apply_provider_profiles(&[profile]);
+            let before = state.timeline.len();
+            assert!(matches!(
+                state.handle_slash_command("/thinking off"),
+                TuiAction::Dispatch(AppCommand::SetThinkingMode {
+                    mode: argentum_domain::ThinkingMode::Off
+                })
+            ));
+            state.timeline.len() > before
+        };
+        assert!(said("claude-opus-5-6"));
+        assert!(!said("claude-opus-4-8"));
     }
 
     #[test]

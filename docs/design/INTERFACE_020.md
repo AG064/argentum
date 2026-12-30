@@ -683,7 +683,7 @@ needs a newer Rust than the rest.
 | Rewind, undo for tools, recaps, side questions, context control | 3 for the interface, with their runtime work |
 | Helpers, worktree per session, plan and work models | 4 for the settings, with their runtime work |
 | Language server diagnostics | 5, as a module |
-| Anthropic extended thinking | Runtime work, not tied to a step |
+| Thinking levels for Claude | Runtime work, not tied to a step |
 | Computer use pointer and note of what it plans | 3, in theme colours, never over the thing it points at |
 | New video | 8, made with the finished interface |
 

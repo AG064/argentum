@@ -59,6 +59,7 @@ async fn collect_events(body: String, minimax: bool) -> (ProviderError, Vec<Prov
             ProviderEvent::ToolCall(_)
                 | ProviderEvent::Completed
                 | ProviderEvent::AssistantContinuation(_)
+                | ProviderEvent::ClaudeContinuation(_)
         ));
         events.push(event);
     }
