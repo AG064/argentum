@@ -747,6 +747,8 @@ pub struct ModelImage {
     data_url: String,
     media_type: &'static str,
     pub sha256: String,
+    /// What the model needs to look at it, estimated from its size.
+    tokens: u64,
     pub origin: String,
     extension_binding: Option<ExtensionImageBinding>,
 }
@@ -878,6 +880,7 @@ impl ModelImage {
             ),
             media_type: "image/png",
             sha256: hash,
+            tokens: argentum_domain::context_budget::picture_tokens(width, height),
             origin,
             extension_binding: None,
         })
@@ -909,6 +912,7 @@ impl ModelImage {
             ),
             media_type,
             sha256: hex::encode(sha2::Sha256::digest(bytes)),
+            tokens: argentum_domain::context_budget::picture_tokens(width, height),
             origin: "owner-attachment".into(),
             extension_binding: None,
         })
@@ -935,6 +939,43 @@ impl ModelImage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+impl ModelRequest {
+    /// The serialized `body` of this request without the data of its pictures,
+    /// and what those pictures are. A picture that a route leaves out of the
+    /// body is not counted.
+    fn text_and_pictures<'a>(
+        &self,
+        body: &'a [u8],
+    ) -> (
+        std::borrow::Cow<'a, [u8]>,
+        argentum_domain::context_budget::PictureData,
+    ) {
+        let exchanges = self
+            .history
+            .iter()
+            .filter_map(|message| message.tool_exchange.as_ref())
+            .chain(&self.tool_exchanges);
+        let images = exchanges
+            .flat_map(|exchange| &exchange.results)
+            .flat_map(|result| &result.images)
+            .chain(&self.prompt_images);
+        let mut text = std::borrow::Cow::Borrowed(body);
+        let mut pictures = argentum_domain::context_budget::PictureData::default();
+        for image in images {
+            let data = image.base64_data();
+            let found = std::str::from_utf8(&text)
+                .ok()
+                .and_then(|text| text.find(data));
+            if let Some(start) = found {
+                text.to_mut().drain(start..start + data.len());
+                pictures.bytes += data.len() as u64;
+                pictures.tokens += image.tokens;
+            }
+        }
+        (text, pictures)
+    }
+}
+
 pub struct ModelToolExchange {
     #[serde(skip)]
     pub chatgpt_continuation: Option<Box<ChatGptAssistantState>>,
@@ -4841,22 +4882,21 @@ fn prepare_compatible_wire(
     // endpoint keeps the byte-based estimate, labelled as an estimate.
     let counted =
         token_count::tokenizer_for(&budget.endpoint, &budget.model).and_then(|tokenizer| {
-            token_count::count_body_tokens(tokenizer, &encoded).map(|count| (tokenizer, count))
+            token_count::count_body_tokens(tokenizer, &text).map(|count| (tokenizer, count))
         });
     let mut accounting = match counted {
         Some((tokenizer, count)) => {
-            argentum_domain::context_budget::RequestAccounting::from_counted_wire_body(
+            argentum_domain::context_budget::RequestAccounting::from_counted_wire_text(
                 budget,
-                &encoded,
+                &text,
                 count,
-                messages,
-                catalog,
-                envelope,
-                tokenizer.method(),
+                pictures,
+                sizes,
+                tokenizer.method(pictures.bytes > 0),
             )
         }
-        None => argentum_domain::context_budget::RequestAccounting::from_wire_body(
-            budget, &encoded, messages, catalog, envelope,
+        None => argentum_domain::context_budget::RequestAccounting::from_wire_text(
+            budget, &text, pictures, sizes,
         ),
     }
     .map_err(ProviderError::InvalidRequest)?;
@@ -4934,6 +4974,8 @@ pub fn bundled_context_window(profile: &ProviderProfile) -> Option<u64> {
         profile.kind,
         ProviderKind::OpenAiCompatible | ProviderKind::Anthropic
     ) {
+    let (text, pictures) = request.text_and_pictures(&encoded);
+    let sizes = [messages, catalog, envelope];
         return None;
     }
     let endpoint = Url::parse(&profile.endpoint).ok()?;

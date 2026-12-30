@@ -155,6 +155,9 @@ pub(super) struct ChatGptProvider {
     test_endpoint: Option<Url>,
 }
 fn serialized_image_observations(body: &[u8]) -> Result<Vec<(String, u64)>, ProviderError> {
+/// The screenshots of tools in a prepared body, which leave a receipt once the
+/// provider took them. A picture the owner attached (`detail` is `auto`) was
+/// checked when it was attached and is no screenshot.
     use base64::Engine;
     use sha2::Digest;
     let value: Value =
@@ -172,7 +175,9 @@ fn serialized_image_observations(body: &[u8]) -> Result<Vec<(String, u64)>, Prov
                 .flatten()
         })
     {
-        if part.get("type").and_then(Value::as_str) != Some("input_image") {
+        if part.get("type").and_then(Value::as_str) != Some("input_image")
+            || part.get("detail").and_then(Value::as_str) == Some("auto")
+        {
             continue;
         }
         let url = part
@@ -279,12 +284,19 @@ impl ChatGptProvider {
             return Err(ProviderError::PreparedRequestBindingMismatch);
         }
         let body = Self::wire_body_with_effort(request, None, reasoning_effort(request))?;
-        argentum_domain::context_budget::RequestAccounting::from_wire_body(
+        Self::account_body(budget, request, &body)
+    }
+    fn account_body(
+        budget: &argentum_domain::context_budget::ModelBudget,
+        request: &ModelRequest,
+        body: &[u8],
+    ) -> Result<argentum_domain::context_budget::RequestAccounting, ProviderError> {
+        let (text, pictures) = request.text_and_pictures(body);
+        argentum_domain::context_budget::RequestAccounting::from_wire_text(
             budget,
-            &body,
-            body.len() as u64,
-            0,
-            0,
+            &text,
+            pictures,
+            [body.len() as u64, 0, 0],
         )
         .map_err(ProviderError::ContextBudgetInvalid)
     }
@@ -1039,14 +1051,7 @@ impl ModelProvider for ChatGptProvider {
             .validate(profile)
             .map_err(ProviderError::ContextBudgetInvalid)?;
         let body = Bytes::from(self.body(&request)?);
-        let accounting = argentum_domain::context_budget::RequestAccounting::from_wire_body(
-            budget,
-            &body,
-            body.len() as u64,
-            0,
-            0,
-        )
-        .map_err(ProviderError::ContextBudgetInvalid)?;
+        let accounting = Self::account_body(budget, &request, &body)?;
         Ok(PreparedProviderRequest {
             accounting,
             transport: PreparedTransport::Responses(PreparedCompatibleRequest {

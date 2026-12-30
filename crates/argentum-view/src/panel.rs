@@ -8,7 +8,7 @@
 //! being guessed.
 
 use argentum_domain::{
-    context_budget::RequestAccounting,
+    context_budget::{RequestAccounting, WIRE_BYTES_PER_ESTIMATED_TOKEN_TIMES_TWO},
     session_work::{CompactionMark, RequestWork, RunWork, SessionWork, SideWork, WorkKind},
     usage_settings::{estimated_cost, TokenCounts, UsageSettings},
     FileChangeId, FileChangeKind, FileChangeRecord, FileSnapshotRef, RunId, SessionModelUsage,
@@ -352,7 +352,14 @@ impl Filled {
         let named = |name: &str| request.message_components.get(name).copied();
         let tools = request.serialized_catalog_bytes;
         let system = named("host_guidance_and_fresh_instructions").unwrap_or(0);
-        let messages = request.serialized_message_bytes.saturating_sub(system);
+        // The data of a picture says nothing about what it takes, so it stands here
+        // with as many bytes as text of its tokens has.
+        let pictures = request.pictures();
+        let messages = request
+            .serialized_message_bytes
+            .saturating_sub(system)
+            .saturating_sub(pictures.bytes)
+            .saturating_add(pictures.tokens * WIRE_BYTES_PER_ESTIMATED_TOKEN_TIMES_TWO / 2);
         let summary = summary.min(messages);
         let bytes = [
             (Part::Summary, summary),
