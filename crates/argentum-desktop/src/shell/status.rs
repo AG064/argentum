@@ -9,12 +9,34 @@ use argentum_view::market::size;
 use argentum_view::panel::{Tab, short, total};
 use argentum_view::say;
 
-use gpui::{ElementId, Stateful};
+use gpui::{ElementId, Stateful, WeakEntity};
 
 use super::*;
 use crate::kit::tip;
 
 const BAR: &str = "shown.status-bar";
+const BETWEEN: Pixels = px(4.);
+
+/// Whether the numbers have room beside the chips. If not, they get a line of their own.
+#[derive(Default)]
+pub(super) struct Room {
+    free: Cell<Pixels>,
+    needed: Cell<Pixels>,
+    is_short: Cell<bool>,
+}
+
+impl Room {
+    /// Looks again after one of the widths was measured.
+    fn measured(self: &Rc<Self>, shell: &WeakEntity<Shell>, window: &mut Window, cx: &mut App) {
+        let is_short = self.needed.get() > self.free.get();
+        if self.is_short.replace(is_short) != is_short {
+            let shell = shell.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = shell.update(cx, |_, cx| cx.notify());
+            });
+        }
+    }
+}
 
 fn seconds() -> u64 {
     u64::try_from(now_ms() / 1_000).unwrap_or(0)
@@ -75,6 +97,58 @@ impl Shell {
         if !chips && numbers.is_empty() && meter.is_none() {
             return None;
         }
+        let is_short = self.bar_room.is_short.get() && !numbers.is_empty();
+        let shell = cx.weak_entity();
+        let numbers = (!numbers.is_empty()).then(|| {
+            let (room, shell) = (self.bar_room.clone(), shell.clone());
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(BETWEEN)
+                .text_size(look.size(12.))
+                .text_color(look.text_3)
+                .on_children_prepainted(move |all, window, cx| {
+                    let needed = all.iter().map(|one| one.size.width + BETWEEN);
+                    room.needed.set(needed.fold(px(0.), |all, one| all + one));
+                    room.measured(&shell, window, cx);
+                })
+                .children(numbers)
+        });
+        let (beside, below) = if is_short {
+            (None, numbers)
+        } else {
+            (numbers, None)
+        };
+        let room = self.bar_room.clone();
+        let measure = canvas(
+            move |bounds, window, cx| {
+                room.free.set(bounds.size.width);
+                room.measured(&shell, window, cx);
+            },
+            |_, (), _, _| {},
+        );
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .children(folder)
+            .children(place)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h(look.space(30.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(measure.absolute().inset_0())
+                    .children(beside),
+            )
+            .children(plans)
+            .children(mode)
+            .children(meter);
         Some(
             div()
                 .w_full()
@@ -82,29 +156,8 @@ impl Shell {
                 .pt(px(5.))
                 .pl(px(8.))
                 .pr(px(10.))
-                .flex()
-                .items_start()
-                .gap(px(2.))
-                .children(folder)
-                .children(place)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h(look.space(30.))
-                        .pl(px(8.))
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_end()
-                        .gap_x(px(4.))
-                        .text_size(look.size(12.))
-                        .text_color(look.text_3)
-                        .children(numbers),
-                )
-                .children(plans)
-                .children(mode)
-                .children(meter),
+                .child(line)
+                .children(below),
         )
     }
 

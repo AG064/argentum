@@ -212,6 +212,7 @@ pub struct Shell {
     chat: Entity<Chat>,
     /// How high what stands under the chat is.
     dock: Rc<Cell<Pixels>>,
+    bar_room: Rc<status::Room>,
     /// How wide the window is.
     across: Pixels,
     /// What the main button of the message box does, and since when.
@@ -480,6 +481,7 @@ impl Shell {
             rush: false,
             chat,
             dock: Rc::default(),
+            bar_room: Rc::default(),
             across: px(0.),
             main: Cell::new((Main::Send, cx.background_executor().now())),
             rests: if cfg!(test) { Duration::ZERO } else { STILL },
