@@ -886,7 +886,7 @@ impl Phone {
         let name = item.title();
         // "Turn on Nothing else" reads as a name, so a skill says what it is.
         let title = match item.kind {
-            Kind::Skill => tr!("Turn on {name} skill?", name),
+            Kind::Skill => tr!("Turn on the skill \"{name}\"?", name),
             _ => tr!("Turn on {name}?", name),
         };
         let mut paper = Paper::new("turn-on", title);

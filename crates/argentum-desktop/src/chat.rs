@@ -889,7 +889,7 @@ impl Chat {
             let wait = Duration::from_millis(40);
             cx.background_executor().timer(wait).await;
             this.update_in(cx, |this, window, cx| {
-                let step = this.turns[0].answer().expect("an answer") as u32 + 1;
+                let step = top(this.turns[0].answer().expect("an answer")) as u32 + 1;
                 let at = [this.first as u32, step, 0, 0];
                 let place = |offset| this.selection.borrow().place(at, offset);
                 let (from, to) = (place(6), place(96));
@@ -2218,6 +2218,8 @@ impl Chat {
         let row = |number: usize, cells: &[Rich], cx: &gpui::App| {
             div()
                 .w_full()
+                // Room for the copy button, which covers no word.
+                .pr(px(20.))
                 .flex()
                 .children(cells.iter().enumerate().map(|(column, cell)| {
                     let place = [at[0], at[1], at[2], (number * head.len() + column) as u32];

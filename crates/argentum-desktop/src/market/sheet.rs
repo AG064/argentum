@@ -513,7 +513,7 @@ fn asked(sheet: &Sheet, shelf: &Shelf) -> Asked {
             let name = called(&review.item);
             // "Turn on Nothing else" reads as a name, so a skill says what it is.
             let title = match item.map(|item| item.kind) {
-                Some(Kind::Skill) => tr!("Turn on {name} skill?", name),
+                Some(Kind::Skill) => tr!("Turn on the skill \"{name}\"?", name),
                 _ => tr!("Turn on {name}?", name),
             };
             Asked {

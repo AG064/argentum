@@ -318,6 +318,20 @@ fn text_is_selected_across_paragraph_code_and_table() {
 }
 
 #[test]
+fn the_copy_button_of_a_table_covers_no_word() {
+    let mut desk = Desk::new();
+    let step = desk.answer();
+    let end = desk.letter([FIRST, step, 2, 2], "After".len());
+    let beside = SPOTS.with_borrow(|spots| {
+        let copy = spots.iter().filter(|(name, _)| name == "Copy");
+        copy.map(|(_, bounds)| *bounds)
+            .find(|bounds| bounds.top() < end.y && end.y < bounds.bottom())
+    });
+    let button = beside.expect("a button in the line of the names");
+    assert!(end.x < button.left(), "{end:?} {button:?}");
+}
+
+#[test]
 fn a_selection_works_backwards_by_word_and_by_block() {
     let mut desk = Desk::new();
     let step = desk.answer();
