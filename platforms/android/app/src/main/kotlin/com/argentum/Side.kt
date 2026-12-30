@@ -100,23 +100,24 @@ fun SideView(edges: PaddingValues, modifier: Modifier = Modifier, done: () -> Un
             }
         }
         Rule(Modifier.fillMaxWidth())
-        Row(
+        WithActs(
             Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(look.corner(10f))
+                        .press { show("settings") }
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 10.dp),
+                    Arrangement.spacedBy(13.dp),
+                    Alignment.CenterVertically,
+                ) {
+                    Icon("settings", look.text2, 20.dp)
+                    Say(Screen.say("settings"), look.row, lines = 1)
+                }
+            },
         ) {
-            Row(
-                Modifier
-                    .weight(1f)
-                    .clip(look.corner(10f))
-                    .press { show("settings") }
-                    .heightIn(min = 52.dp)
-                    .padding(horizontal = 10.dp),
-                Arrangement.spacedBy(13.dp),
-                Alignment.CenterVertically,
-            ) {
-                Icon("settings", look.text2, 20.dp)
-                Say(Screen.say("settings"), look.row, lines = 1)
-            }
             side.used?.let { UsedUp(it) { show("usage") } }
         }
     }

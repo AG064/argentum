@@ -299,6 +299,7 @@ impl Phone {
             .open("add", tr!("Add an address"), "", |phone| {
                 phone.open_form(Form::Source);
             })
+            .at_once()
             .icon("plus");
     }
 }

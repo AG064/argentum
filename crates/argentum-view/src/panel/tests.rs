@@ -291,7 +291,12 @@ fn a_bar_stands_for_what_was_sent_and_a_total_says_when_a_price_is_missing() {
 #[test]
 fn a_difference_starts_at_its_first_lines() {
     let whole = "--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-a\n+b @@\n";
-    assert_eq!(only_lines(whole), "@@ -1 +1 @@\n-a\n+b @@\n");
+    assert_eq!(only_lines(whole), "-a\n+b @@\n");
+    let two = "@@ -41,7 +43,9 @@ fn a(b: u8) {\n-a\n@@ -60,2 +64,2 @@\n+@@ -1 +1 @@\n";
+    assert_eq!(
+        only_lines(two),
+        "Line 43  fn a(b: u8)\n-a\nLine 64\n+@@ -1 +1 @@\n"
+    );
     for text in ["Binary files differ", "+mail@@x\n"] {
         assert_eq!(only_lines(text), text);
     }

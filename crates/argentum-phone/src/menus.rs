@@ -104,6 +104,7 @@ impl Phone {
                         "",
                         move |phone| phone.choose_model(&profile, &id),
                     )
+                    .at_once()
                     .note(facts)
                     .mark(mark.map_or("", |maker| maker.mark()))
                     .icon("server")
@@ -173,6 +174,7 @@ impl Phone {
                         phone.want_mode(mode);
                     }
                 })
+                .at_once()
                 .note(mode.line())
                 .chosen(mode == now);
         }
@@ -207,12 +209,14 @@ impl Phone {
                     phone.sheet = None;
                     phone.want(&serde_json::json!({ "kind": "files" }));
                 })
+                .at_once()
                 .icon("paperclip");
             paper
                 .open("photo", tr!("Images"), "", |phone| {
                     phone.sheet = None;
                     phone.want(&serde_json::json!({ "kind": "pictures" }));
                 })
+                .at_once()
                 .icon("image");
             paper
                 .open("skills", tr!("Skills"), "", |phone| {
@@ -223,6 +227,7 @@ impl Phone {
             if phone.takes_goal() {
                 paper
                     .open("goal", tr!("Goal"), "", Self::write_goal)
+                    .at_once()
                     .icon("target");
             }
             if phone.desk.can_ask_aside() {
@@ -230,6 +235,7 @@ impl Phone {
                     .open("aside", tr!("Side question"), "", |phone| {
                         phone.open_aside(None);
                     })
+                    .at_once()
                     .icon("message-circle-question");
             }
             if !phone.desk.compose.earlier().is_empty() {
@@ -259,6 +265,7 @@ impl Phone {
                 .open(format!("skill:{name}"), name.clone(), "", move |phone| {
                     phone.choose_skill(&name)
                 })
+                .at_once()
                 .note(skill.about.clone());
         }
         if !any {
@@ -309,6 +316,7 @@ impl Phone {
                 .open("rename", tr!("Rename"), "", move |phone| {
                     phone.rename(chat);
                 })
+                .at_once()
                 .icon("pencil");
             if !archived {
                 let label = if pinned { tr!("Unpin") } else { tr!("Pin") };
@@ -317,6 +325,7 @@ impl Phone {
                         phone.sheet = None;
                         phone.desk.pin(chat, !pinned);
                     })
+                    .at_once()
                     .icon("pin");
             }
             let open = phone.desk.open() == Some(chat);
@@ -326,6 +335,7 @@ impl Phone {
                         phone.sheet = None;
                         phone.desk.ask_recap();
                     })
+                    .at_once()
                     .icon("align-left");
             }
             if phone.desk.can_continue_chat(chat) {
@@ -334,6 +344,7 @@ impl Phone {
                         phone.close_all();
                         phone.desk.continue_chat(chat);
                     })
+                    .at_once()
                     .icon("git-fork");
             }
             paper
@@ -341,6 +352,7 @@ impl Phone {
                     phone.sheet = None;
                     phone.export(chat);
                 })
+                .at_once()
                 .icon("download");
             let (label, icon) = if archived {
                 (tr!("Bring back"), "undo")
@@ -357,6 +369,7 @@ impl Phone {
                         });
                     }
                 })
+                .at_once()
                 .icon(icon);
             Some(paper)
         });
@@ -445,11 +458,18 @@ impl Phone {
         }
         .to_owned();
         let go = row.go;
+        let note = row.note.replace('\n', " ");
+        // Of a chat it is the time, which stands at the end as in the list of chats.
+        let (time, note) = match go {
+            Go::Chat(_) if !row.quotes => (note, String::new()),
+            _ => (String::new(), note),
+        };
         paper
-            .open(format!("hit:{number}"), row.name, "", move |phone| {
+            .open(format!("hit:{number}"), row.name, time, move |phone| {
                 phone.go_to(&go);
             })
-            .note(row.note.replace('\n', " "))
+            .at_once()
+            .note(note)
             .icon(&icon);
     }
 
@@ -571,6 +591,10 @@ impl Phone {
                         },
                     )
                     .with_icon("x");
+            } else if asked == 0 {
+                paper
+                    .section("")
+                    .words(tr!("It reads this chat but does not become part of it"));
             }
             let hint = match (talk.quote(), asked) {
                 (Some(_), _) => say::look(EXPLAIN),

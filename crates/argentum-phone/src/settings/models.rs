@@ -46,6 +46,7 @@ impl Phone {
             .open("add", tr!("Add a provider"), "", |phone| {
                 phone.go(Place::AddProvider);
             })
+            .at_once()
             .icon("plus");
         self.group(paper, Place::Models, "Chats");
     }
@@ -138,6 +139,7 @@ impl Phone {
             .open("remove", tr!("Remove {label}", label), "", move |phone| {
                 phone.remove_provider(&gone, &label)
             })
+            .at_once()
             .icon("trash");
         Some(paper)
     }

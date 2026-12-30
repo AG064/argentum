@@ -243,6 +243,14 @@ impl Amount {
         self.unit.show(i64::try_from(value).unwrap_or(i64::MAX))
     }
 
+    /// The name of its field. A bare number there is one of these.
+    pub fn label(&self) -> &'static str {
+        match self.unit {
+            Unit::Minutes => tr!("Time in minutes"),
+            _ => self.name.now(),
+        }
+    }
+
     /// What was typed. An empty field is no limit.
     pub fn read(&self, typed: &str) -> Result<Option<u64>, String> {
         let typed = typed.trim().to_lowercase();

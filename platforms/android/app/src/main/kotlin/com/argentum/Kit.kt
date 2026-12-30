@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.invalidateDraw
@@ -55,6 +56,7 @@ import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -323,4 +325,31 @@ fun Rule(modifier: Modifier = Modifier) {
 @Composable
 fun Spot(color: Color, modifier: Modifier = Modifier) {
     Box(modifier.size(8.dp).clip(CircleShape).background(color))
+}
+
+/** A line with buttons at its end. They go under it when there is no room for both. */
+@Composable
+fun WithActs(modifier: Modifier, line: @Composable () -> Unit, acts: @Composable () -> Unit) {
+    Layout(listOf(line, acts), modifier) { (lines, buttons), limits ->
+        val loose = limits.copy(minWidth = 0, minHeight = 0)
+        val gap = 8.dp.roundToPx()
+        val pressed = buttons.map { it.measure(loose) }
+        val taken = pressed.sumOf { it.width } + gap * (pressed.size - 1).coerceAtLeast(0)
+        val needs = lines.first().maxIntrinsicWidth(Constraints.Infinity)
+        val beside = needs + taken <= limits.maxWidth
+        val room = if (beside) limits.maxWidth - taken else limits.maxWidth
+        val said = lines.first().measure(loose.copy(maxWidth = room))
+        val tall = pressed.maxOfOrNull { it.height } ?: 0
+        val inner = if (beside) maxOf(said.height, tall) else said.height + tall + gap
+        val height = maxOf(limits.minHeight, inner)
+        layout(limits.maxWidth, height) {
+            said.placeRelative(0, if (beside) (height - said.height) / 2 else 0)
+            var at = limits.maxWidth - taken
+            for (one in pressed) {
+                val top = if (beside) (height - one.height) / 2 else said.height
+                one.placeRelative(at.coerceAtLeast(0), top)
+                at += one.width + gap
+            }
+        }
+    }
 }

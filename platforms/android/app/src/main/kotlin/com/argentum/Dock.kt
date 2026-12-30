@@ -200,7 +200,7 @@ private fun AskView(ask: Ask) {
     val trust = Screen.trust
     val look = remember(trust, outer) { trust.over(outer) }
     // It counts for this once until something else is chosen, for each question anew.
-    var at by remember { mutableIntStateOf(0) }
+    var at by remember(ask.id) { mutableIntStateOf(0) }
     fun answer(how: String) = Core.act("answer", "id" to ask.id, "how" to how)
     CompositionLocalProvider(LocalLook provides look) {
         val shape = look.corner(24f)

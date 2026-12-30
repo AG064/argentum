@@ -94,6 +94,7 @@ impl Phone {
                     let theme = phone.book.look().preset.clone();
                     phone.wear(&theme);
                 })
+                .at_once()
                 .icon("undo");
         }
         paper.section(tr!("Type and shape"));
@@ -173,6 +174,7 @@ impl Phone {
                 phone.close_all();
                 phone.put_words(tr!("Make a widget that shows "));
             })
+            .at_once()
             .icon("plus");
         for kept in &self.known.widgets {
             let (id, gone) = (kept.widget.id.clone(), kept.clone());

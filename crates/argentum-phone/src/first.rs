@@ -175,12 +175,14 @@ fn which_folder(paper: &mut Paper, folder: &Folder) {
         Folder::Wanted | Folder::Not(_) => {
             paper
                 .open("open", tr!("Open a project folder"), "", picks)
+                .at_once()
                 .icon("folder");
             // A folder of the app's own needs no access to the storage.
             paper
                 .open("fresh", tr!("Start in a new folder"), "", |phone| {
                     phone.want(&serde_json::json!({ "kind": "own-folder" }));
                 })
+                .at_once()
                 .icon("plus");
         }
     }

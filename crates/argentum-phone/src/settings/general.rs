@@ -43,6 +43,7 @@ impl Phone {
             .open("report", tr!("Report a problem"), "", |phone| {
                 phone.report_issue();
             })
+            .at_once()
             .icon("external-link");
         self.way(paper, Place::About, "");
     }
@@ -52,6 +53,7 @@ impl Phone {
             .open(format!("link:{label}"), label, "", move |phone| {
                 phone.open_address(address);
             })
+            .at_once()
             .icon("external-link");
     }
 
@@ -169,6 +171,7 @@ impl Phone {
             .open("folder", tr!("Open a folder"), "", |phone| {
                 phone.want(&json!({ "kind": "folder" }));
             })
+            .at_once()
             .icon("plus");
     }
 
@@ -221,6 +224,7 @@ impl Phone {
                 let text = lines.collect::<Vec<_>>().join("\n");
                 phone.copy(&text);
             })
+            .at_once()
             .icon("copy");
     }
 
@@ -292,6 +296,7 @@ impl Phone {
                     .open("pair", tr!("Pair a device"), "", |phone| {
                         phone.job(Job::WaitForDevice);
                     })
+                    .at_once()
                     .icon("plus");
                 paper
                     .open(
@@ -302,6 +307,7 @@ impl Phone {
                             phone.open_form(Form::Pair);
                         },
                     )
+                    .at_once()
                     .icon("pencil");
             }
         }

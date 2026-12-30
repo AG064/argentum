@@ -213,6 +213,7 @@ impl Phone {
                     phone.book.reset(place);
                     phone.store();
                 })
+                .at_once()
                 .icon("undo");
         }
         Some(paper)

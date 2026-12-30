@@ -5,7 +5,7 @@
 
 use argentum_view::{
     access::{Access, Area, Mode, TOOLS},
-    approvals::{Allowed, Filter, Kind, Line, ago, groups},
+    approvals::{Allowed, Filter, Kind, Line, groups, last_used},
     domain::AuditId,
     say::{self, Said},
     settings::Place,
@@ -694,7 +694,7 @@ impl Settings {
                     div()
                         .text_size(look.size(12.5))
                         .text_color(look.text_3)
-                        .child(ago(used)),
+                        .child(last_used(used)),
                 ),
             )
             .child(
@@ -718,15 +718,7 @@ impl Settings {
             Kind::Files => "folder",
             Kind::Other => "sliders-horizontal",
         };
-        let used = match one.uses {
-            0 => tr!("Not used yet").to_owned(),
-            uses => count!(
-                uses,
-                "{when}, once",
-                "{when}, {n} times",
-                when = ago(one.days)
-            ),
-        };
+        let used = one.used();
         div()
             .min_h(look.space(44.))
             .pl(px(if inside { 43. } else { 16. }))

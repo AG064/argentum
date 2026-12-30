@@ -10,56 +10,60 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /** The look with the colors of approvals in place of those of the theme. */
 fun Trust.over(look: Look) = Look(
@@ -182,12 +186,23 @@ private fun Tabs(page: Page, place: Place) {
 @Composable
 private fun Finds(page: Page, find: String, place: Place) {
     key(page.name) {
+        // Whoever opens the search wants to write. Other pages are read first.
+        val first = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            if (page.name != "search" || find.isNotEmpty()) return@LaunchedEffect
+            // The page comes in first, and the keyboard after it.
+            delay(260)
+            first.requestFocus()
+        }
         WritingField(
             "find",
             find,
             page.finds,
             page.finds,
-            Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp),
+            Modifier
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 10.dp)
+                .focusRequester(first),
             back = LocalLook.current.surface,
             icon = "search",
             action = ImeAction.Search,
@@ -201,17 +216,24 @@ private fun Body(page: Page, place: Place, list: LazyListState, below: Dp, modif
     val look = LocalLook.current
     val tabs = page.tabs()
     LazyColumn(
-        modifier.fillMaxWidth().fadesIn(list),
+        modifier.fillMaxWidth().fadesIn(list, page.foot.isNotEmpty()),
         list,
         PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp + below),
     ) {
-        if (page.step != null) {
+        page.step?.let { (at) ->
             item("title") {
-                Say(
-                    page.title,
-                    look.type(26f, weight = 600, height = 1.25f),
-                    Modifier.padding(top = 14.dp, bottom = 6.dp).semantics { heading() },
-                )
+                // The first step is also the first sight of the app.
+                val first = at == 1
+                Column(Modifier.padding(top = if (first) 72.dp else 22.dp, bottom = 18.dp)) {
+                    Logo(if (first) 88.dp else 46.dp, Modifier.offset(x = (-4).dp))
+                    Say(
+                        page.title,
+                        look.type(if (first) 30f else 26f, weight = 600, height = 1.25f),
+                        Modifier
+                            .padding(top = if (first) 26.dp else 16.dp)
+                            .semantics { heading() },
+                    )
+                }
             }
         }
         if (page.about.isNotEmpty() || (page.icon.isNotEmpty() && page.step == null)) {
@@ -299,12 +321,23 @@ private fun LazyListScope.group(ix: Int, section: Section, place: Place) {
 private fun Page.tabs() = sections.firstOrNull()?.rows?.firstOrNull()?.takeIf { it.stands() }
 
 /** What is scrolled away melts into the edge above it. */
-private fun Modifier.fadesIn(list: LazyListState): Modifier =
+private fun Modifier.fadesIn(list: LazyListState, below: Boolean): Modifier =
     graphicsLayer {
+        val fades = list.canScrollBackward || below && list.canScrollForward
         compositingStrategy =
-            if (list.canScrollBackward) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            if (fades) CompositingStrategy.Offscreen else CompositingStrategy.Auto
     }.drawWithContent {
         drawContent()
+        if (below && list.canScrollForward) {
+            val far = 30.dp.toPx()
+            val from = size.height - far
+            drawRect(
+                Brush.verticalGradient(listOf(Color.Black, Color.Transparent), from, size.height),
+                Offset(0f, from),
+                Size(size.width, far),
+                blendMode = BlendMode.DstIn,
+            )
+        }
         if (list.canScrollBackward) {
             val far = 18.dp.toPx()
             drawRect(
@@ -426,6 +459,12 @@ private fun WriteLine(write: Write, place: Place, modifier: Modifier) {
     fun send() {
         if (write.ready || text.isNotBlank()) place.press("write:send")
     }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (write.turned > 0) return@LaunchedEffect
+        delay(260)
+        first.requestFocus()
+    }
     Row(
         modifier
             .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -443,6 +482,7 @@ private fun WriteLine(write: Write, place: Place, modifier: Modifier) {
             },
             Modifier
                 .weight(1f)
+                .focusRequester(first)
                 .padding(start = 18.dp, top = 15.dp, bottom = 15.dp)
                 .semantics { contentDescription = write.hint },
             textStyle = look.body,

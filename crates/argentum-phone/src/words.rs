@@ -174,7 +174,7 @@ impl From<&Block> for Piece {
 }
 
 pub fn code_piece(lang: &str, text: &str) -> Piece {
-    let diff = lang == "diff";
+    let diff = code::is_change(lang);
     Piece::Code {
         title: if diff {
             tr!("Changes").to_owned()
