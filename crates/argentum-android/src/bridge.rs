@@ -10,6 +10,7 @@ use argentum_platform::AndroidApp;
 use jni::objects::{JObject, JString, JValue};
 use jni::{jni_sig, jni_str, Env};
 
+#[cfg(not(feature = "sample"))]
 use crate::folders::Access;
 
 /// The app from any thread.
@@ -52,6 +53,7 @@ impl Bridge {
         });
     }
 
+    #[cfg(not(feature = "sample"))]
     pub fn open(&self, address: &str) -> bool {
         self.call(|env, bridge| {
             let address = env.new_string(address)?;
@@ -66,6 +68,7 @@ impl Bridge {
         .unwrap_or(false)
     }
 
+    #[cfg(not(feature = "sample"))]
     pub fn access(&self) -> Access {
         let code = self.call(|env, bridge| {
             env.call_method(bridge, jni_str!("filesAccess"), jni_sig!("()I"), &[])?
