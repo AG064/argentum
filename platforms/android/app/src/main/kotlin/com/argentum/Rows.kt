@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -115,11 +116,14 @@ class Place(private val on: String) {
 
     fun number(id: String, to: Int) = send(id, one("number", to))
 
-    fun writes(id: String, text: String) = send(id, one("types", text))
+    fun writes(id: String, text: String) = typed(id, one("types", text))
 
-    fun wrote(id: String, text: String) = send(id, one("is", text))
+    fun wrote(id: String, text: String) = typed(id, one("is", text))
 
-    fun find(text: String) = Core.act("find", "on" to on, "text" to text)
+    fun find(text: String) = Core.tell("find", "on" to on, "text" to text)
+
+    private fun typed(id: String, input: Any) =
+        Core.tell("row", "on" to on, "id" to id, "input" to input)
 }
 
 /** Whether a row belongs into a raised panel with others, or stands on the page. */
@@ -450,7 +454,12 @@ private fun StepperRow(line: Line, row: Row.Stepper, place: Place) {
             val color = if (row.empty && !writes) look.text3 else look.text
             BasicTextField(
                 if (writes) written else row.shown,
-                { if (writes) written = it },
+                {
+                    if (writes && it != written) {
+                        written = it
+                        Unsaved.hold(field) { place.wrote(line.id, it) }
+                    }
+                },
                 Modifier
                     .widthIn(min = 52.dp, max = 120.dp)
                     .heightIn(min = TOUCH)
@@ -460,7 +469,7 @@ private fun StepperRow(line: Line, row: Row.Stepper, place: Place) {
                             writes = true
                         } else if (!it.isFocused && writes) {
                             writes = false
-                            if (written != row.text) place.wrote(line.id, written)
+                            Unsaved.give()
                         }
                     }
                     .semantics { contentDescription = line.label },
@@ -468,6 +477,8 @@ private fun StepperRow(line: Line, row: Row.Stepper, place: Place) {
                 singleLine = true,
                 cursorBrush = SolidColor(look.silver),
                 keyboardOptions = KeyboardOptions(
+    val field = remember { Any() }
+    DisposableEffect(field) { onDispose { Unsaved.drop(field) } }
                     keyboardType = KeyboardType.Text,
                     imeAction = ImeAction.Done,
                 ),
@@ -510,7 +521,10 @@ private fun FieldRow(line: Line, row: Row.Field, place: Place) {
     }
 }
 
-/** A field. What is written stays here until it is left, whatever the core draws. */
+/**
+ * A field. What is written stays here until it is left, or something else is done,
+ * whatever the core draws.
+ */
 @Composable
 fun WritingField(
     id: String,
@@ -537,15 +551,18 @@ fun WritingField(
     BasicTextField(
         written,
         {
-            written = it
-            types(it)
+            if (it != written) {
+                written = it
+                types(it)
+                Unsaved.hold(field) { if (it != known || turnedDown) gives(it) }
+            }
         },
         modifier
             .fillMaxWidth()
             .onFocusChanged {
                 val left = focused && !it.isFocused
                 focused = it.isFocused
-                if (left && written != text) wrote(written)
+                if (left && !Unsaved.give() && !refused && !secret) written = text
             }
             .semantics { if (says.isNotEmpty()) contentDescription = says },
         textStyle = look.type(16f, mono = secret),
@@ -557,7 +574,12 @@ fun WritingField(
             PasswordVisualTransformation()
         } else {
             VisualTransformation.None
+    val known by rememberUpdatedState(text)
+    val turnedDown by rememberUpdatedState(refused)
+    val gives by rememberUpdatedState(wrote)
+    val field = remember(id) { Any() }
         },
+    DisposableEffect(field) { onDispose { Unsaved.drop(field) } }
         keyboardOptions = KeyboardOptions(
             capitalization = KeyboardCapitalization.None,
             autoCorrectEnabled = if (secret || number) false else null,

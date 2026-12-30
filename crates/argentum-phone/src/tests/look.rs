@@ -128,3 +128,42 @@ fn the_list_says_where_a_widget_stands_on_a_phone() {
         assert!(!page.contains(word), "{word}");
     }
 }
+
+/// A value is handed over when its page is left. One that does not fit keeps the page,
+/// so nobody believes in a limit that is not there.
+#[test]
+fn a_page_that_is_left_takes_what_was_typed_last() {
+    let mut rig = Rig::new();
+    let back = |rig: &mut Rig, typed: bool| rig.act(json!({ "do": "back", "typed": typed }));
+    let limits = |rig: &Rig| {
+        let sent = rig.sent.iter().filter_map(|order| match order {
+            Order::App(AppCommand::SetProviderSpendLimit { monthly_tokens, .. }) => *monthly_tokens,
+            _ => None,
+        });
+        sent.collect::<Vec<_>>()
+    };
+    let refused = |rig: &Rig| {
+        let row = rows(&rig.page())
+            .into_iter()
+            .find(|row| row["id"] == "limit");
+        row.expect("the limit")["refused"].clone()
+    };
+    rig.go(Place::Models);
+    rig.press("page", "provider:deepseek", &json!("press"));
+    let page = rig.page()["name"].clone();
+
+    rig.press("page", "limit", &json!({ "is": "5" }));
+    back(&mut rig, true);
+    assert_eq!(rig.page()["name"], page);
+    assert_eq!(refused(&rig), "At least 1,000 tokens");
+    assert!(limits(&rig).is_empty());
+    // Who goes back once more has seen it.
+    back(&mut rig, false);
+    assert_ne!(rig.page()["name"], page);
+
+    rig.press("page", "provider:deepseek", &json!("press"));
+    rig.press("page", "limit", &json!({ "is": "2000000" }));
+    back(&mut rig, true);
+    assert_ne!(rig.page()["name"], page);
+    assert_eq!(limits(&rig), [2_000_000]);
+}

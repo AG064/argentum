@@ -218,7 +218,7 @@ private fun Front(edges: PaddingValues, menu: (() -> Unit)?) {
     val page = Screen.page
     val depth = Screen.depth
     val focus = LocalFocusManager.current
-    BackHandler(page != null || Screen.sheet != null || Screen.asks != null) { Core.act("back") }
+    BackHandler(page != null || Screen.sheet != null || Screen.asks != null) { Core.back() }
     // What comes over the chat takes its place, and the keyboard belongs to the chat.
     LaunchedEffect(page?.name, depth, Screen.sheet?.name, Screen.asks?.id) {
         if (page != null || Screen.sheet != null || Screen.asks != null) focus.clearFocus()

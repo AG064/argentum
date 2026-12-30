@@ -154,7 +154,11 @@ pub enum Act {
         on: On,
         text: String,
     },
-    Back,
+    Back {
+        /// A field was handed over just before, because the page is left.
+        #[serde(default)]
+        typed: bool,
+    },
     CloseSheet,
     /// The button of the short message.
     ToastAct {
@@ -213,6 +217,7 @@ impl Phone {
     }
 
     fn does(&mut self, act: Act) {
+        let refused = std::mem::take(&mut self.just_refused);
         match act {
             Act::System(system) => self.set_system(system),
             Act::Again => self.forget_drawn(),
@@ -337,7 +342,9 @@ impl Phone {
 
             Act::Row { on, id, input } => self.pressed(on, &id, &input),
             Act::Find { on, text } => self.finds(on, text),
-            Act::Back => self.back(),
+            // What was typed last is not taken: the page stays and says why.
+            Act::Back { typed: true } if refused => {}
+            Act::Back { .. } => self.back(),
             Act::CloseSheet => self.sheet = None,
             Act::ToastAct { id } => {
                 let toast = self.toast.take_if(|toast| toast.id == id);
