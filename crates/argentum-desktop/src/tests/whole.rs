@@ -33,6 +33,7 @@ fn until(desk: &mut Desk, what: &str, is: impl Fn(&mut Desk) -> bool) {
                 (
                     shell.desk().notice().cloned(),
                     shell.desk().goal_shown(0),
+                    shell.desk().widget_shows("branch").cloned(),
                     said,
                     shell.sent[last..].to_vec(),
                 )
@@ -312,8 +313,9 @@ fn the_agent_makes_a_widget_and_its_command_waits_for_a_yes() {
     assert!(!desk.sees("Branch"));
     desk.shell(|shell, _, _| shell.wait_to_answer());
     desk.click("Allow once");
+    // While the run ends the sidebar still changes, and a click could miss.
     until(&mut desk, "the widget", |desk| {
-        desk.sees("Branch: always allow")
+        desk.sees("Branch: always allow") && desk.shell(|shell, _, _| !shell.live())
     });
     let shows = |desk: &mut Desk| {
         desk.shell(|shell, _, _| {
