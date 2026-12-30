@@ -18,7 +18,7 @@ use std::{
 };
 
 use argentum_domain::{
-    added::{AddedFile, AddedItem, AddedKind, AddedState, AddedTool, KEPT},
+    added::{AddedFile, AddedItem, AddedKind, AddedProblem, AddedState, AddedTool, KEPT},
     extensions::{ExtensionDefinition, ExtensionRecord, ExtensionTransport, ExtensionTrust},
     hooks::split_command,
     modules::SearchService,
@@ -837,13 +837,23 @@ impl Market {
             .variant(put.variant)
             .ok_or("It is not in the list.")?;
         let before = self.state(&put.item.id)?;
+        // Files that are gone are written again.
         let same = before.as_ref().is_some_and(|state| {
-            variant.version.is_empty() || state.item.version == variant.version
+            state.problem != Some(AddedProblem::Missing)
+                && (variant.version.is_empty() || state.item.version == variant.version)
         });
         if !same {
             let files = match &variant.run {
                 Run::Files { base, files } => {
                     Some(self.get_files(base, files, variant, tell, stop).await?)
+                }
+                Run::Packed(files) => {
+                    tell(Step::Adding, 0, 0);
+                    let files = files.iter().map(|(path, text)| SkillFile {
+                        path: path.to_string(),
+                        bytes: text.as_bytes().to_vec(),
+                    });
+                    Some(files.collect())
                 }
                 Run::Folder(folder) => {
                     tell(Step::Adding, 0, 0);
@@ -858,13 +868,17 @@ impl Market {
             let variant = variant.clone();
             let before = before.clone();
             if before.is_some() {
-                let gone = self.local.remove_added_item(&item.id).await;
-                if !gone.map_err(plain)? {
+                // Asked before anything is taken away, so that a refusal leaves all of it.
+                if self.local.added_skill_changed(&item.id).map_err(plain)? {
                     return Err(
                         "Files of the old version were changed, so they stay. Move them away and try again."
                             .to_owned(),
                     );
                 }
+                self.local
+                    .remove_added_item(&item.id)
+                    .await
+                    .map_err(plain)?;
             }
             apart(move || add_skill(&local, &item, &variant, files, before.as_ref())).await?;
         }

@@ -230,6 +230,8 @@ pub enum Run {
     },
     /// A folder of this computer.
     Folder(Text),
+    /// Files that are part of Argentum, each with its text.
+    Packed(Vec<(Text, Text)>),
 }
 
 /// One way to have an item: another service, another place to run, another size.

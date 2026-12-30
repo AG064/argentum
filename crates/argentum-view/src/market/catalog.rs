@@ -607,6 +607,100 @@ fn servers() -> Vec<Item> {
     .collect()
 }
 
+/// The skills of the project itself, from the folder `skills`. They are part of the
+/// program, so nothing is downloaded. A changed text needs a new version here.
+fn own_skills() -> Vec<Item> {
+    macro_rules! skill {
+        ($folder:literal, $version:literal, $name:literal, $line:literal, $about:literal) => {{
+            let mut skill = item(
+                Kind::Skill,
+                concat!("skill.", $folder),
+                "book-open",
+                $name,
+                $line,
+                $about,
+            )
+            .through(EXTENSIONS)
+            .choice(
+                "",
+                vec![Variant {
+                    id: t("folder"),
+                    version: t($version),
+                    access: vec![does(Area::Files, "Reads its own folder")],
+                    run: Run::Packed(vec![(
+                        t("SKILL.md"),
+                        t(include_str!(concat!(
+                            "../../../../skills/",
+                            $folder,
+                            "/SKILL.md"
+                        ))),
+                    )]),
+                    ..Variant::default()
+                }],
+            );
+            skill.source = Some(t(concat!(
+                "https://github.com/AG064/argentum/tree/HEAD/skills/",
+                $folder
+            )));
+            skill
+        }};
+    }
+    let mut skills = vec![
+        skill!(
+            "review-changes",
+            "1",
+            "Change review",
+            "Finds what is wrong with a change",
+            "The agent reads a change and the code around it, proves each problem it reports, and says whether the change can go in."
+        )
+        .words("code review diff pull request merge check"),
+        skill!(
+            "find-the-cause",
+            "1",
+            "Bug hunt",
+            "Finds the cause before it fixes",
+            "The agent makes a bug happen again, narrows it down to its cause, and fixes that with a test."
+        )
+        .words("debug crash error failing test flaky bisect"),
+        skill!(
+            "release-notes",
+            "1",
+            "Release notes",
+            "Says what changed, for your users",
+            "The agent goes through the Git history since the last release and writes what users can see and what they have to do."
+        )
+        .words("changelog release version history"),
+        skill!(
+            "project-instructions",
+            "1",
+            "Project instructions",
+            "Writes AGENTS.md for your project",
+            "The agent finds out how your project is built and tested, and writes down what it would otherwise get wrong."
+        )
+        .words("agents.md rules setup init claude.md"),
+        skill!(
+            "write-a-skill",
+            "1",
+            "Skill writer",
+            "Turns how you work into a skill",
+            "The agent writes down how you do a kind of task, so that it does it that way the next time."
+        )
+        .words("create skill teach template"),
+        skill!(
+            "design-a-widget",
+            "1",
+            "Widget design",
+            "Plans a widget that is worth its place",
+            "Guides the agent when it makes a widget: one question, values it has checked, and only what helps."
+        )
+        .words("dashboard card status interface"),
+    ];
+    if let Some(widget) = skills.last_mut() {
+        widget.variants[0].requires = Some(t("The Widgets module"));
+    }
+    skills
+}
+
 /// The commit of `anthropics/skills` that was read.
 const SKILLS: &str = "719bc4d770751e89b8937629f83a2f87bcdef070";
 const APACHE: &str = "bc6b3af2f331cbc7fb0da1344efb2cbe5877a31498b4d70dbc7000f3405a1362";
@@ -1087,6 +1181,7 @@ fn themes() -> Vec<Item> {
 pub fn catalog() -> Vec<Item> {
     let mut items = modules();
     items.extend(servers());
+    items.extend(own_skills());
     items.extend(skills());
     items.extend(models());
     items.extend(themes());

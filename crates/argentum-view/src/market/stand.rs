@@ -6,7 +6,7 @@
 
 use argentum_domain::{added::AddedProblem, helpers::HELPERS_CAPABILITY};
 
-use super::{size, Fits, Item, Kind, Loading, Need, Shelf, Variant, ENGINE};
+use super::{size, Fits, Item, Kind, Loading, Need, Run, Shelf, Variant, ENGINE};
 use crate::{
     desk::widgets::WIDGETS,
     hooks::HOOKS,
@@ -265,7 +265,7 @@ impl Shelf {
             ),
             AddedProblem::Missing if skill => (
                 tr!("Its files are no longer there").to_owned(),
-                variant.bytes.map(|_| Fix::Get),
+                matches!(variant.run, Run::Files { .. } | Run::Packed(_)).then_some(Fix::Get),
             ),
             AddedProblem::Missing => (tr!("Its program is no longer there").to_owned(), None),
             AddedProblem::ReadOnly => (

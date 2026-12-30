@@ -1143,7 +1143,9 @@ place!(installed, At::Home, |market, _, cx| market
 place!(web_search, At::Item("module.web-search".into()));
 place!(github, At::Item("server.github".into()));
 place!(code, At::Item("module.code-checks".into()));
+place!(get_skills, At::Kind(Kind::Skill));
 place!(a_skill, At::Item("skill.webapp-testing".into()));
+place!(our_skill, At::Item("skill.review-changes".into()));
 place!(a_model, At::Item("model.qwen3.5-9b".into()));
 place!(a_glass, At::Item("theme.liquid-glass".into()));
 place!(a_theme, At::Item("theme.rose-pine".into()));
@@ -1412,7 +1414,9 @@ const SCENES: &[Scene] = &[
     scene("get-web", "argentum", 1., TALL, web_search),
     scene("get-github", "argentum", 1., TALL, github),
     scene("get-github-light", "silver", 1., TALL, github),
+    scene("get-skills", "argentum", 1., WIDE, get_skills),
     scene("get-skill", "argentum", 1., WIDE, a_skill),
+    scene("get-our-skill", "argentum", 1., WIDE, our_skill),
     scene("get-model", "argentum", 1., WIDE, a_model),
     scene("get-theme", "argentum", 1., WIDE, a_theme),
     scene("get-glass", "argentum", 1., WIDE, a_glass),

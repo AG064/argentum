@@ -79,7 +79,7 @@ module adds a manifest and an implementation, not new branches in the runtime.
 | 1 | `web-fetch`, `web-search`, `web-request` | Built |
 | 2 | `images` | Built. See below |
 | 3 | `mcp-and-skills` | Built. The existing extension host is in the standard build, and its switch is the existing `extension.external` capability (`existing_capability: true` in the manifest). `argentum extensions import-draft` turns an imported server into a reviewed definition |
-| 4 | Skills marketplace | Planned for 0.1.5. See below |
+| 4 | Skills marketplace | Built. See below |
 | 5 | `helpers` | Built. See below |
 | 6 | Hooks | Built. Owner-written commands before or after a tool, at run start and at run stop. See Hooks below |
 | 7 | Worktree per session | Built, as a choice for each chat and not as a module. See [Chats in a worktree](CLI_GUIDE.md#sessions-in-a-worktree) |
@@ -162,21 +162,19 @@ accepted: a skill cannot widen what a tool may do.
 
 ## Skills marketplace
 
-- The catalog is a JSON index in a GitHub repository that the project controls.
-  Each entry names the skill, its source repository and commit, the SHA-256 of
-  its package, its license, and what it asks for (for example "reads files" or
-  "uses the web-fetch module").
-- Browsing reads the index only when the owner opens the marketplace. There is no
-  account, no sign-in, no background check and no telemetry.
-- Before an install the owner sees the source, the checksum and what the skill
-  can do. The package is downloaded, checked against its SHA-256, and installed
-  into `.agents/skills/` through the same path as any skill. A package that does
-  not match is discarded.
+- The catalog is part of the program (`crates/argentum-view/src/market/catalog.rs`), so
+  browsing contacts nobody. There is no account, no sign-in, no background check and no
+  telemetry.
+- The project's own skills are in `skills/` and come with the program. Turning one on
+  writes it into `.agents/skills/` without a download.
+- A skill that others publish is listed with its repository, one commit, its license, the
+  SHA-256 of every file and what it can reach. Its files are downloaded when the owner
+  gets it. A file that does not match is discarded, and nothing is written.
+- An update never replaces a skill that somebody changed in the project, and leaves all of
+  its files in place. Files that are gone can be written again; the skill is off until the
+  owner turns it on.
 - Installing grants nothing. An installed skill runs through the skills module,
   and every tool it uses asks as any tool does.
-- The index format has a `kind` field for every entry (`skill` first, then
-  `module`, `theme`, `mcp-server` and `model` in 0.2.0), so the 0.2.0
-  marketplace reuses the index, the checksum step and the review screen.
 
 ## Voice input and Read replies aloud
 

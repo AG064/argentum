@@ -8,7 +8,6 @@ use std::{
     sync::Mutex,
 };
 
-use argentum_domain::added::AddedProblem;
 use argentum_platform::{PlatformError, SecretStore};
 use argentum_view::{
     desk::Order,
@@ -403,6 +402,133 @@ async fn a_server_that_was_set_up_somewhere_else_is_shown_and_kept() {
     let orders = desk.shelf.remove(&id, "own", By::Owner).unwrap();
     desk.act(orders).await.unwrap();
     assert!(desk.market.local.extension_records().unwrap().is_empty());
+    desk.close().await;
+}
+
+/// Whoever has an older text gets the new one only when the version says so.
+#[test]
+fn a_changed_skill_of_ours_has_a_new_version() {
+    let ours = [
+        (
+            "skill.review-changes",
+            "1",
+            "61097bcdef741674578e7e0ba51d3fbda0456df0ee90cfc9a4a6800783bbb37f",
+        ),
+        (
+            "skill.find-the-cause",
+            "1",
+            "8849e5451a26e3875a93cc2260c3f09bb5e5f51d6b39a4f802babf2c4ef85be7",
+        ),
+        (
+            "skill.release-notes",
+            "1",
+            "8d5aa1230668ba56718d8246ec12572a96467708c392cc69a4e28673ae3357e7",
+        ),
+        (
+            "skill.project-instructions",
+            "1",
+            "90b93a794e32308721902dcf49069b87f346f86f878e014da86c23bf0d0939ed",
+        ),
+        (
+            "skill.write-a-skill",
+            "1",
+            "4352137259c7fcc20a1c9cbdf286f9f19169da2ddfdb7f0f0770438bf0b1350c",
+        ),
+        (
+            "skill.design-a-widget",
+            "1",
+            "3a9d342b910f6d01fdc0e5afc63b68530d31c52821dd206b43938feed62d1cf7",
+        ),
+    ];
+    let items = catalog();
+    let packed: Vec<_> = items
+        .iter()
+        .filter_map(|item| match &item.best().run {
+            Run::Packed(files) => Some((item, files)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(packed.len(), ours.len());
+    for ((item, files), (id, version, known)) in packed.iter().zip(ours) {
+        assert_eq!((&*item.id, &*item.best().version), (id, version));
+        let text = &files[0].1;
+        assert_eq!(
+            sum(text.as_bytes()),
+            known,
+            "{id} changed, so it needs a new version"
+        );
+        // The agent decides by this line whether to read the rest.
+        let about = text
+            .lines()
+            .find_map(|line| line.strip_prefix("description: "));
+        assert!(about.is_some_and(|about| about.contains("Use ") && about.len() <= 250));
+        assert_eq!(item.best().bytes, None);
+        assert_eq!(item.publisher, "Argentum");
+    }
+}
+
+/// A skill that is part of Argentum is written without a download, and what somebody
+/// changed in one stays whole when a newer version cannot take its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_of_ours_is_written_again_and_never_over_a_change() {
+    let mut desk = Desk::open().await;
+    let id = "skill.review-changes";
+    desk.look();
+    desk.turn_on(id, None).await.unwrap();
+    assert!(desk.shelf.is_on(id));
+    let folder = desk.project().join(".agents/skills/review-changes");
+    let file = folder.join("SKILL.md");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let state = desk.market.state(id).unwrap().unwrap();
+    assert_eq!(
+        (&*state.item.place, &*state.item.version),
+        ("review-changes", "1")
+    );
+    let place = check_skill_document(&text).unwrap();
+    assert_eq!(place, "review-changes");
+
+    // Its files are gone, and come back. It asks again before the agent reads it.
+    std::fs::remove_dir_all(&folder).unwrap();
+    desk.look();
+    assert_eq!(desk.shelf.problem(id), Some(AddedProblem::Missing));
+    desk.get(id).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(desk.shelf.problem(id), None);
+    assert!(!desk.shelf.is_on(id));
+    desk.turn_on(id, None).await.unwrap();
+
+    // A newer one with a second file, and then one more while the owner has changed that.
+    let newer = |version: &str| {
+        let mut items = catalog();
+        let item = items.iter_mut().find(|item| item.id == id).unwrap();
+        let variant = &mut item.variants[0];
+        variant.version = version.to_owned().into();
+        let Run::Packed(files) = &mut variant.run else {
+            panic!("it is downloaded");
+        };
+        files.push(("more.md".into(), format!("Version {version}").into()));
+        Shelf::new(items)
+    };
+    desk.shelf = newer("2");
+    desk.look();
+    let orders = desk.shelf.update(id, None, By::Owner).unwrap();
+    desk.act(orders).await.unwrap();
+    assert!(desk.shelf.is_on(id) && folder.join("more.md").exists());
+    let mine = format!("{text}Mine.\n");
+    std::fs::write(&file, &mine).unwrap();
+    desk.shelf = newer("3");
+    desk.look();
+    assert_eq!(desk.shelf.problem(id), Some(AddedProblem::Changed));
+    let orders = desk.shelf.update(id, None, By::Owner).unwrap();
+    let why = desk.act(orders).await.unwrap_err();
+    assert!(why.contains("so they stay"), "{why}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("more.md")).unwrap(),
+        "Version 2"
+    );
+    // It is still on the list.
+    assert!(desk.market.state(id).unwrap().is_some());
     desk.close().await;
 }
 

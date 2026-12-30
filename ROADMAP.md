@@ -392,11 +392,12 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 - **Language server diagnostics:** errors, types and symbols for the agent. Done: the Code
   checks module, off until you turn it on, with the language servers that are on your
   computer. Windows only so far.
-- **Skills in the marketplace:** a public catalog the project publishes, with
+- **Skills in the marketplace (built):** a public catalog the project publishes, with
   each skill's source, checksum and what it can do. No account and no
   telemetry; nothing installs without your approval, and installing grants
-  nothing. Done so far: the Marketplace offers skills that others publish, each pinned to
-  one version and its checksum. The project has none of its own yet.
+  nothing. Six skills of the project are in [`skills/`](skills/README.md) and part of the
+  program. The Marketplace also offers skills that others publish, each pinned to one version
+  and its checksum.
 - **Plan and work models:** one model plans the task and another carries it
   out, beyond the model tiers in 0.1.5. Done: "Plan first" under the permissions,
   `/plan on` in `argentum chat` and `argentum run --plan` make messages that only

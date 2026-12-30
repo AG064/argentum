@@ -100,7 +100,7 @@ Argentum contacts:
 - a web page that a widget shows, again at the interval you saw when you allowed it, only while the Widgets and Web fetch modules are on and the widget is on the screen
 - an http or https address the agent asks for with the Web request module, only when that module is on and you approve its method and host
 - an MCP server, only after you turn on the MCP servers and skills module and that server. A server that runs with Node.js gets its package from registry.npmjs.org when it starts for the first time
-- raw.githubusercontent.com, only when you add a skill from the Marketplace, for its files, each compared with a SHA-256 in Argentum
+- raw.githubusercontent.com, only when you add a skill that others publish from the Marketplace, for its files, each compared with a SHA-256 in Argentum. Argentum's own skills come with the program
 - the search service you chose for the Web search module, with the key you entered for it
 - the address of a custom usage source, only after you add it in Settings or with `argentum usage source add`. Argentum sends it a GET request to read limits or a balance, with its key if you gave one, to that exact host only. It uses HTTPS (plain http only for localhost), never follows redirects, and reads at most 1 MiB. Only you can add one: the agent, a model, and remote clients cannot
 - the official host of the provider you selected, to read its account balance or plan limits with the same key you set up for chat (see `docs/PROVIDERS.md`)
