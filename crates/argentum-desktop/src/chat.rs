@@ -38,8 +38,8 @@ use crate::{
     files::{photo, tile},
     icons::{icon, icon_alone, icon_at},
     kit::{
-        Named, OnPane, button, chip, counts, dot, floating, icon_button, live_dot, quiet,
-        quiet_for, tip,
+        Named, OnPane, below, button, chip, counts, dot, floating, icon_button, live_dot,
+        menu_line, quiet, quiet_for, tip,
     },
     theme::{Theme, arrive, theme},
     words::{At, Look, Shared, Spot, Words, range_in},
@@ -80,8 +80,14 @@ pub enum ChatEvent {
     Rewrite(usize),
     /// What was there before a message was sent anew is to return.
     BringBack,
-    /// The model is to read a message again.
+    /// The model is to read a message again, or no longer.
     Include(usize),
+    LeaveOut(usize),
+    /// All before a message is to become one summary, or it with all after it.
+    SumTo(usize),
+    SumFrom(usize),
+    /// The model is to read the messages of a summary again.
+    TakeBack(Uuid),
     /// A new chat is to go on after this message.
     GoOn(usize),
     /// The chat this one goes on from is to be seen.
@@ -171,6 +177,8 @@ pub struct Mark {
     /// The run it stands before. The number of runs means after the last one.
     pub row: usize,
     pub line: SharedString,
+    /// The model can read the messages again.
+    pub undoes: bool,
     /// What the summary says, under a few headings.
     pub parts: Vec<(&'static str, Vec<SharedString>)>,
 }
@@ -183,6 +191,8 @@ pub struct Stand {
     /// The model does not read it, and whether it can again.
     pub left_out: bool,
     pub include: bool,
+    /// All before it can become one summary, and it with all after it.
+    pub sums: (bool, bool),
     /// What stood here before, if that can return.
     pub before: Option<SharedString>,
 }
@@ -243,6 +253,9 @@ pub struct Chat {
     /// asked for, and nothing in it where it is gone.
     small: HashMap<(MessageId, u32), Asked>,
     marks: Vec<Mark>,
+    /// The message whose menu is open, and the one whose menu the last press closed.
+    more: Option<usize>,
+    more_closed: Option<usize>,
     /// The marks whose summary is seen.
     read: HashSet<Uuid>,
     /// Older messages are being summed up now.
@@ -323,6 +336,8 @@ impl Chat {
             drawn: HashSet::new(),
             small: HashMap::new(),
             marks: Vec::new(),
+            more: None,
+            more_closed: None,
             read: HashSet::new(),
             sums: false,
             restores: false,
@@ -1214,10 +1229,11 @@ impl Chat {
             let id = format!("copyown{ix}");
             hides(self.copy_button(id, turn.prompt.clone(), cx))
         });
-        let before = stand.before.map(|words| {
+        let before = stand.before.clone().map(|words| {
             icon_button(("before", ix), "undo", words, cx)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ChatEvent::BringBack)))
         });
+        let more = self.more(ix, &stand, hides, cx);
         let rewrites = stand.rewrite.then(|| {
             hides(icon_button(
                 ("rewrite", ix),
@@ -1237,8 +1253,90 @@ impl Chat {
                 .pb(look.space(6.))
                 .children(before)
                 .children(copies)
-                .children(rewrites),
+                .children(rewrites)
+                .children(more),
         )
+    }
+
+    /// What else can be done with a sent message: what the model reads of it.
+    fn more(
+        &self,
+        ix: usize,
+        stand: &Stand,
+        hides: impl Fn(Stateful<Div>) -> Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let row = ix - self.first;
+        let leaves = stand.include && !stand.left_out;
+        let (to, from) = stand.sums;
+        if !(leaves || to || from) {
+            return None;
+        }
+        let open = self.more == Some(ix);
+        let button = icon_button(("more", ix), "ellipsis", tr!("More for this message"), cx);
+        let button = if open { button } else { hides(button) };
+        let line = |id, icon, label, event: fn(usize) -> ChatEvent, cx: &mut Context<Self>| {
+            menu_line(id, icon, label, cx).on_click(cx.listener(move |this, _, _, cx| {
+                this.more = None;
+                cx.emit(event(row));
+                cx.notify();
+            }))
+        };
+        let menu = open.then(|| {
+            let (title, up) = ("fold-vertical", tr!("Summarize up to here"));
+            div()
+                .id("message menu")
+                .role(Role::Menu)
+                .p(px(5.))
+                .w(px(250.))
+                .text_size(theme(cx).size(13.5))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.more_closed = this.more.take();
+                    cx.notify();
+                }))
+                .when(to, |menu| {
+                    menu.child(line("sum to", title, up, ChatEvent::SumTo, cx))
+                })
+                .when(from, |menu| {
+                    let label = tr!("Summarize from here on");
+                    menu.child(line("sum from", title, label, ChatEvent::SumFrom, cx))
+                })
+                .when(leaves, |menu| {
+                    let label = tr!("Hide from the model");
+                    menu.child(line("leave out", "eye-off", label, ChatEvent::LeaveOut, cx))
+                })
+        });
+        Some(
+            div()
+                .relative()
+                .child(
+                    button
+                        .aria_expanded(open)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // The press that closed the menu does not open it again.
+                            let closed = this.more_closed.take() == Some(ix);
+                            this.more = (!open && !closed).then_some(ix);
+                            cx.notify();
+                        })),
+                )
+                .children(menu.map(|menu| below(floating("message-menu", menu, cx)))),
+        )
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn open_more(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.shows_beside = true;
+        self.more = Some(self.first + row);
+        cx.notify();
+    }
+
+    /// Closes the menu of a message. Says whether one was open.
+    pub fn close_more(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.more.take().is_some();
+        if open {
+            cx.notify();
+        }
+        open
     }
 
     fn prompt(&mut self, ix: usize, turn: &Turn, cx: &mut Context<Self>) -> Div {
@@ -2227,6 +2325,20 @@ impl Chat {
                             cx.notify();
                         }))
                 });
+            let undo = mark.undoes.then(|| {
+                quiet(
+                    SharedString::from(format!("mark undo {id}")),
+                    tr!("Undo"),
+                    cx,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::TakeBack(id))))
+            });
+            let words = div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(words)
+                .children(undo);
             div()
                 .w_full()
                 .child(between(words, &look))

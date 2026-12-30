@@ -166,6 +166,7 @@ fn words() -> BTreeMap<&'static str, &'static str> {
         ("market", tr!("Marketplace")),
         ("menu", tr!("Chats")),
         ("message", tr!("Message Argentum")),
+        ("message-menu", tr!("More for this message")),
         ("more", tr!("More")),
         ("needs-you", tr!("Needs you")),
         ("new-chat", tr!("New chat")),

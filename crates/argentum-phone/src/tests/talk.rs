@@ -3,7 +3,10 @@
 
 //! Writing to the agent and reading what it does.
 
-use argentum_view::domain::{AppCommand, AppEvent, ChangePreview, FileChangeKind};
+use argentum_view::{
+    domain::{AppCommand, AppEvent, ChangePreview, FileChangeKind, summary_ask::SummaryPart},
+    jobs::Job,
+};
 
 use super::*;
 
@@ -318,4 +321,84 @@ fn themes_of_the_marketplace_are_pictures_that_lead_to_their_page() {
     assert!(all.len() > 10 && chosen.is_u64(), "{themes}");
     rig.press("page", "themes", &json!({ "number": 2 }));
     assert_eq!(rig.page()["title"], all[2]["name"]);
+}
+
+/// What the page or list on top has, by name.
+fn ids(part: &Value) -> Vec<String> {
+    let all = rows(part).into_iter();
+    all.map(|row| row["id"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn messages_are_summed_up_from_the_menu_of_one_and_that_is_undone() {
+    let mut rig = Rig::new();
+    let chat = rig.stage.chat(1);
+    rig.act(json!({ "do": "chat", "id": chat }));
+    let own = |rig: &Rig| -> Vec<Value> {
+        let lines = rig.chat().into_iter();
+        lines.filter(|line| line["kind"] == "own").collect()
+    };
+    let runs: Vec<Value> = own(&rig).iter().map(|line| line["run"].clone()).collect();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(own(&rig)[0]["more"], true);
+
+    rig.act(json!({ "do": "more", "run": runs[0] }));
+    // Nothing stands before the first message.
+    assert_eq!(ids(&rig.part("sheet")), ["sum-from", "leave-out"]);
+    rig.act(json!({ "do": "more", "run": runs[1] }));
+    assert_eq!(ids(&rig.part("sheet")), ["sum-to", "sum-from", "leave-out"]);
+    rig.press("sheet", "sum-from", &json!("press"));
+    rig.press("sheet", "note", &json!({ "is": "x".repeat(2_001) }));
+    rig.press("sheet", "sum-up", &json!("press"));
+    assert!(rig.part("sheet").to_string().contains("too long"));
+    rig.press("sheet", "note", &json!({ "is": "The numbers" }));
+    rig.press("sheet", "sum-up", &json!("press"));
+    assert!(rig.part("sheet").is_null());
+    let asked = rig.sent.iter().find_map(|order| match order {
+        Order::Job(Job::SumUp { ask, .. }) => Some(ask.clone()),
+        _ => None,
+    });
+    let asked = asked.expect("a summary was asked for");
+    assert_eq!(asked.note.as_deref(), Some("The numbers"));
+    assert!(matches!(asked.part, SummaryPart::From(run) if json!(run) == runs[1]));
+
+    let mark = |rig: &Rig| {
+        let mut lines = rig.chat().into_iter();
+        lines.find(|line| line["kind"] == "mark")
+    };
+    let line = mark(&rig).expect("the line of the summary");
+    assert_eq!(line["undoes"], true);
+    rig.act(json!({ "do": "take-back", "id": line["id"] }));
+    let back = |order: &Order| matches!(order, Order::App(AppCommand::TakeBackSummary { .. }));
+    assert!(rig.sent.iter().any(back));
+    assert!(mark(&rig).is_none());
+}
+
+#[test]
+fn a_model_gets_a_percentage_of_its_own_and_loses_it() {
+    let mut rig = Rig::new();
+    rig.go(Place::Models);
+    rig.press("page", "compact-with", &json!("press"));
+    let first = ids(&rig.part("sheet")).swap_remove(0);
+    rig.press("sheet", &first, &json!("press"));
+    let own = |rig: &Rig| {
+        let mut rows = rows(&rig.page()).into_iter();
+        rows.find(|row| {
+            row["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("compact:"))
+        })
+    };
+    let row = own(&rig).expect("a row of its own");
+    assert_eq!((&row["kind"], &row["now"]), (&json!("slider"), &json!(80)));
+    let id = row["id"].as_str().unwrap().to_owned();
+    rig.press("page", &id, &json!({ "number": 45 }));
+    assert_eq!(own(&rig).unwrap()["now"], 45);
+    let remove = own(&rig).unwrap()["more"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    rig.press("page", &remove, &json!("press"));
+    assert!(own(&rig).is_none());
 }

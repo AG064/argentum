@@ -109,6 +109,10 @@ pub enum Key {
     /// How much a model can hold.
     Room(SharedString),
     HuggingFace,
+    /// When chats with one model are summarized.
+    CompactAt(SharedString),
+    /// The model that gets a percentage of its own.
+    CompactWith,
     Memory(i64),
     /// Where a widget stands.
     Widget(SharedString),
@@ -610,6 +614,17 @@ impl Settings {
         if let Some(note) = self.known.memory.get(1).cloned() {
             self.forget(note, cx);
         }
+    }
+
+    /// Gives a model a percentage of its own and goes to the end of the page.
+    #[cfg(feature = "pictures")]
+    pub fn compact_for_picture(&mut self, cx: &mut Context<Self>) {
+        let model = self.known.without_compact_point().next();
+        let model = model.map(|(value, ..)| value.to_owned());
+        if let Some(command) = model.and_then(|model| self.known.start_compact_point(&model)) {
+            self.command(command, cx);
+        }
+        self.scroll.set_offset(point(px(0.), px(-4000.)));
     }
 
     #[cfg(feature = "pictures")]

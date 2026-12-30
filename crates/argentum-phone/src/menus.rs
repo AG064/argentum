@@ -7,7 +7,7 @@
 use argentum_view::{
     access::Mode,
     desk::{EXPLAIN, quoted},
-    domain::{SessionId, drafts::draft_preview},
+    domain::{SessionId, drafts::draft_preview, summary_ask::SummaryPart},
     find::{Around, Deed as Does, Go, Row as Hit},
     jobs::Job,
     market::Kind,
@@ -511,7 +511,7 @@ impl Phone {
             Does::Plan => self.desk.plan_first(!self.desk.plans_first()),
             Does::Panel(tab) => self.show_panel(Some(tab)),
             Does::Recap => self.desk.ask_recap(),
-            Does::SumUp => self.desk.sum_up(),
+            Does::SumUp => self.ask_to_sum(SummaryPart::Older),
             Does::GoOn => {
                 if let Some(chat) = self.desk.open() {
                     self.desk.continue_chat(chat);

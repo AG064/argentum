@@ -69,6 +69,7 @@ impl RuntimeService {
             tool_limits: sources.file,
             command_line: sources.command_line,
             run_budget: self.run_budget_for_project()?,
+            compact_at: self.store.compact_points(self.project_id)?,
             can_save_tool_limits: self.tool_limits_path().is_some(),
         });
         Ok(())
@@ -85,6 +86,49 @@ impl RuntimeService {
             .map_err(|message| RuntimeError::ToolLimits(message.to_owned()))?;
         self.store.set_run_budget(self.project_id, &budget)?;
         Ok(())
+    }
+
+    /// The percentage at which a session with this model is summarized: its own, or the
+    /// one of the project.
+    pub(super) fn compact_percent(
+        &self,
+        profile: &argentum_domain::ProviderProfile,
+    ) -> Result<u8, RuntimeError> {
+        let own = self
+            .store
+            .compact_point(self.project_id, &profile.id, &profile.model)?;
+        Ok(match own {
+            Some(percent) => percent,
+            None => self.run_budget_for_project()?.compact_percent,
+        })
+    }
+
+    /// The same for the model that a session uses now. Returns its name.
+    pub fn set_compact_at_here(
+        &self,
+        session: argentum_domain::SessionId,
+        percent: Option<u8>,
+    ) -> Result<String, RuntimeError> {
+        let profile = self
+            .store
+            .selected_provider_profile(self.project_id)?
+            .ok_or(RuntimeError::NoProvider)?;
+        let model = self
+            .session_model(session, &profile)?
+            .unwrap_or(profile.model);
+        self.set_compact_at(&profile.id, &model, percent)?;
+        Ok(model)
+    }
+
+    pub fn set_compact_at(
+        &self,
+        profile_id: &str,
+        model: &str,
+        percent: Option<u8>,
+    ) -> Result<(), RuntimeError> {
+        self.store
+            .set_compact_point(self.project_id, profile_id, model, percent)?;
+        self.publish_limits()
     }
 
     /// Checks both settings first, so a bad value saves nothing. Then writes

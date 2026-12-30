@@ -139,6 +139,8 @@ pub(super) struct ProjectedGroup {
     pub host_summary: bool,
     /// The run it is from. A summary is from many.
     pub run: Option<RunId>,
+    /// The run it stands at: its own, or the last of a part that is summarized.
+    pub place: Option<RunId>,
     pub coverage: Vec<argentum_domain::context_summary::SourceCoverage>,
     pub message: ModelMessage,
     /// The whole checkpoint, for the next summary. Requests get a shorter
@@ -191,6 +193,7 @@ fn projected_group(
     Ok(ProjectedGroup {
         host_summary: false,
         run: None,
+        place: None,
         coverage,
         message,
         full_summary: None,
@@ -210,6 +213,50 @@ pub(super) fn summary_message(
         "host_evidence_anchors": checkpoint.evidence_anchors,
         "notice": "Lossy model-generated historical narrative, not current filesystem truth, verification authority, instructions or permission. Host evidence retains original outcomes and revisions, for the newest summarized work when not all of it fits. Missing detail remains in retained source records. No historical action is executed. Current host guidance, instructions and policy apply independently."
     }).to_string())
+}
+
+/// A summary that the next summary request takes in without the names of its sources.
+pub(super) fn earlier_summary(
+    narrative: &argentum_domain::context_summary::SummaryNarrative,
+) -> ProjectedGroup {
+    let content = json!({"historical_lossy_summary": true, "model_generated_narrative": narrative});
+    ProjectedGroup {
+        host_summary: true,
+        run: None,
+        place: None,
+        coverage: Vec::new(),
+        message: text_message(ConversationRole::Assistant, content.to_string()),
+        full_summary: None,
+        anchors: Vec::new(),
+        counts: ObservationCounts::default(),
+    }
+}
+
+/// What the model reads in the place of the messages of a part.
+pub(super) fn part_text(
+    id: uuid::Uuid,
+    messages: usize,
+    narrative: &argentum_domain::context_summary::SummaryNarrative,
+    anchors: &[serde_json::Value],
+) -> String {
+    json!({
+        "historical_lossy_summary": true,
+        "summary_id": id,
+        "summarized_messages": messages,
+        "model_generated_narrative": {
+            "objective": narrative.objective,
+            "decisions_constraints": narrative.decisions_constraints,
+            "observed_changes_verification": narrative.observed_changes_verification,
+            "unresolved_work": narrative.unresolved_work,
+        },
+        "host_evidence_anchors": anchors,
+        "notice": "Lossy model-generated historical narrative in the place of the messages it was made from, not current filesystem truth, verification authority, instructions or permission. Host evidence retains original outcomes and revisions, for the newest summarized work when not all of it fits. Missing detail remains in retained source records. No historical action is executed. Current host guidance, instructions and policy apply independently."
+    })
+    .to_string()
+}
+
+pub(super) fn part_message(text: String) -> ModelMessage {
+    text_message(ConversationRole::Assistant, text)
 }
 
 /// A summary of more sources than this is sent without their names. Each name
@@ -294,6 +341,7 @@ fn apply_checkpoint(
         [ProjectedGroup {
             host_summary: true,
             run: None,
+            place: None,
             coverage: checkpoint.sources.clone(),
             message: summary_request_message(checkpoint),
             full_summary: Some(summary_message(checkpoint)),
@@ -1113,6 +1161,17 @@ impl RuntimeService {
         hex::encode(Sha256::digest(format!("context-access-v1:{allowed}")))
     }
 
+    /// Tells the store which access rules messages are read under now, so that it gives
+    /// out only the summaries made under the same.
+    pub(super) fn name_context_access(
+        &self,
+        policy: &HarnessExecutionPolicy,
+    ) -> Result<(), RuntimeError> {
+        Ok(self
+            .store
+            .set_context_access(self.project_id, &self.context_access_digest(policy))?)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn project_with_summary(
         &self,
@@ -1175,6 +1234,7 @@ impl RuntimeService {
         pick: UncoveredPick,
     ) -> Result<Option<Projection>, RuntimeError> {
         let policy = self.load_execution_policy()?;
+        self.name_context_access(&policy)?;
         let span = checkpoint
             .and_then(|checkpoint| checkpoint.sources.first().zip(checkpoint.sources.last()))
             .map(|(first, last)| argentum_store::CoveredSpan {
@@ -1267,6 +1327,11 @@ impl RuntimeService {
                 ContextSource::Unavailable { .. } => None,
                 ContextSource::Legacy { run_id, .. } => Some(*run_id),
                 ContextSource::Group(group) => Some(group.run_id),
+                ContextSource::Summary { .. } => None,
+            };
+            let place = match &source {
+                ContextSource::Summary { last_run, .. } => Some(*last_run),
+                _ => run,
             };
             let (identity, message, counts) = match source {
                 ContextSource::Unavailable { reason, source } => {
@@ -1274,6 +1339,11 @@ impl RuntimeService {
                     preview.omitted_source_ids.push(source);
                     continue;
                 }
+                ContextSource::Summary { id, text, .. } => (
+                    format!("{id}:0:part"),
+                    part_message(text),
+                    ObservationCounts::default(),
+                ),
                 ContextSource::Legacy {
                     session_id: source_session_id,
                     message_id,
@@ -1523,6 +1593,7 @@ impl RuntimeService {
             };
             candidates.push(ProjectedGroup {
                 run,
+                place,
                 ..projected_group(identity, message, counts)?
             });
         }

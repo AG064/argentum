@@ -311,6 +311,10 @@ private fun LazyListScope.group(ix: Int, section: Section, place: Place) {
                     first = at == 0,
                     last = next == null,
                     ruled = next != null && line.row.isRaised() && next.row.isRaised(),
+                ).padding(
+                    // Text alone keeps away from the edge of the panel.
+                    top = if (at == 0 && !line.row.isRaised()) 8.dp else 0.dp,
+                    bottom = if (next == null && !line.row.isRaised()) 8.dp else 0.dp,
                 ),
             ) { ShowRow(line, place, true) }
         }

@@ -65,6 +65,7 @@ icons![
     "eye-off",
     "file",
     "file-diff",
+    "fold-vertical",
     "folder",
     "gauge",
     "git-branch",

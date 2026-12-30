@@ -193,7 +193,7 @@ impl SummaryCheckpoint {
                 && parts[1]
                     .parse::<u32>()
                     .is_ok_and(|ordinal| ordinal < crate::working_context::MAX_RUN_GROUPS)
-                && matches!(parts[2], "group" | "user" | "assistant")
+                && matches!(parts[2], "group" | "user" | "assistant" | "part")
         };
         let mut identities = BTreeSet::new();
         let carried_is_valid = match &self.carried {

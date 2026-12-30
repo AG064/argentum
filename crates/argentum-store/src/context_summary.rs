@@ -24,7 +24,7 @@ pub struct SummarySnapshot {
     pub checkpoint: Option<SummaryCheckpoint>,
 }
 
-fn token(
+pub(crate) fn token(
     store: &Store,
     connection: &rusqlite::Connection,
 ) -> Result<ContextCommitToken, StoreError> {

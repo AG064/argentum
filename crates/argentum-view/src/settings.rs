@@ -803,6 +803,19 @@ pub const SETTINGS: &[Setting] = &[
     )
     .note("One extra request each time"),
     setting(
+        "models.images",
+        Models,
+        "Chats",
+        "Other models that read images",
+        "vision pictures",
+        Kind::Text {
+            example: "model-a, model-b",
+        },
+    )
+    .project()
+    .needs("module.images"),
+    // Its page has the models with a value of their own after it.
+    setting(
         "models.compact",
         Models,
         "Chats",
@@ -815,19 +828,8 @@ pub const SETTINGS: &[Setting] = &[
             Unit::Percent,
         ),
     )
+    .note("How much of the context is used")
     .project(),
-    setting(
-        "models.images",
-        Models,
-        "Chats",
-        "Other models that read images",
-        "vision pictures",
-        Kind::Text {
-            example: "model-a, model-b",
-        },
-    )
-    .project()
-    .needs("module.images"),
     // Local models
     setting(
         "local.preset",

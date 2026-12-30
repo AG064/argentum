@@ -57,7 +57,7 @@ pub use changing::{Changing, Sign};
 pub use goal::ToGoal;
 pub use reader::{Reader, Sheet, READER};
 pub use rewind::{Before, Rewind, Rewriting, Taken};
-pub use side::{Back, Earlier, Folder, Found, Leaf, Preview, Returned, Side};
+pub use side::{sum_says, sum_title, Back, Earlier, Folder, Found, Leaf, Preview, Returned, Side};
 pub use trees::WorksIn;
 pub use trouble::problem;
 pub use widgets::{in_short, WIDGETS};
@@ -1831,7 +1831,7 @@ impl Desk {
         if let Some(usage) = usage(snapshot) {
             self.meters.insert(chat, usage);
         }
-        self.add_marks(&snapshot.compactions);
+        self.marks_stored(snapshot);
         self.rewound(snapshot);
         self.planned(snapshot.plan.as_ref());
         self.recapped(snapshot.recap.as_ref());

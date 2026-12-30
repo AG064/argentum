@@ -12,9 +12,10 @@ use argentum_view::{
         FileSnapshotRef, GitDiffSnapshot, GitViewState, RunId, SessionId, SessionModelUsage,
         Sha256Digest, ToolTrace, WorkspaceEntry,
         session_work::{
-            CompactionMark, PutBack, RequestWork, RunWork, SessionWork, SummaryText, WorkKind,
-            WorkPiece,
+            CompactionMark, PutBack, RequestWork, RunWork, SessionWork, SummarizedPart,
+            SummaryText, WorkKind, WorkPiece,
         },
+        summary_ask::SummaryPart,
     },
     jobs::{Job, Report},
     panel::{Filled, Part, changed},
@@ -271,11 +272,8 @@ impl Stage {
             Job::Ask {
                 chat, id, question, ..
             } => return Some(answer_aside(*chat, *id, question)),
-            Job::SumUp { chat } => {
-                let mark = self.mark(*chat);
-                if let Some(chat) = self.place(*chat) {
-                    self.chats[chat].marks.push(mark.clone());
-                }
+            Job::SumUp { chat, ask } => {
+                let mark = self.sum_up(self.place(*chat)?, ask.part);
                 return Some(vec![
                     (
                         1_600,
@@ -295,14 +293,36 @@ impl Stage {
         Some(vec![(0, News::Report(report))])
     }
 
-    pub(super) fn mark(&self, session_id: SessionId) -> CompactionMark {
-        CompactionMark {
+    /// Puts a summary in the place of messages of a chat.
+    fn sum_up(&mut self, chat: usize, asked: SummaryPart) -> CompactionMark {
+        let chat = &mut self.chats[chat];
+        let mut runs: Vec<_> = chat.messages.iter().map(|message| message.run_id).collect();
+        runs.dedup();
+        let at = |run| runs.iter().position(|one| *one == run).unwrap_or(0);
+        let before = match asked {
+            SummaryPart::Older => runs.len().saturating_sub(1),
+            SummaryPart::Before(run) => at(run),
+            SummaryPart::From(_) => 0,
+        };
+        let part = match asked {
+            SummaryPart::From(run) => runs.last().map(|last| SummarizedPart {
+                first: run,
+                last: *last,
+                messages: u32::try_from(runs.len() - at(run)).unwrap_or(1),
+            }),
+            _ => None,
+        };
+        let mark = CompactionMark {
             id: Uuid::new_v4(),
-            session_id,
+            session_id: chat.id,
             run_id: None,
+            before: match asked {
+                SummaryPart::Before(run) => Some(run),
+                _ => None,
+            },
             created_at: self.now,
             before_tokens: Some(148_200),
-            after_tokens: Some(31_400),
+            after_tokens: Some(if part.is_some() { 96_500 } else { 31_400 }),
             summary: SummaryText {
                 objective: "Make the session import fast and show how far it is.".into(),
                 decisions: vec![
@@ -315,7 +335,27 @@ impl Stage {
                 ],
                 open: vec!["The window does not show the progress yet.".into()],
             },
+            part,
+            in_use: true,
+            until: match part {
+                Some(part) => Some(part.last),
+                None => before
+                    .checked_sub(1)
+                    .and_then(|last| runs.get(last).copied()),
+            },
+        };
+        // The new one takes in those of the same messages.
+        let taken = |known: &CompactionMark| match (known.part, part) {
+            (Some(known), Some(part)) => at(known.first) >= at(part.first),
+            (Some(known), None) => at(known.last) < before,
+            _ => false,
+        };
+        chat.marks.retain(|known| !taken(known));
+        for known in &mut chat.marks {
+            known.in_use &= part.is_some() || known.part.is_some();
         }
+        chat.marks.push(mark.clone());
+        mark
     }
 
     fn lines(&self, first: FileChangeId, last: FileChangeId) -> Result<String, String> {

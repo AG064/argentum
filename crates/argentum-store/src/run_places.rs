@@ -161,7 +161,7 @@ fn take_after(
 }
 
 /// Refuses while something in the session still works or waits.
-fn settled_on(
+pub(crate) fn settled_on(
     connection: &Connection,
     project: ProjectId,
     session: SessionId,

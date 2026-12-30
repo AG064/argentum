@@ -173,6 +173,14 @@ impl Stage {
                 }
                 Some(vec![self.conversation(ix)])
             }
+            AppCommand::TakeBackSummary {
+                session_id,
+                summary_id,
+            } => {
+                let ix = self.place(*session_id)?;
+                self.chats[ix].marks.retain(|mark| mark.id != *summary_id);
+                Some(vec![self.conversation(ix)])
+            }
             AppCommand::SetPlanFirst { session_id, on } => {
                 let ix = self.place(*session_id)?;
                 let plan = &mut self.chats[ix].plan;

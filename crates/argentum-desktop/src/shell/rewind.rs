@@ -25,7 +25,9 @@ impl Shell {
         let desk = &self.desk;
         let before = desk.before().filter(|_| desk.can_bring_back());
         let place = before.as_ref().and_then(|before| before.ix);
+        let sums = desk.sums_at();
         let row = |ix: usize| Stand {
+            sums: sums.get(ix).copied().unwrap_or_default(),
             rewrite: desk.can_rewrite(ix),
             goes_on: desk.can_continue(ix),
             left_out: desk.is_left_out(ix),

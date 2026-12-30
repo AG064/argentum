@@ -6,7 +6,7 @@
 use argentum_view::domain::{AppCommand, usage_settings::parse_price};
 use argentum_view::forms::{shown_tokens, tokens};
 use argentum_view::jobs::{Job, Secret};
-use argentum_view::known::room;
+use argentum_view::known::{Known, room};
 use argentum_view::say::{self, Said};
 use argentum_view::settings::{Kind, Place, Reach, SETTINGS, Setting, Unit, Value, find};
 use gpui::{
@@ -435,7 +435,7 @@ impl Settings {
     pub fn text_value(
         &self,
         key: Key,
-        label: &'static str,
+        label: &str,
         shown: SharedString,
         quiet: bool,
         stands: Stands,
@@ -564,8 +564,24 @@ impl Settings {
                 tr!("1. Look at the changed files"),
                 self.steps(),
             ),
+            Key::CompactAt(model) => {
+                let mut points = self.known.compact_points();
+                let point = points.find(|(value, _, _)| value == model.as_ref());
+                point.map_or_else(
+                    || plain("", "", String::new()),
+                    |(_, short, percent)| {
+                        plain(
+                            &tr!("With {model} at", model = short),
+                            "",
+                            percent.to_string(),
+                        )
+                    },
+                )
+            }
             // Chosen from a list.
-            Key::Widget(_) | Key::HookPoint | Key::HookTool => plain("", "", String::new()),
+            Key::CompactWith | Key::Widget(_) | Key::HookPoint | Key::HookTool => {
+                plain("", "", String::new())
+            }
         }
     }
 
@@ -656,7 +672,13 @@ impl Settings {
                 }
                 Ok(())
             }
-            Key::Widget(_) | Key::HookPoint | Key::HookTool => Ok(()),
+            Key::CompactAt(model) => {
+                if let Some(command) = Known::read_compact_point(model, text)? {
+                    self.command(command, cx);
+                }
+                Ok(())
+            }
+            Key::CompactWith | Key::Widget(_) | Key::HookPoint | Key::HookTool => Ok(()),
         }
     }
 

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 AG064
 
 use argentum_domain::{
-    session_work::{SummaryText, WorkKind},
+    session_work::{SummarizedPart, SummaryText, WorkKind},
     ApprovalId, ApprovalScope, Capability, FileChangeKind, FileChangeOrigin, FileChangeRecord,
     FileSnapshotRef, RunId, Sha256Digest, TaskLifecycle, ToolResultState, ToolTrace,
 };
@@ -247,10 +247,14 @@ fn marks_stand_where_older_messages_were_summed_up() {
         id: Uuid::new_v4(),
         session_id: chat,
         run_id,
+        before: None,
         created_at: at(second),
         before_tokens: Some(148_000),
         after_tokens: Some(31_000),
         summary: SummaryText::default(),
+        part: None,
+        in_use: true,
+        until: None,
     };
     // The owner asked for one after the first run.
     let own = mark(None, stage.now + 5_000);
@@ -275,14 +279,15 @@ fn marks_stand_where_older_messages_were_summed_up() {
 fn summing_up_says_that_it_works_until_it_is_done() {
     let mut stage = Stage::new();
     let chat = stage.chat();
-    stage.desk.sum_up();
+    stage.desk.sum_up(SummaryPart::Older, "");
     assert!(!stage.desk.is_summing(), "there is nothing to sum up yet");
     let run = stage.send("One");
     stage.state(run, TaskLifecycle::Complete);
     jobs(&mut stage);
-    stage.desk.sum_up();
-    stage.desk.sum_up();
-    assert_eq!(jobs(&mut stage), [Job::SumUp { chat }]);
+    stage.desk.sum_up(SummaryPart::Older, " the names ");
+    stage.desk.sum_up(SummaryPart::Older, "");
+    let ask = SummaryAsk::new("the names", SummaryPart::Older);
+    assert_eq!(jobs(&mut stage), [Job::SumUp { chat, ask }]);
     let progress = |phase: &str| AppEvent::ContextCompactionProgress {
         session_id: chat,
         operation_id: Uuid::nil(),
@@ -386,4 +391,111 @@ fn the_file_of_a_chat_is_named_after_it() {
     assert_eq!(name, "Argentum Why a b c d.json");
     assert_eq!(file_name("..."), "Argentum.json");
     assert!(file_name(&"long ".repeat(40)).chars().count() < 80);
+}
+
+#[test]
+fn a_part_of_a_chat_is_summed_up_and_taken_back() {
+    let mut stage = Stage::new();
+    let chat = stage.chat();
+    let runs: Vec<RunId> = (0..4).map(|_| Uuid::new_v4()).collect();
+    let texts = [
+        (runs[0], "one"),
+        (runs[1], "two"),
+        (runs[2], "three"),
+        (runs[3], "four"),
+    ];
+    stage.stored(&texts, |_| {});
+    let places = |stage: &Stage| -> (String, String) {
+        let sums = stage.desk.sums_at();
+        let line = |yes: Vec<bool>| yes.iter().map(|yes| if *yes { 'x' } else { '-' }).collect();
+        let (to, from) = sums.into_iter().unzip();
+        (line(to), line(from))
+    };
+    // Nothing stands before the first one.
+    assert_eq!(places(&stage), ("-xxx".into(), "xxxx".into()));
+    assert_eq!(stage.desk.sums(SummaryPart::Older), None);
+    assert_eq!(stage.desk.sums(SummaryPart::Before(runs[2])), Some(2));
+    assert_eq!(stage.desk.sums(SummaryPart::From(runs[1])), Some(3));
+
+    stage.desk.sum_up(SummaryPart::Before(runs[0]), "");
+    assert!(jobs(&mut stage).is_empty());
+    stage.desk.sum_up(SummaryPart::From(runs[2]), "names");
+    let ask = SummaryAsk::new("names", SummaryPart::From(runs[2]));
+    assert_eq!(jobs(&mut stage), [Job::SumUp { chat, ask }]);
+    assert_eq!(places(&stage), ("----".into(), "----".into()));
+
+    let part = CompactionMark {
+        id: Uuid::new_v4(),
+        session_id: chat,
+        run_id: None,
+        before: None,
+        created_at: at(stage.now),
+        before_tokens: Some(12_000),
+        after_tokens: Some(2_000),
+        summary: SummaryText::default(),
+        part: Some(SummarizedPart {
+            first: runs[2],
+            last: runs[3],
+            messages: 2,
+        }),
+        in_use: true,
+        until: Some(runs[3]),
+    };
+    stage.event(AppEvent::SessionCompacted(Box::new(part.clone())));
+    report(&mut stage, Report::SummedUp { chat, why: None });
+    let again = Order::App(AppCommand::SelectSession { session_id: chat });
+    assert!(
+        std::mem::take(&mut stage.desk.out).contains(&again),
+        "the chat is read again"
+    );
+    assert_eq!(places(&stage), ("-x--".into(), "xx--".into()));
+    let marks = stage.desk.marks();
+    assert_eq!(marks[0].0, 4, "it stands after its last message");
+    assert_eq!(
+        crate::panel::summed_up(marks[0].1),
+        "The 2 messages above summarized, 12k to 2k tokens"
+    );
+
+    // One of the start stands in front of the message it was asked for.
+    let start = CompactionMark {
+        id: Uuid::new_v4(),
+        before: Some(runs[1]),
+        part: None,
+        until: Some(runs[0]),
+        ..part.clone()
+    };
+    let both = [start.clone(), part.clone()];
+    stage.stored(&texts, |chat| chat.compactions = both.to_vec());
+    let marks = stage.desk.marks().into_iter();
+    let mut marks: Vec<_> = marks.map(|(ix, mark)| (ix, mark.id)).collect();
+    marks.sort_by_key(|(ix, _)| *ix);
+    assert_eq!(marks, [(1, start.id), (4, part.id)]);
+    assert_eq!(places(&stage), ("----".into(), "-x--".into()));
+
+    assert!(stage.desk.can_take_back(part.id));
+    stage.desk.out.clear();
+    stage.desk.take_back(part.id);
+    let order = AppCommand::TakeBackSummary {
+        session_id: chat,
+        summary_id: part.id,
+    };
+    assert_eq!(
+        std::mem::take(&mut stage.desk.out),
+        [Order::App(order.clone())]
+    );
+    assert_eq!(places(&stage), ("--xx".into(), "-xxx".into()));
+    // It did not work, so the chat is read again.
+    stage.desk.news(
+        News::Failed {
+            order: Box::new(order),
+            error: "the session still works; stop it or wait for it first".into(),
+        },
+        stage.now,
+    );
+    assert!(std::mem::take(&mut stage.desk.out).contains(&again));
+    stage.stored(&texts, |chat| chat.compactions = both.to_vec());
+    assert_eq!(places(&stage), ("----".into(), "-x--".into()));
+    // Another device took it back.
+    stage.stored(&texts, |chat| chat.compactions = vec![start.clone()]);
+    assert_eq!(stage.desk.marks().len(), 1);
 }

@@ -8,7 +8,10 @@ use argentum_view::{
     code::CHANGES,
     compose::Raw,
     desk::{Back, Earlier, READER, Taken},
-    domain::{FileChangeKind, RunId, session_work::PutBack, widgets::WidgetPlace},
+    domain::{
+        FileChangeKind, RunId, session_work::PutBack, summary_ask::SummaryPart,
+        widgets::WidgetPlace,
+    },
     panel::{
         Bar, Changed, Filled, Pace, Part, Sort, Tab, bars, only_lines, pace, short, time, total,
     },
@@ -560,11 +563,9 @@ impl Phone {
         if self.desk.is_summing() {
             paper.words(tr!("Summarizing"));
         } else if !self.live() {
-            paper
-                .open("sum up", tr!("Summarize now"), "", |phone| {
-                    phone.desk.sum_up();
-                })
-                .at_once();
+            paper.open("sum up", tr!("Summarize now"), "", |phone| {
+                phone.ask_to_sum(SummaryPart::Older);
+            });
         }
     }
 

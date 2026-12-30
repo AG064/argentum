@@ -308,7 +308,7 @@ pub(super) const COMMANDS: &[Command] = &[
     ),
     cmd!(
         "/compact",
-        "Compact now, or at PERCENT of the window",
+        "Summarize messages: [NOTE], to N, from N, undo, at PERCENT",
         "diagnostics",
         None,
         false

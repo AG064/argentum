@@ -14,7 +14,10 @@ use argentum_sample::Stage;
 use argentum_view::{
     access::Mode,
     desk::{Desk, EXPLAIN, Order},
-    domain::{AppCommand, ApprovalId, ApprovalScope, RunId, SessionId, UiPreferences},
+    domain::{
+        AppCommand, ApprovalId, ApprovalScope, RunId, SessionId, UiPreferences,
+        summary_ask::SummaryPart,
+    },
     jobs::Job,
     market::{Shelf, catalog, offered},
     settings::Place,
@@ -55,6 +58,7 @@ mod rewind;
 mod search;
 mod side;
 mod status;
+mod sum;
 mod tree;
 mod viewer;
 mod voice;
@@ -69,6 +73,7 @@ pub use link::now_ms;
 use panel::Beside;
 use side::{Line, Renaming};
 pub use side::{column, head};
+use sum::Summing;
 use viewer::Viewed;
 use widgets::Widgets;
 
@@ -243,6 +248,8 @@ pub struct Shell {
     goal_open: bool,
     /// The goal that is being written down.
     aiming: Option<Aiming>,
+    /// The summary that is being asked for.
+    summing: Option<Summing>,
     /// The question on screen, and since when.
     asked: Option<(ApprovalId, Instant)>,
     asked_scroll: ScrollHandle,
@@ -479,6 +486,7 @@ impl Shell {
             unfolded: false,
             goal_open: false,
             aiming: None,
+            summing: None,
             asked: None,
             asked_scroll: ScrollHandle::new(),
             settings,
@@ -642,6 +650,7 @@ impl Shell {
         self.slash = attach::Slash::default();
         self.searching = None;
         self.aiming = None;
+        self.summing = None;
         self.viewed = None;
         self.beside = Beside::default();
         self.desk.show_side(None);
@@ -731,6 +740,8 @@ impl Shell {
             self.market.focus_handle(cx)
         } else if let Some(aiming) = &self.aiming {
             aiming.focus(cx)
+        } else if let Some(summing) = &self.summing {
+            summing.focus(cx)
         } else {
             self.field.focus_handle(cx)
         }
@@ -764,6 +775,7 @@ impl Shell {
         self.unfolded = false;
         self.goal_open = false;
         self.aiming = None;
+        self.summing = None;
     }
 
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -877,6 +889,10 @@ impl Shell {
             ChatEvent::Rewrite(row) => self.rewrite(*row, window, cx),
             ChatEvent::BringBack => self.bring_back(cx),
             ChatEvent::Include(row) => self.desk.leave_out(*row, false),
+            ChatEvent::LeaveOut(row) => self.desk.leave_out(*row, true),
+            ChatEvent::SumTo(row) => self.ask_to_sum_at(*row, true, window, cx),
+            ChatEvent::SumFrom(row) => self.ask_to_sum_at(*row, false, window, cx),
+            ChatEvent::TakeBack(mark) => self.take_back_summary(*mark, cx),
             ChatEvent::GoOn(row) => self.desk.continue_from(*row),
             ChatEvent::Source => {
                 let from = self.desk.continues();
@@ -1083,7 +1099,7 @@ impl Shell {
 
     #[cfg(test)]
     pub fn sum_up_for_test(&mut self, cx: &mut Context<Self>) {
-        self.desk.sum_up();
+        self.desk.sum_up(SummaryPart::Older, "");
         self.settle(cx);
     }
 
@@ -1091,7 +1107,7 @@ impl Shell {
     pub fn sum_up_for_picture(&mut self, cx: &mut Context<Self>) {
         self.show_session(1, cx);
         self.rush = true;
-        self.desk.sum_up();
+        self.desk.sum_up(SummaryPart::Older, "");
         self.settle(cx);
         self.rush = false;
     }
@@ -1830,6 +1846,9 @@ impl Render for Shell {
                         .update(cx, |settings, cx| settings.back(window, cx));
                 } else if this.aiming.is_some() {
                     this.close_goal(window, cx);
+                } else if this.summing.is_some() {
+                    this.close_summing(window, cx);
+                } else if this.chat.update(cx, |chat, cx| chat.close_more(cx)) {
                 } else if this.open.is_some() {
                     this.dismiss(cx);
                     let handle = this.place_focus(cx);
@@ -1935,6 +1954,7 @@ impl Render for Shell {
             })
             .children(self.viewer(window, cx))
             .children(self.goal_dialog(window, cx).filter(|_| !self.in_settings))
+            .children(self.sum_dialog(window, cx).filter(|_| !self.in_settings))
             .children(self.search(window, cx))
             .children(self.toast(small, cx));
         around(whole, window)

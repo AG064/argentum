@@ -13,15 +13,41 @@ use std::{
 
 use argentum_domain::{
     session_work::{CompactionMark, PutBack, SessionWork},
-    AppCommand, AppEvent, ChangeRecoveryEntry, ChangeRecoveryState, FileChangeId, GitFileStatus,
-    GitViewState, RunId, SessionId, SessionModelUsage, WorkspaceEntry,
+    summary_ask::{SummaryAsk, SummaryPart},
+    AppCommand, AppEvent, ChangeRecoveryEntry, ChangeRecoveryState, ConversationSnapshot,
+    FileChangeId, GitFileStatus, GitViewState, RunId, SessionId, SessionModelUsage, WorkspaceEntry,
 };
+use uuid::Uuid;
 
 use super::{trouble, Desk, Order, Problem};
 use crate::{
     jobs::{Job, Report},
     panel::{changed, Changed, Filled, Tab},
 };
+
+/// What a summary of these messages is called where it is asked for.
+pub fn sum_title(part: SummaryPart) -> &'static str {
+    match part {
+        SummaryPart::Older => tr!("Summarize older messages"),
+        SummaryPart::Before(_) => tr!("Summarize up to here"),
+        SummaryPart::From(_) => tr!("Summarize from here on"),
+    }
+}
+
+/// What it does, with the number of messages where that is known.
+pub fn sum_says(count: Option<usize>) -> String {
+    match count {
+        None => tr!(
+            "The model reads one summary in place of the older messages. The chat keeps them all."
+        )
+        .to_owned(),
+        Some(count) => count!(
+            count,
+            "The model reads a summary in place of {n} message. The chat keeps it.",
+            "The model reads one summary in place of {n} messages. The chat keeps them all."
+        ),
+    }
+}
 
 /// The entries of a folder, folders first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,15 +613,108 @@ impl Desk {
 
     // Context
 
-    /// Sums up older messages of the open chat now.
-    pub fn sum_up(&mut self) {
-        let Some(chat) = self.open.filter(|_| !self.is_home()) else {
+    /// Whether messages of the open chat can be summed up now.
+    pub fn can_sum_up(&self) -> bool {
+        self.ready && !self.is_home() && !self.is_busy() && !self.is_summing()
+    }
+
+    /// Which messages the model reads word for word, and not through a summary.
+    fn read_themselves(&self) -> Vec<bool> {
+        let at = |run| self.entries.iter().position(|entry| entry.run == run);
+        let taken: Vec<_> = self
+            .side
+            .marks
+            .iter()
+            .filter_map(|mark| {
+                let last = at(mark.until?)?;
+                let first = mark.part.and_then(|part| at(part.first)).unwrap_or(0);
+                Some(first..=last)
+            })
+            .collect();
+        let entries = self.entries.iter().enumerate();
+        entries
+            .map(|(ix, entry)| {
+                entry.message.is_some()
+                    && !entry.lost
+                    && !self.is_left_out(ix)
+                    && !taken.iter().any(|part| part.contains(&ix))
+            })
+            .collect()
+    }
+
+    /// For each message whether all before it can become one summary, and whether it can
+    /// with all after it.
+    pub fn sums_at(&self) -> Vec<(bool, bool)> {
+        let can = self.can_sum_up() && self.is_still();
+        let mut before = false;
+        let read = self.read_themselves().into_iter().enumerate();
+        read.map(|(ix, read)| {
+            let here = can && read && self.is_own(ix);
+            let both = (here && before, here);
+            before |= read;
+            both
+        })
+        .collect()
+    }
+
+    /// Whether these messages can become one summary now.
+    pub fn can_sum(&self, part: SummaryPart) -> bool {
+        let at = |run| {
+            let ix = self.entries.iter().position(|entry| entry.run == run)?;
+            self.sums_at().get(ix).copied()
+        };
+        match part {
+            SummaryPart::Older => self.can_sum_up(),
+            SummaryPart::Before(run) => at(run).is_some_and(|(before, _)| before),
+            SummaryPart::From(run) => at(run).is_some_and(|(_, from)| from),
+        }
+    }
+
+    /// How many messages one summary would stand for. The usual one leaves it to the core.
+    pub fn sums(&self, asked: SummaryPart) -> Option<usize> {
+        let (SummaryPart::Before(run) | SummaryPart::From(run)) = asked else {
+            return None;
+        };
+        let ix = self.entries.iter().position(|entry| entry.run == run)?;
+        let read = self.read_themselves();
+        let part = match asked {
+            SummaryPart::Before(_) => &read[..ix],
+            _ => &read[ix..],
+        };
+        let more = self.has_older && matches!(asked, SummaryPart::Before(_));
+        // Some of them may stand before the ones that are loaded.
+        (!more).then(|| part.iter().filter(|read| **read).count())
+    }
+
+    /// Sums up messages of the open chat now. The note says what to keep in more detail.
+    pub fn sum_up(&mut self, part: SummaryPart, note: &str) {
+        let Some(chat) = self.open.filter(|_| self.can_sum(part)) else {
             return;
         };
-        if self.side.summing.insert(chat, true).is_none() {
-            self.out.push(Order::Job(Job::SumUp { chat }));
-        }
+        let ask = SummaryAsk::new(note, part);
+        self.side.summing.insert(chat, true);
+        self.out.push(Order::Job(Job::SumUp { chat, ask }));
         self.dirty.head = true;
+    }
+
+    /// Whether the model can read the messages of this summary again.
+    pub fn can_take_back(&self, mark: Uuid) -> bool {
+        let mut marks = self.side.marks.iter();
+        self.is_still() && marks.any(|known| known.id == mark && known.in_use)
+    }
+
+    /// Lets the model read the messages of a summary again.
+    pub fn take_back(&mut self, mark: Uuid) {
+        let Some(session_id) = self.open.filter(|_| self.can_take_back(mark)) else {
+            return;
+        };
+        self.side.marks.retain(|known| known.id != mark);
+        self.dirty.all = true;
+        self.holds_other(session_id);
+        self.out.push(Order::App(AppCommand::TakeBackSummary {
+            session_id,
+            summary_id: mark,
+        }));
     }
 
     pub fn is_summing(&self) -> bool {
@@ -612,7 +731,7 @@ impl Desk {
     }
 
     fn place_of(&self, mark: &CompactionMark) -> Option<usize> {
-        match mark.run_id {
+        match mark.run_id.or(mark.before) {
             Some(run) => self.entries.iter().position(|entry| entry.run == run),
             None => {
                 let made = super::ms(mark.created_at);
@@ -632,9 +751,28 @@ impl Desk {
         }))
     }
 
+    /// The marks of the newest messages, as they are stored now. What was taken back is
+    /// not among them any more.
+    pub(super) fn marks_stored(&mut self, snapshot: &ConversationSnapshot) {
+        let first = snapshot.messages.first().filter(|_| snapshot.has_older);
+        let known = self.side.marks.len();
+        self.side.marks.retain(|mark| {
+            // Those of older pages are read with them.
+            let older = first.is_some_and(|first| {
+                mark.created_at.unix_timestamp() < first.created_at.unix_timestamp()
+            });
+            older || snapshot.compactions.iter().any(|one| one.id == mark.id)
+        });
+        self.dirty.all |= self.side.marks.len() != known;
+        self.add_marks(&snapshot.compactions);
+    }
+
     pub(super) fn add_marks(&mut self, marks: &[CompactionMark]) {
         for mark in marks {
-            if self.side.marks.iter().any(|known| known.id == mark.id) {
+            let mut known = self.side.marks.iter_mut();
+            if let Some(known) = known.find(|known| known.id == mark.id) {
+                known.clone_from(mark);
+                self.dirty.head = true;
                 continue;
             }
             self.side.marks.push(mark.clone());
@@ -722,6 +860,8 @@ impl Desk {
                 if self.open == Some(mark.session_id) {
                     self.add_marks(std::slice::from_ref(mark));
                     self.moved(self.open);
+                    // Which older ones the model still reads is known where they are stored.
+                    self.read_again();
                 }
             }
             AppEvent::ContextCompactionProgress {

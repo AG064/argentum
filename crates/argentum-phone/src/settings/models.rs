@@ -11,12 +11,12 @@ use argentum_view::{
     },
     forms::{Form, shown_tokens, tokens},
     jobs::{Job, SignIn},
-    known::room,
+    known::{room, set_compact_point},
     say,
-    settings::{Place, Unit},
+    settings::{Kind, Place, Unit, find},
 };
 
-use super::usage::part_of;
+use super::{Choice, usage::part_of};
 use crate::{
     Layer, Phone,
     page::{Input, Last, Paper, Row, Tone},
@@ -49,6 +49,77 @@ impl Phone {
             .at_once()
             .icon("plus");
         self.group(paper, Place::Models, "Chats");
+        self.compact_points(paper);
+    }
+
+    /// The models whose chats are summarized at a percentage of their own, and a way to
+    /// give one to another.
+    fn compact_points(&self, paper: &mut Paper) {
+        let mut any = false;
+        let Some(setting) = find("models.compact") else {
+            return;
+        };
+        let Kind::Amount { min, max, step, .. } = setting.kind else {
+            return;
+        };
+        // The mark on the track shows where all other chats are.
+        let usual = self.book.get(setting.id);
+        for (model, short, percent) in self.known.compact_points() {
+            any = true;
+            let id = format!("compact:{model}");
+            let row = Row::Slider {
+                min,
+                max,
+                step,
+                now: i64::from(percent),
+                usual: usual.amount(),
+                shown: Unit::Percent.show(i64::from(percent)),
+            };
+            let label = tr!("With {model} at", model = short);
+            let own = model.clone();
+            paper
+                .acts(id, label, row, move |phone, input| {
+                    let percent = u8::try_from(input.number().clamp(min, max)).ok();
+                    let command = percent.and_then(|at| set_compact_point(&own, Some(at)));
+                    command.into_iter().for_each(|one| phone.command(one));
+                })
+                .press(
+                    "no-point",
+                    tr!("Remove {label}", label = short),
+                    Tone::Quiet,
+                    move |phone| {
+                        let command = set_compact_point(&model, None);
+                        command.into_iter().for_each(|one| phone.command(one));
+                    },
+                )
+                .with_icon("trash");
+        }
+        if self.known.without_compact_point().next().is_none() {
+            return;
+        }
+        let label = if any {
+            tr!("With another model at")
+        } else {
+            tr!("With one model at")
+        };
+        paper.open("compact-with", label, tr!("Choose a model"), |phone| {
+            phone.desk.want_models();
+            phone.pick(
+                tr!("Choose a model"),
+                |phone| {
+                    let models = phone.known.without_compact_point();
+                    let list = models.map(|(value, name, provider)| Choice {
+                        note: provider.to_owned(),
+                        ..Choice::new(value, name)
+                    });
+                    (list.collect(), String::new())
+                },
+                |phone, model| {
+                    let command = phone.known.start_compact_point(model);
+                    command.into_iter().for_each(|one| phone.command(one));
+                },
+            );
+        });
     }
 
     /// What a provider lacks to answer.

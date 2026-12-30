@@ -18,6 +18,27 @@ use uuid::Uuid;
 use super::Desk;
 use super::jobs::{apart, plain};
 
+/// Why messages were not summed up. In every case the chat is as before.
+fn not_summed(status: &CompactionStatus, reason: &str) -> Option<&'static str> {
+    let says = |words: &str| reason.contains(words);
+    Some(match status {
+        CompactionStatus::Success | CompactionStatus::Deactivated => return None,
+        _ if says("choose a later") => {
+            tr!("These messages are too long for one summary. Start it at a later message.")
+        }
+        CompactionStatus::NoOp => tr!("There is nothing to summarize yet."),
+        CompactionStatus::Failed if says("not shorter") || says("reduce complete projection") => {
+            tr!("A summary would save too little here, so nothing changed.")
+        }
+        CompactionStatus::Failed if says("summarizer") && !says("budget") && !says("failed") => {
+            tr!("The model gave no usable summary, so nothing changed.")
+        }
+        CompactionStatus::Failed => {
+            tr!("The messages could not be summarized, so nothing changed.")
+        }
+    })
+}
+
 impl Desk {
     pub(super) async fn beside_chat(self: &Arc<Self>, job: Job) -> Result<(), String> {
         let local = self.local.clone();
@@ -81,21 +102,11 @@ impl Desk {
                 });
                 Report::FoundFiles(found.await?)
             }
-            Job::SumUp { chat } => {
+            Job::SumUp { chat, ask } => {
                 let closing = self.tools.closing.clone();
-                let done = local
-                    .compact_context_with_cancellation(chat, Uuid::new_v4(), false, closing)
-                    .await;
+                let done = local.summarize(chat, Uuid::new_v4(), &ask, closing).await;
                 let why = match done {
-                    Ok(result) => match result.status {
-                        CompactionStatus::Success | CompactionStatus::Deactivated => None,
-                        CompactionStatus::NoOp => {
-                            Some(tr!("There is nothing to summarize yet.").into())
-                        }
-                        CompactionStatus::Failed => {
-                            Some(tr!("The older messages could not be summarized.").into())
-                        }
-                    },
+                    Ok(result) => not_summed(&result.status, &result.reason).map(Into::into),
                     Err(error) => Some(problem(&error.to_string()).text),
                 };
                 Report::SummedUp { chat, why }
@@ -252,4 +263,39 @@ fn put_back(local: &argentum_cli::LocalCommandHandle, files: Vec<Earlier>) -> Re
         }
     }
     returned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_summary_that_was_not_made_says_why() {
+        let says = |status, reason| not_summed(&status, reason).unwrap_or_default();
+        assert_eq!(says(CompactionStatus::Success, "summary activated"), "");
+        let long = "the part is too long for one summary; choose a later message";
+        for status in [CompactionStatus::NoOp, CompactionStatus::Failed] {
+            assert!(says(status, long).contains("Start it at a later message"));
+        }
+        assert!(says(CompactionStatus::NoOp, "").contains("nothing to summarize"));
+        for (reason, words) in [
+            (
+                "the summary is not shorter than the messages",
+                "save too little",
+            ),
+            (
+                "summary does not fit or reduce complete projection by at least 20 percent",
+                "save too little",
+            ),
+            ("summarizer response was truncated", "no usable summary"),
+            ("summarizer provider request failed", "could not be"),
+            (
+                "no eligible source prefix fits the summarizer budget",
+                "could not be",
+            ),
+        ] {
+            let told = says(CompactionStatus::Failed, reason);
+            assert!(told.contains(words), "{reason}: {told}");
+        }
+    }
 }

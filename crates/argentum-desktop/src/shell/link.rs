@@ -288,6 +288,7 @@ impl Shell {
             id: mark.id,
             row,
             line: summed_up(mark).into(),
+            undoes: self.desk.can_take_back(mark.id),
             parts: summary_parts(mark)
                 .into_iter()
                 .map(|(heading, lines)| (heading, lines.into_iter().map(Into::into).collect()))

@@ -399,7 +399,11 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
   carries it out. The model for plans can be on another provider, which then receives
   the conversation. Only the owner can choose it.
 - **Context control:** compact with a note on what to keep, summarize from or up
-  to a chosen message, and set where compaction starts for each model.
+  to a chosen message, and set where compaction starts for each model. Done: "Summarize up
+  to here" and "Summarize from here on" at every message of yours, with a note on what to
+  keep in detail, an Undo that lets the model read the messages again, and a percentage for
+  one model under Models. In the terminal `/compact`, on the command line
+  `argentum compact` with `--note`, `--before`, `--from`, `--undo` and `--model-at`.
 - **Recaps:** a short summary of a session without compacting it, and one when
   you come back to a session after time away. You can turn them off. Done: "Recap" in
   the chat's menu, `/recap` in `argentum chat` and `argentum session recap`. One comes by

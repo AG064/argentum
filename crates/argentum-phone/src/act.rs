@@ -91,6 +91,14 @@ pub enum Act {
         run: RunId,
     },
     BringBack,
+    /// What else can be done with a message.
+    More {
+        run: RunId,
+    },
+    /// The model reads the messages of a summary again.
+    TakeBack {
+        id: Uuid,
+    },
     Include {
         run: RunId,
     },
@@ -185,7 +193,7 @@ impl Phone {
         self.settle();
     }
 
-    fn row_of(&self, run: RunId) -> Option<usize> {
+    pub(crate) fn row_of(&self, run: RunId) -> Option<usize> {
         self.desk
             .entries()
             .iter()
@@ -262,6 +270,8 @@ impl Phone {
                 }
             }
             Act::BringBack => self.desk.bring_back(),
+            Act::More { run } => self.message_menu(run),
+            Act::TakeBack { id } => self.desk.take_back(id),
             Act::Include { run } => {
                 if let Some(ix) = self.row_of(run) {
                     self.desk.leave_out(ix, false);

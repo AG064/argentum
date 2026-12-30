@@ -23,6 +23,10 @@ pub struct CompactionMark {
     /// The run that needed room, or nothing when the owner asked for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<RunId>,
+    /// The run of the message that the owner wanted all before it summed up for. The place
+    /// is in front of that message then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<RunId>,
     pub created_at: OffsetDateTime,
     /// Tokens the next request had before, and has now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,6 +34,26 @@ pub struct CompactionMark {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_tokens: Option<u64>,
     pub summary: SummaryText,
+    /// The messages it stands for, when those are not all that came before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<SummarizedPart>,
+    /// The model reads this summary now, so taking it back changes something. It is worked
+    /// out when a session is read and never stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_use: bool,
+    /// The run of the last message that the model reads through this summary, worked out
+    /// like `in_use`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<RunId>,
+}
+
+/// The messages in the middle or at the end of a session that one summary stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummarizedPart {
+    /// The runs that its first and its last message started.
+    pub first: RunId,
+    pub last: RunId,
+    pub messages: u32,
 }
 
 /// The message that starts the work on a plan. It stands in the session like any other.

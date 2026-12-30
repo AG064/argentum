@@ -121,6 +121,8 @@ pub enum Item {
         id: Uuid,
         line: String,
         open: bool,
+        /// The model can read the messages again.
+        undoes: bool,
         parts: Vec<(&'static str, Vec<String>)>,
     },
     /// Earlier messages are being summed up.
@@ -144,6 +146,8 @@ pub enum Item {
         skill: Option<String>,
         copies: bool,
         rewrites: bool,
+        /// There is more to do with it.
+        more: bool,
         /// What a button says that brings back what stood here before.
         #[serde(skip_serializing_if = "Option::is_none")]
         before: Option<String>,
@@ -515,7 +519,7 @@ impl Writer<'_> {
         }
     }
 
-    fn turn(&mut self, desk: &Desk, ix: usize, turn: &Turn) {
+    fn turn(&mut self, desk: &Desk, ix: usize, turn: &Turn, more: (bool, bool)) {
         let run = self.run;
         let answer = turn.answer();
         if let Some(own) = turn.own {
@@ -535,6 +539,7 @@ impl Writer<'_> {
                 skill: turn.skill.clone(),
                 copies: turn.is_asked(),
                 rewrites: desk.can_rewrite(ix),
+                more: more.0 || more.1 || (desk.can_leave_out(ix) && !desk.is_left_out(ix)),
                 before: before.map(|before| before.returns()),
             };
             self.put(format!("{run}:own"), 0, item);
@@ -761,6 +766,7 @@ impl Chat {
                     id: mark.id,
                     line: summed_up(mark),
                     open,
+                    undoes: desk.can_take_back(mark.id),
                     parts: summary_parts(mark),
                 };
                 (row, mark.id.to_string(), item)
@@ -779,6 +785,7 @@ impl Chat {
             all.push(line("older".into(), Item::Older));
         }
         let mut pictures = Vec::new();
+        let sums = desk.sums_at();
         for ix in 0..count {
             let here = marks.iter().filter(|(row, ..)| *row == ix);
             all.extend(here.map(|(_, key, item)| line(key.clone(), item.clone())));
@@ -811,7 +818,8 @@ impl Chat {
                 faded: left_out || edited.is_some_and(|edited| ix > edited),
                 out: Vec::new(),
             };
-            writer.turn(desk, ix, &turn);
+            let more = sums.get(ix).copied().unwrap_or_default();
+            writer.turn(desk, ix, &turn, more);
             all.append(&mut writer.out);
             if let Some((_, title)) = from.as_ref().filter(|(at, _)| *at == ix) {
                 let words = tr!("Continued from {name}", name = title);

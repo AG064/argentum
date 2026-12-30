@@ -500,28 +500,7 @@ impl Shell {
         label: &'static str,
         cx: &App,
     ) -> Stateful<Div> {
-        let look = theme(cx);
-        let (hover, focus) = (look.hover, look.accent_ink);
-        div()
-            .id(id)
-            .role(Role::MenuItem)
-            .named(label)
-            .tab_index(0)
-            .h(look.space(33.))
-            .px(px(9.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .rounded(look.round(8.))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .focus_visible(move |style| style.border_1().border_color(focus))
-            .child(if name.is_empty() {
-                div().size(px(16.)).into_any_element()
-            } else {
-                icon(name, look.text_2).into_any_element()
-            })
-            .child(label)
+        crate::kit::menu_line(id, name, label, cx)
     }
 
     pub(super) fn begin_rename(

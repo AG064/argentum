@@ -912,10 +912,8 @@ impl Shell {
                                 button("summarize", tr!("Summarize now"), cx)
                                     .when(!can, |button| button.opacity(0.45).cursor_default())
                                     .when(can, |button| {
-                                        button.on_click(cx.listener(|this, _, _, cx| {
-                                            this.desk.sum_up();
-                                            this.settle(cx);
-                                            cx.notify();
+                                        button.on_click(cx.listener(|this, _, window, cx| {
+                                            this.ask_to_sum(SummaryPart::Older, window, cx);
                                         }))
                                     })
                                     .into_any_element()

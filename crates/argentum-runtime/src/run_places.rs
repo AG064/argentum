@@ -11,7 +11,7 @@ use super::{RuntimeError, RuntimeService};
 
 impl RuntimeService {
     /// Changes what a session consists of, and shows the result.
-    fn change_session<T>(
+    pub(super) fn change_session<T>(
         &self,
         session: SessionId,
         change: impl FnOnce(&Store) -> Result<T, StoreError>,

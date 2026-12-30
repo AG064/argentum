@@ -27,7 +27,7 @@ use argentum_view::{
         model_tiers::{ChosenModel, ModelTierSettings},
         modules::ModuleSettings,
         recap::RecapAfter,
-        run_budget::RunBudget,
+        run_budget::{CompactPoint, RunBudget},
         tool_limits::ToolLimitOverrides,
         usage_settings::{ModelPrice, UsageSettings, UsageSourceConfig},
     },
@@ -73,6 +73,8 @@ pub struct Kept {
     modules: ModuleSettings,
     tools: ToolLimitOverrides,
     run: RunBudget,
+    /// Models that are summarized at a point of their own.
+    compact_at: Vec<CompactPoint>,
     usage: UsageSettings,
     tiers: ModelTierSettings,
     planner: Option<ChosenModel>,
@@ -267,6 +269,7 @@ impl Kept {
             modules,
             tools: ToolLimitOverrides::default(),
             run: RunBudget::default(),
+            compact_at: Vec::new(),
             usage: UsageSettings {
                 prices: vec![
                     price("deepseek-flash", 70_000, 7_000, 280_000),
@@ -486,6 +489,21 @@ impl Kept {
             } => {
                 self.tools = *tool_limits;
                 self.run = *run_budget;
+                one(self.limits_event())
+            }
+            AppCommand::SetCompactAt {
+                profile_id,
+                model,
+                percent,
+            } => {
+                let own =
+                    |point: &CompactPoint| point.profile_id == *profile_id && point.model == *model;
+                self.compact_at.retain(|point| !own(point));
+                self.compact_at.extend(percent.map(|percent| CompactPoint {
+                    profile_id: profile_id.clone(),
+                    model: model.clone(),
+                    percent,
+                }));
                 one(self.limits_event())
             }
             AppCommand::LoadUsageSettings => one(self.usage_event()),
@@ -926,6 +944,7 @@ impl Kept {
             tool_limits: self.tools,
             command_line: ToolLimitOverrides::default(),
             run_budget: self.run,
+            compact_at: self.compact_at.clone(),
             can_save_tool_limits: true,
         }
     }
