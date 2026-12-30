@@ -657,17 +657,22 @@ mod tests {
                 "pending",
             ))
             .expect("pending user");
-        store
-            .connection
-            .lock()
-            .expect("connection")
-            .execute_batch(&format!(
-                "PRAGMA foreign_keys = OFF;
-                 INSERT INTO runtime_run_ownership
-                 VALUES ('{run_id}', '{project_id}', '{source_session_id}', 1, 'active', 0, '{{}}');
-                 PRAGMA foreign_keys = ON;"
-            ))
-            .expect("a run that works");
+        {
+            let connection = store.connection.lock().expect("connection");
+            let turn = |on: bool| connection.pragma_update(None, "foreign_keys", on);
+            turn(false).expect("no checks");
+            connection
+                .execute(
+                    "INSERT INTO runtime_run_ownership VALUES (?1, ?2, ?3, 1, 'active', 0, '{}')",
+                    params![
+                        run_id.to_string(),
+                        project_id.to_string(),
+                        source_session_id.to_string()
+                    ],
+                )
+                .expect("a run that works");
+            turn(true).expect("checks");
+        }
         assert!(store
             .session_fork_plan(project_id, source_session_id, "Rejected", None)
             .unwrap_err()
