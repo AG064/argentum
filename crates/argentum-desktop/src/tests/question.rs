@@ -160,8 +160,11 @@ fn a_question_is_folded_closed_or_answered_with_another_message() {
 fn a_question_without_choices_is_answered_in_the_message_box() {
     let mut desk = Desk::new();
     desk.write("");
+    // Without voice the empty message box has a Send of its own.
+    let sends = desk.spot("Send").is_some();
     desk.ends_with(vec![asked("What should it be called?", &[], false)]);
-    assert!(desk.spot("Fold").is_none() && desk.spot("Send").is_none());
+    assert!(desk.spot("Fold").is_none());
+    assert_eq!(desk.spot("Send").is_some(), sends);
     desk.types("import");
     desk.keys("enter");
     assert_eq!(desk.answered(), "import");
