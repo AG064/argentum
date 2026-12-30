@@ -335,87 +335,89 @@ What 0.1.5 started on model use and speed, and what is left of it.
 - **Startup and idle:** opening the database and starting the host still run
   before the first session is shown. Idle work is unchanged.
 
-## Planned for 0.2.0
+## In 0.2.0
 
-- **Accessibility:** every control reachable by keyboard and named for screen
-  readers on Windows and Android, visible focus everywhere, text that scales,
-  contrast that meets WCAG 2.1 AA in every theme, and reduced motion respected.
-- **Languages (built):** every text of the window and the phone in English, German
-  and Russian, with the language chosen in Settings or taken from the system, and dates
-  and numbers in the local format. No native speaker has read the translations yet.
-- **Marketplace (built):** browse and install add-ons, such as modules, themes, skills and
-  MCP servers, and local models from inside the app, with each item's source,
-  permissions and checksum shown before it installs. `argentum market` does the same in a
-  terminal.
-- **Selecting reply text on a phone (built):** pick part of a reply with two handles,
-  instead of copying the whole reply.
-- **Checks on the phone (not started):** a way for the agent to run and verify its work on
-  Android, as it can on Windows.
-- **Undo for tools (built):** staging, commits, branches, worktrees and changes to Argentum
-  itself are taken back with a click at the end of the run, `/undo` or `argentum session
-  undo`. What Git wrote over is restored like any edited file. Commands, web requests and
-  actions in other programs cannot be taken back, so they are not offered.
-- **Interface redesign without Slint (built):** a new interface for desktop and phone.
-  The desktop window is drawn with GPUI and the Android app with Jetpack Compose, both
-  over one shared core. Text on Android is selected with two handles.
-- **Fully customizable themes and interface (built):** your own colors, fonts, spacing and
-  layout, and 23 themes, with glass that shows what is behind the window on Windows.
-- **Computer use pointer (built):** the outline, the cursor and the note of what it does
-  next have the accent color of the theme and the language of the app, and never cover
-  the control they point at. On Windows and Android.
-- **Agent-made widgets (built):** the agent makes small cards for the window, such as test
-  results, a build or a checklist, that you can put in the sidebar, above the message
-  box, in the side panel, in the status bar, on the new chat page or over the window.
-  A command or page that one reads asks first.
-- **The phone as an assistant:** the Android app has the same or similar functions as the
-  PC app, and builds on phone use and simple voice toward an assistant you can talk to
-  while it works in your apps.
-- **New video:** a new product video made with the 0.2.0 interface.
-- **Thinking levels for Claude (built):** the model menu offers them as it does for other
-  models. The signed thinking blocks go back with the results of tools. A Claude
-  model's context window, largest output and whether it reads pictures come from
-  Anthropic's own model list.
+A new interface on every platform, and more control over how a chat works. This is what
+0.2.0 has to contain before it is released.
 
-Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
+### Interface
 
-- **Helpers:** the agent can hand part of a task to a helper with its own
-  context window and budget, and gets back only the result. Done: the Helpers module,
-  off until you turn it on. Helpers that read work side by side, and one that writes or
-  runs commands works alone and asks like the agent does.
-- **Rewind:** from any message, go back with its files and conversation, the
-  conversation only, or the files only, then edit that prompt and send it again.
-  Changes made by shell commands cannot be restored, and the menu says so.
-- **Worktree per session (built):** a chat can work in a Git worktree of its own, so
-  parallel chats in one repository do not collide. You choose it before the first message
-  or for every new chat, bring the changes into the project with a click, and can take
-  them back.
-- **Language server diagnostics:** errors, types and symbols for the agent. Done: the Code
-  checks module, off until you turn it on, with the language servers that are on your
-  computer. Windows only so far.
-- **Skills in the marketplace (built):** a public catalog the project publishes, with
-  each skill's source, checksum and what it can do. No account and no
-  telemetry; nothing installs without your approval, and installing grants
-  nothing. Six skills of the project are in [`skills/`](skills/README.md) and part of the
-  program. The Marketplace also offers skills that others publish, each pinned to one version
-  and its checksum.
-- **Plan and work models:** one model plans the task and another carries it
-  out, beyond the model tiers in 0.1.5. Done: "Plan first" under the permissions,
-  `/plan on` in `argentum chat` and `argentum run --plan` make messages that only
-  read and answer with a plan. "Start work", `/plan go` or `argentum run --start-work`
-  carries it out. The model for plans can be on another provider, which then receives
-  the conversation. Only the owner can choose it.
-- **Context control:** compact with a note on what to keep, summarize from or up
-  to a chosen message, and set where compaction starts for each model. Done: "Summarize up
-  to here" and "Summarize from here on" at every message of yours, with a note on what to
-  keep in detail, an Undo that lets the model read the messages again, and a percentage for
-  one model under Models. In the terminal `/compact`, on the command line
-  `argentum compact` with `--note`, `--before`, `--from`, `--undo` and `--model-at`.
-- **Recaps:** a short summary of a session without compacting it, and one when
-  you come back to a session after time away. You can turn them off. Done: "Recap" in
-  the chat's menu, `/recap` in `argentum chat` and `argentum session recap`. One comes by
-  itself after 4 hours, or after the time you choose.
-- **Side questions:** ask something quick that does not stay in the session. Done: "Side
-  question" in the plus menu, `/btw` in `argentum chat` and `argentum session ask`.
+- **A window and an Android app without Slint:** the desktop window is drawn with GPUI, the
+  Android app with Jetpack Compose, both over one shared core. The phone has the same chats,
+  approvals, side panel, Marketplace, themes, widgets and settings as the window.
+- **One place for each thing:** one sheet for the chat and its list, folders in the list,
+  one menu under Argentum, seven settings pages with a search and an Undo for each change,
+  and a first start that asks for a folder, a model, permissions and a look.
+- **Themes and layout of your own:** 23 themes, your own colors, fonts, spacing and layout,
+  and glass that shows what is behind the window on Windows.
+- **Languages:** every text of the window and the phone in English, German and Russian, with
+  dates and numbers in the local format. No native speaker has read the translations yet.
+- **Accessibility:** every control reachable by keyboard and named for screen readers,
+  visible focus, text that scales, readable contrast in every theme, reduced motion.
+- **Widgets:** the agent makes small cards, such as test results, a build or a checklist,
+  that stand in the sidebar, above the message box, in the side panel, in the status bar, on
+  the new chat page or over the window. A command or page that one reads asks first.
+- **Selecting reply text on a phone:** a long press and two handles.
+- **Computer use pointer:** the outline, the cursor and the note of the next step have the
+  color of the theme and the language of the app, and never cover their control.
+- **Terminal:** a new look for `argentum chat`: a message box without a frame, short lines
+  for what the agent did, highlighted code, links that open, and Nerd Font icons as a choice.
+
+### Marketplace
+
+- **One catalog:** modules, MCP servers, skills, models for this computer and themes, with
+  the source, the license, the cost and everything an item can reach shown before it is
+  turned on. `argentum market` does the same in a terminal. No account and no telemetry.
+- **Skills:** six skills of the project are in [`skills/`](skills/README.md) and part of the
+  program. Skills that others publish are pinned to one version and its checksum.
+
+### Work
+
+- **Goals:** one line on the message box. `/goal` and a text starts at once, without a limit,
+  and goes on until it is done, needs you or meets a limit you set.
+- **Questions:** up to four from the agent, answered one after the other.
+- **Plan and work models:** "Plan first", `/plan on` and `argentum run --plan` only read and
+  answer with a plan. "Start work", `/plan go` or `--start-work` carries it out. The model
+  for plans can be on another provider, which then receives the conversation. Only the owner
+  can choose it.
+- **Helpers:** parts of a task go to helpers with a context of their own. Off by default.
+- **Worktree per session:** a chat can work in a Git worktree of its own. You bring its
+  changes into the project, and can take them back.
+- **Code checks:** errors, types and symbols from the language servers on this computer. Off
+  by default, Windows only so far.
+- **Undo for tools:** staging, commits, branches, worktrees and changes to Argentum itself.
+  Commands, web requests and actions in other programs cannot be taken back, so they are not
+  offered.
+- **Rewind:** from any message, go back with its files and the conversation, or with one of
+  them, then edit that message and send it again. Changes made by shell commands cannot be
+  restored, and the menu says so.
+- **Context control:** summarize up to a message or from it on, with a note on what to keep,
+  an Undo, and a starting point for each model.
+- **Recaps and side questions:** a short summary when you come back, and a quick question
+  that does not stay in the chat.
+
+### Models
+
+- **Thinking levels for Claude:** the signed thinking goes back with the results of tools. The
+  limits of a Claude model and whether it reads pictures come from Anthropic's own list.
+- **What a model takes in:** text, pictures, audio, video and files as icons in every list,
+  from the provider. Local models read pictures.
+
+### Before the release
+
+- [ ] The new look of the terminal.
+- [ ] Every gate in [docs/RELEASING.md](docs/RELEASING.md) on the exact commit, with a build
+  tried by the maintainer on a real screen and a real phone.
+- [ ] Guides and pictures of the new interface.
+- [ ] A new product video.
+
+## After 0.2.0
+
+- **Checks on the phone:** a way for the agent to run and verify its work on Android, as it
+  can on Windows.
+- **The phone as an assistant:** phone use and voice that build toward an assistant you can
+  talk to while it works in your apps.
+- **Several folders at once:** chats in different folders that work at the same time.
 
 ## Planned for future builds
 
