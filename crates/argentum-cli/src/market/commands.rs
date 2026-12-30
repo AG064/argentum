@@ -627,6 +627,7 @@ impl<'a> Desk<'a> {
             Run::Folder(folder) => folder.to_string(),
             Run::Files { base, .. } => base.to_string(),
             Run::Hub { repo, .. } => format!("huggingface.co/{repo}"),
+            Run::Packed(_) => "comes with Argentum".to_owned(),
             Run::Built | Run::Engine => String::new(),
         };
         let state = match self.shelf.problem(&item.id) {

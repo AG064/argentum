@@ -2254,6 +2254,10 @@ impl LocalCommandHandle {
         Ok(self.runtime.set_skill_on(id, agreed)?)
     }
     #[cfg(feature = "extensions")]
+    pub(crate) fn added_skill_changed(&self, id: &str) -> Result<bool, HostError> {
+        Ok(self.runtime.added_skill_changed(id)?)
+    }
+    #[cfg(feature = "extensions")]
     pub(crate) async fn remove_added_item(&self, id: &str) -> Result<bool, HostError> {
         Ok(self.runtime.remove_added_item(id).await?)
     }

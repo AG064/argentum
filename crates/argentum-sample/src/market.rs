@@ -124,6 +124,7 @@ fn state(item: &Item, variant: &Variant, version: &str, agreed: &[Entry], on: bo
     let server = item.kind == Kind::Server;
     let files = match &variant.run {
         Run::Files { files, .. } => files.clone(),
+        Run::Packed(_) => vec![("SKILL.md".into(), "0".repeat(64).into())],
         Run::Folder(_) => vec![("SKILL.md".into(), "0".repeat(64).into())],
         _ => Vec::new(),
     };

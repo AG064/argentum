@@ -457,7 +457,8 @@ fn in_tables(all: &mut All) {
     }
     for item in crate::market::catalog() {
         let id = &*item.id;
-        if item.kind == crate::market::Kind::Module {
+        let ours = item.kind == crate::market::Kind::Skill && item.publisher == "Argentum";
+        if ours || item.kind == crate::market::Kind::Module {
             add(&item.name, id);
         }
         for text in [&item.line, &item.about, &item.words, &item.choice] {

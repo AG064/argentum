@@ -533,6 +533,68 @@ impl Drop for Staging {
     }
 }
 
+/// Whether the folder of a skill holds the files it was added with and nothing else.
+/// Files that are gone count as unchanged, because nothing of them could be lost.
+pub fn skill_is_as_added(
+    workspace: &WorkspaceManager,
+    name: &str,
+    files: &[(String, String)],
+) -> Result<bool, SkillError> {
+    validate_skill_name(name)?;
+    let skills = workspace.root().join(SKILL_ROOT_RELATIVE_PATH);
+    let root = skills.join(name);
+    // A link in place of a folder is not what was added, and is not followed.
+    for part in [workspace.root().join(".agents"), skills, root.clone()] {
+        match fs::symlink_metadata(&part) {
+            Ok(found) if found.is_dir() && !found.file_type().is_symlink() => {}
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(source) => return Err(at(&part, source)),
+        }
+    }
+    let mut open = vec![String::new()];
+    while let Some(inner) = open.pop() {
+        let folder = root.join(&inner);
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(at(&folder, source)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|source| at(&folder, source))?;
+            let kind = entry
+                .file_type()
+                .map_err(|source| at(&entry.path(), source))?;
+            let Some(path) = entry.file_name().to_str().map(|last| match &*inner {
+                "" => last.to_owned(),
+                inner => format!("{inner}/{last}"),
+            }) else {
+                return Ok(false);
+            };
+            if kind.is_dir() {
+                let below = format!("{path}/");
+                if !files.iter().any(|(file, _)| file.starts_with(&below)) {
+                    return Ok(false);
+                }
+                open.push(path);
+                continue;
+            }
+            let relative = format!("{SKILL_ROOT_RELATIVE_PATH}/{name}/{path}");
+            let known = files.iter().find(|(file, _)| *file == path);
+            let same = kind.is_file()
+                && known.is_some_and(|(_, sha256)| {
+                    workspace
+                        .capture_file(&relative, MAX_ADDED_SKILL_BYTES)
+                        .is_ok_and(|found| found.sha256.as_deref() == Some(sha256))
+                });
+            if !same {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Removes the files an added skill came with, and its folders once they are empty. A
 /// file that was changed since, or that someone else put there, stays. Says whether
 /// everything is gone.
@@ -771,8 +833,6 @@ mod tests {
         ));
 
         let folder = directory.path().join(".agents/skills/notes");
-        fs::write(folder.join("scripts/run.py"), "changed\n").expect("changed");
-        fs::write(folder.join("mine.txt"), "mine\n").expect("own file");
         let kept: Vec<_> = files
             .iter()
             .map(|file| {
@@ -780,6 +840,20 @@ mod tests {
                 (file.path.clone(), digest)
             })
             .collect();
+        let as_added = || skill_is_as_added(&workspace, "notes", &kept).expect("read");
+        assert!(as_added());
+        fs::create_dir(folder.join("own")).expect("own folder");
+        assert!(!as_added());
+        fs::remove_dir(folder.join("own")).expect("gone");
+        fs::write(folder.join("mine.txt"), "mine\n").expect("own file");
+        assert!(!as_added());
+        fs::remove_file(folder.join("mine.txt")).expect("gone");
+        fs::remove_file(folder.join("scripts/more/deep.py")).expect("gone");
+        assert!(as_added());
+        fs::write(folder.join("scripts/more/deep.py"), "pass\n").expect("back");
+        fs::write(folder.join("scripts/run.py"), "changed\n").expect("changed");
+        assert!(!as_added());
+        fs::write(folder.join("mine.txt"), "mine\n").expect("own file");
         assert!(!remove_skill(&workspace, "notes", &kept).expect("removed"));
         assert!(!folder.join("SKILL.md").exists());
         assert!(!folder.join("scripts/more").exists());
@@ -790,8 +864,24 @@ mod tests {
         fs::remove_file(folder.join("mine.txt")).expect("gone");
         assert!(remove_skill(&workspace, "notes", &kept).expect("removed"));
         assert!(!folder.exists());
+        assert!(as_added());
         // Once gone, there is nothing left to do.
         assert!(remove_skill(&workspace, "notes", &kept).expect("removed"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_a_skill_counts_as_changed() {
+        let directory = tempfile::tempdir().expect("workspace");
+        let workspace = manager(directory.path());
+        let summary = add_skill(&workspace, "notes", &[file("SKILL.md", NOTES)]).expect("added");
+        let kept = [("SKILL.md".to_owned(), summary.digest.expect("read"))];
+        assert!(skill_is_as_added(&workspace, "notes", &kept).expect("read"));
+        let folder = directory.path().join(".agents/skills/notes");
+        let moved = directory.path().join("moved");
+        fs::rename(&folder, &moved).expect("moved");
+        std::os::unix::fs::symlink(&moved, &folder).expect("link");
+        assert!(!skill_is_as_added(&workspace, "notes", &kept).expect("read"));
     }
 
     #[test]

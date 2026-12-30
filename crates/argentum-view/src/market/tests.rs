@@ -254,6 +254,14 @@ fn check_run(one: &Variant) {
                 );
             }
         }
+        Run::Packed(files) => {
+            assert!(files.iter().any(|(path, _)| path == "SKILL.md"));
+            for (path, text) in files {
+                assert!(path.split('/').all(|part| !part.starts_with('.')), "{path}");
+                // The same on every system, so that its checksum is the same too.
+                assert!(!text.is_empty() && !text.contains('\r'), "{path}");
+            }
+        }
         Run::Remote(address) => {
             let named = one.access.iter().any(|entry| {
                 entry.area == Area::Sites && Some(entry.what.as_ref()) == host(address).as_deref()
@@ -588,6 +596,32 @@ fn what_did_not_work_is_said_and_changes_nothing() {
     let orders = desk.shelf.cancel(id);
     assert!(matches!(&orders[..], [Order::Job(Job::LeaveItem { item })] if item == id));
     assert!(desk.shelf.cancel(id).is_empty());
+}
+
+#[test]
+fn a_skill_that_comes_along_is_turned_on_and_written_again() {
+    let mut desk = Desk::new();
+    let id = "skill.review-changes";
+    let item = desk.shelf.find(id).unwrap().clone();
+    // Nothing is downloaded, so the first thing to do is to turn it on.
+    assert_eq!(
+        desk.shelf.stands_in_list(&item, ""),
+        Stand::Does(Act::TurnOn)
+    );
+    desk.turn_on(id, "folder", None);
+    assert!(desk.shelf.is_on(id));
+
+    // Somebody deleted its files.
+    desk.added.items[0].on = false;
+    desk.added.items[0].problem = Some(AddedProblem::Missing);
+    desk.shelf.hear(&Report::Added(desk.added.clone()));
+    let (_, fix) = desk.shelf.stuck(&item).unwrap();
+    assert!(matches!(fix, Some(Fix::Get)));
+    let orders = desk.shelf.get(id, "folder", By::Owner).unwrap();
+    assert!(matches!(
+        &orders[..],
+        [Order::Job(Job::PutItem { on: false, .. })]
+    ));
 }
 
 #[test]

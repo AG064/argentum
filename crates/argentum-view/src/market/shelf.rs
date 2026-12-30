@@ -344,10 +344,12 @@ impl Shelf {
                     sha256: variant.sha256.clone().unwrap_or_default().into_owned(),
                 }));
             }
-            Run::Files { .. } | Run::Folder(_) => orders.push(put(&item, &variant, None, false)),
+            Run::Files { .. } | Run::Folder(_) | Run::Packed(_) => {
+                orders.push(put(&item, &variant, None, false));
+            }
             _ => return Err(Refused::Unknown),
         }
-        self.begin(&item.id, &variant, Step::Downloading, Then::Ready);
+        self.begin(&item.id, &variant, first_step(&variant), Then::Ready);
         Ok(orders)
     }
 
@@ -693,7 +695,7 @@ impl Shelf {
             Run::Engine => Order::Job(Job::GetEngine),
             _ => put(&item, &variant, self.have(id), on),
         };
-        self.begin(&item.id, &variant, Step::Downloading, Then::New);
+        self.begin(&item.id, &variant, first_step(&variant), Then::New);
         Ok(vec![order])
     }
 
@@ -1188,6 +1190,14 @@ impl Shelf {
         let (id, variant) = (item.id.clone(), variant.id.clone());
         self.answer(&id, &variant, state.has_key);
         self.have.insert(id, have);
+    }
+}
+
+/// What comes with Argentum is not downloaded.
+fn first_step(variant: &Variant) -> Step {
+    match variant.run {
+        Run::Packed(_) => Step::Adding,
+        _ => Step::Downloading,
     }
 }
 

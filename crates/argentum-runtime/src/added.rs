@@ -14,7 +14,7 @@ use argentum_domain::{
 };
 use argentum_extensions::{configuration::admit, connection::OfferedTool};
 use argentum_tools::ToolError;
-use argentum_workspaces::{add_skill, inspect_skill, remove_skill, SkillFile};
+use argentum_workspaces::{add_skill, inspect_skill, remove_skill, skill_is_as_added, SkillFile};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
@@ -176,6 +176,17 @@ impl RuntimeService {
         self.save_added_item(&item)?;
         let policy = self.execution_policy()?;
         self.added_state(item, &policy)
+    }
+
+    /// Whether somebody changed the files of a skill since it was added, or put others
+    /// beside them. A skill the project had before has none of ours.
+    pub fn added_skill_changed(&self, id: &str) -> Result<bool, RuntimeError> {
+        let item = self.store.added_item(self.project_id, id)?;
+        let ours = item.filter(|item| item.kind == AddedKind::Skill && !item.files.is_empty());
+        Ok(match ours {
+            Some(item) => !skill_is_as_added(&self.home, &item.place, &kept(&item))?,
+            None => false,
+        })
     }
 
     /// Takes an item out of the project with what came with it: a server with its key,
