@@ -188,9 +188,10 @@ steps in one application: `press`, `click`, `set`, `type`, `check`, `expand`,
 - It works through the accessibility interface of Android. It takes no picture of the
   screen, so any model that can call tools can use it. What an application draws
   itself, such as a game, is not readable.
-- While a run uses the phone, there is a red frame around the screen, a ring on the
-  control in use, a cursor that says each step, and an Argentum: Stop button over the clock in the status bar. The
-  frame and the ring let every touch through. Stop ends phone use for that run.
+- While a run uses the phone, there is a frame around the screen, a ring on the
+  control in use, a cursor that says each step, and an Argentum: Stop button over the
+  clock in the status bar. They have the accent color of your theme and the language of
+  the app. The frame and the ring let every touch through. Stop ends phone use for that run.
 - When a step needs your approval, Argentum comes to the front and asks. After you
   allow it, the application comes back.
 - A run stays in one application and stops when another one comes to the front.

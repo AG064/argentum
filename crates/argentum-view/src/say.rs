@@ -74,7 +74,7 @@ mod core;
 mod step;
 
 pub use core::{of_account, of_core};
-pub use step::of_step;
+pub use step::{of_step, of_use};
 
 /// A language of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

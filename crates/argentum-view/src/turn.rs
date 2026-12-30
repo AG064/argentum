@@ -97,12 +97,21 @@ pub enum Step {
     Helped(Box<Turn>),
     /// Any other tool.
     Used {
-        /// Whether it asked a language server.
-        code: bool,
+        with: With,
         name: String,
         detail: String,
         outcome: Outcome,
     },
+}
+
+/// What a tool without a step of its own kind worked with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum With {
+    /// A language server. Its words come from the core.
+    Code,
+    /// The other apps of this computer or phone.
+    Apps,
+    Other,
 }
 
 impl Step {
@@ -115,7 +124,9 @@ impl Step {
             Self::Ran { command, .. } => command.lines().next().unwrap_or_default().to_owned(),
             Self::Edited { path, .. } => path.clone(),
             Self::Used {
-                code: true, name, ..
+                with: With::Code,
+                name,
+                ..
             } => crate::say::of_step(name),
             Self::Used { name, .. } => name.clone(),
             Self::Told(_) | Self::Helped(_) => String::new(),
@@ -150,6 +161,8 @@ pub enum Call {
     Help(String),
     /// What a language server was asked.
     Check(String),
+    /// What was done in another app, and in which.
+    App(String, String),
     Other(String, String),
 }
 
@@ -601,13 +614,19 @@ impl Turn {
                 ..Self::default()
             })),
             Call::Check(name) => Step::Used {
-                code: true,
+                with: With::Code,
                 name,
                 detail: String::new(),
                 outcome: Outcome::Running,
             },
+            Call::App(name, detail) => Step::Used {
+                with: With::Apps,
+                name,
+                detail,
+                outcome: Outcome::Running,
+            },
             Call::Other(name, detail) => Step::Used {
-                code: false,
+                with: With::Other,
                 name,
                 detail,
                 outcome: Outcome::Running,

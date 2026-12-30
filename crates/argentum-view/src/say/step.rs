@@ -53,6 +53,56 @@ fn parts(list: &str) -> Vec<&str> {
     parts
 }
 
+/// A line of what the agent wants to do in another app, such as `press Save`. Only the
+/// first word is said in the language of the window: names and texts stay to the letter,
+/// and a line that is not known here stays whole.
+pub fn of_use(line: &str) -> String {
+    let Some(end) = line.find([' ', ':']) else {
+        return line.to_owned();
+    };
+    let (does, rest) = line.split_at(end);
+    let what = match rest.strip_prefix(": ").or_else(|| rest.strip_prefix(' ')) {
+        Some(what) if !what.is_empty() => what,
+        _ => return line.to_owned(),
+    };
+    // A switch and a scroll end with one known word.
+    let ends = |word: &str| {
+        let word = format!("\"{word}\"");
+        what.strip_suffix(&word)?.strip_suffix(": ")
+    };
+    match does {
+        "app" => tr!("App {name}", name = what),
+        "window" => tr!("Window {name}", name = what),
+        "press" => tr!("Press {what}", what),
+        "click" => tr!("Click {what}", what),
+        "set" => tr!("Fill in {what}", what),
+        "check" => match (ends("on"), ends("off")) {
+            (Some(name), _) => tr!("Turn on {name}", name),
+            (_, Some(name)) => tr!("Turn off {name}", name),
+            _ => line.to_owned(),
+        },
+        "expand" => tr!("Open {what}", what),
+        "collapse" => tr!("Close {what}", what),
+        "scroll" => match what {
+            "\"up\"" => tr!("Scroll up").to_owned(),
+            "\"down\"" => tr!("Scroll down").to_owned(),
+            "\"left\"" => tr!("Scroll left").to_owned(),
+            "\"right\"" => tr!("Scroll right").to_owned(),
+            _ => match (ends("up"), ends("down"), ends("left"), ends("right")) {
+                (Some(what), ..) => tr!("Scroll up in {what}", what),
+                (_, Some(what), ..) => tr!("Scroll down in {what}", what),
+                (_, _, Some(what), _) => tr!("Scroll left in {what}", what),
+                (.., Some(what)) => tr!("Scroll right in {what}", what),
+                _ => line.to_owned(),
+            },
+        },
+        "keys" => tr!("Press the keys {what}", what),
+        "type" => tr!("Type {what}", what),
+        "wait" => tr!("Wait for {what}", what),
+        _ => line.to_owned(),
+    }
+}
+
 fn git(line: &str) -> Option<String> {
     if let Some(what) = line.strip_prefix("Staged ") {
         let more = what

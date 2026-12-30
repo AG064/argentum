@@ -340,15 +340,16 @@ What 0.1.5 started on model use and speed, and what is left of it.
 - **Accessibility:** every control reachable by keyboard and named for screen
   readers on Windows and Android, visible focus everywhere, text that scales,
   contrast that meets WCAG 2.1 AA in every theme, and reduced motion respected.
-- **Languages (built for the desktop):** every text of the new window in English, German
+- **Languages (built):** every text of the window and the phone in English, German
   and Russian, with the language chosen in Settings or taken from the system, and dates
-  and numbers in the local format. The phone gets the same with its new interface.
-- **Marketplace:** browse and install add-ons, such as modules, themes, skills and
+  and numbers in the local format. No native speaker has read the translations yet.
+- **Marketplace (built):** browse and install add-ons, such as modules, themes, skills and
   MCP servers, and local models from inside the app, with each item's source,
-  permissions and checksum shown before it installs.
-- **Selecting reply text on a phone:** pick part of a reply with two handles,
+  permissions and checksum shown before it installs. `argentum market` does the same in a
+  terminal.
+- **Selecting reply text on a phone (built):** pick part of a reply with two handles,
   instead of copying the whole reply.
-- **Checks on the phone:** a way for the agent to run and verify its work on
+- **Checks on the phone (not started):** a way for the agent to run and verify its work on
   Android, as it can on Windows.
 - **Undo for tools (built):** staging, commits, branches, worktrees and changes to Argentum
   itself are taken back with a click at the end of the run, `/undo` or `argentum session
@@ -357,9 +358,12 @@ What 0.1.5 started on model use and speed, and what is left of it.
 - **Interface redesign without Slint (built):** a new interface for desktop and phone.
   The desktop window is drawn with GPUI and the Android app with Jetpack Compose, both
   over one shared core. Text on Android is selected with two handles.
-- **Fully customizable themes and interface:** your own colors, fonts, spacing and
-  layout, beyond the five built-in themes.
-- **Agent-made widgets:** the agent makes small cards for the window, such as test
+- **Fully customizable themes and interface (built):** your own colors, fonts, spacing and
+  layout, and 23 themes, with glass that shows what is behind the window on Windows.
+- **Computer use pointer (built):** the outline, the cursor and the note of what it does
+  next have the accent color of the theme and the language of the app, and never cover
+  the control they point at. On Windows and Android.
+- **Agent-made widgets (built):** the agent makes small cards for the window, such as test
   results, a build or a checklist, that you can put in the sidebar, above the message
   box, in the side panel, in the status bar, on the new chat page or over the window.
   A command or page that one reads asks first.
@@ -367,7 +371,7 @@ What 0.1.5 started on model use and speed, and what is left of it.
   PC app, and builds on phone use and simple voice toward an assistant you can talk to
   while it works in your apps.
 - **New video:** a new product video made with the 0.2.0 interface.
-- **Thinking levels for Claude:** the model menu offers them as it does for other
+- **Thinking levels for Claude (built):** the model menu offers them as it does for other
   models. The signed thinking blocks go back with the results of tools. A Claude
   model's context window, largest output and whether it reads pictures come from
   Anthropic's own model list.
@@ -391,7 +395,8 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
 - **Skills in the marketplace:** a public catalog the project publishes, with
   each skill's source, checksum and what it can do. No account and no
   telemetry; nothing installs without your approval, and installing grants
-  nothing.
+  nothing. Done so far: the Marketplace offers skills that others publish, each pinned to
+  one version and its checksum. The project has none of its own yet.
 - **Plan and work models:** one model plans the task and another carries it
   out, beyond the model tiers in 0.1.5. Done: "Plan first" under the permissions,
   `/plan on` in `argentum chat` and `argentum run --plan` make messages that only
@@ -408,7 +413,8 @@ Moved from 0.1.5, to keep 0.1.5 to a size that can be checked well:
   you come back to a session after time away. You can turn them off. Done: "Recap" in
   the chat's menu, `/recap` in `argentum chat` and `argentum session recap`. One comes by
   itself after 4 hours, or after the time you choose.
-- **Side questions:** ask something quick that does not stay in the session.
+- **Side questions:** ask something quick that does not stay in the session. Done: "Side
+  question" in the plus menu, `/btw` in `argentum chat` and `argentum session ask`.
 
 ## Planned for future builds
 

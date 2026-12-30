@@ -45,14 +45,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
+use argentum_domain::UiColor;
+
 use crate::desktop::{window_class, window_is_cloaked};
+use crate::sign::{say, Colors, Text};
 
 /// The class of every window of the sign.
 pub const CLASS: PCWSTR = w!("ArgentumComputerUseSign");
 /// How long the cursor takes to the next control. No step waits for it.
 const GLIDE: Duration = Duration::from_millis(110);
 const GLIDE_FRAME: Duration = Duration::from_millis(8);
-const LABEL: &str = "Argentum is using this window";
 /// How long the sign outlasts the last call when nobody says that it is over.
 /// Longer than a model usually thinks between two calls.
 const LINGER: Duration = Duration::from_secs(30);
@@ -62,14 +64,16 @@ const RING: Duration = Duration::from_millis(900);
 const FOLLOW: Duration = Duration::from_millis(33);
 /// A ring as large as an 8K screen.
 const MAX_RING_PIXELS: i64 = 7_680 * 4_320;
-/// The Argentum red, as red, green and blue.
-const RED: (u32, u32, u32) = (0xD2, 0x20, 0x2E);
 
 /// Sizes at 100 percent scale.
 const LINE: f32 = 3.0;
+const RIM: f32 = 1.0;
 const GLOW: f32 = 9.0;
 const LABEL_HEIGHT: f32 = 24.0;
 const LABEL_GAP: f32 = 6.0;
+/// A control taller than this is pointed at near its edge, so that the words fit
+/// beside it and not on it.
+const TALL: f32 = 120.0;
 
 /// One window in use.
 struct Use {
@@ -87,6 +91,8 @@ struct Cursor {
     /// so it moves with it.
     top: isize,
     at: (i32, i32),
+    /// How far what it points at reaches above and below its tip.
+    clear: (i32, i32),
     /// Where on the screen it started from, and when.
     from: (i32, i32),
     since: Instant,
@@ -106,6 +112,7 @@ impl Cursor {
         Self {
             top: window.0 as isize,
             at,
+            clear: (0, 0),
             from: (corner.0 + at.0, corner.1 + at.1),
             since: Instant::now(),
             words: String::new(),
@@ -126,13 +133,14 @@ impl Cursor {
         between(self.from, self.goal(), now.duration_since(self.since))
     }
 
-    fn go(&mut self, top: HWND, to: (i32, i32)) {
+    fn go(&mut self, top: HWND, to: (i32, i32), clear: (i32, i32)) {
         let now = Instant::now();
         self.from = self.place(now);
         self.since = now;
         let corner = corner_of(top);
         self.top = top.0 as isize;
         self.at = (to.0 - corner.0, to.1 - corner.1);
+        self.clear = clear;
     }
 }
 
@@ -174,7 +182,7 @@ pub(crate) fn using(viewer: &str, window: HWND) {
             cursor: Cursor::new(window),
         });
     viewer.clone_into(&mut entry.viewer);
-    entry.cursor.words = "Looking at this window".into();
+    entry.cursor.words = say(Text::LookingAtWindow);
     entry.until = Instant::now() + LINGER;
     CHANGED.notify_one();
 }
@@ -207,13 +215,8 @@ pub(crate) fn touching(window: HWND, top: HWND, place: RECT, words: String) {
             [place.left, place.top, place.right, place.bottom],
             Instant::now() + RING,
         ));
-        entry.cursor.go(
-            top,
-            (
-                place.left + (place.right - place.left) / 2,
-                place.top + (place.bottom - place.top) / 2,
-            ),
-        );
+        let (tip, clear) = aim(place, screen_of(&place), scale_of(top));
+        entry.cursor.go(top, tip, clear);
         entry.cursor.words = words;
         CHANGED.notify_one();
     }
@@ -346,6 +349,7 @@ struct Shape {
     inside: bool,
     label: Option<[i32; 4]>,
     scale: f32,
+    colors: Colors,
 }
 
 type Placed<D = Shape> = (POINT, D);
@@ -364,7 +368,8 @@ impl Drawing for Shape {
     fn paint(&self, pixels: &mut [u32]) {
         draw(self, pixels);
         if let Some(label) = self.label {
-            draw_label(LABEL, label, self.width, self.scale, pixels);
+            let words = say(Text::UsingWindow);
+            draw_label(&words, label, self.width, self.scale, self.colors, pixels);
         }
     }
 }
@@ -379,6 +384,7 @@ struct Pointer {
     label: Option<[i32; 4]>,
     words: String,
     scale: f32,
+    colors: Colors,
 }
 
 /// The arrow at 100 percent scale, counted from its tip.
@@ -418,11 +424,13 @@ impl Drawing for Pointer {
         (self.width, self.height)
     }
 
-    /// A red arrow with a white edge, so it shows on every color.
+    /// An arrow in the color of the theme. Its edge is light on a dark color and dark
+    /// on a light one, so it shows everywhere.
     fn paint(&self, pixels: &mut [u32]) {
         pixels.fill(0);
         if let Some(label) = self.label {
-            draw_label(&self.words, label, self.width, self.scale, pixels);
+            let colors = self.colors;
+            draw_label(&self.words, label, self.width, self.scale, colors, pixels);
         }
         let reach = |value: f32| (value * self.scale).ceil() as i32;
         for y in (self.tip.1 - reach(3.0)).max(0)..(self.tip.1 + reach(26.0)).min(self.height) {
@@ -433,10 +441,9 @@ impl Drawing for Pointer {
                 ) * self.scale;
                 let all = (ARROW_EDGE * self.scale - out + 0.5).clamp(0.0, 1.0);
                 if all > 0.0 {
-                    let red = (0.5 - out).clamp(0.0, 1.0);
-                    let mix = |value: u32| (255.0 + (value as f32 - 255.0) * red + 0.5) as u32;
-                    pixels[(y * self.width + x) as usize] =
-                        blend((mix(RED.0), mix(RED.1), mix(RED.2)), all);
+                    let filled = (0.5 - out).clamp(0.0, 1.0);
+                    let color = mix(self.colors.ink, self.colors.line, filled);
+                    pixels[(y * self.width + x) as usize] = blend(color, all);
                 }
             }
         }
@@ -454,22 +461,12 @@ fn pointer(top: HWND, cursor: &Cursor, now: Instant) -> Option<Placed<Pointer>> 
     }
     let place = cursor.place(now);
     let goal = cursor.goal();
-    let near = RECT {
+    let work = screen_of(&RECT {
         left: goal.0,
         top: goal.1,
         right: goal.0 + 1,
         bottom: goal.1 + 1,
-    };
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    let _ = unsafe {
-        GetMonitorInfoW(
-            MonitorFromRect(&near, MONITOR_DEFAULTTONEAREST),
-            &mut monitor,
-        )
-    };
+    });
     let scale = scale_of(top);
     let words = if cursor.words.is_empty() {
         0
@@ -477,7 +474,7 @@ fn pointer(top: HWND, cursor: &Cursor, now: Instant) -> Option<Placed<Pointer>> 
         (text_width(&cursor.words, scale) as f32 + 20.0 * scale) as i32
     };
     // The side is chosen for the goal, so it does not change on the way.
-    let (corner, pointer) = place_pointer(goal, monitor.rcWork, words, scale, &cursor.words);
+    let (corner, pointer) = place_pointer(goal, cursor.clear, work, words, scale, &cursor.words);
     Some((
         POINT {
             x: corner.x + place.0 - goal.0,
@@ -487,8 +484,46 @@ fn pointer(top: HWND, cursor: &Cursor, now: Instant) -> Option<Placed<Pointer>> 
     ))
 }
 
+/// The part of a screen that windows can use, for the screen `place` is on.
+fn screen_of(place: &RECT) -> RECT {
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let _ = unsafe {
+        GetMonitorInfoW(
+            MonitorFromRect(place, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        )
+    };
+    monitor.rcWork
+}
+
+/// Where to point at a control, and how far it reaches above and below that
+/// point. The words then lie under the control, or over it at the end of the
+/// screen, and never on it.
+fn aim(place: RECT, work: RECT, scale: f32) -> ((i32, i32), (i32, i32)) {
+    let px = |value: f32| (value * scale).round() as i32;
+    let across = place.left + (place.right - place.left) / 2;
+    let middle = place.top + (place.bottom - place.top) / 2;
+    let words = px(LABEL_GAP) + px(LABEL_HEIGHT);
+    let under = place.bottom + words <= work.bottom;
+    let down = if place.bottom - place.top <= px(TALL) {
+        middle
+    } else if under {
+        place.bottom - px(28.0)
+    } else if place.top - words >= work.top {
+        place.top + px(8.0)
+    } else {
+        // It fills the screen, so there is no place beside it.
+        return ((across, middle), (0, 0));
+    };
+    ((across, down), (down - place.top, place.bottom - down))
+}
+
 fn place_pointer(
     tip: (i32, i32),
+    (over, under): (i32, i32),
     work: RECT,
     label_width: i32,
     scale: f32,
@@ -497,12 +532,12 @@ fn place_pointer(
     let px = |value: f32| (value * scale).round() as i32;
     let label_height = px(LABEL_HEIGHT);
     // Counted from the tip.
-    let mut label = [px(14.0), px(24.0), 0, 0];
+    let mut label = [px(14.0), px(24.0).max(under + px(LABEL_GAP)), 0, 0];
     if tip.0 + label[0] + label_width > work.right {
         label[0] = -label_width - px(4.0);
     }
     if tip.1 + label[1] + label_height > work.bottom {
-        label[1] = -label_height - px(6.0);
+        label[1] = -label_height - px(LABEL_GAP) - over;
     }
     (label[2], label[3]) = (label[0] + label_width, label[1] + label_height);
     let shown = label_width > 0;
@@ -536,6 +571,7 @@ fn place_pointer(
             }),
             words: words.to_owned(),
             scale,
+            colors: Colors::now(),
         },
     )
 }
@@ -589,22 +625,12 @@ fn outline(window: HWND) -> Option<Placed> {
         return None;
     }
     let frame = frame(window)?;
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    let _ = unsafe {
-        GetMonitorInfoW(
-            MonitorFromRect(&frame, MONITOR_DEFAULTTONEAREST),
-            &mut monitor,
-        )
-    };
     let full = unsafe { IsZoomed(window) }.as_bool();
     let scale = scale_of(window);
-    let width = (text_width(LABEL, scale) as f32 + 24.0 * scale) as i32;
+    let width = (text_width(&say(Text::UsingWindow), scale) as f32 + 24.0 * scale) as i32;
     Some(place_outline(
         frame,
-        monitor.rcWork,
+        screen_of(&frame),
         full,
         corner(window),
         scale,
@@ -643,6 +669,7 @@ fn place_outline(
                 inside: true,
                 label: None,
                 scale,
+                colors: Colors::now(),
             },
         );
     }
@@ -679,6 +706,7 @@ fn place_outline(
                 })
             },
             scale,
+            colors: Colors::now(),
         },
     )
 }
@@ -713,6 +741,7 @@ fn ring(window: HWND, place: [i32; 4]) -> Option<Placed> {
             inside: false,
             label: None,
             scale,
+            colors: Colors::now(),
         },
     ))
 }
@@ -725,8 +754,8 @@ pub(crate) fn distance(x: f32, y: f32, edge: [i32; 4], radius: f32) -> f32 {
     across.max(0.0).hypot(down.max(0.0)) + across.max(down).min(0.0) - radius
 }
 
-/// How much of a pixel the outline covers, from 0 to 1.
-fn coverage(shape: &Shape, x: i32, y: i32) -> f32 {
+/// One pixel of the outline.
+fn colored(shape: &Shape, x: i32, y: i32) -> u32 {
     let from_edge = distance(x as f32 + 0.5, y as f32 + 0.5, shape.edge, shape.radius);
     let out = if shape.inside { -from_edge } else { from_edge };
     // Half a pixel on each side makes smooth curves.
@@ -737,21 +766,49 @@ fn coverage(shape: &Shape, x: i32, y: i32) -> f32 {
     } else {
         0.0
     };
-    line.max(glow)
+    // A thin rim of the other color, where the line alone could get lost.
+    let past = out - shape.line;
+    let rim = shape.colors.rim.map_or(0.0, |_| {
+        (past + 0.5).clamp(0.0, 1.0) * (RIM * shape.scale - past + 0.5).clamp(0.0, 1.0)
+    });
+    if rim > 0.0 {
+        blend(
+            mix(shape.colors.ink, shape.colors.line, line),
+            rim.max(line),
+        )
+    } else {
+        blend(shape.colors.line, line.max(glow))
+    }
+}
+
+/// `part` of the second color over the first.
+fn mix(under: UiColor, over: UiColor, part: f32) -> UiColor {
+    let mix = |under: u8, over: u8| {
+        let (under, over) = (f32::from(under), f32::from(over));
+        (under + (over - under) * part + 0.5) as u8
+    };
+    UiColor {
+        r: mix(under.r, over.r),
+        g: mix(under.g, over.g),
+        b: mix(under.b, over.b),
+        a: 255,
+    }
 }
 
 /// One pixel of a color the way Windows wants it for blending.
-fn blend((r, g, b): (u32, u32, u32), alpha: f32) -> u32 {
-    let part = |value: u32| (value as f32 * alpha + 0.5) as u32;
-    part(255) << 24 | part(r) << 16 | part(g) << 8 | part(b)
+fn blend(color: UiColor, alpha: f32) -> u32 {
+    let part = |value: u8| (f32::from(value) * alpha + 0.5) as u32;
+    part(255) << 24 | part(color.r) << 16 | part(color.g) << 8 | part(color.b)
 }
 
 /// Draws the outline. The inside of the window is skipped, so even a large
 /// window takes a moment only.
 fn draw(shape: &Shape, pixels: &mut [u32]) {
-    let reach = (shape
-        .radius
-        .max(if shape.inside { shape.line } else { 0.0 }))
+    let reach = (shape.radius.max(if shape.inside {
+        shape.line + RIM * shape.scale
+    } else {
+        0.0
+    }))
     .ceil() as i32
         + 1;
     let [left, top, right, bottom] = shape.edge;
@@ -763,7 +820,7 @@ fn draw(shape: &Shape, pixels: &mut [u32]) {
             if middle && x == left + reach && right - reach > x {
                 x = right - reach;
             }
-            row[x as usize] = blend(RED, coverage(shape, x, y));
+            row[x as usize] = colored(shape, x, y);
             x += 1;
         }
     }
@@ -873,8 +930,15 @@ fn text_width(text: &str, scale: f32) -> i32 {
     place.right - place.left
 }
 
-/// White words on the red of the outline.
-fn draw_label(text: &str, label: [i32; 4], width: i32, scale: f32, pixels: &mut [u32]) {
+/// Words on the color of the outline.
+fn draw_label(
+    text: &str,
+    label: [i32; 4],
+    width: i32,
+    scale: f32,
+    colors: Colors,
+    pixels: &mut [u32],
+) {
     let (wide, high) = (label[2] - label[0], label[3] - label[1]);
     let Some(mut words) = Picture::new(wide, high) else {
         return;
@@ -911,10 +975,12 @@ fn draw_label(text: &str, label: [i32; 4], width: i32, scale: f32, pixels: &mut 
             );
             let alpha = (0.5 - out).clamp(0.0, 1.0);
             if alpha > 0.0 {
-                let white = words[(y * wide + x) as usize] & 0xFF;
-                let mix = |red: u32| red + (255 - red) * white / 255;
+                let word = (words[(y * wide + x) as usize] & 0xFF) as f32 / 255.0;
+                let rim = colors
+                    .rim
+                    .map_or(0.0, |_| (out + RIM * scale + 0.5).clamp(0.0, 1.0));
                 pixels[((label[1] + y) * width + label[0] + x) as usize] =
-                    blend((mix(RED.0), mix(RED.1), mix(RED.2)), alpha);
+                    blend(mix(colors.line, colors.ink, word.max(rim)), alpha);
             }
         }
     }
@@ -1083,6 +1149,7 @@ impl<D: Drawing> Drop for Layer<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sign::RED;
 
     const WORK: RECT = RECT {
         left: 0,
@@ -1155,7 +1222,7 @@ mod tests {
     fn the_cursor_points_at_its_place_and_keeps_its_words_on_the_screen() {
         for scale in [1.0, 1.25, 2.0] {
             for tip in [(400, 300), (1915, 300), (400, 1035), (1919, 1039), (0, 0)] {
-                let (at, pointer) = place_pointer(tip, WORK, 180, scale, "Pressing Save");
+                let (at, pointer) = place_pointer(tip, (0, 0), WORK, 180, scale, "Pressing Save");
                 assert_eq!((at.x + pointer.tip.0, at.y + pointer.tip.1), tip);
                 let label = pointer.label.unwrap();
                 assert!(at.x + label[0] >= WORK.left && at.x + label[2] <= WORK.right);
@@ -1171,6 +1238,52 @@ mod tests {
                 assert_eq!(red(16.5, 4.0) >> 24, 0, "beside the arrow");
             }
         }
+    }
+
+    #[test]
+    fn the_words_never_lie_on_what_the_cursor_points_at() {
+        for scale in [1.0, 1.25, 2.0] {
+            for (place, beside) in [
+                (at(400, 300, 500, 330), true),
+                (at(400, 1000, 500, 1030), true),
+                (at(400, 300, 1200, 380), true),
+                // A long list, with room only under it, only over it, and nowhere.
+                (at(400, 0, 1200, 900), true),
+                (at(400, 200, 1200, 1040), true),
+                (at(0, 0, 1920, 1040), false),
+            ] {
+                let (tip, clear) = aim(place, WORK, scale);
+                assert!(tip.0 > place.left && tip.0 < place.right);
+                assert!(tip.1 > place.top && tip.1 < place.bottom);
+                let (corner, pointer) = place_pointer(tip, clear, WORK, 180, scale, "Pressing");
+                let label = pointer.label.unwrap();
+                let (top, bottom) = (corner.y + label[1], corner.y + label[3]);
+                assert!(top >= WORK.top && bottom <= WORK.bottom, "{place:?}");
+                assert_eq!(
+                    top >= place.bottom || bottom <= place.top,
+                    beside,
+                    "{place:?}"
+                );
+                let far = (top - tip.1).abs().min((bottom - tip.1).abs());
+                assert!(far as f32 <= 70.0 * scale, "{place:?} {far}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_light_theme_color_gets_a_dark_rim() {
+        let (_, mut shape) = place_outline(at(300, 200, 1100, 800), WORK, false, 0.0, 1.0, 220);
+        let light = UiColor::parse("#F2E9C8").unwrap();
+        shape.colors = Colors::of(light);
+        let pixels = drawing(&shape);
+        let middle = (shape.edge[1] + shape.edge[3]) / 2 * shape.width;
+        let from_edge = |out: i32| pixels[(middle + shape.edge[0] - out) as usize];
+        assert_eq!(from_edge(0), 0, "inside the window");
+        for out in 1..=3 {
+            assert_eq!(from_edge(out), blend(light, 1.0));
+        }
+        assert_eq!(from_edge(4), blend(shape.colors.ink, 1.0));
+        assert_eq!(from_edge(12) >> 24, 0);
     }
 
     #[test]
@@ -1196,13 +1309,14 @@ mod tests {
                 inside,
                 label: None,
                 scale: 1.0,
+                colors: Colors::of(RED),
             };
             let quick = drawing(&shape);
             for y in 0..shape.height {
                 for x in 0..shape.width {
                     assert_eq!(
                         quick[(y * shape.width + x) as usize],
-                        blend(RED, coverage(&shape, x, y)),
+                        colored(&shape, x, y),
                         "{x},{y}"
                     );
                 }

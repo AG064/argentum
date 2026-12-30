@@ -543,7 +543,8 @@ box stays as it was typed.
 - Names stay as they are: models, providers, themes, programs, files. So does what a
   person, a model, a tool or a server wrote.
 - An approval shows the exact command, address or change. Only the words around it are
-  translated.
+  translated. Of a step in another app, such as `press Save`, the first word is said in the
+  language of the window, and what it names or types stays to the letter.
 - The core speaks English, as the command line does. The window translates the sentences
   of the core that it knows and shows every other one as it came. Rare errors of a
   provider, of Git or of the system therefore stay English.

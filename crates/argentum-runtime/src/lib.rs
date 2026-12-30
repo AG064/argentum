@@ -9835,7 +9835,7 @@ The reply stream broke. Retrying (attempt {} of {}).
             } = &request.input
             {
                 if let Some(label) = argentum_tools::desktop_window_label(window) {
-                    reason = format!("{reason} The window is {label}.");
+                    reason = format!("{reason} The {PLACE} is {label}.");
                 }
             }
             if !self.desktop_started()? {
@@ -11548,6 +11548,12 @@ The reply stream broke. Retrying (attempt {} of {}).
                 }
             }
             _ => {
+                if matches!(
+                    request.input,
+                    ToolInput::DesktopLook { .. } | ToolInput::DesktopRun { .. }
+                ) {
+                    ui_control::dress_the_sign(&self.store.load_ui_preferences()?);
+                }
                 let before = Box::pin(self.before_action(&request.input)).await;
                 let result = self.tools.execute(request.clone(), context).await;
                 if let Ok(result) = &result {
@@ -12888,12 +12894,30 @@ const SINGLE_DESKTOP_TOOLS: [&str; 6] = [
     "desktop_screenshot",
 ];
 
-/// Shown with the first approval for using applications in a workspace.
-#[cfg(target_os = "android")]
-const DESKTOP_NOTICE: &str = "Phone use starts here for the first time. Argentum can open your applications and read the text they show, and what it reads goes to the model you chose. No picture of the screen is taken. Argentum can also press controls and type in your applications. It does not use password fields, Android settings, permission questions, terminals, password managers or itself. While it uses the phone, a red frame and a Stop button show on the screen. After this, it opens and reads applications without asking. Pressing or typing still asks, unless you use Full Access, Developer or your own Custom set. You can turn phone use off in the capabilities or in Android settings at any time.";
-/// Shown with the first approval for using applications in a workspace.
-#[cfg(not(target_os = "android"))]
-const DESKTOP_NOTICE: &str = "Computer use starts here for the first time. Argentum can read the text in your open windows, and what it reads goes to the model you chose. Where an application draws its text itself, a picture of that window is read on this computer and not sent. Argentum can also press controls, click and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window. After this, it looks at windows without asking. Pressing, clicking or typing still asks, unless you use Full Access, Developer or your own Custom set. You can turn computer use off in the capabilities at any time.";
+/// Shown with the first approval for using applications in a workspace. Each line is
+/// a paragraph.
+const DESKTOP_NOTICE: &str = if cfg!(target_os = "android") {
+    "Phone use starts here for the first time.
+Argentum can open your apps and read the text they show, and what it reads goes to the model you chose. No picture of the screen is taken.
+Argentum can also press controls and type in your apps. It does not use password fields, Android settings, permission questions, terminals, password managers or itself. While it uses the phone, a frame and a Stop button show on the screen.
+After this, it opens and reads apps without asking. Pressing or typing still asks, unless you use Full Access, Developer or your own Custom set. You can turn phone use off in the Marketplace or in the Android settings at any time."
+} else {
+    "Computer use starts here for the first time.
+Argentum can read the text in your open windows, and what it reads goes to the model you chose. Where an application draws its text itself, a picture of that window is read on this computer and not sent.
+Argentum can also press controls, click and type in your applications, with your rights. It does not use password fields, terminals, password managers, administrator windows or its own window.
+After this, it looks at windows without asking. Pressing, clicking or typing still asks, unless you use Full Access, Developer or your own Custom set. You can turn computer use off in the Marketplace at any time."
+};
+/// What the owner reads where a model names a window. A phone has apps.
+const PLACE: &str = if cfg!(target_os = "android") {
+    "app"
+} else {
+    "window"
+};
+const ALL_PLACES: &str = if cfg!(target_os = "android") {
+    "apps on this phone"
+} else {
+    "open windows"
+};
 /// The record of the owner's yes to that notice.
 const DESKTOP_START_GRANT: &str = "Owner approved the first use of the desktop";
 
@@ -13294,7 +13318,9 @@ fn tool_action(input: &ToolInput) -> &'static str {
         ToolInput::DesktopTypeText { .. } => "Type bounded desktop text",
         ToolInput::DesktopPressKeys { .. } => "Press bounded desktop keys",
         ToolInput::DesktopScreenshot { .. } => "Capture desktop window",
+        ToolInput::DesktopLook { window: None } if cfg!(target_os = "android") => "List the apps",
         ToolInput::DesktopLook { window: None } => "List the open windows",
+        ToolInput::DesktopLook { .. } if cfg!(target_os = "android") => "Read an app",
         ToolInput::DesktopLook { .. } => "Read a window",
         ToolInput::DesktopRun { .. } => "Use an application",
         ToolInput::InspectUi => "Read the interface settings",
@@ -13422,13 +13448,13 @@ fn tool_target(input: &ToolInput) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        ToolInput::DesktopLook { window: None } => "open windows".to_owned(),
+        ToolInput::DesktopLook { window: None } => ALL_PLACES.to_owned(),
         ToolInput::DesktopLook {
             window: Some(window),
-        } => format!("window {:?}", truncate_utf8_bytes(window.clone(), 256)),
+        } => format!("{PLACE} {:?}", truncate_utf8_bytes(window.clone(), 256)),
         ToolInput::DesktopRun { window, steps } => {
             // Every step is shown. Long text is cut, with its length.
-            let mut target = format!("window {:?}", truncate_utf8_bytes(window.clone(), 256));
+            let mut target = format!("{PLACE} {:?}", truncate_utf8_bytes(window.clone(), 256));
             for step in steps {
                 target.push('\n');
                 target.push_str(&argentum_domain::secret_mask::mask_command(
@@ -24648,6 +24674,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        not(feature = "desktop-control"),
+        ignore = "needs the desktop-control feature"
+    )]
     async fn the_first_computer_use_asks_with_a_notice_where_the_owner_is_asked() {
         let workspace_dir = tempfile::tempdir().expect("workspace");
         let broker =

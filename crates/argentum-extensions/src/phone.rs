@@ -19,14 +19,16 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use argentum_domain::desktop::{click_point, validate_run, DesktopStep, DesktopStepKind};
+use argentum_domain::UiColor;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::screen_view::{
     changes, lines, number, one_line, whole_view, words, Can, Control, Found, Target, KIND_WAIT,
-    MAX_NAME, MAX_VALUE, THINKING,
+    MAX_NAME, MAX_VALUE,
 };
+use crate::sign::{self, Colors, Text};
 
 /// Controls read from one screen, and applications listed.
 const MAX_NODES: usize = 2_000;
@@ -440,6 +442,23 @@ impl Engine {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Shows that the phone is in use, with the cursor on `place` when one is given.
+    fn sign(&self, place: Option<[i32; 4]>, words: String) -> Result<Value, PhoneError> {
+        let colors = Colors::now();
+        let android = |color: UiColor| i32::from_be_bytes([255, color.r, color.g, color.b]);
+        self.ask(&json!({
+            "op": "sign",
+            "on": true,
+            "place": place,
+            "words": words,
+            "line": android(colors.line),
+            "ink": android(colors.ink),
+            "rim": colors.rim.map(android),
+            "stop": sign::say(Text::Stop),
+            "stop-about": sign::say(Text::StopAbout),
+        }))
+    }
+
     fn ask(&self, request: &Value) -> Result<Value, PhoneError> {
         let answer = self
             .device
@@ -573,7 +592,7 @@ impl Engine {
         let _busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
         self.check(viewer, cancel)?;
         self.seen().using.insert(viewer.to_owned());
-        self.ask(&json!({"op": "sign", "on": true, "words": "Looking at the screen"}))?;
+        self.sign(None, sign::say(Text::LookingAtScreen))?;
         let mut screen = self.open(&app, viewer, cancel)?;
         let mut done = 0;
         let mut stopped = None;
@@ -600,7 +619,7 @@ impl Engine {
                 }
             }
         }
-        let _ = self.ask(&json!({"op": "sign", "on": true, "words": THINKING}));
+        let _ = self.sign(None, sign::say(Text::Thinking));
         if !steps.is_empty() {
             screen = self.look_when_quiet(viewer, cancel)?;
         }
@@ -768,7 +787,7 @@ impl Engine {
         if step.kind == K::Keys && on.is_empty() {
             // Only real key names are shown, never text that was meant to be typed.
             let keys = keys(step)?;
-            let _ = self.ask(&json!({"op": "sign", "on": true, "words": say("")}));
+            let _ = self.sign(None, say(""));
             for key in keys {
                 self.check(viewer, cancel)?;
                 self.ask(&json!({"op": "key", "app": app.package, "key": key}))?;
@@ -780,8 +799,7 @@ impl Engine {
             if let Some((x, y)) = click_point(on) {
                 self.check(viewer, cancel)?;
                 let place = [x - 1, y - 1, x + 1, y + 1];
-                let _ =
-                    self.ask(&json!({"op": "sign", "on": true, "place": place, "words": say("")}));
+                let _ = self.sign(Some(place), say(""));
                 self.ask(&json!({"op": "tap", "app": app.package, "at": [x, y]}))?;
                 *screen = self.look_after(screen, viewer, cancel)?;
                 return Ok(());
@@ -879,9 +897,7 @@ impl Engine {
                 "this control cannot do that. Look at the application for what it can do".into(),
             ))
         };
-        let _ = self.ask(
-            &json!({"op": "sign", "on": true, "place": node.place, "words": say(&control.name)}),
-        );
+        let _ = self.sign(Some(node.place), say(&control.name));
         let action = match kind {
             K::Check if control.can.toggle => {
                 if control.toggle == Some(text == "on") {

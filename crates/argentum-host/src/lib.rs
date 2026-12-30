@@ -56,6 +56,7 @@ mod goal;
 mod jobs;
 mod market;
 mod side;
+mod sign;
 #[cfg(any(test, feature = "stand-in"))]
 pub mod stand_in;
 #[cfg(test)]
@@ -196,6 +197,7 @@ impl Host {
             from_window,
             open: Some(closed),
         };
+        argentum_cli::sign::speak(sign::say);
         let failed = to_window.clone();
         let updated = Arc::new(AtomicBool::new(false));
         let newer = updated.clone();

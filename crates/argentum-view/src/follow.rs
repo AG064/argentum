@@ -468,7 +468,11 @@ fn call(trace: &ToolTrace, described: Option<&str>) -> Call {
         }
         tool => {
             let (name, detail) = other(tool, target);
-            Call::Other(name, detail)
+            if tool.starts_with("desktop_") {
+                Call::App(name, detail)
+            } else {
+                Call::Other(name, detail)
+            }
         }
     }
 }
@@ -506,7 +510,7 @@ fn other(tool: &str, target: &str) -> (String, String) {
     if private(tool) {
         return (
             tr!("Used an app").to_owned(),
-            tr!("What was typed is hidden").to_owned(),
+            app(target).unwrap_or_else(|| tr!("What was typed is hidden").to_owned()),
         );
     }
     if let Some((server, what)) = target.split_once(": ").filter(|_| tool == "extension") {
@@ -524,6 +528,9 @@ fn other(tool: &str, target: &str) -> (String, String) {
         "ui_inspect" | "argentum_inspect" => tr!("Read Argentum's settings"),
         "ui_update" | "argentum_update" => tr!("Changed Argentum's settings"),
         "read_output" => tr!("Read more of an output"),
+        "desktop_look" if target == "apps on this phone" => tr!("Looked at your apps"),
+        "desktop_look" if target.starts_with("app ") => tr!("Read an app"),
+        "desktop_look" if target.starts_with("window ") => tr!("Read a window"),
         "desktop_look" | "desktop_list_windows" | "desktop_inspect" => {
             tr!("Looked at the open windows")
         }
@@ -542,9 +549,18 @@ fn other(tool: &str, target: &str) -> (String, String) {
     let detail = match tool {
         "git_read" | "git_write" => git(target),
         WEB_REQUEST_TOOL => target.to_owned(),
+        "desktop_look" => app(target).unwrap_or_default(),
         _ => String::new(),
     };
     (name.to_owned(), detail)
+}
+
+/// The name of an app or a window, out of `window "Notes"`.
+fn app(target: &str) -> Option<String> {
+    let name = target
+        .strip_prefix("app ")
+        .or_else(|| target.strip_prefix("window "))?;
+    serde_json::from_str(name).ok()
 }
 
 /// "Git branch switch; name=main" as "branch switch, main".

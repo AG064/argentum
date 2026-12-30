@@ -661,7 +661,7 @@ pub const fn mark(kind: Kind) -> &'static str {
         Kind::Command => "terminal",
         Kind::Files => "file-diff",
         Kind::Web => "globe",
-        Kind::Computer => "mouse-pointer",
+        Kind::Computer => "pointer",
         Kind::Server => "plug",
         Kind::Code => "code",
         Kind::App | Kind::Other => "shield-check",

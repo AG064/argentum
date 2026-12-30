@@ -160,8 +160,13 @@ fn named(call: &Call, whole: bool) -> (Sort, String) {
         Call::Edit(path) => (Sort::Editing, tr!("Edit {what}", what = end(path))),
         Call::Help(title) => (Sort::Other, tr!("Helper: {what}", what = title)),
         Call::Check(what) => (Sort::Other, of_step(what)),
-        Call::Other(name, detail) if detail.is_empty() => (Sort::Other, name.clone()),
-        Call::Other(name, detail) => (Sort::Other, format!("{name}, {detail}")),
+        Call::App(name, detail) | Call::Other(name, detail) => (
+            Sort::Other,
+            match detail.as_str() {
+                "" => name.clone(),
+                detail => format!("{name}, {detail}"),
+            },
+        ),
     }
 }
 

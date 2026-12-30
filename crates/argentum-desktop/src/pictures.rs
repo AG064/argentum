@@ -729,6 +729,35 @@ fn asks_for_code(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
 }
 
+/// The steps in another app that wait for a yes.
+fn asks_for_app(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_live(cx);
+    let run_id = shell.desk().working().expect("a run that works");
+    let steps = [
+        "window \"Kite\"",
+        "set Host: \"127.0.0.1\"",
+        "check TLS: \"on\"",
+        "press Save",
+        "wait Kite",
+    ];
+    let question = ApprovalRequest {
+        id: Uuid::new_v4(),
+        run_id,
+        tool_id: "desktop_run".into(),
+        action: "Use an application".into(),
+        target: steps.join("\n"),
+        binding: Sha256Digest(String::new()),
+        reason: "Argentum requested permission to use an application. The window is \"Kite\" (kite.exe).".into(),
+        capabilities: vec![Capability::ControlDesktop],
+        scope: ApprovalScope::Once,
+        expires_at: None,
+    };
+    let lifecycle = TaskLifecycle::WaitingForApproval;
+    event(shell, AppEvent::RunStatusChanged { run_id, lifecycle }, cx);
+    event(shell, AppEvent::ApprovalRequested(question), cx);
+    shell.chat().update(cx, |chat, cx| chat.go_to_end(cx));
+}
+
 fn asks_for_tool(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_live(cx);
     let run_id = shell.desk().working().expect("a run that works");
@@ -1516,6 +1545,8 @@ const SCENES: &[Scene] = &[
     scene("tool-light", "silver", 1., WIDE, asks_for_tool),
     scene("files-asks-dark", "argentum", 1., WIDE, asks_for_files),
     scene("files-asks-light", "silver", 1., WIDE, asks_for_files),
+    scene("app-asks", "argentum", 1., WIDE, asks_for_app),
+    scene("app-asks-light", "silver", 1., WIDE, asks_for_app),
     scene("code-asks", "argentum", 1., WIDE, asks_for_code),
     scene("code-asks-light", "silver", 1., WIDE, asks_for_code),
     scene("asks-dark", "argentum", 1., WIDE, asks_back),

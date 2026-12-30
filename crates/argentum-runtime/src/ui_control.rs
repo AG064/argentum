@@ -139,10 +139,19 @@ fn inverse_patch(previous: &UiPreferences, next: &UiPreferences) -> UiPatch {
     }
 }
 
+/// The sign of computer use wears the color of the theme.
+pub(super) fn dress_the_sign(preferences: &UiPreferences) {
+    if let Some(color) = preferences.resolved_colors().get("accent") {
+        argentum_tools::desktop_use_wears(*color);
+    }
+}
+
 impl RuntimeService {
     pub(super) fn publish_ui_preferences(&self) -> Result<(), RuntimeError> {
+        let preferences = self.store.load_ui_preferences()?;
+        dress_the_sign(&preferences);
         self.publish_transient(AppEvent::UiPreferencesLoaded {
-            preferences: Box::new(self.store.load_ui_preferences()?),
+            preferences: Box::new(preferences),
             source: UiChangeSource::User,
             summary: String::new(),
             undo: None,
@@ -224,6 +233,7 @@ impl RuntimeService {
 
         if next != previous {
             self.store.save_ui_preferences(&next)?;
+            dress_the_sign(&next);
         }
         if let Some(layout) = next_layout {
             self.save_and_publish_harness_layout(layout)?;

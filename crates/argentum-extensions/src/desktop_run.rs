@@ -60,8 +60,9 @@ use crate::desktop_drawn::{self, Reader};
 use crate::desktop_sign;
 use crate::screen_view::{
     changes, clip, lines, number, one_line, plain, whole_view, window_title, words, Can, Control,
-    Found, Target, DRAWN, KIND_WAIT, MAX_NAME, MAX_VALUE, NOTHING_CHANGED, THINKING,
+    Found, Target, DRAWN, KIND_WAIT, MAX_NAME, MAX_VALUE, NOTHING_CHANGED,
 };
+use crate::sign::{self, Text};
 
 /// Controls read from one application.
 const MAX_NODES: usize = 2_000;
@@ -490,7 +491,7 @@ impl Engine {
                 }
             }
         }
-        desktop_sign::saying(root, THINKING.into());
+        desktop_sign::saying(root, sign::say(Text::Thinking));
         let after = if steps.is_empty() {
             Some(nodes)
         } else if unsafe { IsWindow(Some(root)) }.as_bool() {
@@ -781,7 +782,7 @@ impl Engine {
             if Instant::now() > deadline {
                 return Err(Stop::Reason(reason));
             }
-            desktop_sign::saying(root, format!("Waiting. Next: {}", say("")));
+            desktop_sign::saying(root, sign::say(Text::Waits(&say(""))));
             watch.wait_for_change(seen);
         }
     }

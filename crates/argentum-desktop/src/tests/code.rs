@@ -10,7 +10,7 @@ use argentum_view::{
         code::{CODE_CAPABILITY, CODE_TOOL},
     },
     market::PROGRAMS,
-    turn::Step,
+    turn::{Step, With},
 };
 use uuid::Uuid;
 
@@ -69,7 +69,7 @@ fn a_check_is_one_line_with_its_result() {
         let steps = chat.turns().iter().flat_map(|turn| turn.steps());
         let checks = steps.filter_map(|(_, step)| match step {
             Step::Used {
-                code: true,
+                with: With::Code,
                 name,
                 detail,
                 ..

@@ -62,11 +62,14 @@ windows of that one application.
 
 ### What you see while it works
 
-The window in use has a red outline with the label "Argentum is using this window",
-and a ring shows for a moment on the control in use. A red cursor of its own goes to each
-control in about a tenth of a second and says the step beside it, such as "Pressing Save
-(2 of 5)". Between calls it says that the model is thinking. It never shows text that is
-typed, no step waits for it, and your own mouse does not move for it. The outline lies around the
+The window in use has an outline with the label "Argentum is using this window",
+and a ring shows for a moment on the control in use. A cursor of its own goes to each
+control in about a tenth of a second and says the step, such as "Pressing Save
+(2 of 5)". The words stand under or over the control and not on it. Between calls it says
+that the model is thinking. It never shows text that is typed, no step waits for it, and
+your own mouse does not move for it. All of it has the accent color of your theme, with a
+thin dark or light rim where that color alone would be hard to see, and speaks the
+language of the app. The outline lies around the
 window, not over it. Clicks go through all of it, it never takes the focus, and it
 stays right above its window, so other windows cover it as usual. It goes when the run
 ends, or 30 seconds after the last use.
@@ -199,13 +202,13 @@ approval.
 ### Answering without leaving the application
 
 When a run asks, a small panel also shows beside the application. It lists every step
-and offers **Allow**, **Allow for this run** and **Don't allow**. It never takes the
+and offers **Allow once**, **Allow in this run** and **Deny**. It never takes the
 focus, so open menus stay open and the next steps can use the keyboard. The panel shows
 in the app and in the terminal chat. The same question waits in Argentum, and the first
 answer counts.
 
 - The first use in a workspace is answered in Argentum, because it has a notice to read.
-- When the steps do not fit, the panel only offers **Don't allow**. Read and allow them
+- When the steps do not fit, the panel only offers **Deny**. Read and allow them
   in Argentum.
 - Only a real mouse, pen or touch counts, not a click made by a program. Over remote
   desktop software that makes clicks itself, answer in Argentum.

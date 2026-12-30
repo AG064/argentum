@@ -8,7 +8,7 @@
 //! labels say which.
 
 use super::changing::{changing, Changing};
-use crate::say::{of_core, of_step};
+use crate::say::{of_core, of_step, of_use};
 use argentum_domain::{
     code::CODE_TOOL,
     modules::{WEB_FETCH_TOOL, WEB_REQUEST_TOOL, WEB_SEARCH_TOOL},
@@ -84,7 +84,12 @@ impl Ask {
             (Kind::Web, WEB_REQUEST_TOOL) => tr!("Send this web request?").to_owned(),
             (Kind::Web, _) => tr!("Open this website?").to_owned(),
             (Kind::Computer, "desktop_look" | "desktop_list_windows" | "desktop_inspect") => {
-                tr!("Look at your open windows?").to_owned()
+                match request.target.as_str() {
+                    "apps on this phone" => tr!("See which apps you have?").to_owned(),
+                    one if one.starts_with("app ") => tr!("Read this app?").to_owned(),
+                    one if one.starts_with("window ") => tr!("Read this window?").to_owned(),
+                    _ => tr!("Look at your open windows?").to_owned(),
+                }
             }
             (Kind::Computer, "desktop_screenshot") => tr!("Take a picture of a window?").to_owned(),
             (Kind::Computer, _) => tr!("Use this app?").to_owned(),
@@ -127,8 +132,14 @@ impl Ask {
                 }
             }
         }
-        if kind == Kind::App {
-            what = what.lines().map(of_step).collect::<Vec<_>>().join("\n");
+        match kind {
+            Kind::App => what = what.lines().map(of_step).collect::<Vec<_>>().join("\n"),
+            // The title says it all.
+            Kind::Computer if matches!(&*what, "apps on this phone" | "open windows") => {
+                what.clear();
+            }
+            Kind::Computer => what = what.lines().map(of_use).collect::<Vec<_>>().join("\n"),
+            _ => {}
         }
         let mut reason = details(&request.reason);
         let mut tool = String::new();

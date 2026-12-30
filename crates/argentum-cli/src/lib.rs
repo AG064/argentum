@@ -14,6 +14,8 @@ pub mod local_setup;
 pub mod local_use;
 #[cfg(feature = "extensions")]
 pub mod market;
+#[cfg(feature = "desktop-control")]
+pub use argentum_extensions::sign;
 pub mod onboarding;
 pub mod pairing;
 pub mod pdf_attach;

@@ -43,6 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::desktop::window_process;
 use crate::desktop_run::find_window;
 use crate::desktop_sign::{font, frame, scale_of, Picture};
+use crate::sign::{plain, say, Text};
 
 /// The class of the panel.
 pub const CLASS: PCWSTR = w!("ArgentumComputerUseQuestion");
@@ -336,12 +337,15 @@ struct Layout {
     height: i32,
     scale: f32,
     texts: Vec<(String, RECT, bool, i32, i32)>,
-    buttons: Vec<(Answer, &'static str, RECT)>,
+    buttons: Vec<(Answer, String, RECT)>,
 }
 
 impl Layout {
     fn new(label: &str, steps: &str, scale: f32, room: i32) -> Option<Self> {
-        let (label, steps) = (&plain(label), &plain(steps));
+        // A hidden end of a line is gone before the lines are taken apart.
+        let steps = plain(steps);
+        let steps: Vec<_> = steps.lines().map(|line| say(Text::Line(line))).collect();
+        let (label, steps) = (&plain(label), &steps.join("\n"));
         let px = |value: f32| (value * scale).round() as i32;
         let (width, side) = (px(380.0), px(16.0));
         let inside = width - 2 * side;
@@ -364,61 +368,24 @@ impl Layout {
             y += height + px(gap as f32);
             Some(y)
         };
-        add("May Argentum use this application?", false, 15, 600, 4)?;
+        add(&say(Text::MayUse), false, 15, 600, 4)?;
         add(label, true, 12, 400, 12)?;
-        let button = px(34.0);
         let fits = add_fits(steps, inside, scale, room / 2)?;
         let bottom = if fits {
             add(steps, false, 13, 400, 12)?;
-            add(
-                "For this run: the agent may then use any of your applications until it is done.",
-                true,
-                12,
-                400,
-                12,
-            )?
+            add(&say(Text::WholeRun), true, 12, 400, 12)?
         } else {
-            let count = steps.lines().count();
             add(
-                &format!(
-                    "{count} steps, too long to show here. Open Argentum to read and allow them."
-                ),
+                &say(Text::TooLong(steps.lines().count())),
                 false,
                 13,
                 400,
                 12,
             )?
         };
-        let mut buttons = Vec::new();
-        let mut top = bottom;
-        let mut left = side;
-        let half = (inside - px(8.0)) / 2;
-        let mut place = |answer, name, wide: i32, left: i32, top: i32| {
-            buttons.push((
-                answer,
-                name,
-                RECT {
-                    left,
-                    top,
-                    right: left + wide,
-                    bottom: top + button,
-                },
-            ));
-        };
-        if fits {
-            place(Answer::Allow, "Allow", half, left, top);
-            left += half + px(8.0);
-            place(
-                Answer::AllowRun,
-                "Allow for this run",
-                inside - half - px(8.0),
-                left,
-                top,
-            );
-            top += button + px(8.0);
-        }
-        place(Answer::Refuse, "Don't allow", inside, side, top);
-        let height = top + button + side;
+        let names = [Text::Allow, Text::AllowRun, Text::Refuse].map(say);
+        let (buttons, end) = buttons(names, fits, (side, bottom), inside, scale);
+        let height = end + side;
         (height <= room).then_some(Self {
             width,
             height,
@@ -504,23 +471,62 @@ fn mix(back: u32, front: u32, part: f32) -> u32 {
     })
 }
 
-/// Without the marks that change the order or the look of the text around them.
-fn plain(text: &str) -> String {
-    text.chars()
-        .map(|one| match one {
-            '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FEFF}' => '\u{FFFD}',
-            one => one,
-        })
-        .collect()
-}
-
 fn add_fits(steps: &str, width: i32, scale: f32, room: i32) -> Option<bool> {
     // DrawText takes less text than this at once, so nothing is cut unseen.
     Some(steps.chars().count() <= 4_000 && text_height(steps, width, scale, 13, 400)? <= room)
+}
+
+/// The buttons under the steps, and where they end. A name that is too long for
+/// half of the panel gets all of it, so no answer is ever cut.
+fn buttons(
+    [once, run, refuse]: [String; 3],
+    fits: bool,
+    (left, mut top): (i32, i32),
+    inside: i32,
+    scale: f32,
+) -> (Vec<(Answer, String, RECT)>, i32) {
+    let px = |value: f32| (value * scale).round() as i32;
+    let (high, gap) = (px(34.0), px(8.0));
+    let mut buttons = Vec::new();
+    let mut place = |answer, name, left: i32, wide: i32, top: i32| {
+        buttons.push((
+            answer,
+            name,
+            RECT {
+                left,
+                top,
+                right: left + wide,
+                bottom: top + high,
+            },
+        ));
+    };
+    if fits {
+        let half = (inside - gap) / 2;
+        let short = |name: &String| {
+            name_width(name, scale).is_some_and(|width| width + 2 * px(10.0) <= half)
+        };
+        if short(&once) && short(&run) {
+            let right = left + half + gap;
+            place(Answer::Allow, once, left, half, top);
+            place(Answer::AllowRun, run, right, inside - half - gap, top);
+        } else {
+            place(Answer::Allow, once, left, inside, top);
+            top += high + gap;
+            place(Answer::AllowRun, run, left, inside, top);
+        }
+        top += high + gap;
+    }
+    place(Answer::Refuse, refuse, left, inside, top);
+    (buttons, top + high)
+}
+
+/// How wide the name of a button is.
+fn name_width(name: &str, scale: f32) -> Option<i32> {
+    let picture = Picture::new(1, 1)?;
+    let mut place = RECT::default();
+    let flags = DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX;
+    draw_words(&picture, name, &mut place, (scale, 13, 600), BRIGHT, flags);
+    Some(place.right)
 }
 
 fn text_height(text: &str, width: i32, scale: f32, size: i32, weight: i32) -> Option<i32> {
@@ -678,6 +684,35 @@ mod tests {
             .texts
             .iter()
             .any(|text| text.0.starts_with("32 steps")));
+    }
+
+    #[test]
+    fn long_names_of_answers_are_not_cut() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let inside = (348.0 * scale) as i32;
+            for (names, rows) in [
+                (["Allow once", "Allow in this run", "Deny"], 2),
+                (
+                    [
+                        "Разрешить один раз",
+                        "Разрешить в этом запуске",
+                        "Запретить",
+                    ],
+                    3,
+                ),
+            ] {
+                let names = names.map(str::to_owned);
+                let (buttons, end) = buttons(names, true, (16, 100), inside, scale);
+                let mut tops = buttons.iter().map(|one| one.2.top).collect::<Vec<_>>();
+                tops.dedup();
+                assert_eq!(tops.len(), rows, "{buttons:?}");
+                for (_, name, place) in &buttons {
+                    assert!(name_width(name, scale).unwrap() < place.right - place.left);
+                    assert!(place.left >= 16 && place.right <= 16 + inside);
+                    assert!(place.bottom <= end);
+                }
+            }
+        }
     }
 
     #[test]
