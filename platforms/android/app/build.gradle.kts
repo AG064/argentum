@@ -3,6 +3,7 @@
 
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 val rustDebugJniDir = layout.buildDirectory.dir("generated/rustJniLibs/debug")
@@ -12,6 +13,15 @@ val windowsHostToolchain = rootProject.projectDir.resolve("cmake/windows-host-to
 val canonicalBrandIcon = rootProject.projectDir.resolve("../../assets/brand/argentum-512.png")
 val mainBrandResDir = layout.buildDirectory.dir("generated/brandRes/main")
 val androidTestBrandResDir = layout.buildDirectory.dir("generated/brandRes/androidTest")
+
+// The icons and marks of the window. The phone shows the same ones.
+val screenAssetsDir = layout.buildDirectory.dir("generated/screenAssets")
+val syncScreenAssets by tasks.registering(Sync::class) {
+    from(rootProject.projectDir.resolve("../../crates/argentum-desktop/assets")) {
+        include("icons/**", "brands/**", "logo.png")
+    }
+    into(screenAssetsDir)
+}
 
 val syncMainBrandIcon by tasks.registering(Sync::class) {
     from(canonicalBrandIcon)
@@ -34,6 +44,14 @@ val onDeviceInferenceArgs: Array<String> =
         emptyArray()
     }
 
+// -Psample=true shows samples in place of a project, for pictures and tests of the screens.
+val sampleArgs: Array<String> =
+    if (providers.gradleProperty("sample").orNull == "true") {
+        arrayOf("--features", "sample")
+    } else {
+        emptyArray()
+    }
+
 // Debug builds make both ABIs unless -PdebugAbis names fewer, such as x86_64
 // for the emulator tests.
 val debugAbiArgs: Array<String> =
@@ -41,9 +59,8 @@ val debugAbiArgs: Array<String> =
         .split(",").map { it.trim() }.filter { it.isNotEmpty() }
         .flatMap { listOf("-t", it) }.toTypedArray()
 
-// -PuiTests=true runs the emulator UI tests on the debug APK, which has the
-// debug-only test bridge. Without it, the instrumentation is the on-device
-// inference evidence suite on the evidence build.
+// -PuiTests=true runs the emulator UI tests on the debug APK. Without it, the
+// instrumentation is the on-device inference evidence suite on the evidence build.
 val uiTests = providers.gradleProperty("uiTests").orNull == "true"
 
 val buildRustDebug by tasks.registering(Exec::class) {
@@ -59,7 +76,7 @@ val buildRustDebug by tasks.registering(Exec::class) {
         "-P", "28",
         "-o", rustDebugJniDir.get().asFile.absolutePath,
         "build", "-p", "argentum-android", "--lib", "--locked",
-        *onDeviceInferenceArgs
+        *onDeviceInferenceArgs, *sampleArgs
     )
 }
 
@@ -142,8 +159,10 @@ android {
     sourceSets.getByName("main").res.directories.add(mainBrandResDir.get().asFile.absolutePath)
     sourceSets.getByName("androidTest").res.directories.add(androidTestBrandResDir.get().asFile.absolutePath)
 
+    sourceSets.getByName("main").assets.directories.add(screenAssetsDir.get().asFile.absolutePath)
+
     buildFeatures {
-        aidl = true
+        compose = true
     }
 
     compileOptions {
@@ -156,6 +175,12 @@ android {
             languageVersion = JavaLanguageVersion.of(17)
         }
     }
+}
+
+dependencies {
+    // Layout, touch and text. How things look is our own, so no component library is used.
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.compose.foundation:foundation:1.7.6")
 }
 
 tasks.matching {
@@ -183,7 +208,9 @@ tasks.matching {
 }
 
 tasks.matching {
-    it.name == "preBuild" || it.name.contains("Resources")
+    it.name == "preBuild" || it.name.contains("Resources") || it.name.contains("Assets")
 }.configureEach {
-    dependsOn(syncMainBrandIcon, syncAndroidTestBrandIcon)
+    if (name != syncScreenAssets.name) {
+        dependsOn(syncMainBrandIcon, syncAndroidTestBrandIcon, syncScreenAssets)
+    }
 }

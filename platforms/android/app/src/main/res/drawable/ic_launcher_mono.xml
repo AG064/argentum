@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 AG064 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M53.94,27.32 L70.03,55.9 L60.63,55.9 L54.06,43.8 L34.75,78.68 L26,78.68 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M49.82,58.34 L71.06,58.34 L73.89,63.36 L53.42,63.36 L49.3,70.31 L52.65,73.92 L66.81,73.92 L69.77,70.57 L59.73,70.57 L57.28,66.45 L75.43,66.45 L82,78.68 L73.89,78.68 L71.31,74.31 L68.74,78.68 L48.79,78.68 L42.74,70.7 Z" />
+</vector>

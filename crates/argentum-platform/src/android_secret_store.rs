@@ -91,7 +91,7 @@ impl fmt::Debug for AndroidSecretStore {
 
 impl AndroidSecretStore {
     #[cfg(target_os = "android")]
-    pub fn new(app: android_activity::AndroidApp) -> Self {
+    pub fn new(app: crate::AndroidApp) -> Self {
         Self {
             bridge: Arc::new(JniSecretBridge { app }),
         }
@@ -224,7 +224,7 @@ fn fixed_jni_result<T>(
 
 #[cfg(target_os = "android")]
 struct JniSecretBridge {
-    app: android_activity::AndroidApp,
+    app: crate::AndroidApp,
 }
 
 #[cfg(target_os = "android")]
@@ -233,16 +233,14 @@ impl JniSecretBridge {
         &self,
         callback: impl FnOnce(&mut jni::Env<'_>, &jni::objects::JObject<'_>) -> Result<T, PlatformError>,
     ) -> Result<T, PlatformError> {
-        let vm = unsafe { jni::JavaVM::from_raw(self.app.vm_as_ptr().cast()) };
-        let raw_activity = self.app.activity_as_ptr() as jni::sys::jobject;
-        vm.attach_current_thread(|env| -> jni::errors::Result<Result<T, PlatformError>> {
-            let activity = unsafe {
-                env.as_cast_raw::<jni::refs::Global<jni::objects::JObject<'_>>>(&raw_activity)?
-            };
-            Ok(callback(env, activity.as_ref()))
-        })
-        .map_err(|_| fixed_failure())
-        .and_then(|result| result)
+        self.app
+            .with_bridge(
+                |env, bridge| -> jni::errors::Result<Result<T, PlatformError>> {
+                    Ok(callback(env, bridge))
+                },
+            )
+            .map_err(|_| fixed_failure())
+            .and_then(|result| result)
     }
 }
 

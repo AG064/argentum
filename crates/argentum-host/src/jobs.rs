@@ -49,9 +49,9 @@ use argentum_view::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::Desk;
 use super::market::{Last, Turn};
 use super::voice::{Sounds, Speech};
+use super::{Desk, Opens};
 
 /// The plan that is signed in to with the browser.
 const PLAN: &str = "chatgpt";
@@ -72,6 +72,7 @@ pub struct Tools {
     /// would stay on the screen.
     pub(super) telling: tokio::sync::Mutex<()>,
     pub(super) speech: Arc<dyn Speech>,
+    pub(super) opens: Option<Opens>,
     /// There is one microphone and one voice. Who starts waits for the one before.
     pub(super) ear_free: tokio::sync::Mutex<()>,
     pub(super) mouth_free: tokio::sync::Mutex<()>,
@@ -118,6 +119,7 @@ impl Tools {
             market,
             telling: tokio::sync::Mutex::default(),
             speech,
+            opens: None,
             ear_free: tokio::sync::Mutex::default(),
             mouth_free: tokio::sync::Mutex::default(),
             state: Mutex::default(),
@@ -549,7 +551,13 @@ impl Desk {
             earlier.cancel();
         }
         self.report(Report::SignIn(SignIn::Waiting));
-        let signed_in = auth.sign_in_with_cancellation(false, cancel.clone()).await;
+        let signed_in = match self.tools.opens.clone() {
+            Some(opens) => {
+                auth.sign_in_through(false, cancel.clone(), move |page| opens(page))
+                    .await
+            }
+            None => auth.sign_in_with_cancellation(false, cancel.clone()).await,
+        };
         if cancel.is_cancelled() {
             // It was left, and the window says so already.
             return Ok(());

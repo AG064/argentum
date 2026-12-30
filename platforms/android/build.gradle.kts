@@ -3,4 +3,6 @@
 
 plugins {
     id("com.android.application") version "9.5.3" apply false
+    // The compiler of the screens. Its version is that of the Kotlin in the plugin above.
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10" apply false
 }

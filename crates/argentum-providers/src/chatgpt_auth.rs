@@ -374,6 +374,17 @@ impl ChatGptAuth {
         add_account: bool,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<String, AuthError> {
+        self.sign_in_through(add_account, cancel, |url| open_browser(url).is_ok())
+            .await
+    }
+    /// `open` shows the page in the owner's browser, and says whether it did. A phone
+    /// opens it through its screen. The URL must go nowhere else.
+    pub async fn sign_in_through(
+        &self,
+        add_account: bool,
+        cancel: tokio_util::sync::CancellationToken,
+        open: impl FnOnce(&str) -> bool,
+    ) -> Result<String, AuthError> {
         use std::io::{Read, Write};
         struct CancelOnDrop(tokio_util::sync::CancellationToken);
         impl Drop for CancelOnDrop {
@@ -413,7 +424,9 @@ impl ChatGptAuth {
             .map_err(|_| AuthError::Callback)?
             .port();
         let (mut pending, url) = PendingAuthorization::new(port, &host, returning.as_deref())?;
-        open_browser(url.as_str())?;
+        if !open(url.as_str()) {
+            return Err(AuthError::Transport);
+        }
         let callback=tokio::task::spawn_blocking(move|| {
             let limit=std::time::Instant::now()+std::time::Duration::from_secs(300);
             while std::time::Instant::now()<limit && !cancel.is_cancelled() {

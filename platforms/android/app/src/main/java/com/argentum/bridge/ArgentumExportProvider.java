@@ -17,15 +17,17 @@ import java.io.FileNotFoundException;
 import java.util.regex.Pattern;
 
 /**
- * Serves the latest session export to the app the owner picks in the share
- * sheet. It is not exported: another app can read a file only through the
- * one-time read grant attached to the share intent. It serves only files named
- * like a session export from the app's own cache folder, read only.
+ * Serves the latest chat that was written to a file to the app the owner picks in the
+ * share sheet. It is not exported: another app can read a file only through the
+ * one-time read grant attached to the share intent. It serves only files named like
+ * such a chat from the app's own cache folder, read only.
  */
 public final class ArgentumExportProvider extends ContentProvider {
     static final String MIME_TYPE = "application/json";
     private static final String FOLDER = "session-exports";
-    private static final Pattern NAME = Pattern.compile("argentum-session-[0-9a-f]{8}\\.json");
+    /** Letters, digits and a few signs: nothing that could lead to another folder. */
+    private static final Pattern NAME =
+            Pattern.compile("Argentum[\\p{L}\\p{M}\\p{N} ,_-]{0,80}\\.json");
 
     static String authority(Context context) {
         return context.getPackageName() + ".exports";

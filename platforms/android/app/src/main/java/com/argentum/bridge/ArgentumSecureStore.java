@@ -19,7 +19,8 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-final class ArgentumSecureStore {
+/** Keys and sign-ins, encrypted with a key that Android keeps. */
+public final class ArgentumSecureStore {
     static final int MAX_SECRET_BYTES = 16 * 1024;
     static final byte PAYLOAD_VERSION = 1;
     static final String KEY_ALIAS = "argentum.provider-credentials.v1";
@@ -34,7 +35,7 @@ final class ArgentumSecureStore {
 
     private ArgentumSecureStore() {}
 
-    static byte[] get(Context context, String key) {
+    public static byte[] get(Context context, String key) {
         validateKey(key);
         byte[] encoded = null;
         byte[] payload = null;
@@ -66,7 +67,7 @@ final class ArgentumSecureStore {
         }
     }
 
-    static void set(Context context, String key, byte[] value) {
+    public static void set(Context context, String key, byte[] value) {
         byte[] payload = null;
         byte[] encoded = null;
         try {
@@ -87,7 +88,7 @@ final class ArgentumSecureStore {
         }
     }
 
-    static void delete(Context context, String key) {
+    public static void delete(Context context, String key) {
         validateKey(key);
         try {
             if (!preferences(context).edit().remove(key).commit()) {

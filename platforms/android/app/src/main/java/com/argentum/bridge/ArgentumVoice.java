@@ -49,11 +49,12 @@ public final class ArgentumVoice {
 
     private ArgentumVoice() {}
 
-    public static String call(Activity activity, String what, String text) {
+    /** The activity is there only while the app is on screen. */
+    public static String call(Context app, Activity activity, String what, String text) {
         try {
             switch (what) {
                 case "listen":
-                    return listen(activity);
+                    return activity == null ? "error:failed" : listen(activity);
                 case "heard":
                     synchronized (LOCK) {
                         return heard;
@@ -72,9 +73,9 @@ public final class ArgentumVoice {
                     MAIN.post(ArgentumVoice::closeRecognizer);
                     return "ok";
                 case "voices":
-                    return voices(activity);
+                    return voices(app);
                 case "speak":
-                    return speak(activity, text);
+                    return speak(app, text);
                 case "spoken":
                     synchronized (LOCK) {
                         return spoken;

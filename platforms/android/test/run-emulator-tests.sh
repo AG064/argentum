@@ -34,7 +34,6 @@ adb shell am instrument -w -r \
   | tr -d '\r' | tee "$out/instrumentation.txt" || status=$?
 
 adb logcat -d > "$out/logcat.txt" || true
-adb shell run-as com.argentum cat files/ui-test/state.json > "$out/state.json" 2>/dev/null || true
 adb pull /sdcard/Android/data/com.argentum/files/ui-test-shots "$out/screenshots" > /dev/null 2>&1 || true
 
 if [ "$status" -ne 0 ]; then
