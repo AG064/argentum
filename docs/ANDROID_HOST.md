@@ -1,9 +1,24 @@
 # Argentum on Android
 
-Android runs the same runtime, store, harness and interface as the desktop app.
-Platform code lives in `crates/argentum-android` (activity, insets, back button,
-startup), `crates/argentum-platform` (Android Keystore and app-private storage)
-and `platforms/android` (the Gradle project and Java bridge).
+Android runs the same runtime, store and harness as the desktop app, and its screens
+follow the same rules as the window. They are written in Kotlin with Jetpack Compose.
+
+| Part | What it does |
+| --- | --- |
+| `crates/argentum-view` | What the window and the phone share: chats, settings, the Marketplace, themes and texts |
+| `crates/argentum-phone` | Turns that into finished parts of a phone's screen and takes what was pressed. Tested without a phone |
+| `crates/argentum-android` | Starts the core for the process and passes parts and presses between Rust and Kotlin |
+| `crates/argentum-platform` | Android Keystore and the app's own folder |
+| `platforms/android` | The Gradle project: the screens in Kotlin, and Java for voice, phone use, keys and sharing |
+
+A part of the screen, such as the message box or a page, is a small JSON document with
+every text, icon and button in it. The screens hold no rules of their own: whether
+something may be pressed, what it does and what it is called is decided in Rust. An
+approval is answered in Rust too, and a touch does not count while another application
+covers the screen.
+
+The core outlives the screen. While the agent works, a foreground service with a
+notification keeps the app alive in the background, and it ends with the work.
 
 ## What works
 
@@ -11,13 +26,14 @@ and `platforms/android` (the Gradle project and Java bridge).
   OpenAI compatible server with its address, model and context size.
 - Chat with streamed replies.
 - The keyboard opens only when you tap a field, and the layout moves above it.
-- Rotation keeps the conversation. Landscape uses the wide layout.
-- Settings, provider budgets, and the Tested and Testing provider tabs.
+- Rotation keeps the conversation. A wide screen shows the chats beside the chat.
+- Settings, the Marketplace, themes, widgets, usage and limits.
+- A run goes on while another app is open. A notification says when it needs an answer
+  and when it is done.
 - Force-stopping the app and opening it again. Startup recovers the previous run
   once the database lock shows it has ended. A second running copy is refused.
 
-The app was tested by the maintainer on a Xiaomi 13T Pro with Android 16 and on
-an Android 16 emulator. On-device models are an optional build feature (see
+On-device models are an optional build feature (see
 below) and are not in the release APK.
 
 ## Build
@@ -60,18 +76,17 @@ python ci/pull-request/fake_provider.py --port 18080 --port-file port.txt
 bash platforms/android/test/run-emulator-tests.sh platforms/android/app/build/outputs/apk/debug/app-debug.apk platforms/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk 18080 emulator-results
 ```
 
-The instrumentation checks that the app opens, that first run accepts a server
-on `127.0.0.1`, that Settings opens, that the Back key closes Settings and then
-the drawer without leaving the app, and that a message reaches the fake provider
-and its reply is shown. Back is a real Android key event. The first-run server,
-opening Settings and the drawer, and the message go through the same UI actions
-as their buttons, not through taps, so the tests do not cover touch input or the
-on-screen keyboard. Hardware keyboard shortcuts such as Ctrl+, did not reach the
-app in the emulator when injected, so they are not tested.
+The tests read the screen the way a screen reader does and press what it names, so they
+also show that every control has a name. They check that the app opens, that the first
+start accepts a server on `127.0.0.1`, that Settings opens, that the Back key closes
+Settings and then the list of chats without leaving the app, and that a message reaches
+the fake provider and its reply is shown. The on-screen keyboard is not covered. The app
+has no code for the tests.
 
-Debug builds contain a small test bridge for this. It does nothing unless the
-test creates `files/ui-test/enabled` in the app's private storage. Release builds
-do not contain it.
+### Samples
+
+`-Psample=true` builds an app that shows samples in place of a project, for pictures and
+for looking at the screens. It needs no provider and stores nothing.
 
 ### On-device inference
 
@@ -124,12 +139,10 @@ Argentum works in its own private folder by default. Other apps cannot see it.
 
 To work in a folder other apps can also open, such as one under Documents:
 
-1. Open Settings > Workspace and tap Turn on in Android settings. Android opens
-   the All files access screen for Argentum. Turn it on and come back.
-2. Tap Choose folder and pick a folder under Internal storage, or type its path,
-   such as `/storage/emulated/0/Documents/my-app`.
-3. Tap Open and restart. Argentum shuts down cleanly and opens again in that
-   folder.
+1. Open the list of chats, tap the project at the top and tap Open a project folder.
+   The first time, Argentum asks for All files access and opens Android's screen for it.
+   Turn it on and come back.
+2. Pick a folder in the internal storage. Argentum opens it at once.
 
 With All files access on, Android lets the Argentum app read and change every
 file in Internal storage. The agent itself stays limited to the chosen folder by
@@ -141,9 +154,9 @@ Refused: folders on an SD card or USB drive, Downloads and cloud providers in th
 picker (they have no real path), the whole of Internal storage, and anything
 under `Android/`, where other apps keep their files.
 
-If All files access is turned off later, or the folder is deleted, the next start
-opens the app's own folder and says why. Use Argentum's own folder switches back
-on purpose. Sessions stay with the folder they belong to.
+If All files access is turned off later, or the folder is deleted, Argentum says so and
+offers the list of projects. The app's own folder always works. Chats stay with the
+folder they belong to.
 
 Commands still run as the app's own user with Android's built-in tools. Shared
 storage does not allow running programs from it, so scripts there run as
@@ -160,11 +173,11 @@ controls. It uses the same two tools and the same steps as on Windows.
 
 To turn it on:
 
-1. Open Settings > Workspace, tap Turn on in Android settings under Phone use, and
-   turn on Argentum phone use there. Android calls this a restricted setting for
-   applications from outside a store. If it refuses, open the app info of Argentum,
-   choose Allow restricted settings in the menu, and try again.
-2. Turn on Phone use in the capabilities of Argentum.
+1. Turn on Phone use in the Marketplace.
+2. Tap Open settings there and turn on Argentum phone use in the settings of Android.
+   Android calls this a restricted setting for applications from outside a store. If it
+   refuses, open the app info of Argentum, choose Allow restricted settings in the menu,
+   and try again.
 
 `desktop_look` lists the applications that have an icon. With the name of one, it
 opens that application and reads its controls. `desktop_run` carries out up to 32
@@ -193,8 +206,7 @@ Android side is `ArgentumPhoneUse.java`.
 
 ## Session export
 
-Settings > About > Export this session, or Export in a conversation's actions,
-writes the session as JSON: messages, reasoning, usage, and every stored event.
+Export in the menu of a chat writes it as JSON: messages, reasoning, usage, and every stored event.
 Saved provider keys, provider keys set in the environment, and the device
 identity key are removed by exact value, along with the values of fields named
 like credentials and text shaped like common keys or tokens. If a saved key
@@ -210,8 +222,8 @@ one-time read grant. Nothing leaves the phone until you pick a destination.
 
 1. Enable USB debugging, then `adb install -r <apk>`, or copy the APK to the phone
    and open it.
-2. On first run, pick DeepSeek or MiniMax and paste your key, or pick OpenAI
-   compatible to use a server on your PC.
+2. On the first start, choose a provider and paste your key, or choose your own server to
+   use one on your PC.
 3. For a server on your PC, start it on the network, for example
    `llama-server -m model.gguf --host 0.0.0.0 --port 8080 --ctx-size 32768`, then
    enter `http://<pc-address>:8080/v1`, the model name, and the same context size.

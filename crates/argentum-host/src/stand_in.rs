@@ -261,6 +261,7 @@ pub fn source_with(root: &TempDir, secrets: Arc<Secrets>, silent: Arc<Silent>) -
         data: Some(folder),
         speech: silent,
         remember: Box::new(|_| {}),
+        opens: Arc::new(|_| false),
     })
 }
 

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 AG064 -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/argentum_icon" />
+    <foreground android:drawable="@drawable/ic_launcher_front" />
+    <monochrome android:drawable="@drawable/ic_launcher_mono" />
+</adaptive-icon>

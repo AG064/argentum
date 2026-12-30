@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+#[cfg(target_os = "android")]
+mod android_app;
 #[cfg(any(target_os = "android", test))]
 mod android_authority;
 mod android_secret_store;
@@ -25,6 +27,8 @@ mod authority;
 mod clock;
 mod hardware;
 mod report;
+#[cfg(target_os = "android")]
+pub use android_app::AndroidApp;
 pub use android_secret_store::AndroidSecretStore;
 pub use android_shared_storage::{
     shared_path_from_tree, shared_workspace_at_start, validate_shared_workspace,

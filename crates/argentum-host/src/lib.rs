@@ -92,7 +92,11 @@ pub struct Given {
     pub speech: Arc<dyn Speech>,
     /// Takes the project that was opened, for the next start.
     pub remember: Box<dyn Fn(&Path) + Send>,
+    /// Shows a page in the browser, and says whether it did.
+    pub opens: Opens,
 }
+
+pub type Opens = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 impl Source {
     fn first(&self) -> Result<Option<PathBuf>, String> {
@@ -128,6 +132,14 @@ impl Source {
         match self {
             Self::Own => Arc::new(Computer),
             Self::Given(given) => given.speech.clone(),
+        }
+    }
+
+    /// Nothing for a computer, where the sign-in opens the browser itself.
+    fn opens(&self) -> Option<Opens> {
+        match self {
+            Self::Own => None,
+            Self::Given(given) => Some(given.opens.clone()),
         }
     }
 
@@ -390,7 +402,8 @@ async fn start(
         }
     }
     let speech = source.speech();
-    let tools = Tools::new(&host, secrets, data, market, speech, updated.clone());
+    let mut tools = Tools::new(&host, secrets, data, market, speech, updated.clone());
+    tools.opens = source.opens();
     if let Some(folder) = tools.voice_folder() {
         // What a download that was cut off left behind is of no use.
         let _ = argentum_update::voice::recover(&folder);
@@ -939,6 +952,15 @@ impl Desk {
 pub fn read(raw: &Raw) -> Result<Arc<Loaded>, String> {
     let loaded = match raw {
         Raw::File(path) => load_file(path),
+        Raw::Copy(path) => {
+            let loaded = load_file(path);
+            let _ = std::fs::remove_file(path);
+            if let Some(folder) = path.parent() {
+                // Only when nothing else is in it.
+                let _ = std::fs::remove_dir(folder);
+            }
+            loaded
+        }
         Raw::Picture(bytes) => load_picture(bytes, &raw.name()),
     };
     loaded.map(Arc::new)

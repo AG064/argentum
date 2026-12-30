@@ -29,12 +29,9 @@ pub fn android_app_private_workspace(paths: &AppPaths) -> Result<PathBuf, Platfo
 
 #[cfg(target_os = "android")]
 pub fn android_app_private_workspace_for_app(
-    app: &android_activity::AndroidApp,
+    app: &crate::AndroidApp,
 ) -> Result<ValidatedAndroidAppPaths, PlatformError> {
-    let data_dir = app
-        .internal_data_path()
-        .ok_or(PlatformError::MissingDataDirectory)?;
-    let paths = AppPaths::from_data_dir(data_dir);
+    let paths = AppPaths::from_data_dir(app.files());
     let workspace = android_app_private_workspace_with_all_hooks(
         &paths,
         PrivateRootProvenance::AndroidOs,
@@ -71,6 +68,11 @@ pub struct ValidatedAndroidAppPaths {
 impl ValidatedAndroidAppPaths {
     pub fn into_parts(self) -> (PathBuf, AppPaths) {
         (self.workspace, self.paths)
+    }
+
+    /// The folder that was validated.
+    pub fn workspace(&self) -> &Path {
+        &self.workspace
     }
 
     /// The validated app paths, for reading the shared-storage choice.

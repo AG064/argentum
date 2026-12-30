@@ -7,31 +7,27 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
-import java.util.function.Predicate;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.argentum.ArgentumActivity;
 
 /**
- * Emulator UI tests for the debug APK. The Back key reaches the app through
- * Android's real input path. The app's debug-only test bridge reports what is on screen
- * in files/ui-test/state.json and runs a few button callbacks from
- * files/ui-test/commands, so no test taps at screen coordinates.
+ * Emulator UI tests for the debug APK. They read the screen the way a screen reader
+ * does and press what it names, so they also show that everything has a name. The Back
+ * key goes through Android's real input path. The app knows nothing of the tests.
  *
  * Run with: am instrument -w -r -e fake_endpoint http://127.0.0.1:PORT/v1/
  *   com.argentum.test/com.argentum.uitest.ArgentumUiInstrumentation
@@ -41,10 +37,10 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
     private static final long STEP_TIMEOUT_MS = 20_000;
     private static final long REPLY_TIMEOUT_MS = 120_000;
     private static final String MESSAGE = "Hello from the Argentum emulator test";
+    private static final String REPLY = "Fixture review from the local test provider";
     private static final Pattern ENDPOINT = Pattern.compile("^http://127\\.0\\.0\\.1:[0-9]{2,5}/v1/$");
 
     private Bundle arguments;
-    private File bridge;
     private File shots;
     private final Map<String, String> results = new LinkedHashMap<>();
 
@@ -65,7 +61,7 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
             if (!ENDPOINT.matcher(endpoint).matches()) {
                 throw new TestFailure("setup", "fake_endpoint must be http://127.0.0.1:PORT/v1/");
             }
-            prepareBridge();
+            prepareShots();
             activity = launch();
             openTest();
             firstRun(endpoint);
@@ -83,19 +79,17 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
         for (Map.Entry<String, String> entry : results.entrySet()) {
             report.putString("ARGENTUM_UI_" + entry.getKey(), entry.getValue());
         }
-        report.putString("ARGENTUM_UI_state", readState());
+        report.putString("ARGENTUM_UI_screen", screen());
         finish(code, report);
     }
 
-    private void prepareBridge() throws IOException {
-        File files = getTargetContext().getFilesDir();
-        bridge = new File(files, "ui-test");
-        if (!bridge.isDirectory() && !bridge.mkdirs()) {
-            throw new IOException("cannot create " + bridge);
-        }
-        new File(bridge, "state.json").delete();
-        new File(bridge, "commands").delete();
-        Files.write(new File(bridge, "enabled").toPath(), new byte[0]);
+    private void prepareShots() throws IOException {
+        // The names of controls are in the tree only when they are asked for.
+        android.accessibilityservice.AccessibilityServiceInfo info =
+                getUiAutomation().getServiceInfo();
+        info.flags |= android.accessibilityservice.AccessibilityServiceInfo
+                .FLAG_REPORT_VIEW_IDS;
+        getUiAutomation().setServiceInfo(info);
         File external = getTargetContext().getExternalFilesDir(null);
         shots = new File(external, "ui-test-shots");
         if (!shots.isDirectory() && !shots.mkdirs()) {
@@ -111,57 +105,68 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
         return startActivitySync(intent);
     }
 
-    /** The app opens and draws its interface. */
+    /** The app opens and shows the first start, or the message box. */
     private void openTest() throws Exception {
-        waitFor("open", START_TIMEOUT_MS, state -> state.contains("\"first_run_open\""));
-        SystemClock.sleep(1500);
+        waitFor("open", START_TIMEOUT_MS, () -> isThere("Start in a new folder")
+                || isThere("Message Argentum"));
         screenshot("01-open");
         results.put("open", "pass");
     }
 
-    /** First run: the server page's Continue, then Start. */
+    /** First start: the app's own folder, a server of one's own, the freedom, the look. */
     private void firstRun(String endpoint) throws Exception {
-        String state = readState();
-        if (!state.contains("\"first_run_open\":true")) {
-            results.put("first_run", "skipped");
+        String test = "first_run";
+        if (isThere("Message Argentum")) {
+            results.put(test, "skipped");
             return;
         }
-        command("first_run_server\t" + endpoint + "\tfixture\t32768");
-        waitFor("first_run", STEP_TIMEOUT_MS, s -> !s.contains("\"first_run_stage\":\"provider\"")
-                || s.contains("\"first_run_error\":\"") && !s.contains("\"first_run_error\":\"\""));
-        if (!readState().contains("\"first_run_error\":\"\"")) {
-            throw new TestFailure("first_run", "the server was refused: " + readState());
+        press(test, "Start in a new folder");
+        press(test, "Continue");
+        press(test, "More providers and your own server");
+        press(test, "Your own server");
+        write(test, "Address", endpoint);
+        write(test, "Model", "fixture");
+        screenshot("02-server");
+        press(test, "Add");
+        for (int step = 0; step < 6 && !isThere("Message Argentum"); step++) {
+            waitFor(test, STEP_TIMEOUT_MS, () -> isThere("Continue") || isThere("Start")
+                    || isThere("Message Argentum"));
+            screenshot("03-first-run-" + step);
+            if (isThere("Continue")) {
+                press(test, "Continue");
+            } else if (isThere("Start")) {
+                press(test, "Start");
+            }
+            SystemClock.sleep(600);
         }
-        screenshot("02-first-run");
-        command("first_run_finish");
-        waitFor("first_run", STEP_TIMEOUT_MS, s -> s.contains("\"first_run_open\":false"));
-        results.put("first_run", "pass");
+        waitFor(test, STEP_TIMEOUT_MS, () -> isThere("Message Argentum"));
+        results.put(test, "pass");
     }
 
-    /** The Settings button's action opens Settings. */
+    /** The settings open from the drawer. */
     private void settingsTest() throws Exception {
-        command("open_settings");
-        waitFor("settings", STEP_TIMEOUT_MS, s -> s.contains("\"settings_open\":true"));
-        SystemClock.sleep(800);
-        screenshot("03-settings");
+        press("settings", "Chats");
+        press("settings", "Settings");
+        waitFor("settings", STEP_TIMEOUT_MS, () -> isThere("General") && isThere("Back"));
+        SystemClock.sleep(600);
+        screenshot("04-settings");
         results.put("settings", "pass");
     }
 
-    /** Back closes Settings, then the drawer, and the app stays open. */
+    /** Back closes the settings, then the drawer, and the app stays open. */
     private void backTest(Activity activity) throws Exception {
         pressBack(activity);
-        waitFor("back", STEP_TIMEOUT_MS, s -> s.contains("\"settings_open\":false"));
-        command("open_drawer");
-        waitFor("back", STEP_TIMEOUT_MS, s -> s.contains("\"drawer_open\":true"));
-        screenshot("04-drawer");
+        waitFor("back", STEP_TIMEOUT_MS, () -> isThere("Message Argentum") && !isThere("General"));
+        press("back", "Chats");
+        waitFor("back", STEP_TIMEOUT_MS, () -> isThere("Marketplace"));
+        SystemClock.sleep(400);
+        screenshot("05-drawer");
         pressBack(activity);
-        waitFor("back", STEP_TIMEOUT_MS, s -> s.contains("\"drawer_open\":false")
-                && s.contains("\"back_layer_open\":false"));
+        waitFor("back", STEP_TIMEOUT_MS, () -> !isThere("Marketplace"));
         SystemClock.sleep(1000);
         if (activity.isFinishing() || activity.isDestroyed()) {
-            throw new TestFailure("back", "Back left the app while a panel was open");
+            throw new TestFailure("back", "Back left the app while something was open");
         }
-        screenshot("05-after-back");
         results.put("back", "pass");
     }
 
@@ -223,55 +228,151 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
 
     /** A message reaches the local fake server and its reply is shown. */
     private void messageTest() throws Exception {
-        int before = messageCount(readState());
-        command("submit\t" + MESSAGE);
-        waitFor("message", REPLY_TIMEOUT_MS, s -> messageCount(s) >= before + 2
-                && s.contains("\"running\":false")
-                && s.contains("Fixture review from the local test provider"));
+        write("message", "Message Argentum", MESSAGE);
+        press("message", "Send");
+        waitFor("message", REPLY_TIMEOUT_MS, () -> isThere(REPLY) && !isThere("Stop"));
         SystemClock.sleep(800);
         screenshot("06-reply");
         results.put("message", "pass");
     }
 
-    private void command(String line) throws IOException {
-        File commands = new File(bridge, "commands");
-        List<String> lines = new ArrayList<>();
-        if (commands.isFile()) {
-            lines.addAll(Files.readAllLines(commands.toPath(), StandardCharsets.UTF_8));
-        }
-        lines.add(line);
-        File partial = new File(bridge, "commands.partial");
-        Files.write(partial.toPath(), (String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
-        if (!partial.renameTo(commands)) {
-            throw new IOException("cannot write the command");
-        }
+    private interface Look {
+        boolean test();
     }
 
-    private String readState() {
-        try {
-            return new String(Files.readAllBytes(new File(bridge, "state.json").toPath()),
-                    StandardCharsets.UTF_8);
-        } catch (IOException | RuntimeException missing) {
-            return "";
-        }
+    private static boolean says(AccessibilityNodeInfo node, String name) {
+        CharSequence about = node.getContentDescription();
+        CharSequence text = node.getText();
+        return about != null && about.toString().contains(name)
+                || text != null && text.toString().contains(name);
     }
 
-    private void waitFor(String test, long timeoutMs, Predicate<String> condition)
-            throws TestFailure {
-        long deadline = SystemClock.uptimeMillis() + timeoutMs;
+    private static boolean is(AccessibilityNodeInfo node, String name) {
+        CharSequence about = node.getContentDescription();
+        CharSequence text = node.getText();
+        return about != null && about.toString().equals(name)
+                || text != null && text.toString().equals(name);
+    }
+
+    /** The control with exactly this name, or one that says it among other words. */
+    private AccessibilityNodeInfo find(String name) {
+        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        if (root == null) {
+            return null;
+        }
+        AccessibilityNodeInfo exact = find(root, name, true);
+        return exact != null ? exact : find(root, name, false);
+    }
+
+    private static AccessibilityNodeInfo find(
+            AccessibilityNodeInfo node, String name, boolean exact) {
+        if (node.isVisibleToUser() && (exact ? is(node, name) : says(node, name))) {
+            return node;
+        }
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo child = node.getChild(index);
+            AccessibilityNodeInfo found = child == null ? null : find(child, name, exact);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private boolean isThere(String name) {
+        return find(name) != null;
+    }
+
+    /** Presses what has this name, or what it stands on. */
+    private void press(String test, String name) throws Exception {
+        waitFor(test, STEP_TIMEOUT_MS, () -> isThere(name));
+        long deadline = SystemClock.uptimeMillis() + STEP_TIMEOUT_MS;
         while (SystemClock.uptimeMillis() < deadline) {
-            if (condition.test(readState())) {
+            AccessibilityNodeInfo node = find(name);
+            while (node != null && !(node.isClickable() && node.isEnabled())) {
+                node = node.getParent();
+            }
+            if (node != null && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                SystemClock.sleep(500);
                 return;
             }
             SystemClock.sleep(200);
         }
         screenshot("failed-" + test);
-        throw new TestFailure(test, "timed out; state: " + readState());
+        throw new TestFailure(test, "cannot press " + name + "; screen: " + screen());
     }
 
-    private static int messageCount(String state) {
-        Matcher matcher = Pattern.compile("\"message_count\":([0-9]+)").matcher(state);
-        return matcher.find() ? Integer.parseInt(matcher.group(1)) : -1;
+    private void write(String test, String name, String text) throws Exception {
+        waitFor(test, STEP_TIMEOUT_MS, () -> field(name) != null);
+        AccessibilityNodeInfo field = field(name);
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        Bundle value = new Bundle();
+        value.putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, value)) {
+            screenshot("failed-" + test);
+            throw new TestFailure(test, "cannot write into " + name);
+        }
+        SystemClock.sleep(500);
+    }
+
+    private AccessibilityNodeInfo field(String name) {
+        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        return root == null ? null : field(root, name);
+    }
+
+    private static AccessibilityNodeInfo field(AccessibilityNodeInfo node, String name) {
+        if (node.isEditable() && says(node, name)) {
+            return node;
+        }
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo child = node.getChild(index);
+            AccessibilityNodeInfo found = child == null ? null : field(child, name);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    /** What a screen reader would find, for a failure message. */
+    private String screen() {
+        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        if (root == null) {
+            return "nothing";
+        }
+        StringBuilder all = new StringBuilder();
+        list(root, all);
+        return all.length() > 4000 ? all.substring(0, 4000) : all.toString();
+    }
+
+    private static void list(AccessibilityNodeInfo node, StringBuilder all) {
+        CharSequence name = node.getContentDescription() != null
+                ? node.getContentDescription() : node.getText();
+        if (name != null && name.length() > 0) {
+            Rect place = new Rect();
+            node.getBoundsInScreen(place);
+            all.append(name).append(node.isClickable() ? " (button) " : " ")
+                    .append(place.toShortString()).append(" | ");
+        }
+        for (int index = 0; index < node.getChildCount(); index++) {
+            AccessibilityNodeInfo child = node.getChild(index);
+            if (child != null) {
+                list(child, all);
+            }
+        }
+    }
+
+    private void waitFor(String test, long timeoutMs, Look condition) throws TestFailure {
+        long deadline = SystemClock.uptimeMillis() + timeoutMs;
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (condition.test()) {
+                return;
+            }
+            SystemClock.sleep(200);
+        }
+        screenshot("failed-" + test);
+        throw new TestFailure(test, "timed out; screen: " + screen());
     }
 
     private void screenshot(String name) {

@@ -3,10 +3,8 @@
 
 package com.argentum.bridge;
 
-import android.app.Activity;
-import android.content.ClipData;
 import android.content.ContentResolver;
-import android.content.Intent;
+import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
@@ -17,85 +15,43 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
- * Attach files to a message. Opens the system document picker, which grants
- * Argentum read access only to the files the owner chooses. Each chosen file
- * is copied once, bounded, into Argentum's private cache with its own name, and
- * Rust reads it from there and deletes it. No grant is kept.
+ * Files for a message. The pickers of Android grant read access only to what the owner
+ * chooses. Each file is copied once, with a limit, into Argentum's private cache with
+ * its own name, and Rust reads it from there and deletes it. No grant is kept.
  */
 public final class ArgentumFilePicker {
-    static final int REQUEST_FILES = 4109;
-    /** One file over this is skipped. Rust applies the same limits again. */
+    public static final int MAX_FILES = 8;
+    /** One file over this is refused. Rust applies the same limits again. */
     private static final long MAX_FILE_BYTES = 5L * 1024 * 1024;
-    private static final int MAX_FILES = 8;
     private static final String CACHE_DIRECTORY = "attach";
-
-    private static final Object LOCK = new Object();
-    private static String pickedFiles;
+    private static final AtomicInteger NEXT = new AtomicInteger();
 
     private ArgentumFilePicker() {}
 
-    /** Opens the picker. Files left from an earlier pick are removed first. */
-    public static boolean requestFiles(Activity activity) {
-        File directory = new File(activity.getCacheDir(), CACHE_DIRECTORY);
-        deleteTree(directory);
-        synchronized (LOCK) {
-            pickedFiles = null;
-        }
-        try {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("*/*");
-            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-            activity.startActivityForResult(intent, REQUEST_FILES);
-            return true;
-        } catch (RuntimeException exception) {
-            return false;
-        }
-    }
-
-    /** Handles only this class's own request. Other results return false. */
-    public static boolean onActivityResult(
-            Activity activity, int requestCode, int resultCode, Intent data) {
-        if (requestCode != REQUEST_FILES) {
-            return false;
-        }
-        final List<Uri> uris = new ArrayList<>();
-        if (resultCode == Activity.RESULT_OK && data != null) {
-            ClipData clip = data.getClipData();
-            if (clip != null) {
-                for (int index = 0; index < clip.getItemCount() && uris.size() < MAX_FILES; index++) {
-                    uris.add(clip.getItemAt(index).getUri());
-                }
-            } else if (data.getData() != null) {
-                uris.add(data.getData());
+    /** Copies the files on a thread of its own and hands over where they are. */
+    public static void copy(Context context, List<Uri> chosen, Consumer<List<String>> done) {
+        ContentResolver resolver = context.getContentResolver();
+        File directory = new File(context.getCacheDir(), CACHE_DIRECTORY);
+        List<Uri> uris = chosen.subList(0, Math.min(chosen.size(), MAX_FILES));
+        new Thread(() -> {
+            // Folders are left when a file was not read, for example after a crash.
+            if (NEXT.get() == 0) {
+                deleteTree(directory);
             }
-        }
-        if (uris.isEmpty()) {
-            synchronized (LOCK) {
-                pickedFiles = "cancel";
-            }
-            return true;
-        }
-        final ContentResolver resolver = activity.getContentResolver();
-        final File directory = new File(activity.getCacheDir(), CACHE_DIRECTORY);
-        Thread copier = new Thread(() -> {
-            StringBuilder result = new StringBuilder("ok");
-            int slot = 0;
+            List<String> copied = new ArrayList<>();
             for (Uri uri : uris) {
-                File copied = copyOne(resolver, uri, new File(directory, Integer.toString(slot)));
-                if (copied != null) {
-                    result.append('\n').append(copied.getAbsolutePath());
+                File slot = new File(directory, Integer.toString(NEXT.incrementAndGet()));
+                File file = copyOne(resolver, uri, slot);
+                if (file != null) {
+                    copied.add(file.getAbsolutePath());
                 }
-                slot++;
             }
-            synchronized (LOCK) {
-                pickedFiles = result.toString();
-            }
-        }, "argentum-file-copy");
-        copier.start();
-        return true;
+            done.accept(copied);
+        }, "argentum-file-copy").start();
     }
 
     private static File copyOne(ContentResolver resolver, Uri uri, File slot) {
@@ -148,18 +104,6 @@ public final class ArgentumFilePicker {
             name = "file";
         }
         return name.length() > 120 ? name.substring(0, 120) : name;
-    }
-
-    /**
-     * Returns and clears the last result: null while none is waiting,
-     * "cancel", or "ok" followed by one copied file path per line.
-     */
-    public static String takePickedFiles() {
-        synchronized (LOCK) {
-            String result = pickedFiles;
-            pickedFiles = null;
-            return result;
-        }
     }
 
     private static void deleteTree(File file) {

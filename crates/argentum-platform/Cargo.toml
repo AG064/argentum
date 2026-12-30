@@ -45,7 +45,6 @@ windows-sys = { version = "0.61.2", features = [
 windows = { workspace = true, features = ["Win32_Graphics_Dxgi"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-android-activity.workspace = true
 jni.workspace = true
 
 [dev-dependencies]

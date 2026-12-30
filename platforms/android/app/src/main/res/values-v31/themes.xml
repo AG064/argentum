@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 AG064 -->
+<resources>
+    <style name="Theme.Argentum" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/argentum_canvas</item>
+        <item name="android:colorAccent">#D2202E</item>
+        <item name="android:windowSplashScreenBackground">@color/argentum_canvas</item>
+    </style>
+</resources>

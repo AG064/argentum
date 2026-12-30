@@ -1,27 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-pub mod insets;
-pub mod jni_bridge;
+//! What stands between the phone's core and the app in Kotlin.
+//!
+//! The app starts the core once for its process and draws what it is told. Work goes on
+//! while no screen is there.
+
+// The texts: `tr!`.
+#[macro_use]
+extern crate argentum_view;
+
+pub mod folders;
 
 #[cfg(target_os = "android")]
-mod host;
-
+mod bridge;
 #[cfg(target_os = "android")]
-mod file_picker;
+mod core;
 #[cfg(target_os = "android")]
-mod phone_use;
-#[cfg(target_os = "android")]
-mod shared_storage;
-#[cfg(target_os = "android")]
-mod voice;
+mod log;
+#[cfg(all(target_os = "android", feature = "sample"))]
+mod sample;
 
 #[cfg(all(target_os = "android", feature = "android-inference-test-hook"))]
 mod inference_test_hook;
-
-// Debug builds only: the release APK has no test bridge.
-#[cfg(all(target_os = "android", debug_assertions))]
-mod ui_test_bridge;
-
-#[cfg(target_os = "android")]
-pub use host::android_main;

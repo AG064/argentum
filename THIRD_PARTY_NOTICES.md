@@ -49,6 +49,7 @@ text of its own repository where the package has only the MIT license.
 | Playwright 1.64.0 in `extensions/browser` | Apache-2.0; installed separately for the optional browser adapter, not bundled in any package |
 | Optional Qwen3.5-0.8B GGUF offers | Apache-2.0 model terms; source/revision/hash/size metadata is embedded in the bounded offers; no model bytes packaged |
 | Android llama-cpp-2 / llama-cpp-sys-2 0.1.156 | MIT OR Apache-2.0 crates with vendored upstream source; target-specific Android module, not CLI runtime payload |
+| Jetpack Compose 1.7.6, Activity 1.9.3 and the AndroidX and Kotlin libraries they need | Apache-2.0; the screens of the Android app are made with them, so they are in the APK |
 | Gradle 9.1.0 wrapper | Apache-2.0; retained wrapper source/JAR and pinned distribution checksum under platforms/android; not CLI runtime payload |
 | Public ring signing-test DER fixture | Deliberately public test key, never a user credential; provenance is in crates/argentum-providers/tests/fixtures/chatgpt/README.md |
 
