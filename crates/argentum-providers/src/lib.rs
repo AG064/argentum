@@ -3600,7 +3600,7 @@ impl ProviderRegistry {
             return sidecar_protocol::account_request(profile, budget, request);
         }
         if profile.id == "chatgpt" {
-            return chatgpt::ChatGptProvider::account_request(profile, budget, request);
+            return chatgpt::ChatGptProvider::count_request(profile, budget, request);
         }
         account_chat_request(profile, budget, request)
     }
@@ -9444,9 +9444,9 @@ Connection: close
             request.model = model.into();
             request.output_limit = budget.requested_output_tokens;
             request.prompt = "what is in this picture?".into();
-            let account = |request: &ModelRequest| {
+            let count = |request: &ModelRequest| {
                 if id == "chatgpt" {
-                    chatgpt::ChatGptProvider::account_request(&profile, &budget, request)
+                    chatgpt::ChatGptProvider::count_request(&profile, &budget, request)
                 } else if kind == ProviderKind::Anthropic {
                     anthropic::prepare_messages_wire(&profile, &budget, request, None)
                         .map(|(_, accounting)| accounting)
@@ -9456,9 +9456,9 @@ Connection: close
                 }
                 .unwrap_or_else(|error| panic!("{id}: {error}"))
             };
-            let plain = account(&request);
+            let plain = count(&request);
             request.prompt_images = vec![large_picture(), large_picture()];
-            let with = account(&request);
+            let with = count(&request);
             assert!(with.fits, "{id}: {}", with.accounted_input);
             let more = with.accounted_input - plain.accounted_input;
             assert!((8_536..8_800).contains(&more), "{id}: {more}");
