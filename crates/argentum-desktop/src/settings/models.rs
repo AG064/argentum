@@ -148,7 +148,7 @@ impl Settings {
         let id = SharedString::from(profile.id.clone());
         self.opens(
             Some(provider_icon(&profile.endpoint, profile.kind)),
-            profile.label.clone().into(),
+            say::provider(profile).into(),
             state,
             cx,
             move |this, window, cx| this.show_provider(id.clone(), window, cx),
@@ -276,7 +276,7 @@ impl Settings {
             let provider = id.to_string();
             sections.push(self.asks(
                 Question {
-                    title: tr!("Remove {label}?", label = profile.label).into(),
+                    title: tr!("Remove {label}?", label = say::provider(&profile)).into(),
                     command: None,
                     facts: Vec::new(),
                     text: if self.known.wants_key(&id) {
@@ -337,7 +337,7 @@ impl Settings {
                 .justify_end()
                 .child(self.quiet(
                     "remove provider",
-                    tr!("Remove {label}", label = profile.label),
+                    tr!("Remove {label}", label = say::provider(&profile)),
                     cx,
                     move |this, _, cx| {
                         this.asked = Some(Asked::RemoveProvider(gone.clone()));

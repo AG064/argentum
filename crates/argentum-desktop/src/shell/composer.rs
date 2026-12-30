@@ -542,15 +542,14 @@ impl Shell {
                         .px(px(9.))
                         .border_t_1()
                         .border_color(look.line)
+                        // Long words of another language go under the name.
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_color(look.text_2)
-                                .child(tr!("Thinking")),
-                        )
+                        .justify_between()
+                        .gap_x(px(10.))
+                        .gap_y(look.space(6.))
+                        .child(div().text_color(look.text_2).child(tr!("Thinking")))
                         .child(segments(
                             "level",
                             &labels,

@@ -138,7 +138,7 @@ impl Phone {
         paper
             .open(
                 format!("provider:{id}"),
-                &profile.label,
+                say::provider(profile),
                 state,
                 move |phone| phone.show_provider(&id),
             )
@@ -161,7 +161,7 @@ impl Phone {
 
     fn provider(&self, id: &str, layer: &Layer) -> Option<Paper> {
         let profile = self.known.profile(id)?;
-        let mut paper = Paper::new("settings:provider", &profile.label);
+        let mut paper = Paper::new("settings:provider", say::provider(profile));
         if id == PLAN || self.known.wants_key(id) {
             self.account_row(&mut paper, id);
         }
@@ -196,7 +196,7 @@ impl Phone {
         }
         self.models_of(&mut paper, id, layer);
         self.month_of(&mut paper, id);
-        let (gone, label) = (id.to_owned(), profile.label.clone());
+        let (gone, label) = (id.to_owned(), say::provider(profile));
         paper
             .section("")
             .open("remove", tr!("Remove {label}", label), "", move |phone| {

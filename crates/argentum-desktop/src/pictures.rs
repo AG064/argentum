@@ -586,6 +586,14 @@ fn box_models(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     shell.show_open(Open::Models, window, cx);
 }
 
+fn box_models_big(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let settings = shell.settings().clone();
+    settings.update(cx, |settings, cx| {
+        settings.choose_amount("look.text-size", 140, cx)
+    });
+    box_models(shell, window, cx);
+}
+
 fn box_plan_models(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     planned(shell, window, cx);
     shell.show_open(Open::Models, window, cx);
@@ -1858,6 +1866,13 @@ const SCENES: &[Scene] = &[
     scene("box-written", "argentum", 1.25, (1100., 660.), box_written),
     scene("box-works", "argentum", 1.25, (1100., 660.), box_works),
     scene("box-models", "argentum", 1.25, (1100., 660.), box_models),
+    scene(
+        "box-models-big-text",
+        "silver",
+        1.,
+        (900., 760.),
+        box_models_big,
+    ),
     scene(
         "box-models-light",
         "silver",

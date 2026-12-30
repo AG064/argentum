@@ -53,7 +53,7 @@ impl Desk {
 impl Turn {
     /// What the run does now, for whoever does not look at it.
     pub fn at_work(&self) -> String {
-        let thinks = || tr!("Thinking").to_owned();
+        let thinks = || tr!(in "now", "Thinking").to_owned();
         let Some((_, step)) = self.steps().last() else {
             return thinks();
         };

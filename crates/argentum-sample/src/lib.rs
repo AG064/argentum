@@ -432,7 +432,7 @@ impl Stage {
         let mut stage = Self::new(look);
         stage.chats.clear();
         stage.elsewhere.clear();
-        stage.profiles = vec![profile(HERE, "This computer", "", true)];
+        stage.profiles = vec![profile(HERE, "llama.cpp", "", true)];
         stage.kept.never_used();
         stage
     }
@@ -1053,12 +1053,8 @@ impl Stage {
         if only || !here.is_empty() {
             let first = here.first().map_or("", |(id, _)| id.as_str());
             let model = used.as_deref().unwrap_or(first);
-            self.profiles.push(profile(
-                HERE,
-                "This computer",
-                model,
-                only || used.is_some(),
-            ));
+            self.profiles
+                .push(profile(HERE, "llama.cpp", model, only || used.is_some()));
         }
         self.here = here;
         vec![

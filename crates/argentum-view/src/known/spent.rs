@@ -202,7 +202,7 @@ impl Known {
                 return None;
             }
             Some(Account {
-                name: profile.label.clone(),
+                name: crate::say::provider(profile),
                 windows: report.windows,
                 balance: report.balance,
                 trouble: Some(trouble.clone()).filter(|why| !why.is_empty()),

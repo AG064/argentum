@@ -37,6 +37,7 @@ use argentum_view::{
     jobs::{Job, Report, SignIn, Start},
     known::Known,
     market::Shelf,
+    say,
     settings::{Book, By, Hit, Place, Value, Width, search},
 };
 use gpui::{
@@ -529,6 +530,11 @@ impl Settings {
     #[cfg(any(test, feature = "pictures"))]
     pub fn choose_word(&mut self, id: &'static str, word: &str, cx: &mut Context<Self>) {
         self.set(id, Value::is(word), cx);
+    }
+
+    #[cfg(feature = "pictures")]
+    pub fn choose_amount(&mut self, id: &'static str, amount: i64, cx: &mut Context<Self>) {
+        self.set(id, Value::Amount(Some(amount)), cx);
     }
 
     #[cfg(test)]
@@ -1133,7 +1139,7 @@ impl Settings {
             Place::Provider => self
                 .known
                 .profile(&self.provider)
-                .map_or_else(|| tr!("Provider").into(), |one| one.label.clone().into()),
+                .map_or_else(|| tr!("Provider").into(), |one| say::provider(one).into()),
             place => place.label().into(),
         }
     }
@@ -1175,7 +1181,7 @@ impl Settings {
     fn found(&self, text: &str, cx: &mut Context<Self>) -> (SharedString, Vec<AnyElement>) {
         let mut pages = Vec::new();
         for profile in &self.known.profiles {
-            let name = profile.label.to_lowercase();
+            let name = say::provider(profile).to_lowercase();
             if name.starts_with(&text.trim().to_lowercase()) {
                 pages.push(self.provider_row(profile, cx));
             }

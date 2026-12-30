@@ -128,11 +128,11 @@ impl Item {
         if self.own {
             format!("{}, {}", self.kind.one(), inside(&self.publisher))
         } else {
-            tr!(
-                "{kind} by {publisher}",
-                kind = self.kind.one(),
-                publisher = listed(&self.publisher)
-            )
+            let publisher = match self.publisher.split_once(", packed by ") {
+                Some((maker, packer)) => tr!("{maker}, packed by {packer}", maker, packer),
+                None => listed(&self.publisher).into_owned(),
+            };
+            tr!("{kind} by {publisher}", kind = self.kind.one(), publisher)
         }
     }
 

@@ -8,6 +8,7 @@ use argentum_view::{
     desk::News,
     first::{First, Folder, Step},
     known::Known,
+    say,
     settings::Place,
 };
 
@@ -118,7 +119,10 @@ impl Phone {
         let answers = self.known.can_answer();
         if let Some(profile) = self.known.selected().filter(|_| answers) {
             paper.section("");
-            self.marked(paper.fact(&profile.label, tr!("Connected")), &profile.id);
+            self.marked(
+                paper.fact(say::provider(profile), tr!("Connected")),
+                &profile.id,
+            );
             self.setting_by(paper, "models.chat");
             if !self.first_more {
                 paper.open("others", tr!("Connect another"), "", |phone| {

@@ -561,6 +561,25 @@ fn every_text_is_in_every_language() {
 }
 
 #[test]
+fn the_engine_here_goes_by_where_it_runs() {
+    let mut profile = argentum_domain::ProviderProfile {
+        id: "llama-cpp".into(),
+        label: "llama.cpp".into(),
+        kind: argentum_domain::ProviderKind::LocalLlamaCpp,
+        endpoint: "local://llama-cpp/".into(),
+        model: String::new(),
+        selected: true,
+    };
+    speak_here(Some(Language::German));
+    let here = provider(&profile);
+    profile.kind = argentum_domain::ProviderKind::OpenAiCompatible;
+    let elsewhere = provider(&profile);
+    speak_here(None);
+    assert_eq!(here, "Dieser Computer");
+    assert_eq!(elsewhere, "llama.cpp");
+}
+
+#[test]
 fn amounts_and_days_read_well() {
     assert_eq!(tokens(812), "812");
     assert_eq!(tokens(41_600), "42 thousand");

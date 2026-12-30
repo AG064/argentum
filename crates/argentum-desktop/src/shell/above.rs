@@ -6,6 +6,7 @@
 
 use argentum_view::{
     desk::Note, domain::DEFAULT_PROVIDER_ID, first::for_this_computer, jobs::Start, market::size,
+    say,
 };
 
 use super::*;
@@ -209,7 +210,7 @@ impl Shell {
             (text, act) = if missing {
                 let provider = profile.id.clone().into();
                 (
-                    tr!("{name} has no key", name = profile.label),
+                    tr!("{name} has no key", name = say::provider(profile)),
                     Some((tr!("Add the key"), Lack::Key(provider))),
                 )
             } else {
