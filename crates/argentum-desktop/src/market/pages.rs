@@ -84,7 +84,7 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
     let look = theme(cx);
     let theirs = colors_of(item);
     let round = look.round(12.);
-    let entry = |mark: &'static str, label: &'static str, chosen: bool| {
+    let entry = |mark: Option<&'static str>, label: &'static str, chosen: bool| {
         div()
             .h(px(30.))
             .px(px(9.))
@@ -98,7 +98,7 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
                 entry.mr(px(-9.)).rounded_r(px(0.)).bg(theirs.sheet())
             })
             .text_color(if chosen { theirs.text } else { theirs.text_2 })
-            .child(icon_at(mark, px(14.), theirs.text_2))
+            .children(mark.map(|mark| icon_at(mark, px(14.), theirs.text_2)))
             .child(label)
     };
     let side = div()
@@ -117,19 +117,14 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
                 .shadow(theirs.standing()),
             false => side,
         })
-        .child(entry("square-pen", tr!("New chat"), false))
-        .child(entry("boxes", tr!("Marketplace"), false))
+        .child(entry(Some("square-pen"), tr!("New chat"), false))
         .child(
-            div()
-                .pt(px(12.))
-                .pb(px(4.))
-                .px(px(9.))
-                .text_size(px(11.5))
-                .text_color(theirs.text_3)
-                .child(tr!("Today")),
+            entry(Some("folder"), "argentum", false)
+                .mt(px(6.))
+                .text_color(theirs.text),
         )
-        .child(entry("message-circle", tr!("Slow import"), true))
-        .child(entry("message-circle", tr!("Release notes"), false));
+        .child(entry(None, tr!("Slow import"), true))
+        .child(entry(None, tr!("Release notes"), false));
     let talk = div()
         .flex_1()
         .min_w_0()

@@ -230,7 +230,7 @@ fn one_line_says_the_figure_first() {
         in_short(&[text.clone(), reading.parts[0].clone()]),
         "Passed: 41"
     );
-    assert_eq!(in_short(&[text.clone()]), "Two are left");
+    assert_eq!(in_short(std::slice::from_ref(&text)), "Two are left");
     let figure = |label: &str, value: &str| DrawnPart::Value {
         label: label.into(),
         value: value.into(),
