@@ -538,6 +538,10 @@ partial file is removed, and nothing is counted as installed. A failed or cancel
 download can simply be run again. Exit codes: `0` done, `1` failed, `2` not confirmed,
 `130` cancelled.
 
+While a local model is loaded, `argentum chat` shows at the bottom how much RAM it uses,
+such as `5.2 GB in RAM`. `/model` unloads it, and so does leaving Argentum. See
+[Local model add-on](LOCAL_MODEL_ADDON.md#while-a-model-is-loaded).
+
 ## JSON errors
 
 When a command that accepts `--json` fails, it prints exactly one JSON object on standard

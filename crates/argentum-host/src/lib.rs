@@ -17,6 +17,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc::RecvTimeoutError,
     },
     task::Poll,
     thread::JoinHandle,
@@ -164,6 +165,8 @@ pub struct Host {
     /// Gone once the host has to end.
     open: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    /// Closed once all work is over.
+    over: std::sync::mpsc::Receiver<()>,
     /// Whether another version was put in place while this one ran.
     updated: Arc<AtomicBool>,
 }
@@ -203,9 +206,11 @@ impl Host {
         let failed = to_window.clone();
         let updated = Arc::new(AtomicBool::new(false));
         let newer = updated.clone();
+        let (works, over) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("argentum-host".into())
             .spawn(move || {
+                let _works = works;
                 let runtime = tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .thread_name("argentum-work")
@@ -224,6 +229,7 @@ impl Host {
             orders,
             open: Some(open),
             thread: thread.ok(),
+            over,
             updated,
         };
         (host, news)
@@ -243,6 +249,12 @@ impl Host {
     fn stop(&mut self) {
         self.open = None;
         if let Some(thread) = self.thread.take() {
+            // Nothing is sent. The other end goes when the work is over.
+            let over = self.over.recv_timeout(LONGEST);
+            if matches!(over, Err(RecvTimeoutError::Timeout)) {
+                eprintln!("Something did not end in time. It ends with the program.");
+                return;
+            }
             let _ = thread.join();
         }
     }
@@ -253,6 +265,10 @@ impl Drop for Host {
         self.stop();
     }
 }
+
+/// The longest that closing takes. What did not end by then ends with the program: the
+/// window is gone, and nobody could see that something still works or takes memory.
+const LONGEST: Duration = Duration::from_secs(60);
 
 /// How long closing waits for changes that are not stored yet.
 const LAST: Duration = Duration::from_secs(3);
@@ -464,6 +480,7 @@ async fn work(
     });
     let mut tasks = JoinSet::new();
     tasks.spawn(desk.clone().tell_access());
+    tasks.spawn(desk.clone().tell_memory());
     let (lane, mut line) = unbounded_channel::<InLine>();
     let next = {
         // What depends on order goes through one lane.

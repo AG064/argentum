@@ -19,6 +19,7 @@ use std::{
 use argentum_cli::{
     CommandHost, DEFAULT_PROVIDER_ID, InProcessClient,
     local_hub::{HUB_TOKEN_KEY, hub_token},
+    local_memory::MemoryWatch,
     local_setup,
     local_use::{
         LocalModelFile, SuggestedStart, delete_model_files, local_model_files, set_projector,
@@ -235,6 +236,18 @@ impl Desk {
         let signed_in = apart(move || Ok(local.chatgpt_auth().is_ok_and(|auth| auth.configured())));
         if signed_in.await == Ok(true) {
             self.has_access(PLAN, true);
+        }
+    }
+
+    /// Says which local model is in memory, and how much it takes, as long as the project
+    /// is open.
+    pub(super) async fn tell_memory(self: Arc<Self>) {
+        let mut watch = MemoryWatch::new(self.local.clone());
+        loop {
+            tokio::select! {
+                () = self.tools.closing.cancelled() => return,
+                now = watch.next() => self.report(Report::InMemory(now)),
+            }
         }
     }
 

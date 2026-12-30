@@ -5,6 +5,7 @@
 //! full the context is, after the numbers of the status bar for who wants them. Each number
 //! opens the place that tells more about it.
 
+use argentum_view::market::size;
 use argentum_view::panel::{Tab, short, total};
 use argentum_view::say;
 
@@ -114,8 +115,9 @@ impl Shell {
         let on = |item: &str| self.in_bar(&format!("bar.{item}"), cx);
         let [context, cost, limits, cached] = items.map(on);
         let widgets = self.widget_numbers(&look, cx);
+        let memory = self.memory_number(cx);
         if !(context || cost || limits || cached) {
-            return widgets;
+            return memory.into_iter().chain(widgets).collect();
         }
         let known = self.settings.read(cx).known();
         let prices = known.usage_settings();
@@ -188,7 +190,26 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        row.extend(memory);
         row.extend(widgets);
         row
+    }
+
+    /// How much a local model takes. It opens what tells more, at the message box.
+    fn memory_number(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.is_shown(BAR, cx) {
+            return None;
+        }
+        let (now, about) = self.in_memory(cx)?;
+        let words = match now.bytes {
+            _ if now.loading => tr!("Loading a model").to_owned(),
+            Some(bytes) => tr!("{amount} in RAM", amount = size(bytes)),
+            None => tr!("Model in RAM").to_owned(),
+        };
+        let number = self.number("bar memory", words, about, cx);
+        let number = number.on_click(cx.listener(|this, _, window, cx| {
+            this.toggle(Open::Memory, window, cx);
+        }));
+        Some(number.into_any_element())
     }
 }

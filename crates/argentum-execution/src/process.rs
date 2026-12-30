@@ -1454,6 +1454,21 @@ impl ManagedProcess {
             .map_err(ProcessError::Wait)
     }
 
+    /// How much of the computer's memory the process takes now, in bytes, where the
+    /// system says so.
+    pub fn memory_used(&self) -> Option<u64> {
+        #[cfg(windows)]
+        {
+            let current = process_start_identity(self.process_id).ok()?;
+            if current != self.process_started_at {
+                return None;
+            }
+            resident_bytes(self.process_id)
+        }
+        #[cfg(not(windows))]
+        None
+    }
+
     pub fn loopback_listeners(&self) -> Result<Vec<LoopbackListener>, ProcessError> {
         let current_identity =
             process_start_identity(self.process_id).map_err(ProcessError::ListenerOwnership)?;
@@ -1899,6 +1914,28 @@ fn process_start_identity(process_id: u32) -> Result<u64, std::io::Error> {
         return Err(error_value);
     }
     Ok((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+}
+
+/// The part of the computer's memory a process takes now.
+#[cfg(windows)]
+fn resident_bytes(process_id: u32) -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    // SAFETY: requested access is read-only process metadata for the supplied process ID.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+    if process.is_null() {
+        return None;
+    }
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    let size = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS>()).ok()?;
+    counters.cb = size;
+    // SAFETY: `counters` is an initialized writable record of `size` bytes and `process` is live.
+    let read = unsafe { K32GetProcessMemoryInfo(process, &mut counters, size) };
+    close_windows_handle(process).ok()?;
+    (read != 0).then(|| u64::try_from(counters.WorkingSetSize).ok())?
 }
 
 /// The start time of the process in clock ticks since boot, field 22 of
@@ -4061,6 +4098,100 @@ mod tests {
             .terminate_and_wait(Duration::from_millis(100))
             .await
             .expect("managed termination");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn managed_process_tells_how_much_memory_it_takes() {
+        let _process_fixture_guard = process_fixture_lock().lock().await;
+        let workspace = workspace();
+        let process = ManagedProcess::spawn(
+            powershell_spec("Start-Sleep -Seconds 30", workspace.path()),
+            managed_limits(),
+        )
+        .await
+        .expect("managed process");
+        let mut used = 0;
+        for _ in 0..200 {
+            used = process.memory_used().expect("the memory of a live process");
+            if used > 4 * 1024 * 1024 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(used > 4 * 1024 * 1024, "{used} bytes");
+        process
+            .terminate_and_wait(Duration::from_millis(100))
+            .await
+            .expect("managed termination");
+    }
+
+    /// The part of the owner in the test below.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn owner_that_is_killed_while_its_process_runs() {
+        let Ok(marker) = std::env::var("ARGENTUM_TEST_OWNER_MARKER") else {
+            return;
+        };
+        let workspace = workspace();
+        let process = ManagedProcess::spawn(
+            powershell_spec("Start-Sleep -Seconds 120", workspace.path()),
+            managed_limits(),
+        )
+        .await
+        .expect("managed process");
+        let ready = format!("{} {}", process.id(), process.process_started_at());
+        let unfinished = format!("{marker}.part");
+        fs::write(&unfinished, ready).expect("marker");
+        fs::rename(&unfinished, &marker).expect("marker in place");
+        tokio::time::sleep(Duration::from_secs(120)).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_managed_process_ends_when_its_owner_is_killed() {
+        let _process_fixture_guard = process_fixture_lock().lock().await;
+        let workspace = workspace();
+        let marker = workspace.path().join("owner-ready.txt");
+        let mut owner = std::process::Command::new(std::env::current_exe().expect("this program"))
+            .args([
+                "--exact",
+                "process::tests::owner_that_is_killed_while_its_process_runs",
+                "--nocapture",
+            ])
+            .env("ARGENTUM_TEST_OWNER_MARKER", &marker)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("owner");
+        for _ in 0..800 {
+            if marker.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let ready = fs::read_to_string(&marker);
+        let numbers = ready.as_deref().ok().and_then(|ready| {
+            let (id, started) = ready.split_once(' ')?;
+            Some((id.parse::<u32>().ok()?, started.parse::<u64>().ok()?))
+        });
+        let alive = |(id, started): (u32, u64)| {
+            super::process_start_identity(id).is_ok_and(|now| now == started)
+        };
+        let ran = numbers.is_some_and(alive);
+        // As a crash or the task manager would end it: without any cleaning up.
+        owner.kill().expect("end the owner");
+        owner.wait().expect("the owner ended");
+        let numbers = numbers.expect("the process of the owner");
+        assert!(ran, "the process ran while its owner did");
+        for _ in 0..400 {
+            if !alive(numbers) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the process outlived its owner");
     }
 
     #[cfg(windows)]

@@ -357,6 +357,8 @@ pub struct TuiState {
     go_profile: Option<String>,
     /// The windows as one short line, and whether any refuses requests.
     go_usage: Option<(String, bool)>,
+    /// The local model that takes memory now, whatever model answers.
+    in_memory: Option<argentum_view::jobs::InMemory>,
     /// The account balance as one short amount, "$12.40", for DeepSeek and
     /// OpenRouter.
     usage_balance: Option<String>,
@@ -456,6 +458,7 @@ impl TuiState {
             context_use: None,
             go_profile: None,
             go_usage: None,
+            in_memory: None,
             usage_balance: None,
             go_usage_wanted: false,
             sources_usage: None,
@@ -3421,6 +3424,7 @@ where
     let frame_period = tokio::time::Duration::from_millis(33);
     let mut progress_clock = tokio::time::interval(Duration::from_millis(250));
     progress_clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut memory = crate::local_memory::MemoryWatch::new(local.clone());
     let mut dirty = false;
     let mut next_frame = tokio::time::Instant::now() + frame_period;
     // The first read of the limit windows, if a Go profile is selected.
@@ -3487,6 +3491,10 @@ where
                 }
                 if drives_queue {dispatch_ready(state, local, command_tasks);}
                 dirty = true;
+            }
+            now = memory.next() => {
+                dirty |= state.in_memory != now;
+                state.in_memory = now;
             }
             heard = state.speaking.heard.recv() => {
                 if let Some(heard) = heard {
@@ -4591,6 +4599,37 @@ mod tests {
         assert_eq!(state.served_model, None);
         assert_eq!(state.model_name, "DeepSeek-V4-Pro");
     }
+    #[test]
+    fn the_footer_says_which_local_model_takes_memory() {
+        let mut state = TuiState::new(PathBuf::from("C:\\work"), true);
+        state.model = "Qwen3-8B-Q4_K_M.gguf".into();
+        let footer = |state: &TuiState, width| {
+            let frame = screen::frame(state, width, 24);
+            frame.rows.last().cloned().unwrap_or_default()
+        };
+        assert!(!footer(&state, 100).contains("RAM"));
+        let mut now = argentum_view::jobs::InMemory {
+            model: state.model.clone(),
+            loading: true,
+            bytes: None,
+        };
+        state.in_memory = Some(now.clone());
+        assert!(footer(&state, 100).contains(" loading into RAM"));
+        now.loading = false;
+        now.bytes = Some(5_200_000_000);
+        state.in_memory = Some(now);
+        assert!(footer(&state, 100).contains(" 5.2 GB in RAM"));
+        // It stays loaded when another model answers, and then it has a name.
+        state.model = "claude-sonnet-5-6".into();
+        let named = footer(&state, 100);
+        assert!(named.contains("Qwen3 8B 5.2 GB in RAM"), "{named}");
+        let narrow = footer(&state, 48);
+        assert!(
+            narrow.contains("5.2 GB in RAM") && !narrow.contains("Qwen3"),
+            "{narrow}"
+        );
+    }
+
     #[test]
     fn the_footer_shows_the_go_limit_windows_for_an_opencode_go_profile() {
         use argentum_domain::{UsageReport, UsageWindow, UsageWindowKind};

@@ -23,7 +23,7 @@ use argentum_security::{
 };
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 use tokio_util::sync::CancellationToken;
 
 use crate::runtime_bundles::{
@@ -281,7 +281,7 @@ struct LocalRuntimeTestControlInner {
     provider_calls: std::sync::atomic::AtomicUsize,
     launches: std::sync::atomic::AtomicUsize,
     stop_attempts: std::sync::atomic::AtomicUsize,
-    fail_next_stop: std::sync::atomic::AtomicBool,
+    failing_stops: std::sync::atomic::AtomicUsize,
     lifecycle_events: Option<Arc<std::sync::Mutex<Vec<&'static str>>>>,
 }
 
@@ -326,10 +326,11 @@ impl LocalRuntimeTestControl {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// One more of the next attempts to stop fails.
     pub fn fail_next_stop(&self) {
         self.inner
-            .fail_next_stop
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+            .failing_stops
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -438,6 +439,14 @@ impl LeaseVerifier for TestSupportLeaseVerifier {
         }
         Ok(())
     }
+
+    async fn memory_used(&self) -> Result<Option<u64>, ProviderError> {
+        if self.active.load(std::sync::atomic::Ordering::SeqCst) {
+            Ok(Some(5_153_960_755))
+        } else {
+            Err(ProviderError::LocalRuntimeLeaseStale)
+        }
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -458,8 +467,13 @@ impl RuntimeInstance for TestSupportRuntimeInstance {
         if self
             .control
             .inner
-            .fail_next_stop
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            .failing_stops
+            .fetch_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |left| left.checked_sub(1),
+            )
+            .is_ok()
         {
             return Err(ProviderError::LocalRuntimeLaunchFailed {
                 stage: "test-support-teardown",
@@ -623,7 +637,7 @@ fn local_runtime_test_fixture_with_events(
             provider_calls: std::sync::atomic::AtomicUsize::new(0),
             launches: std::sync::atomic::AtomicUsize::new(0),
             stop_attempts: std::sync::atomic::AtomicUsize::new(0),
-            fail_next_stop: std::sync::atomic::AtomicBool::new(false),
+            failing_stops: std::sync::atomic::AtomicUsize::new(0),
             lifecycle_events,
         }),
     };
@@ -800,6 +814,19 @@ impl std::fmt::Debug for SidecarLease {
 #[async_trait]
 trait LeaseVerifier: Send + Sync {
     async fn verify(&self, lease: &SidecarLease) -> Result<(), ProviderError>;
+
+    /// How much memory the process takes, where that is known. An error says that the
+    /// process is gone.
+    async fn memory_used(&self) -> Result<Option<u64>, ProviderError>;
+}
+
+/// The local model that is in the memory of this computer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LocalModelInMemory {
+    #[default]
+    Nothing,
+    Loading(String),
+    Loaded(String),
 }
 
 pub struct LocalRuntimeClient {
@@ -1048,6 +1075,21 @@ pub struct LocalRuntimeModule {
     authority_owner: Arc<PlatformAuthorityBroker>,
     launcher: Arc<dyn LocalRuntimeLauncher>,
     state: Mutex<LocalRuntimeState>,
+    in_memory: watch::Sender<LocalModelInMemory>,
+}
+
+/// Says that nothing is loaded when a start ends before its model is there.
+struct Filling<'a> {
+    module: &'a LocalRuntimeModule,
+    done: bool,
+}
+
+impl Drop for Filling<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.module.tell(LocalModelInMemory::Nothing);
+        }
+    }
 }
 
 impl std::fmt::Debug for LocalRuntimeModule {
@@ -1096,6 +1138,39 @@ impl LocalRuntimeModule {
                 mounted: None,
                 active: None,
             }),
+            in_memory: watch::Sender::default(),
+        }
+    }
+
+    /// The model that is in memory, and every change of it.
+    pub fn in_memory(&self) -> watch::Receiver<LocalModelInMemory> {
+        self.in_memory.subscribe()
+    }
+
+    fn tell(&self, now: LocalModelInMemory) {
+        self.in_memory.send_if_modified(|was| {
+            let changed = *was != now;
+            *was = now;
+            changed
+        });
+    }
+
+    /// How much memory the loaded model takes now, in bytes. Where its process ended by
+    /// itself nothing is loaded any more, and that is told too.
+    pub async fn memory_used(&self) -> Option<u64> {
+        let active = self.state.try_lock().ok()?.active.clone()?;
+        match active.verifier.memory_used().await {
+            Ok(used) => used,
+            Err(_) => {
+                self.in_memory.send_if_modified(|now| {
+                    let gone = *now == LocalModelInMemory::Loaded(active.model.clone());
+                    if gone {
+                        *now = LocalModelInMemory::Nothing;
+                    }
+                    gone
+                });
+                None
+            }
         }
     }
 
@@ -1190,6 +1265,7 @@ impl LocalRuntimeModule {
         }
         if state.mounted.is_some() {
             unmount_runtime(&mut state, &cancellation).await?;
+            self.tell(LocalModelInMemory::Nothing);
             authority.ensure_activation()?;
         }
         if cancellation.is_cancelled() {
@@ -1208,6 +1284,11 @@ impl LocalRuntimeModule {
         let mount_cancellation = cancellation.clone();
         let mount_authority = authority.clone();
         authority.ensure_activation()?;
+        self.tell(LocalModelInMemory::Loading(prepared.plan.model.clone()));
+        let mut filling = Filling {
+            module: self,
+            done: false,
+        };
         let mounted = state
             .kernel
             .mount(
@@ -1263,28 +1344,32 @@ impl LocalRuntimeModule {
                         detail: error_value.to_string(),
                     })
             })?;
-        authority.ensure_activation()?;
-        let client = client_cell
-            .lock()
-            .map_err(|_| ProviderError::LocalRuntimeLifecycleFailed)?
-            .take()
-            .ok_or(ProviderError::LocalRuntimeLifecycleFailed)?;
-        if client.lease.generation() != mounted.module().mount_generation() {
-            let binding = state.kernel.binding();
-            let _ = state
-                .kernel
-                .unmount(
-                    binding,
-                    mounted.module(),
-                    mounted.disposer(),
-                    &CancellationToken::new(),
-                )
-                .await;
-            return Err(ProviderError::LocalRuntimeLifecycleFailed);
-        }
-        authority.ensure_activation()?;
-        state.active = Some(Arc::clone(&client));
+        let generation = mounted.module().mount_generation();
+        // From here on the process runs. It is kept in reach, so that whatever comes next
+        // can end it.
         state.mounted = Some(mounted);
+        let client = authority.ensure_activation().and_then(|()| {
+            client_cell
+                .lock()
+                .map_err(|_| ProviderError::LocalRuntimeLifecycleFailed)?
+                .take()
+                .filter(|client| client.lease.generation() == generation)
+                .ok_or(ProviderError::LocalRuntimeLifecycleFailed)
+        });
+        let client = match client {
+            Ok(client) => client,
+            Err(error_value) => {
+                let stopped = unmount_runtime(&mut state, &CancellationToken::new()).await;
+                if stopped.is_err() {
+                    // It is still there, and the next stop tries again.
+                    filling.done = true;
+                }
+                return Err(error_value);
+            }
+        };
+        state.active = Some(Arc::clone(&client));
+        filling.done = true;
+        self.tell(LocalModelInMemory::Loaded(client.model.clone()));
         Ok(client)
     }
 
@@ -1349,7 +1434,9 @@ impl LocalRuntimeModule {
             state.active = None;
             return Ok(());
         }
-        unmount_runtime(&mut state, &cancellation).await
+        unmount_runtime(&mut state, &cancellation).await?;
+        self.tell(LocalModelInMemory::Nothing);
+        Ok(())
     }
 
     pub async fn lifecycle_snapshot(&self) -> LifecycleSnapshot {
@@ -2012,6 +2099,17 @@ impl LeaseVerifier for ProductionLeaseVerifier {
                 .map_err(|_| ProviderError::LocalRuntimeLeaseStale)?;
         }
         Ok(())
+    }
+
+    async fn memory_used(&self) -> Result<Option<u64>, ProviderError> {
+        let mut process = self.process.lock().await;
+        let process = process
+            .as_mut()
+            .ok_or(ProviderError::LocalRuntimeLeaseStale)?;
+        if process.has_exited().unwrap_or(true) {
+            return Err(ProviderError::LocalRuntimeLeaseStale);
+        }
+        Ok(process.memory_used())
     }
 }
 
@@ -3294,6 +3392,60 @@ two
     }
 
     #[tokio::test]
+    async fn the_model_in_memory_is_told_until_it_is_gone() {
+        use LocalModelInMemory::{Loaded, Loading, Nothing};
+        let authority = TestRuntimeAuthority::new().await;
+        let launcher = Arc::new(FakeLauncher::new());
+        let module = Arc::new(fake_module(
+            Arc::clone(&launcher),
+            Arc::clone(&authority.broker),
+        ));
+        let mut told = module.in_memory();
+        assert_eq!(*told.borrow_and_update(), Nothing);
+        assert_eq!(module.memory_used().await, None);
+
+        let profile = local_profile("first.gguf");
+        let follows = tokio::spawn({
+            let mut told = module.in_memory();
+            async move {
+                let now = told.wait_for(|now| *now != Nothing).await;
+                now.expect("the module").clone()
+            }
+        });
+        tokio::task::yield_now().await;
+        let prepared = module.prepare(&profile).await.unwrap();
+        let approval = authority.approval(prepared.plan());
+        module
+            .activate(prepared, Some(approval), CancellationToken::new())
+            .await
+            .unwrap();
+        let first = follows.await.unwrap();
+        assert!([Loading("first.gguf".into()), Loaded("first.gguf".into())].contains(&first));
+        assert_eq!(*told.borrow_and_update(), Loaded("first.gguf".into()));
+        assert_eq!(module.memory_used().await, Some(1_000));
+
+        // A model that was not stopped is still there, and says so.
+        launcher.fail_next_stop.store(true, Ordering::SeqCst);
+        assert!(module.shutdown(CancellationToken::new()).await.is_err());
+        assert_eq!(*told.borrow_and_update(), Loaded("first.gguf".into()));
+        module.shutdown(CancellationToken::new()).await.unwrap();
+        assert_eq!(*told.borrow_and_update(), Nothing);
+
+        // A process that ended by itself takes no memory any more.
+        let prepared = module.prepare(&profile).await.unwrap();
+        let approval = authority.approval(prepared.plan());
+        module
+            .activate(prepared, Some(approval), CancellationToken::new())
+            .await
+            .unwrap();
+        let identity = launcher.latest_identity.lock().unwrap().clone().unwrap();
+        identity.active.store(false, Ordering::SeqCst);
+        assert_eq!(module.memory_used().await, None);
+        assert_eq!(*told.borrow_and_update(), Nothing);
+        module.shutdown(CancellationToken::new()).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn context_variants_require_new_approval_for_same_model_and_retire_old_lease() {
         let authority = TestRuntimeAuthority::new().await;
         let launcher = Arc::new(FakeLauncher::new());
@@ -3712,6 +3864,14 @@ two
             }
             if self.identity.active.load(Ordering::SeqCst) {
                 Ok(())
+            } else {
+                Err(ProviderError::LocalRuntimeLeaseStale)
+            }
+        }
+
+        async fn memory_used(&self) -> Result<Option<u64>, ProviderError> {
+            if self.identity.active.load(Ordering::SeqCst) {
+                Ok(Some(1_000))
             } else {
                 Err(ProviderError::LocalRuntimeLeaseStale)
             }

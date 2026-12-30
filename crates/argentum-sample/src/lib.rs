@@ -453,6 +453,7 @@ impl Stage {
             script.insert(0, at_once(self.workspace(None)));
         }
         script.extend(self.kept.start().into_iter().map(at_once));
+        script.push((0, News::Report(self.kept.in_memory())));
         script.push((0, self.folders()));
         script.push((0, News::Ready));
         script

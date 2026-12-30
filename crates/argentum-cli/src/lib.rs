@@ -10,6 +10,7 @@ mod desktop_question;
 #[cfg(feature = "extensions")]
 pub mod extension_folder;
 pub mod local_hub;
+pub mod local_memory;
 pub mod local_setup;
 pub mod local_use;
 #[cfg(feature = "extensions")]
@@ -1269,10 +1270,24 @@ impl CommandHost {
     pub async fn shutdown(&mut self) -> Result<(), HostError> {
         #[cfg(all(windows, feature = "desktop-control"))]
         self.questions.take();
+        // A local model takes gigabytes of memory, so it goes first. It is gone then also
+        // when something below takes long. What did not stop here is stopped once more with
+        // the rest, which says so when that fails too.
+        let _ = self.runtime.request_shutdown();
+        let _ = self.unload_local_model().await;
         self.runtime.shutdown().await?;
         self.approval_responder.take();
         if let Some(owner) = self.store_owner.as_mut() {
             owner.retire()?;
+        }
+        Ok(())
+    }
+
+    async fn unload_local_model(&self) -> Result<(), HostError> {
+        if let Some(module) = &self.local_runtime {
+            module
+                .shutdown(tokio_util::sync::CancellationToken::new())
+                .await?;
         }
         Ok(())
     }
@@ -2505,6 +2520,17 @@ impl LocalCommandHandle {
             return Err(argentum_providers::ProviderError::LocalRuntimeLeaseStale.into());
         };
         Ok(module.measure_speed(cancellation).await?)
+    }
+    /// The local model that is in memory, and every change of it. Nothing where Argentum
+    /// runs no models itself.
+    pub fn local_model_in_memory(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<argentum_providers::LocalModelInMemory>> {
+        Some(self.local_runtime.as_ref()?.in_memory())
+    }
+    /// How much memory it takes now, in bytes.
+    pub async fn local_model_memory(&self) -> Option<u64> {
+        self.local_runtime.as_ref()?.memory_used().await
     }
     pub async fn unload_local_model(&self) -> Result<(), HostError> {
         if let Some(module) = &self.local_runtime {
@@ -4319,6 +4345,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn closing_takes_the_local_model_out_of_memory() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let (mut host, control) = composed_host_with_fake_local_runtime(workspace.path()).await;
+        let mut memory = local_memory::MemoryWatch::new(host.local_handle());
+        assert_eq!(memory.next().await, None);
+        let prepared = host
+            .prepare_local_runtime("first.gguf")
+            .await
+            .expect("prepared fake runtime");
+        let approval = host
+            .local_handle()
+            .approve_local_runtime(prepared.plan())
+            .expect("host approval");
+        host.activate_local_runtime(prepared, approval)
+            .await
+            .expect("host activation");
+        assert_eq!(
+            memory.next().await,
+            Some(argentum_view::jobs::InMemory {
+                model: "first.gguf".into(),
+                loading: false,
+                bytes: Some(5_100_000_000),
+            })
+        );
+
+        host.shutdown().await.expect("host shutdown");
+
+        assert_eq!(control.stop_attempt_count(), 1);
+        assert_eq!(memory.next().await, None);
+    }
+
+    #[tokio::test]
     async fn active_composed_host_retires_real_provider_before_platform_bridge_release() {
         let workspace = tempfile::tempdir().expect("workspace");
         let (mut host, control, events, release_calls) =
@@ -4487,11 +4545,13 @@ mod tests {
             .await
             .expect("host activation");
         assert_eq!(control.launch_count(), 1);
+        // Closing tries twice.
+        control.fail_next_stop();
         control.fail_next_stop();
 
         assert!(host.shutdown().await.is_err());
         assert_eq!(control.launch_count(), 1);
-        assert_eq!(control.stop_attempt_count(), 1);
+        assert_eq!(control.stop_attempt_count(), 2);
         assert_eq!(
             host.local_authority
                 .as_ref()
@@ -4504,7 +4564,7 @@ mod tests {
 
         host.shutdown().await.expect("same-owner shutdown retry");
         assert_eq!(control.launch_count(), 1);
-        assert_eq!(control.stop_attempt_count(), 2);
+        assert_eq!(control.stop_attempt_count(), 3);
         assert!(host
             .harness_lifecycle_snapshot()
             .await

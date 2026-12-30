@@ -464,6 +464,15 @@ pub struct ModelFacts {
     pub files: Vec<ModelFile>,
 }
 
+/// The local model that is in the memory of this computer, or on its way there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InMemory {
+    pub model: String,
+    pub loading: bool,
+    /// How much memory it takes, where that is known.
+    pub bytes: Option<u64>,
+}
+
 /// Where the start of a local model stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Start {
@@ -545,6 +554,7 @@ pub enum Report {
     /// The fine tuning of local models, as it is stored.
     Local(BTreeMap<String, String>),
     Engine(Engine),
+    InMemory(Option<InMemory>),
     Start(Start),
     Speed(Speed),
     SignIn(SignIn),
