@@ -38,8 +38,10 @@ Useful commands inside chat:
 | `/attach PATH...` | Attaches files to your next message. Ctrl+V or Alt+V attaches copied files and pictures |
 | `/detach [N]` | Removes all attachments, or number N |
 | `/stop` or Esc | Cancels the run and waits for its work to finish |
-| `/compact` | Summarizes the session to free context |
-| `/compact at 70` | Compacts sessions in this project at 70 percent of the context window |
+| `/compact` | Summarizes older messages. Words after it say what to keep in detail |
+| `/compact to 2`, `/compact from 2` | Summarizes what stands before your second last message, or that message and all after it |
+| `/compact undo` | The model reads the messages of the last summary again |
+| `/compact at 70`, `/compact model 60` | Summarizes at 70 percent of the context in this project, or at 60 with the model in use |
 | `/changes` | Reviews recorded changes and verification |
 
 When the agent needs approval, the terminal asks.
