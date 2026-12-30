@@ -894,6 +894,21 @@ pub fn check_widgets(list: &[KeptWidget]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a name is read after its value, as in "2 waiting for review".
+pub fn goes_on(name: &str) -> bool {
+    name.trim().chars().next().is_some_and(char::is_lowercase)
+}
+
+/// A figure with what it is about: "Failed: 2" or "2 waiting for review".
+pub fn figure_text(name: &str, value: &str) -> String {
+    let (name, value) = (name.trim(), value.trim());
+    match (name, value) {
+        ("", only) | (only, "") => only.to_owned(),
+        _ if goes_on(name) => format!("{value} {name}"),
+        _ => format!("{name}: {value}"),
+    }
+}
+
 /// The parts as text, for a terminal and for the agent.
 pub fn widget_text(parts: &[DrawnPart]) -> String {
     let mut lines = Vec::new();
@@ -906,7 +921,7 @@ pub fn widget_text(parts: &[DrawnPart]) -> String {
                 } else {
                     format!("  {note}")
                 };
-                lines.push(format!("{label}: {value}{note}"));
+                lines.push(format!("{}{note}", figure_text(label, value)));
             }
             DrawnPart::Progress {
                 label,

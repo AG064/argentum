@@ -25,13 +25,24 @@ pub fn icon_button(
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let theme = theme(cx);
     let label = label.into();
+    icon_button_that(id, name, label.clone(), tip(label), cx)
+}
+
+/// The same, where more than its name stands beside the pointer.
+pub fn icon_button_that(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    says: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = theme(cx);
     let (hover, pressed, focus) = (theme.hover, theme.pressed, theme.accent_ink);
     div()
         .id(id)
         .role(Role::Button)
-        .named(label.clone())
+        .named(label)
         .tab_index(0)
         .flex_none()
         .flex()
@@ -43,8 +54,30 @@ pub fn icon_button(
         .hover(move |style| style.bg(hover))
         .active(move |style| style.bg(pressed))
         .focus_visible(move |style| style.border_1().border_color(focus))
-        .tooltip(tip(label))
+        .tooltip(says)
         .child(icon_alone(name, px(16.), theme.text_2))
+}
+
+/// How round the place is where a chat flows into the page.
+pub const FLOW: f32 = 10.;
+
+/// The small curve between the page and what flows into it, in the color of the page. It
+/// is hollow toward one side: up or down, and left or right.
+pub fn flow(up: bool, left: bool, look: &Theme) -> Div {
+    let round = look.round(FLOW);
+    // The inner edge of a thick border is such a curve. The rest of it is cut off.
+    let near = -round;
+    let far = -round * 2.;
+    div().absolute().size(round).overflow_hidden().child(
+        div()
+            .absolute()
+            .top(if up { far } else { near })
+            .left(if left { far } else { near })
+            .size(round * 4.)
+            .rounded(round * 2.)
+            .border(round)
+            .border_color(look.sheet()),
+    )
 }
 
 /// A quiet button inside a bar: an icon, a word, and an arrow when it opens a list.

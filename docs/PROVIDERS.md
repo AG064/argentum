@@ -221,7 +221,7 @@ with a label that is always visible under it: 5h, Wk and Mo. A ring fills as the
 used, turns to the warning color from 80% and to the danger color when the window refuses
 requests. Hover over a ring, or tap it on a touch screen, to see the exact numbers for every
 window, for example "Weekly: 18% used, resets in 4d 3h". Clicking with a mouse opens the Usage
-tab. The rings sit beside Settings at the foot of the sidebar. When the sidebar is hidden they
+tab. The rings sit at the foot of the sidebar. When the sidebar is hidden they
 move to the status bar, if the status bar is on. They appear whenever the selected provider
 reports windows, there is no setting for them, and nothing shows for a provider that does not.
 The terminal chat shows the same windows in its footer, for example `5h 42% · wk 18% · mo 6%`,

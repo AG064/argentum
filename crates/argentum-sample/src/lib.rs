@@ -28,8 +28,8 @@ use argentum_view::{
         AppCommand, AppEvent, ApprovalRequest, ApprovalScope, Capability, ConversationMessage,
         ConversationMessageStatus, ConversationRole, ConversationSnapshot, FileChangeKind,
         FileChangeOrigin, FileChangeRecord, GitFileStatus, GitStatusSnapshot, GitViewState,
-        MessageId, ModelUsage, Project, ProviderCatalogSource, ProviderKind, ProviderModel,
-        ProviderProfile, RunId, SessionArchiveFilter, SessionId, SessionListRow,
+        MessageId, ModelUsage, Project, ProjectChats, ProviderCatalogSource, ProviderKind,
+        ProviderModel, ProviderProfile, RunId, SessionArchiveFilter, SessionId, SessionListRow,
         SessionListSnapshot, SessionSummary, Sha256Digest, SkillSummaryView, Task, TaskId,
         TaskLifecycle, ThinkingMode, ToolResultState, ToolTrace, UiChangeSource, UiPreferences,
         UnifiedDiffSnapshot, WorkspaceSnapshot,
@@ -194,6 +194,18 @@ struct Chat {
 }
 
 impl Chat {
+    fn summary(&self, now: OffsetDateTime) -> SessionSummary {
+        SessionSummary {
+            id: self.id,
+            title: self.title.clone(),
+            created_at: now - self.age,
+            updated_at: now - self.age,
+            pinned: self.pinned,
+            archived: self.archived,
+            files_changed: 0,
+        }
+    }
+
     fn new(title: &str, age: Duration, pinned: bool) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -228,6 +240,8 @@ pub struct Stage {
     now: OffsetDateTime,
     project: Project,
     chats: Vec<Chat>,
+    /// The folders that are not open, with their chats.
+    elsewhere: Vec<(String, Vec<Chat>)>,
     diffs: HashMap<Uuid, (&'static str, &'static str)>,
     outputs: HashMap<Uuid, &'static str>,
     profiles: Vec<ProviderProfile>,
@@ -312,6 +326,7 @@ impl Stage {
                 created_at: now,
             },
             chats,
+            elsewhere: Vec::new(),
             diffs: HashMap::new(),
             outputs: HashMap::new(),
             profiles: vec![
@@ -331,9 +346,27 @@ impl Stage {
             selected: None,
             stops_at: 0,
         };
-        for chat in 0..stage.chats.len() {
-            stage.store(chat, ASKED_FIRST, FIRST_RUN, 125);
+        let day = 24 * 60;
+        for (name, chats) in [
+            (
+                "website",
+                vec![
+                    chat("Footer on small screens", 3 * 60, false),
+                    chat("Faster first paint", day + 200, false),
+                    chat("Broken link on the pricing page", 3 * day, false),
+                ],
+            ),
+            (
+                "notes",
+                vec![chat("Reading list for January", 2 * day, false)],
+            ),
+        ] {
+            let here = std::mem::replace(&mut stage.chats, chats);
+            stage.store_first();
+            let chats = std::mem::replace(&mut stage.chats, here);
+            stage.elsewhere.push((name.to_owned(), chats));
         }
+        stage.store_first();
         stage.store(1, ASKED_SECOND, SECOND_RUN, 72);
         stage.store(4, help::ASKED, help::RUN, 58);
         stage.give_worktree(2);
@@ -346,10 +379,46 @@ impl Stage {
         stage
     }
 
+    fn store_first(&mut self) {
+        for chat in 0..self.chats.len() {
+            self.store(chat, ASKED_FIRST, FIRST_RUN, 125);
+        }
+    }
+
+    /// The other folders of the list with their chats.
+    fn folders(&self) -> News {
+        let of = |name: &str, root: String, chats: &[Chat]| ProjectChats {
+            name: name.into(),
+            workspace_root: root,
+            chats: chats.iter().map(|chat| chat.summary(self.now)).collect(),
+        };
+        let here = self.project.workspace_root.display().to_string();
+        let mut all = vec![of(&self.project.name, here.clone(), &self.chats)];
+        for (name, chats) in &self.elsewhere {
+            let root = format!("A:\\projects\\{name}");
+            if root != here {
+                all.push(of(name, root, chats));
+            }
+        }
+        News::Folders(all)
+    }
+
+    /// Takes the chats of another folder, if it has any.
+    fn go_to(&mut self, before: &str) {
+        let now = &self.project.name;
+        let there = self.elsewhere.iter().position(|(name, _)| name == now);
+        if let Some(ix) = there {
+            let (_, chats) = self.elsewhere.remove(ix);
+            let chats = std::mem::replace(&mut self.chats, chats);
+            self.elsewhere.insert(0, (before.to_owned(), chats));
+        }
+    }
+
     /// A window that was never used, before and after its first folder is chosen.
     pub fn never_used(look: UiPreferences) -> Self {
         let mut stage = Self::new(look);
         stage.chats.clear();
+        stage.elsewhere.clear();
         stage.profiles = vec![profile(HERE, "This computer", "", true)];
         stage.kept.never_used();
         stage
@@ -371,6 +440,7 @@ impl Stage {
             script.insert(0, at_once(self.workspace(None)));
         }
         script.extend(self.kept.start().into_iter().map(at_once));
+        script.push((0, self.folders()));
         script.push((0, News::Ready));
         script
     }
@@ -394,15 +464,7 @@ impl Stage {
             sessions: self
                 .chats
                 .iter()
-                .map(|chat| SessionSummary {
-                    id: chat.id,
-                    title: chat.title.clone(),
-                    created_at: self.now - chat.age,
-                    updated_at: self.now - chat.age,
-                    pinned: chat.pinned,
-                    archived: chat.archived,
-                    files_changed: 0,
-                })
+                .map(|chat| chat.summary(self.now))
                 .collect(),
             active_session_id: active,
         })
@@ -1048,11 +1110,12 @@ impl Stage {
             Order::Job(job) => return self.job(job),
             Order::Goal(order) => return self.goal(order),
             Order::Project(folder) => {
-                self.project.name = folder
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                // Read the same way on a system with other paths.
+                let path = folder.display().to_string();
+                let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
+                let before = std::mem::replace(&mut self.project.name, name.to_owned());
                 self.project.workspace_root = folder;
+                self.go_to(&before);
                 let mut script = self.start();
                 // A folder takes a moment to open.
                 script[0].0 = 300;

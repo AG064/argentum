@@ -130,14 +130,15 @@ three bars, and Argentum itself is the logo.
 
 | Place | Content |
 | --- | --- |
-| Sidebar | Project, New chat, Search, Marketplace, sessions by day, widgets, Settings |
+| Title bar | Argentum at the left: its menu holds Search, Marketplace, Settings and opening a folder. Beside it the button for the list. At the right the side panel and the window's own buttons. While the list is folded away, the chats stand here as tabs |
+| List of chats | New chat, pinned chats, then the chats under the folder they work in, widgets, what is used of the plan and the month. The open chat flows into the page. One at work says in a second line what it does |
 | First start | One question a page, with a picture of the window beside it that fills in |
 | Conversation | Messages, one folded line for finished work, changed files, a line where older messages were summarized |
-| Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent, recap, widgets |
+| Above the message box | One row each, only when there is something: goal, plan, limit reached or provider problem, approval, messages waiting to be sent, recap, widgets. Each row starts with the icon of its kind, so a widget is never taken for a part of Argentum |
 | Message box | What the next message needs: add, the model with its thinking level, dictate, and one button that talks, sends or stops |
-| Under the message box | One quiet line for what holds for the whole chat: permissions, Plan first while it is on, where a chat works, figures for who wants them, the context ring |
+| Under the message box | One quiet line for what holds for the whole chat: at the left the folder and the branch it works in, at the right Plan first while it is on, permissions, figures for who wants them, the context ring |
 | Side panel | Work, Changes, Files, Context. Closed until asked for. Reader appears only while the Page reader is on, Widgets only while one stands there |
-| Phone | The same parts. The sidebar is a drawer, the panel fills the screen, controls are at least 48 dp |
+| Phone | The same parts. The list is a drawer, the panel fills the screen, controls are at least 48 dp |
 
 The side panel goes from 10 tabs to 4.
 
@@ -340,7 +341,7 @@ A theme is colors and three choices, and the owner can change each of them alone
 | --- | --- |
 | Panels | Solid, Frosted (what is behind is blurred), Glass (it is also bent at the edge) |
 | Background | Plain, Colors (soft light around the accent), Desktop (Windows 11 mixes in the wallpaper) |
-| Sidebar and side panel | Separate cards, or edge to edge |
+| Window parts | Joined: the page is one sheet that the open chat flows into, and list and bar lie on the ground around it. Or Separate cards |
 
 Rules:
 
@@ -350,7 +351,9 @@ Rules:
 - The pane holds back what is too bright or too dark behind it. A test tries every theme
   with white, black and the strongest colors behind every kind of pane: text keeps
   4.5 to 1, quiet text 3 to 1. Without anything behind it, text is at WCAG 2.1 AA.
-- The chat runs under the title and the message box and dissolves there.
+- The chat runs under the message box and dissolves there, and at the edge of the title bar.
+- A page that is joined with its chat must be told from the list: a test holds the two apart
+  in every theme.
 - Blur and the desktop need our renderer, which is for Windows. Elsewhere the same themes
   have solid panels, and the choices that would do nothing are not shown.
 - An approval keeps its own fixed colors and is never glass.

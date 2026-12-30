@@ -915,7 +915,25 @@ private fun SkillList(skills: List<Chip>) {
     Rule(Modifier.fillMaxWidth())
 }
 
-/** What the agent may do on its own, and the numbers that were chosen. */
+/** Something under the box that can be chosen. */
+@Composable
+private fun Under(icon: String, name: String, what: String, modifier: Modifier) {
+    val look = LocalLook.current
+    Row(
+        modifier
+            .clip(look.corner(12f))
+            .press { Core.act("show", "what" to what) }
+            .heightIn(min = TOUCH)
+            .padding(horizontal = 8.dp),
+        Arrangement.spacedBy(7.dp),
+        Alignment.CenterVertically,
+    ) {
+        Icon(icon, look.text3, 16.dp)
+        Say(name, look.type(14f, look.text2), Modifier.weight(1f, false), 1)
+    }
+}
+
+/** The folder, what the agent may do on its own, and the numbers that were chosen. */
 @Composable
 private fun UnderBox() {
     val look = LocalLook.current
@@ -925,21 +943,12 @@ private fun UnderBox() {
         Modifier.fillMaxWidth().offset(y = (-6).dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        box.mode?.let {
-            Row(
-                Modifier
-                    .clip(look.corner(12f))
-                    .press { Core.act("show", "what" to "modes") }
-                    .heightIn(min = TOUCH)
-                    .padding(horizontal = 8.dp),
-                Arrangement.spacedBy(7.dp),
-                Alignment.CenterVertically,
-            ) {
-                Icon("shield-check", look.text3, 16.dp)
-                Say(it, look.type(14f, look.text2), lines = 1)
-            }
+        // Without numbers the name of the folder has all the room there is.
+        val room = if (box.numbers.isEmpty()) Modifier.weight(1f) else Modifier.widthIn(max = 150.dp)
+        if (box.folder.isNotEmpty()) {
+            Box(room) { Under("folder", box.folder, "folders", Modifier) }
         }
-        Row(
+        if (box.numbers.isNotEmpty() || box.folder.isEmpty()) Row(
             Modifier.weight(1f).horizontalScroll(rememberScrollState(), reverseScrolling = true),
             Arrangement.End,
             Alignment.CenterVertically,
@@ -956,6 +965,7 @@ private fun UnderBox() {
                 ) { Say(number.text, look.small, lines = 1) }
             }
         }
+        box.mode?.let { Under("shield-check", it, "modes", Modifier.widthIn(max = 170.dp)) }
         if (meter != null) {
             Box(
                 Modifier

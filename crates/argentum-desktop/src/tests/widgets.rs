@@ -103,23 +103,23 @@ fn a_widget_shows_its_values_and_its_buttons_only_write() {
 
 #[test]
 fn a_command_runs_only_after_a_yes_that_was_read() {
-    let mut desk = Desk::with_widgets(&["branch"]);
+    let mut desk = Desk::with_widgets(&["commit"]);
     let allows = |desk: &mut Desk| {
         let commands = desk.commands().into_iter();
         let allows = commands.filter(|one| matches!(one, AppCommand::AllowWidget { .. }));
         allows.count()
     };
     // It waits in the status bar by its title.
-    desk.click("Branch");
+    desk.click("Last commit");
     desk.does(AppCommand::ListWidgets);
     desk.shell(|shell, _, _| shell.widgets_ask_now());
-    desk.click("Branch: always allow");
+    desk.click("Last commit: always allow");
     assert_eq!(allows(&mut desk), 0, "the first moment does not count");
     desk.shell(|shell, _, _| shell.widgets_wait_to_answer());
-    desk.click("Branch: always allow");
+    desk.click("Last commit: always allow");
     assert_eq!(allows(&mut desk), 1);
-    desk.comes("faster-import");
-    assert!(!desk.sees("Branch: always allow"));
+    desk.comes("Last commit: 12 minutes ago");
+    assert!(!desk.sees("Last commit: always allow"));
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn the_menu_moves_a_widget_and_removes_it_with_a_way_back() {
     assert_eq!(desk.place_of("release"), WidgetPlace::StatusBar);
 
     // From the status bar the menu opens inside of the card.
-    desk.click("2 of 3 done");
+    desk.click("Before 0.2.0: 2 of 3 done");
     desk.click("Before 0.2.0: more");
     desk.click("Show in every project");
     let everywhere = |desk: &mut Desk| {

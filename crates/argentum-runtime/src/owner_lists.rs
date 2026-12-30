@@ -134,6 +134,14 @@ impl RuntimeService {
         Ok(self.store.provider_is_used(provider_id)?)
     }
 
+    /// The projects of the owner's list with their newest chats.
+    pub fn project_chats(
+        &self,
+        most: u16,
+    ) -> Result<Vec<argentum_domain::ProjectChats>, RuntimeError> {
+        Ok(self.store.project_chats(self.project_id, most)?)
+    }
+
     pub(super) fn set_project_listed(
         &self,
         workspace_root: &str,

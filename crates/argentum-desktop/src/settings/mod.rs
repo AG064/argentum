@@ -40,10 +40,10 @@ use argentum_view::{
     settings::{Book, By, Hit, Place, Value, Width, search},
 };
 use gpui::{
-    AnimationExt, AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, IntoElement, KeyBinding, MouseButton, MouseMoveEvent, Pixels, Point, Render, Role,
-    ScrollHandle, SharedString, Subscription, Task, Window, actions, div, point, prelude::*, px,
-    relative,
+    AnimationExt, AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, IntoElement, KeyBinding, MouseButton, MouseMoveEvent, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, Subscription, Task, Window, actions, div, point,
+    prelude::*, px, relative,
 };
 
 use crate::{
@@ -52,7 +52,7 @@ use crate::{
     icons::{icon, icon_at},
     kit::{Named, Places, icon_button, input},
     market::At,
-    shell::{HEAD, column, head, narrow},
+    shell::{HEAD, chosen_row, column, narrow, placed, sheet},
     theme::{Theme, arrive, theme},
 };
 use form::Filling;
@@ -523,6 +523,11 @@ impl Settings {
         self.set(id, Value::On(true), cx);
     }
 
+    #[cfg(any(test, feature = "pictures"))]
+    pub fn choose_word(&mut self, id: &'static str, word: &str, cx: &mut Context<Self>) {
+        self.set(id, Value::is(word), cx);
+    }
+
     #[cfg(test)]
     pub fn turn(&mut self, id: &'static str, on: bool, cx: &mut Context<Self>) {
         self.set(id, Value::On(on), cx);
@@ -989,60 +994,50 @@ impl Settings {
     fn sidebar(&self, full: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
         let finding = !self.find.read(cx).text().is_empty();
+        let flows = !full && !look.apart();
         let list = if full {
-            div().id("column").flex_none().size_full().flex().flex_col()
+            div()
+                .id("column")
+                .flex_none()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.bar(window, cx))
         } else {
             column(look.sidebar_width, false, &look)
         };
         list.child(
-            div()
-                .h(head(&look, full))
-                .pl(px(9.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .moves_window()
-                .child(
-                    icon_button("leave", "arrow-left", tr!("Back to the chat"), cx)
-                        .stands_in_bar()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(look.size(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr!("Settings")),
-                )
-                .when(full, |bar| bar.child(window_buttons(window, cx))),
-        )
-        .child(
             // Lines up with the pages below it.
-            div().px(px(8.)).pt(px(4.)).pb(look.space(10.)).child(
-                input(&look)
-                    .px(px(8.))
-                    .gap(px(11.))
-                    .child(icon("search", look.text_3))
-                    .child(div().flex_1().min_w_0().child(self.find.clone()))
-                    .when(finding, |row| {
-                        row.child(
-                            icon_button("clear-find", "x", tr!("Clear"), cx)
-                                .size(px(22.))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.find.update(cx, |field, cx| {
-                                        field.take(window, cx);
-                                    });
-                                    window.focus(&this.find.focus_handle(cx), cx);
-                                })),
-                        )
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            window.focus(&this.find.focus_handle(cx), cx);
-                        }),
-                    ),
-            ),
+            div()
+                .pl(px(8.))
+                .pr(px(10.))
+                .pt(px(10.))
+                .pb(look.space(10.))
+                .child(
+                    input(&look)
+                        .px(px(8.))
+                        .gap(px(11.))
+                        .child(icon("search", look.text_3))
+                        .child(div().flex_1().min_w_0().child(self.find.clone()))
+                        .when(finding, |row| {
+                            row.child(
+                                icon_button("clear-find", "x", tr!("Clear"), cx)
+                                    .size(px(22.))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.find.update(cx, |field, cx| {
+                                            field.take(window, cx);
+                                        });
+                                        window.focus(&this.find.focus_handle(cx), cx);
+                                    })),
+                            )
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                window.focus(&this.find.focus_handle(cx), cx);
+                            }),
+                        ),
+                ),
         )
         .child(
             div()
@@ -1052,7 +1047,6 @@ impl Settings {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px(px(8.))
                 .flex()
                 .flex_col()
                 .gap(px(1.))
@@ -1062,9 +1056,9 @@ impl Settings {
                         .filter(|page| self.book.has_place(*page))
                         .map(|page| {
                             let chosen = !finding && !full && self.place.page() == page;
-                            let (hover, pressed) = (look.hover, look.pressed);
+                            let hover = look.hover;
                             let focus = look.accent_ink;
-                            div()
+                            let row = div()
                                 .id(page.label())
                                 .role(Role::Tab)
                                 .named(page.label())
@@ -1079,7 +1073,7 @@ impl Settings {
                                 .rounded(look.round(8.))
                                 .text_size(look.size(13.5))
                                 .cursor_pointer()
-                                .when(chosen, |row| row.bg(pressed))
+                                .when(chosen, |row| chosen_row(row, flows, &look))
                                 .when(!chosen, |row| row.hover(move |style| style.bg(hover)))
                                 .focus_visible(move |style| style.border_1().border_color(focus))
                                 .child(icon(
@@ -1097,10 +1091,38 @@ impl Settings {
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.show(page, window, cx)
-                                }))
+                                }));
+                            placed(chosen, flows, &look).flex_none().child(row)
                         }),
                 ),
         )
+    }
+
+    /// The bar at the top of the window. It leads back to the chat.
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = theme(cx).clone();
+        div()
+            .flex_none()
+            .w_full()
+            .h(px(HEAD))
+            .pl(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .moves_window()
+            .child(
+                icon_button("leave", "arrow-left", tr!("Back to the chat"), cx)
+                    .stands_in_bar()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(look.size(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr!("Settings")),
+            )
+            .child(window_buttons(window, cx))
     }
 
     fn title(&self) -> SharedString {
@@ -1206,7 +1228,7 @@ impl Settings {
         (title, body)
     }
 
-    fn main(&self, small: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn main(&self, small: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let look = theme(cx).clone();
         let text = self.find.read(cx).text().trim().to_owned();
         let finding = !text.is_empty();
@@ -1234,7 +1256,7 @@ impl Settings {
             .h_full()
             .flex()
             .flex_col()
-            .when(!small || !finding, |page| {
+            .when(small && !finding, |page| {
                 page.child(
                     div()
                         .flex_none()
@@ -1244,24 +1266,22 @@ impl Settings {
                         .items_center()
                         .gap(px(6.))
                         .moves_window()
-                        .when(small, |row| {
-                            row.child(
-                                icon_button(
-                                    "to-list",
-                                    "arrow-left",
-                                    tr!("Back to {name}", name = leads),
-                                    cx,
-                                )
-                                .stands_in_bar()
-                                .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                        .child(
+                            icon_button(
+                                "to-list",
+                                "arrow-left",
+                                tr!("Back to {name}", name = leads),
+                                cx,
                             )
-                            .child(
-                                div()
-                                    .text_size(look.size(13.5))
-                                    .text_color(look.text_2)
-                                    .child(leads),
-                            )
-                        })
+                            .stands_in_bar()
+                            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                        )
+                        .child(
+                            div()
+                                .text_size(look.size(13.5))
+                                .text_color(look.text_2)
+                                .child(leads),
+                        )
                         .child(div().flex_1())
                         .child(window_buttons(window, cx)),
                 )
@@ -1389,14 +1409,25 @@ impl Render for Settings {
                         .child(
                             div()
                                 .flex_none()
-                                .h(px(104.))
+                                .h(px(100.))
                                 .overflow_hidden()
                                 .child(self.sidebar(true, window, cx)),
                         )
                         .child(self.main(true, window, cx))
                 } else {
-                    row.when(!small, |row| row.child(self.sidebar(false, window, cx)))
-                        .child(self.main(small, window, cx))
+                    let main = self.main(small, window, cx);
+                    if small {
+                        return row.child(main);
+                    }
+                    row.flex_col().child(self.bar(window, cx)).child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .child(self.sidebar(false, window, cx))
+                            .child(sheet(main, (true, false), theme(cx))),
+                    )
                 }
             })
     }

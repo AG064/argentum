@@ -35,7 +35,10 @@ nothing. Never put a key into a command or an address.
 
 - The answer comes first, as a `value` or a `progress`. The details come below it, five lines
   at most.
-- Every number has a name and a unit: "Failed tests: 3", "Build time: 42 s".
+- The title names the thing, not what to do with it: "Pull requests", not "To review". It
+  often stands right beside the rows of Argentum itself.
+- Every number has a name and a unit: "Failed tests: 3", "Build time: 42 s". A label with a
+  small first letter is read after its number: "2 waiting for review".
 - `list` for names, `table` for two or three facts each, `chart` only for a change over time.
 - Leave out what is always the same.
 - Think of the good day: "Failed tests: 0" is an answer, an empty card is not.

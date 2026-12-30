@@ -34,6 +34,7 @@ mod chats;
 mod code;
 mod composer;
 mod first;
+mod folders;
 mod frame;
 mod goal;
 mod help;
@@ -182,6 +183,12 @@ impl Desk {
                 .find(|(spot, _)| spot == name)
                 .map(|(_, bounds)| *bounds)
         })
+    }
+
+    /// Takes something out of the menu under the name of the app.
+    fn picks_in_menu(&mut self, name: &str) {
+        self.click("Argentum menu");
+        self.click(name);
     }
 
     fn click(&mut self, name: &str) {

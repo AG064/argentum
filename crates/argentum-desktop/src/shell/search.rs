@@ -117,7 +117,7 @@ impl Shell {
         match go {
             Go::Chat(chat) => {
                 self.back_to_chat(window, cx);
-                self.show_chat(chat, cx);
+                self.show_any_chat(chat, cx);
             }
             Go::Do(deed) => self.do_deed(deed, window, cx),
             Go::Page(place) => self.show_settings(Some(place), window, cx),

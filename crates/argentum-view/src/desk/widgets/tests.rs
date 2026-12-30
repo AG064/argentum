@@ -228,9 +228,24 @@ fn one_line_says_the_figure_first() {
     };
     assert_eq!(
         in_short(&[text.clone(), reading.parts[0].clone()]),
-        "Passed 41"
+        "Passed: 41"
     );
-    assert_eq!(in_short(&[text]), "Two are left");
+    assert_eq!(in_short(&[text.clone()]), "Two are left");
+    let figure = |label: &str, value: &str| DrawnPart::Value {
+        label: label.into(),
+        value: value.into(),
+        note: String::new(),
+    };
+    let waits = figure("waiting for review", "2");
+    assert_eq!(in_short(&[waits]), "2 waiting for review");
+    assert_eq!(in_short(&[figure("", "2")]), "2");
+    // Alone in the status bar a figure without a name takes the title.
+    let alone = |part: DrawnPart| in_short_named("Last commit", &[part]);
+    assert_eq!(alone(figure("", "2 days ago")), "Last commit: 2 days ago");
+    assert_eq!(alone(figure("Failed", "2")), "Failed: 2");
+    assert_eq!(alone(text.clone()), "Last commit: Two are left");
+    assert_eq!(in_short_named("Last commit", &[]), "");
+    assert_eq!(in_short(&[figure("Failed", "")]), "Failed");
     let list = DrawnPart::Checklist {
         items: vec![("one".into(), true), ("two".into(), false)],
     };

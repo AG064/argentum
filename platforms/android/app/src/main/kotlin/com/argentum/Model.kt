@@ -471,9 +471,21 @@ data class Head(
 sealed interface SideLine {
     data class Heading(val text: String) : SideLine
 
+    data class Folder(
+        val path: String,
+        val name: String,
+        val here: Boolean,
+        val folded: Boolean,
+        val new: String,
+    ) : SideLine
+
+    /** Shows the other chats of a folder, or only the newest again. */
+    data class Rest(val path: String, val name: String) : SideLine
+
     data class Chat(
         val id: String,
         val name: String,
+        val under: String,
         val ago: String,
         val state: String,
         val open: Boolean,
@@ -491,7 +503,6 @@ data class Used(
 
 @Immutable
 data class Side(
-    val project: String,
     val lines: List<SideLine>,
     val archived: String?,
     val unfolded: Boolean,
@@ -499,12 +510,22 @@ data class Side(
     val used: Used?,
 ) {
     companion object {
-        val EMPTY = Side("", emptyList(), null, false, emptyList(), null)
+        val EMPTY = Side(emptyList(), null, false, emptyList(), null)
 
         fun of(json: JSONObject) = Side(
-            json.word("project"),
             json.getJSONArray("lines").all {
-                if (it.has("heading")) SideLine.Heading(it.word("heading")) else chat(it)
+                when {
+                    it.has("heading") -> SideLine.Heading(it.word("heading"))
+                    it.has("folder") -> SideLine.Folder(
+                        it.word("folder"),
+                        it.word("name"),
+                        it.flag("here"),
+                        it.flag("folded"),
+                        it.word("new"),
+                    )
+                    it.has("rest") -> SideLine.Rest(it.word("rest"), it.word("name"))
+                    else -> chat(it)
+                }
             },
             json.wordOrNull("archived"),
             json.flag("unfolded"),
@@ -517,6 +538,7 @@ data class Side(
         private fun chat(json: JSONObject) = SideLine.Chat(
             json.word("id"),
             json.word("name"),
+            json.word("under"),
             json.word("ago"),
             json.word("state"),
             json.flag("open"),
@@ -623,6 +645,7 @@ data class Composer(
     val mark: String,
     val level: String,
     val mode: String?,
+    val folder: String,
     val plans: Boolean,
     val numbers: List<Chip>,
     val main: String,
@@ -636,7 +659,7 @@ data class Composer(
 ) {
     companion object {
         val EMPTY = Composer(
-            emptyList(), null, "", "", "", "", null, false, emptyList(), "send",
+            emptyList(), null, "", "", "", "", null, "", false, emptyList(), "send",
             false, false, null, false, false, null, false,
         )
 
@@ -652,6 +675,7 @@ data class Composer(
                 model.word("mark"),
                 model.word("level"),
                 json.wordOrNull("mode"),
+                json.word("folder"),
                 json.flag("plans"),
                 json.getJSONArray("numbers").all(Chip::of),
                 json.word("main"),

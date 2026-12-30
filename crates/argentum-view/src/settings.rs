@@ -26,8 +26,9 @@ use argentum_domain::{
         WRITE_BYTES_MIN,
     },
     usage_settings::{StatusBarItem, UsageSettings, MAX_CURRENCY_CHARS},
-    UiBackdrop, UiDensity, UiLanguage, UiMaterial, UiPanelSide, UiPanes, UiPatch, UiPreferences,
-    UiPreset, UI_CHAT_WIDTH_RANGE, UI_FONT_PERCENT_RANGE, UI_PRESETS, UI_RADIUS_PERCENT_RANGE,
+    UiBackdrop, UiChatList, UiDensity, UiLanguage, UiMaterial, UiPanelSide, UiPanes, UiPatch,
+    UiPreferences, UiPreset, UI_CHAT_WIDTH_RANGE, UI_FONT_PERCENT_RANGE, UI_PRESETS,
+    UI_RADIUS_PERCENT_RANGE,
 };
 
 /// A page, or a page inside one.
@@ -500,7 +501,7 @@ pub const SETTINGS: &[Setting] = &[
         "Style",
         "Sidebar and side panel",
         "floating cards edge layout",
-        Kind::Choice(&[("separate", "Separate"), ("joined", "Edge to edge")]),
+        Kind::Choice(&[("joined", "Joined"), ("separate", "Separate")]),
     ),
     setting(
         "look.text-size",
@@ -561,6 +562,14 @@ pub const SETTINGS: &[Setting] = &[
         "Code",
         "typeface monospace mono",
         PICK,
+    ),
+    setting(
+        "look.chats",
+        Appearance,
+        "Layout",
+        "Chat list",
+        "sidebar sessions sort group folder project day",
+        Kind::Choice(&[("folder", "By folder"), ("day", "By day")]),
     ),
     setting(
         "look.side-panel",
@@ -1364,6 +1373,7 @@ pub fn read_look(look: &UiPreferences, id: &str) -> Value {
         "look.background" => Value::is(look.style().backdrop.id()),
         "look.panes" => Value::is(look.style().panes.id()),
         "look.language" => Value::is(look.language.unwrap_or(UiLanguage::System).id()),
+        "look.chats" => Value::is(look.chat_list.unwrap_or(UiChatList::Folder).id()),
         "look.calm" => Value::On(look.reduced_motion),
         _ => Value::is(""),
     }
@@ -1404,6 +1414,7 @@ pub fn look_patch(id: &str, value: &Value) -> Option<UiPatch> {
         "look.background" => patch.backdrop = Some(UiBackdrop::from_id(value.word())?),
         "look.panes" => patch.panes = Some(UiPanes::from_id(value.word())?),
         "look.language" => patch.language = Some(UiLanguage::from_id(value.word())?),
+        "look.chats" => patch.chat_list = Some(UiChatList::from_id(value.word())?),
         "look.calm" => patch.reduced_motion = Some(value.on()),
         _ => return None,
     }
@@ -1458,6 +1469,9 @@ pub fn look_change(from: &UiPreferences, to: &UiPreferences) -> Option<UiPatch> 
     }
     if from.language != to.language {
         patch.language = Some(to.language.unwrap_or(UiLanguage::System));
+    }
+    if from.chat_list != to.chat_list {
+        patch.chat_list = Some(to.chat_list.unwrap_or(UiChatList::Folder));
     }
     (patch != UiPatch::default()).then_some(patch)
 }

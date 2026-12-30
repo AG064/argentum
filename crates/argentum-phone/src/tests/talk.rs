@@ -310,6 +310,66 @@ fn archived_chats_stand_under_their_own_row() {
     assert_eq!(rig.part("side")["away"], Value::Null);
 }
 
+/// The lines of the drawer that have this field.
+fn drawer(rig: &mut Rig, field: &str) -> Vec<Value> {
+    let side = rig.part("side");
+    let lines = side["lines"].as_array().expect("the list");
+    let has = |line: &&Value| line.get(field).is_some();
+    lines.iter().filter(has).cloned().collect()
+}
+
+#[test]
+fn a_chat_of_another_folder_opens_with_its_folder() {
+    let mut rig = Rig::new();
+    let names = |lines: Vec<Value>| -> Vec<String> {
+        let name = |line: &Value| line["name"].as_str().unwrap_or_default().to_owned();
+        lines.iter().map(name).collect()
+    };
+    let folders = drawer(&mut rig, "folder");
+    assert_eq!(names(folders.clone()), ["argentum", "website", "notes"]);
+    assert_eq!(folders[0]["here"], true);
+    let website = folders[1]["folder"].clone();
+    let is_seen = |rig: &mut Rig| names(drawer(rig, "id")).contains(&"Faster first paint".into());
+    rig.act(json!({ "do": "fold-folder", "path": website }));
+    assert!(!is_seen(&mut rig));
+    rig.act(json!({ "do": "fold-folder", "path": website }));
+    assert!(is_seen(&mut rig));
+
+    let chats = drawer(&mut rig, "id");
+    let chat = chats
+        .iter()
+        .find(|line| line["name"] == "Faster first paint");
+    rig.act(json!({ "do": "chat", "id": chat.expect("the chat")["id"] }));
+    assert_eq!(rig.phone.desk.title(), "Faster first paint");
+    assert_eq!(rig.part("box")["folder"], "website");
+    let folders = drawer(&mut rig, "folder");
+    assert_eq!(names(folders), ["argentum", "website", "notes"]);
+}
+
+#[test]
+fn work_does_not_stop_for_another_folder_without_a_word() {
+    let mut rig = Rig::new();
+    rig.phone.desk.send("Try it again", 0);
+    rig.phone.settle();
+    assert!(rig.phone.desk.is_working());
+    rig.act(json!({ "do": "show", "what": "folders" }));
+    rig.press("sheet", "open:A:\\projects\\notes", &json!("press"));
+    let toast = rig.part("toast");
+    assert_eq!(toast["text"], "Opening notes stops the work here");
+    assert_eq!(rig.part("box")["folder"], "argentum");
+    rig.act(json!({ "do": "toast-act", "id": toast["id"] }));
+    assert_eq!(rig.part("box")["folder"], "notes");
+}
+
+#[test]
+fn the_menu_of_the_app_holds_what_is_no_part_of_a_chat() {
+    let mut rig = Rig::new();
+    rig.act(json!({ "do": "show", "what": "app" }));
+    rig.press("sheet", "settings", &json!("press"));
+    assert_eq!(rig.part("sheet"), Value::Null);
+    assert_eq!(rig.page()["title"], "Settings");
+}
+
 #[test]
 fn themes_of_the_marketplace_are_pictures_that_lead_to_their_page() {
     let mut rig = Rig::new();

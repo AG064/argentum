@@ -79,8 +79,8 @@ struct Ran {
 /// What is known about the goals of the chats that were open.
 #[derive(Default)]
 pub(super) struct Goals {
-    of: HashMap<SessionId, Goal>,
-    work: HashMap<SessionId, GoalInvocationStatus>,
+    pub(super) of: HashMap<SessionId, Goal>,
+    pub(super) work: HashMap<SessionId, GoalInvocationStatus>,
     setting: Option<Setting>,
     runs: HashMap<RunId, Ran>,
     rounds: HashMap<SessionId, Rounds>,

@@ -42,7 +42,9 @@ use crate::{
 mod aside;
 mod ask;
 mod changing;
+mod doing;
 mod goal;
+pub mod list;
 mod planning;
 mod question;
 mod reader;
@@ -63,7 +65,7 @@ pub use rewind::{Before, Rewind, Rewriting, Taken};
 pub use side::{sum_says, sum_title, Back, Earlier, Folder, Found, Leaf, Preview, Returned, Side};
 pub use trees::WorksIn;
 pub use trouble::problem;
-pub use widgets::{in_short, WIDGETS};
+pub use widgets::{in_short, in_short_named, WIDGETS};
 
 /// What the surface asks the runtime to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +150,8 @@ pub enum News {
         chat: Option<SessionId>,
         seen: Result<Box<AppEvent>, (Box<AppCommand>, String)>,
     },
+    /// The projects of the owner's list with their newest chats.
+    Folders(Vec<argentum_domain::ProjectChats>),
     /// What a provider called its models when it was asked last.
     Names {
         provider: String,
@@ -402,6 +406,7 @@ pub struct Desk {
     meters: HashMap<SessionId, ModelUsage>,
     month: HashMap<String, (u64, Option<u64>)>,
     projects: Vec<ProjectOverview>,
+    folders: list::Folders,
     git: Option<GitStatusSnapshot>,
     notice: Option<Problem>,
     /// What the notice is about, to try it again.
@@ -1427,6 +1432,14 @@ impl Desk {
                 self.look(AppCommand::RefreshGitStatus);
                 self.want_side();
             }
+            News::Folders(projects) => {
+                let open = self
+                    .project
+                    .as_ref()
+                    .map(|project| project.workspace_root.display().to_string());
+                self.folders.heard(projects, open.as_deref());
+                self.dirty.list = true;
+            }
             News::NoProject => {
                 self.no_project = true;
                 self.dirty.head = true;
@@ -1527,6 +1540,10 @@ impl Desk {
                 report => self.side_report(report),
             },
             News::NotOpened(why) => {
+                if self.folders.wanted.take().is_some() {
+                    self.loading = false;
+                    self.dirty.list = true;
+                }
                 self.notice = Some(Problem {
                     text: why,
                     ..Problem::default()
@@ -1703,6 +1720,8 @@ impl Desk {
             self.compose.turn();
         }
         self.project = Some(snapshot.project.clone());
+        self.folders
+            .opened(&snapshot.project.workspace_root.display().to_string());
         self.rows = snapshot
             .sessions
             .iter()
@@ -1717,12 +1736,25 @@ impl Desk {
         // Another window, a phone or a goal may choose a chat in the runtime. That does
         // not move this window.
         if !std::mem::replace(&mut self.opened, true) && self.making.is_none() {
-            self.open = snapshot.active_session_id.filter(|chat| {
+            let is_there = |chat: &SessionId| {
                 self.row(*chat)
                     .is_some_and(|row| !row.archived && !row.is_unused())
-            });
+            };
+            let active = snapshot.active_session_id;
+            // The chat that was open last, unless the person came here for another.
+            let wanted = match self.folders.wanted {
+                None => active,
+                Some(list::Wanted::Chat(chat)) => Some(chat),
+                Some(list::Wanted::New) => None,
+            };
+            let wanted = wanted.filter(is_there);
+            self.folders.wanted = None;
+            self.open = wanted.filter(|chat| Some(*chat) == active);
             self.loading = self.open.is_some();
             self.compose.go(self.open);
+            if let Some(chat) = wanted {
+                self.open_chat(chat);
+            }
         }
         self.find_unused();
         self.dirty.list = true;
@@ -2269,6 +2301,7 @@ impl Desk {
             AppEvent::UiPreferencesLoaded { preferences, .. } => {
                 self.preferences = (**preferences).clone();
                 self.dirty.head = true;
+                self.dirty.list = true;
             }
             AppEvent::ProviderBudgetSnapshot {
                 profile_id, budget, ..
@@ -2290,6 +2323,8 @@ impl Desk {
             }
             AppEvent::ProviderUsageLoaded { rows, projects, .. } => {
                 self.projects.clone_from(projects);
+                self.folders.keep(projects);
+                self.dirty.list = true;
                 self.month = rows
                     .iter()
                     .map(|row| {

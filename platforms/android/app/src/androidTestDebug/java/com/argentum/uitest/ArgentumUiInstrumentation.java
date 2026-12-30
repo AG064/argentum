@@ -144,9 +144,10 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
         results.put(test, "pass");
     }
 
-    /** The settings open from the drawer. */
+    /** The settings open from the menu under the app's name. */
     private void settingsTest() throws Exception {
         press("settings", "Chats");
+        press("settings", "Argentum");
         press("settings", "Settings");
         waitFor("settings", STEP_TIMEOUT_MS, () -> isThere("General") && isThere("Back"));
         SystemClock.sleep(600);
@@ -154,16 +155,21 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
         results.put("settings", "pass");
     }
 
-    /** Back closes the settings, then the drawer, and the app stays open. */
+    /** Back closes the settings, then the menu, then the drawer, and the app stays open. */
     private void backTest(Activity activity) throws Exception {
         pressBack(activity);
         waitFor("back", STEP_TIMEOUT_MS, () -> isThere("Message Argentum") && !isThere("General"));
         press("back", "Chats");
+        press("back", "Argentum");
         waitFor("back", STEP_TIMEOUT_MS, () -> isThere("Marketplace"));
         SystemClock.sleep(400);
         screenshot("05-drawer");
         pressBack(activity);
-        waitFor("back", STEP_TIMEOUT_MS, () -> !isThere("Marketplace"));
+        // The drawer still covers the chat.
+        waitFor("back", STEP_TIMEOUT_MS, () -> !isThere("Marketplace")
+                && !isThere("Message Argentum"));
+        pressBack(activity);
+        waitFor("back", STEP_TIMEOUT_MS, () -> isThere("Message Argentum"));
         SystemClock.sleep(1000);
         if (activity.isFinishing() || activity.isDestroyed()) {
             throw new TestFailure("back", "Back left the app while something was open");

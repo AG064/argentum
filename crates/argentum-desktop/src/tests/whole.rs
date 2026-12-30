@@ -78,7 +78,7 @@ fn a_command_is_asked_for_and_runs_after_a_click() {
         desk.click("Continue");
     }
     desk.click("Start");
-    assert!(desk.sees("Project project"));
+    assert!(desk.sees("project"));
 
     desk.shell(|shell, window, cx| {
         let field = shell.field().clone();
@@ -337,7 +337,7 @@ fn the_agent_makes_a_widget_and_its_command_waits_for_a_yes() {
                 shell.hear(Vec::new(), cx);
             });
         }
-        shows(desk).as_deref() == Some("Now on main")
+        shows(desk).as_deref() == Some("Now on: main")
     };
     until(&mut desk, "the value", again);
     assert!(!desk.sees("Branch: always allow"));

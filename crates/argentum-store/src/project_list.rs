@@ -6,7 +6,7 @@
 //! A project taken off the list keeps its chats and settings. Opening its folder puts
 //! it back.
 
-use argentum_domain::ProviderProfile;
+use argentum_domain::{ProjectChats, ProviderProfile, Session, SessionSummary};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{ensure_column, load_provider_profiles, ProjectId, Store, StoreError};
@@ -16,6 +16,58 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
 }
 
 impl Store {
+    /// The projects of the owner's list with their newest chats, the project that was
+    /// used last first. The one that is open is always among them.
+    ///
+    /// A chat that nothing was written to, or that was put away, is left out.
+    pub fn project_chats(
+        &self,
+        current: ProjectId,
+        most: u16,
+    ) -> Result<Vec<ProjectChats>, StoreError> {
+        let connection = self.reader()?;
+        let mut statement = connection.prepare(
+            "SELECT p.id, p.payload FROM projects p
+             WHERE p.unlisted_at IS NULL OR p.id = ?1
+             ORDER BY (SELECT MAX(s.last_activity_at) FROM sessions s
+                       WHERE s.project_id = p.id) DESC, p.id",
+        )?;
+        let projects = statement
+            .query_map([current.to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut statement = connection.prepare(
+            "SELECT payload, pinned_at IS NOT NULL FROM sessions
+             WHERE project_id = ?1 AND archived_at IS NULL
+                   AND EXISTS(SELECT 1 FROM conversation_messages m
+                              WHERE m.session_id = sessions.id)
+             ORDER BY (pinned_at IS NOT NULL) DESC, last_activity_at DESC, id
+             LIMIT ?2",
+        )?;
+        let mut list = Vec::new();
+        for (id, payload) in projects {
+            // A project that this version cannot read is no reason to show none.
+            let Ok(project) = serde_json::from_str::<argentum_domain::Project>(&payload) else {
+                continue;
+            };
+            let mut rows = statement.query(params![id, most])?;
+            let mut chats = Vec::new();
+            while let Some(row) = rows.next()? {
+                let payload: String = row.get(0)?;
+                let mut chat = SessionSummary::from(&serde_json::from_str::<Session>(&payload)?);
+                chat.pinned = row.get(1)?;
+                chats.push(chat);
+            }
+            list.push(ProjectChats {
+                name: project.name,
+                workspace_root: project.workspace_root.display().to_string(),
+                chats,
+            });
+        }
+        Ok(list)
+    }
+
     /// Puts a project on the list or takes it off, by its folder. Says whether there is
     /// such a project.
     pub fn set_project_listed(
@@ -120,7 +172,9 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use argentum_domain::ProviderKind;
+    use argentum_domain::{
+        ConversationMessage, ConversationMessageStatus, ConversationRole, ProviderKind, RunId,
+    };
 
     use super::*;
 
@@ -174,6 +228,67 @@ mod tests {
         let folder = current.workspace_root.display().to_string();
         store.set_project_listed(&folder, false, now).unwrap();
         assert!(names().contains(&folder));
+    }
+
+    #[test]
+    fn chats_are_listed_with_their_folder_unless_nothing_stands_in_them() {
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let store = Store::open_in_memory().unwrap();
+        let current = store.resolve_workspace(one.path()).unwrap();
+        let current = current.snapshot.project;
+        let resolved = store.resolve_workspace(two.path()).unwrap();
+        let (key, other) = (resolved.workspace_key, resolved.snapshot.project);
+        let chat = |project: ProjectId, title: &str, written: bool| {
+            let chat = store.create_session(project, title).unwrap().id;
+            if written {
+                let message = ConversationMessage {
+                    id: RunId::new_v4(),
+                    project_id: project,
+                    session_id: chat,
+                    run_id: RunId::new_v4(),
+                    role: ConversationRole::User,
+                    text: "Hello".into(),
+                    reasoning: String::new(),
+                    usage: None,
+                    profile_id: String::new(),
+                    model: String::new(),
+                    status: ConversationMessageStatus::Complete,
+                    created_at: time::OffsetDateTime::now_utc(),
+                };
+                store.append_conversation_message(&message).unwrap();
+            }
+            chat
+        };
+        chat(current.id, "Here", true);
+        chat(other.id, "There", true);
+        let away = chat(other.id, "Put away", true);
+        chat(other.id, "Empty", false);
+        store
+            .set_session_archived_with_event(&key, other.id, away, true)
+            .unwrap();
+        let listed = || -> Vec<(String, Vec<String>)> {
+            let all = store.project_chats(current.id, 40).unwrap();
+            all.into_iter()
+                .map(|folder| {
+                    let titles = folder.chats.into_iter().map(|chat| chat.title);
+                    (folder.workspace_root, titles.collect())
+                })
+                .collect()
+        };
+        let folder = |project: &argentum_domain::Project, chats: &[&str]| {
+            let titles = chats.iter().map(|title| (*title).to_owned());
+            let root = project.workspace_root.display().to_string();
+            (root, titles.collect::<Vec<_>>())
+        };
+        let (here, there) = (folder(&current, &["Here"]), folder(&other, &["There"]));
+        let list = listed();
+        assert_eq!(list.len(), 2);
+        assert!(list.contains(&here) && list.contains(&there));
+
+        // A folder that was taken off the list takes its chats along.
+        let now = time::OffsetDateTime::now_utc();
+        store.set_project_listed(&there.0, false, now).unwrap();
+        assert_eq!(listed(), [here]);
     }
 
     #[test]

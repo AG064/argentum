@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 AG064
 
-//! Where the open chat works, under the message box: a choice while the chat is new, and
-//! what can be done with its worktree afterwards. A chat that works in the project's
-//! folder says nothing.
+//! Where the open chat works, under the message box: its folder and its branch. While the
+//! chat is new both can be chosen, and a worktree can be brought back or removed later.
 
 use argentum_view::say;
 use argentum_view::{
@@ -49,8 +48,66 @@ impl Shell {
         }
     }
 
+    /// The folder. It leads to the others.
+    pub(super) fn folder_chip(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let project = self.desk.project()?;
+        let path = project.workspace_root.display().to_string();
+        let name = self.desk.folder_name(&path);
+        let open = self.open == Some(Open::Projects);
+        Some(
+            div()
+                .relative()
+                .min_w_0()
+                .child(
+                    chip("folder", Some("folder"), name, None, true, cx)
+                        .max_w(px(190.))
+                        .aria_description(shown_folder(&path))
+                        .aria_expanded(open)
+                        .when(!open, |chip| chip.tooltip(tip(shown_folder(&path))))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle(Open::Projects, window, cx);
+                        })),
+                )
+                .when(open, |slot| slot.child(self.over(self.projects(cx)))),
+        )
+    }
+
+    /// The branch of the project's folder, where there is nothing to choose.
+    fn branch(&self, cx: &App) -> Option<Div> {
+        let (branch, _) = self.desk.git()?;
+        let look = theme(cx);
+        let says = self.git_line().unwrap_or_default();
+        Some(
+            div().min_w_0().child(
+                div()
+                    .id("branch")
+                    .role(Role::Label)
+                    .named(says.clone())
+                    .max_w(px(200.))
+                    .h(look.space(30.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(look.size(13.))
+                    .text_color(look.text_2)
+                    .tooltip(tip(says))
+                    .child(crate::icons::icon_at("git-branch", px(15.), look.text_3))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(short(branch).to_owned())),
+                    ),
+            ),
+        )
+    }
+
     pub(super) fn place_chip(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let place = self.desk.works_in()?;
+        let shows = self.is_shown("shown.git", cx);
+        let Some(place) = self.desk.works_in() else {
+            return self.branch(cx).filter(|_| shows);
+        };
         let look = theme(cx).clone();
         if place == WorksIn::Making {
             return Some(
@@ -79,8 +136,11 @@ impl Shell {
                 tr!("Where this chat works").to_owned(),
             ),
             _ => (
-                "folder",
-                tr!("Project folder").to_owned(),
+                "git-branch",
+                match self.desk.git() {
+                    Some((branch, _)) => short(branch).to_owned(),
+                    None => tr!("Project folder").to_owned(),
+                },
                 tr!("Where this chat works").to_owned(),
             ),
         };

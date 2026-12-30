@@ -193,6 +193,7 @@ impl Names {
             "cargo clippy",
             "cargo test",
             "connection",
+            "2 waiting for review",
         ] {
             add(name);
         }

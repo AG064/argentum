@@ -92,7 +92,11 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
             .items_center()
             .gap(px(9.))
             .rounded(px(7.))
-            .when(chosen, |entry| entry.bg(theirs.pressed))
+            .when(chosen && theirs.apart(), |entry| entry.bg(theirs.pressed))
+            .when(chosen && !theirs.apart(), |entry| {
+                // It flows into the page.
+                entry.mr(px(-9.)).rounded_r(px(0.)).bg(theirs.sheet())
+            })
             .text_color(if chosen { theirs.text } else { theirs.text_2 })
             .child(icon_at(mark, px(14.), theirs.text_2))
             .child(label)
@@ -111,7 +115,7 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
                 .stands_on(theirs.pane(), theirs.round(10.))
                 .border_1()
                 .shadow(theirs.standing()),
-            false => side.border_r_1().rounded_l(round).bg(theirs.sidebar),
+            false => side,
         })
         .child(entry("square-pen", tr!("New chat"), false))
         .child(entry("boxes", tr!("Marketplace"), false))
@@ -129,6 +133,14 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
     let talk = div()
         .flex_1()
         .min_w_0()
+        .when(!theirs.apart(), |page| {
+            page.bg(theirs.sheet())
+                .rounded_br(round)
+                .map(|page| match small {
+                    true => page.rounded_bl(round),
+                    false => page.mt(px(14.)).rounded_tl(px(9.)),
+                })
+        })
         .p(px(18.))
         .flex()
         .flex_col()
@@ -192,7 +204,11 @@ fn try_on(item: &Item, small: bool, cx: &App) -> Div {
         .border_color(look.line_strong)
         .relative()
         .overflow_hidden()
-        .bg(theirs.canvas)
+        .bg(if theirs.apart() {
+            theirs.canvas
+        } else {
+            theirs.sidebar
+        })
         .children(theirs.backdrop(0.4))
         .text_color(theirs.text)
         .text_size(px(13.))

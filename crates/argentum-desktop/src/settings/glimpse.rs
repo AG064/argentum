@@ -58,7 +58,11 @@ impl Glimpse {
             .overflow_hidden()
             .rounded(look.round(14.))
             .relative()
-            .bg(look.canvas)
+            .bg(if look.apart() {
+                look.canvas
+            } else {
+                look.sidebar
+            })
             .children(look.backdrop(0.5))
             .border_1()
             .border_color(look.line_strong)
@@ -69,6 +73,12 @@ impl Glimpse {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .when(!look.apart(), |page| {
+                        page.mt(px(28.))
+                            .rounded_tl(look.round(10.))
+                            .rounded_br(look.round(14.))
+                            .bg(look.sheet())
+                    })
                     .p(px(18.))
                     .flex()
                     .flex_col()
@@ -103,10 +113,7 @@ impl Glimpse {
                     .stands_on(look.pane(), look.round(10.))
                     .border_1()
                     .shadow(look.standing()),
-                false => side
-                    .border_r_1()
-                    .rounded_l(look.round(14.))
-                    .bg(look.sidebar),
+                false => side,
             })
             .child(
                 div()

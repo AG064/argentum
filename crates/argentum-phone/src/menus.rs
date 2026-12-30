@@ -4,6 +4,8 @@
 //! The lists that open from the message box and from a chat, the search and the side
 //! question.
 
+use std::path::PathBuf;
+
 use argentum_view::{
     access::Mode,
     desk::{EXPLAIN, quoted},
@@ -18,7 +20,7 @@ use argentum_view::{
 };
 
 use crate::{
-    Layer, Phone, now_ms,
+    Layer, Phone, called, is_own, now_ms,
     page::{Paper, Row, Tone, Write},
     settings::page_icon,
     words::Piece,
@@ -309,6 +311,71 @@ impl Phone {
         Some(paper)
     }
 
+    // The app and its folders
+
+    /// What does not belong to one chat.
+    pub(crate) fn app_menu(&mut self) {
+        self.show_sheet("app", |_, _| {
+            let mut paper = Paper::new("app", tr!("Argentum"));
+            for (id, label, icon) in [
+                ("search", tr!("Search"), "search"),
+                ("market", tr!("Marketplace"), "boxes"),
+                ("settings", tr!("Settings"), "settings"),
+                ("folder", tr!("Open another folder"), "folder"),
+            ] {
+                paper
+                    .open(id, label, "", move |phone| {
+                        phone.sheet = None;
+                        phone.show(id);
+                    })
+                    .at_once()
+                    .icon(icon);
+            }
+            Some(paper)
+        });
+    }
+
+    /// The folders to work in, for a new chat.
+    pub(crate) fn folder_menu(&mut self) {
+        self.show_sheet("folders", |phone, _| {
+            let home = phone.desk.is_home();
+            let title = if home {
+                tr!("Work in")
+            } else {
+                tr!("New chat in")
+            };
+            let mut paper = Paper::new("folders", title);
+            for path in phone.desk.folders() {
+                let folder = PathBuf::from(&path);
+                let name = phone.desk.folder_name(&path);
+                let name = called(&name, &folder).to_owned();
+                // Where the app keeps its own things says nothing to anyone.
+                let note = if is_own(&folder) { "" } else { &path };
+                let chosen = home && phone.desk.is_open_folder(&path);
+                paper
+                    .open(format!("open:{path}"), name, "", move |phone| {
+                        phone.sheet = None;
+                        if !chosen {
+                            phone.new_in(folder.clone());
+                        }
+                    })
+                    .at_once()
+                    .note(note)
+                    .icon("folder")
+                    .chosen(chosen);
+            }
+            paper
+                .section("")
+                .open("folder", tr!("Open another folder"), "", |phone| {
+                    phone.sheet = None;
+                    phone.show("folder");
+                })
+                .at_once()
+                .icon("plus");
+            Some(paper)
+        });
+    }
+
     // A chat
 
     pub(crate) fn chat_menu(&mut self, chat: SessionId) {
@@ -480,7 +547,7 @@ impl Phone {
     fn go_to(&mut self, go: &Go) {
         // The search stays under a page of the settings, so a step back returns to it.
         match go {
-            Go::Chat(chat) => self.show_chat(*chat),
+            Go::Chat(chat) => self.show_any_chat(*chat),
             Go::Do(deed) => self.do_deed(*deed),
             Go::Page(place) => self.go(*place),
             Go::Setting(id) => self.show_setting(id),

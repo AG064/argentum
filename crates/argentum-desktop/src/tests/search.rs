@@ -43,7 +43,7 @@ fn a_chat_is_opened_by_its_name_or_what_was_said_in_it() {
 fn the_arrows_mark_and_escape_goes_back_to_the_text() {
     let mut desk = Desk::new();
     desk.write("Half a thought");
-    desk.click("Search");
+    desk.picks_in_menu("Search");
     assert!(desk.is_searching());
     desk.keys("down down up escape");
     assert!(!desk.is_searching());
@@ -96,9 +96,12 @@ fn it_stays_closed_before_there_is_a_project() {
 #[test]
 fn a_window_without_the_search_has_no_way_into_it() {
     let mut desk = Desk::new();
+    desk.click("Argentum menu");
     assert!(desk.spot("Search").is_some());
     desk.set("shown.command-palette", false);
-    assert!(desk.spot("Search").is_none());
+    assert!(desk.spot("Search").is_none() && desk.spot("Marketplace").is_some());
+    desk.keys("escape");
+    assert!(desk.spot("Marketplace").is_none());
     desk.keys("ctrl-k");
     assert!(!desk.is_searching());
     desk.set("shown.command-palette", true);

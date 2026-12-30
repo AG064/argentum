@@ -2725,7 +2725,10 @@ impl Render for Chat {
             // The lower one begins behind the message box, so its edge still bends the
             // text under it.
             let below = (below - px(28.)).max(px(22.));
-            let edge = || div().absolute().left_0().right_0();
+            // Not over the round corners of the page. Between cards it goes from one to
+            // the other, so it has no sides.
+            let side = px(if look.apart() { 0. } else { 13. });
+            let edge = || div().absolute().left(side).right(side);
             vec![
                 edge().top_0().h(above + px(22.)).bg(look.melt(true)),
                 edge().bottom_0().h(below).bg(look.melt(false)),

@@ -87,7 +87,7 @@ fn the_settings_of_helpers_are_there_while_the_module_is_on() {
     assert_eq!(desk.setting("models.helpers-at-once"), Value::is("2"));
 
     desk.click("Back to the chat");
-    desk.click("Marketplace");
+    desk.picks_in_menu("Marketplace");
     desk.click("Modules");
     desk.click("Helpers");
     desk.click("Turn Helpers off");

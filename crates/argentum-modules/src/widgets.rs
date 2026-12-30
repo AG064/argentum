@@ -38,7 +38,7 @@ impl ModuleTool for Widgets {
                     "description": "For write. Replaces the widget with the same id.",
                     "properties": {
                         "id": { "type": "string", "description": "a-z, 0-9 and dashes." },
-                        "title": { "type": "string", "maxLength": 40 },
+                        "title": { "type": "string", "maxLength": 40, "description": "Names what it shows: Pull requests, not To review." },
                         "place": {
                             "type": "string",
                             "enum": WidgetPlace::ALL.map(WidgetPlace::id),
@@ -58,7 +58,7 @@ impl ModuleTool for Widgets {
                                     "kind": { "type": "string", "enum": ["text", "value", "progress", "list", "checklist", "table", "chart", "button"] },
                                     "text": { "type": "string" },
                                     "tone": { "type": "string", "enum": ["plain", "strong", "quiet"] },
-                                    "label": { "type": "string" },
+                                    "label": { "type": "string", "description": "value and progress: what is counted. With a small first letter it is read after the number: 2 waiting for review." },
                                     "value": { "type": ["string", "number"] },
                                     "of": { "type": ["string", "number"], "description": "progress: the whole. 100 if left out." },
                                     "note": { "type": "string", "description": "value: a few words beside it." },

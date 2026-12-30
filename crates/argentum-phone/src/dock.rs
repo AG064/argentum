@@ -378,6 +378,8 @@ struct Composer {
     model: Model,
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<&'static str>,
+    /// What the folder is called.
+    folder: String,
     plans: bool,
     numbers: Vec<Chip>,
     /// The big button: talk, send or stop.
@@ -569,6 +571,7 @@ impl Phone {
             skill: compose.skill().map(str::to_owned),
             model: self.model_chip(),
             mode: self.desk.mode().map(argentum_view::access::Mode::label),
+            folder: self.here().to_owned(),
             plans: self.desk.plans_first(),
             numbers: self.numbers(),
             main: if live {
@@ -781,6 +784,7 @@ impl Phone {
         for (card, open, short) in self.widget_rows(&mut rows.deeds) {
             rows.bars.push(Bar {
                 id: format!("widget:{}", card.id),
+                icon: "layout-dashboard",
                 text: card.title,
                 end: if open { String::new() } else { short },
                 open: Some(open),

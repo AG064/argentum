@@ -303,6 +303,7 @@ fn of_the_look(part: &str) -> Option<String> {
         "panels" => word("look.panels", value),
         "background" => word("look.background", value),
         "panes" => word("look.panes", value),
+        "chat list" => word("look.chats", value),
         "language" => {
             let known = ["system", "english", "german", "russian"];
             let id = match value {
