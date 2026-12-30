@@ -10,6 +10,7 @@ use argentum_view::{
     domain::SessionId,
     known::standing,
     panel::short,
+    say,
     turn::Outcome,
 };
 use serde::Serialize;
@@ -272,7 +273,7 @@ impl Phone {
         let profile = self.desk.profile()?;
         let now = seconds();
         let left = self.known.left(&profile.id, now);
-        let all = standing(&profile.label, left, self.desk.month(), now)?;
+        let all = standing(&say::provider(profile), left, self.desk.month(), now)?;
         Some(Used {
             about: all.about.join(", "),
             part: all.part.map(|part| (part * 1_000.) as u32),

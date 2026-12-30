@@ -932,7 +932,7 @@ impl Desk {
                 }
                 Provider {
                     id: profile.id.clone(),
-                    name: profile.label.clone(),
+                    name: say::provider(profile),
                     mark: provider_mark(&profile.endpoint, profile.kind),
                     selected: profile.selected,
                     local: profile.kind == ProviderKind::LocalLlamaCpp,

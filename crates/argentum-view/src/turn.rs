@@ -118,7 +118,7 @@ impl Step {
     /// What a step that goes on is about, in a few words.
     pub fn at_work(&self) -> String {
         match self {
-            Self::Thought { .. } => tr!("Thinking").to_owned(),
+            Self::Thought { .. } => tr!(in "now", "Thinking").to_owned(),
             Self::Said { .. } => tr!("Writing").to_owned(),
             Self::Looked(all) => looked_line(all),
             Self::Ran { command, .. } => command.lines().next().unwrap_or_default().to_owned(),
@@ -148,7 +148,7 @@ impl Step {
         match seconds {
             Some(0) => tr!("Thought").to_owned(),
             Some(seconds) => tr!("Thought for {took}", took = took(seconds)),
-            None => tr!("Thinking").to_owned(),
+            None => tr!(in "now", "Thinking").to_owned(),
         }
     }
 }

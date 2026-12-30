@@ -172,7 +172,7 @@ impl Shell {
             .collect();
         let known = self.settings.read(cx).known();
         if let Some(line) = known.limits_line(seconds()).filter(|_| limits) {
-            let provider = self.desk.profile().map(|profile| profile.label.clone());
+            let provider = self.desk.profile().map(say::provider);
             let read = self
                 .desk
                 .profile()

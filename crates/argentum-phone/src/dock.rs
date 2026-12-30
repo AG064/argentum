@@ -692,7 +692,7 @@ impl Phone {
         if on("bar.limits")
             && let Some(line) = self.known.limits_line(seconds())
         {
-            let provider = self.desk.profile().map(|profile| profile.label.clone());
+            let provider = self.desk.profile().map(say::provider);
             numbers.push(chip("limits", line, provider.unwrap_or_default()));
         }
         numbers
@@ -813,7 +813,7 @@ impl Phone {
             rows.bar(
                 "no-model",
                 "key",
-                tr!("{name} has no key", name = profile.label),
+                tr!("{name} has no key", name = say::provider(profile)),
             )
             .press("add", tr!("Add the key"), Tone::Main, "", move |phone| {
                 phone.show_provider(&id);

@@ -7,7 +7,7 @@
 use argentum_view::{
     desk::{State, ago},
     domain::SessionId,
-    known,
+    known, say,
 };
 use gpui::{ElementId, MouseButton, Stateful, list};
 
@@ -789,7 +789,7 @@ impl Shell {
         let left = self.settings.read(cx).known().left(&profile.id, now);
         let known::Standing {
             lines, about, part, ..
-        } = known::standing(&profile.label, left, self.desk.month(), now)?;
+        } = known::standing(&say::provider(profile), left, self.desk.month(), now)?;
         let shown = lines.iter().enumerate().map(|(ix, words)| {
             div()
                 .line_height(relative(1.3))

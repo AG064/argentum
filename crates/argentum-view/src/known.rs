@@ -1352,7 +1352,10 @@ impl Known {
             let step = STEPS.iter().find(|(step, _)| *step == id)?.1;
             let used = self.tiers.as_ref()?.tier_for(step)?;
             let chat = self.selected()?;
-            (used.profile_id != chat.id).then(|| tr!("Not used with {label}", label = chat.label))
+            (used.profile_id != chat.id).then(|| {
+                let label = crate::say::provider(chat);
+                tr!("Not used with {label}", label)
+            })
         })
     }
 

@@ -12,6 +12,7 @@ use argentum_view::{
     jobs::{Job, Start},
     known::Known,
     market::{By, size},
+    say,
     settings::Place,
 };
 use gpui::{
@@ -458,7 +459,7 @@ impl Settings {
                 .child(icon("check", look.text_2))
                 .child(tr!("Connected"));
             let mark = provider_icon(&profile.endpoint, profile.kind);
-            let label = self.marked(mark, profile.label.clone(), None, cx);
+            let label = self.marked(mark, say::provider(profile), None, cx);
             let mut rows = vec![row(label, done, cx).into_any_element()];
             rows.extend(self.setting_row("models.chat", cx));
             body.push(self.section("", rows, cx));

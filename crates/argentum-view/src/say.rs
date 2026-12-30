@@ -19,7 +19,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 use argentum_domain::{
-    usage_settings::cost_text, widgets::WidgetPlace, ThinkingMode, UsageWindow, UsageWindowKind,
+    usage_settings::cost_text, widgets::WidgetPlace, ProviderKind, ProviderProfile, ThinkingMode,
+    UsageWindow, UsageWindowKind,
 };
 
 use crate::settings::Place;
@@ -228,6 +229,15 @@ pub fn thinking(level: ThinkingMode) -> &'static str {
         ThinkingMode::Medium => tr!("Medium"),
         ThinkingMode::High => tr!("High"),
         ThinkingMode::Max => tr!("Max"),
+    }
+}
+
+/// The name of a provider. The engine on this device goes by where it runs.
+pub fn provider(profile: &ProviderProfile) -> String {
+    match profile.kind {
+        ProviderKind::LocalLlamaCpp if cfg!(target_os = "android") => tr!("This phone").to_owned(),
+        ProviderKind::LocalLlamaCpp => tr!("This computer").to_owned(),
+        _ => profile.label.clone(),
     }
 }
 

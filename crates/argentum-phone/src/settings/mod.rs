@@ -235,7 +235,7 @@ impl Phone {
         let wanted = layer.wanted();
         let mut any = false;
         for profile in &self.known.profiles {
-            if profile.label.to_lowercase().starts_with(&wanted) {
+            if say::provider(profile).to_lowercase().starts_with(&wanted) {
                 any = true;
                 self.provider_row(paper, profile);
             }
