@@ -31,16 +31,9 @@ precedence = "closest"
 SPDX-FileCopyrightText = "2026 AG064"
 SPDX-License-Identifier = "AGPL-3.0-only"
 
-# Argentum's own interface icons.
+# Icons from Lucide, with another line width.
 [[annotations]]
-path = ["ui/assets/icons/*.svg", "ui/assets/icons/catalog.json"]
-precedence = "closest"
-SPDX-FileCopyrightText = "2026 AG064"
-SPDX-License-Identifier = "AGPL-3.0-only"
-
-# Icons copied unchanged from Lucide at the commit in ui/assets/icons/catalog.json.
-[[annotations]]
-path = "ui/assets/icons/lucide/**"
+path = "crates/argentum-desktop/assets/icons/**"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Lucide Icons and Contributors"
 SPDX-License-Identifier = "ISC AND MIT"
@@ -87,11 +80,3 @@ path = "third-party/gpui_renderer_d3d11/**"
 precedence = "override"
 SPDX-FileCopyrightText = "2022 - 2025 Zed Industries, Inc.; 2026 AG064 (changes)"
 SPDX-License-Identifier = "Apache-2.0"
-
-# Slint's winit backend, copied from crates.io 1.19.1 and patched for issue #42. See
-# third-party/README.md. The file headers and the LICENSES folder inside the copy stay as upstream.
-[[annotations]]
-path = "third-party/i-slint-backend-winit/**"
-precedence = "override"
-SPDX-FileCopyrightText = "SixtyFPS GmbH and Slint contributors; 2026 AG064 (issue #42 changes)"
-SPDX-License-Identifier = "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0"

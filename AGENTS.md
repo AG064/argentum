@@ -4,7 +4,7 @@ These rules apply to any AI coding agent working in this repository.
 
 ## Scope
 
-- The product is the Rust workspace in `crates/`, the Slint interface in `ui/`, and the platform hosts in `platforms/`.
+- The product is the Rust workspace in `crates/`, the desktop window in `crates/argentum-desktop`, and the Android app in `platforms/android`.
 - Read `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, and the related file in `docs/` before changing architecture, security, or release behavior.
 
 ## Working in the repository

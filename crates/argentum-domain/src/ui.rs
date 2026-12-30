@@ -7,7 +7,7 @@
 //! same validated [`UiPatch`] path serves the settings page, the CLI, and the
 //! agent's `ui_update` tool. Values are bounded and checked for legibility, so a
 //! patch from any source cannot make the interface unreadable. Approval prompts
-//! use fixed colors in the Slint source and are out of reach of this module.
+//! use fixed colors of each app and are out of reach of this module.
 
 mod presets;
 

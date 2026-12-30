@@ -295,7 +295,6 @@ keys stay in the operating system's credential store, which is shared.
 
 ## Screenshots for contributors
 
-`cargo run -p argentum-ui --example ui_snapshot -- OUT_DIR [FILTER]` renders every
-shell state to PNG with the software renderer, with no window. Its sample data
-exists only in that example. It uses a different text renderer from the app, so
-check changes in the running app too.
+`cargo run --features pictures -- --pictures OUT_DIR [NAME...]`, run in
+`crates/argentum-desktop`, draws every state of the window to PNG with sample data and
+without showing a window. It uses the renderer of the app, on Windows only.

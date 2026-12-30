@@ -354,9 +354,9 @@ What 0.1.5 started on model use and speed, and what is left of it.
   itself are taken back with a click at the end of the run, `/undo` or `argentum session
   undo`. What Git wrote over is restored like any edited file. Commands, web requests and
   actions in other programs cannot be taken back, so they are not offered.
-- **Interface redesign without Slint:** a new interface for desktop and phone that no
-  longer uses Slint, including two-handle text selection on Android. The runtime,
-  tools and CLI stay as they are. The replacement is not chosen yet.
+- **Interface redesign without Slint (built):** a new interface for desktop and phone.
+  The desktop window is drawn with GPUI and the Android app with Jetpack Compose, both
+  over one shared core. Text on Android is selected with two handles.
 - **Fully customizable themes and interface:** your own colors, fonts, spacing and
   layout, beyond the five built-in themes.
 - **Agent-made widgets:** the agent makes small cards for the window, such as test
