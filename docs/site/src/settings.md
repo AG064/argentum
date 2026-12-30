@@ -29,13 +29,14 @@ Lists that you fill yourself are described in the guides: [providers](providers.
 | Theme | One of 23 [themes](themes.md) | Argentum |
 | Style: Panels | Solid, Frosted, Glass | Frosted |
 | Style: Background | Plain, Colors, Desktop | Colors |
-| Style: Sidebar and side panel | Separate, Edge to edge | Separate |
+| Style: Sidebar and side panel | Joined, Separate | Joined |
 | Text and space: Text size | 80% to 140% | 100% |
 | Text and space: Density | Compact, Comfortable, Spacious | Comfortable |
 | Text and space: Corners | 0% to 200% | 100% |
 | Text and space: Chat width | 520 px to 1200 px | 760 px |
 | Fonts: Text | A font on your computer | Recommended |
 | Fonts: Code | A font on your computer | Recommended |
+| Layout: Chat list | By folder, By day | By folder |
 | Layout: Side panel | Left, Right | Right |
 | Layout: Filled message bubbles | On, Off | On |
 | Layout: Reduce motion | On, Off | Off |
@@ -78,8 +79,8 @@ Lists that you fill yourself are described in the guides: [providers](providers.
 | For each task: Chat names | One of your models. While Name chats with a model is on | Same as chat |
 | Chats: Name chats with a model | On, Off. One extra request for each chat | Off |
 | Chats: Recap after time away | Off, 1 hour, 4 hours, 1 day. One extra request each time | 4 hours |
-| Chats: Summarize older messages at | 20% to 95% | 80% |
 | Chats: Other models that read images | Names of models. With Images from the Marketplace | None |
+| Chats: Summarize older messages at | 20% to 95%. How much of the context is used | 80% |
 
 ## Models > Local models
 
