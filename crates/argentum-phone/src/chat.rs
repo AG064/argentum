@@ -235,7 +235,8 @@ pub enum Item {
     },
     /// The buttons under an answer.
     Foot {
-        text: String,
+        /// There is an answer to copy.
+        copies: bool,
         reads: bool,
         reading: bool,
         again: bool,
@@ -621,7 +622,7 @@ impl Writer<'_> {
             (_, seconds) => format!("{model}, {}", took(seconds)),
         };
         let item = Item::Foot {
-            text: text.unwrap_or_default().to_owned(),
+            copies: text.is_some(),
             reads: self.chat.speaks && text.is_some(),
             reading: self.chat.reading == Some(run),
             again: last && !helps,

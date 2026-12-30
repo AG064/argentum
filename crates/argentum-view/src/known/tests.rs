@@ -377,7 +377,58 @@ fn use_is_counted_by_day_and_priced_where_a_price_is_known() {
         .map(|one| (one.model.as_str(), one.cost))
         .collect();
     assert_eq!(models, [("alpha", Some(6_000_000)), ("beta", None)]);
+    // One of them has no price, so the sum of money is not all of it.
+    assert!(spent.is_partly());
+    let [one, other] = &spent.models[..] else {
+        panic!("{:?}", spent.models);
+    };
+    assert_eq!(
+        (spent.percent(one), spent.percent(other)),
+        ("50%".into(), "50%".into())
+    );
     assert_eq!(known.priced_models(), ["alpha", "beta"]);
+}
+
+#[test]
+fn models_are_named_shortly_unless_two_would_be_the_same() {
+    let (mut known, _) = known();
+    let row = |model: &str, input: u64| UsageDayRow {
+        day: "2026-12-25".into(),
+        model: model.into(),
+        turns: 1,
+        input_tokens: input,
+        cached_input_tokens: 0,
+        output_tokens: 0,
+    };
+    known.take(&AppEvent::ProviderUsageLoaded {
+        rows: Vec::new(),
+        daily: vec![
+            row("DeepSeek-V4.1-Flash-1017", 9_000_000),
+            row("Qwen3-Coder-Next-Q2_K", 900_000),
+            row("Qwen3-Coder-Next-Q8_0", 90_000),
+            row("somebodys-own", 100),
+        ],
+        projects: Vec::new(),
+    });
+    let spent = known.spent(7, date!(2026 - 12 - 25));
+    let names: Vec<_> = spent.models.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "DeepSeek V4.1 Flash",
+            "Qwen3-Coder-Next-Q2_K",
+            "Qwen3-Coder-Next-Q8_0",
+            "somebodys-own"
+        ]
+    );
+    let marks: Vec<_> = spent
+        .models
+        .iter()
+        .map(|one| one.maker.map(|maker| maker.mark()))
+        .collect();
+    assert_eq!(marks, [Some("deepseek"), Some("qwen"), Some("qwen"), None]);
+    assert_eq!(spent.percent(&spent.models[0]), "90%");
+    assert_eq!(spent.percent(&spent.models[3]), "<1%");
 }
 
 #[test]

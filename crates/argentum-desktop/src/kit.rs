@@ -382,6 +382,51 @@ pub fn bar(part: f32, color: Hsla, track: Hsla) -> Div {
     )
 }
 
+/// Numbers side by side, each with its name over it and what it counts under it.
+pub fn counted(all: Vec<(&'static str, String, &'static str)>, size: f32, look: &Theme) -> Div {
+    div()
+        .flex()
+        .gap(px(16.))
+        .children(
+            all.into_iter()
+                .enumerate()
+                .map(|(ix, (name, value, about))| {
+                    div()
+                        .id(name)
+                        .role(Role::Label)
+                        .aria_value(format!("{name}: {value} {about}").trim_end().to_owned())
+                        .flex_1()
+                        .min_w_0()
+                        .when(ix > 0, |one| {
+                            one.pl(px(16.)).border_l_1().border_color(look.line)
+                        })
+                        .child(
+                            div()
+                                .text_size(look.size(12.5))
+                                .text_color(look.text_2)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .font_family(look.display.clone())
+                                .font_weight(FontWeight(400.))
+                                .text_size(look.size(size))
+                                .line_height(relative(1.35))
+                                .whitespace_nowrap()
+                                .child(value),
+                        )
+                        .when(!about.is_empty(), |one| {
+                            one.child(
+                                div()
+                                    .text_size(look.size(12.))
+                                    .text_color(look.text_3)
+                                    .child(about),
+                            )
+                        })
+                }),
+        )
+}
+
 /// "+73 −8", in the colours of a diff.
 pub fn counts(added: u32, removed: u32, cx: &App) -> Div {
     let theme = theme(cx);

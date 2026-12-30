@@ -3,11 +3,14 @@
 
 //! The head of the chat, the list of chats, and what lies over everything.
 
+use std::borrow::Cow;
+
 use argentum_view::{
     desk::{State, ago, group},
-    domain::{SessionId, UsageWindow},
+    domain::SessionId,
+    known::standing,
     panel::short,
-    say,
+    turn::Outcome,
 };
 use serde::Serialize;
 
@@ -48,18 +51,18 @@ struct Side<'a> {
     lines: Vec<Line>,
     /// How many chats are put away. Nothing when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
-    archived: Option<usize>,
+    archived: Option<String>,
     unfolded: bool,
     /// What is used up of the plan or of the month.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    used: Vec<Used>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    used: Option<Used>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Used {
-    name: String,
-    shown: String,
-    /// Read out in place of the two.
+    /// One or two short lines, each of which says what its number is.
+    lines: Vec<String>,
+    /// Read out in place of them.
     about: String,
     /// In thousandths, when there is a limit.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,6 +110,17 @@ struct Told<'a> {
     text: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     act: Option<&'a str>,
+}
+
+/// What goes on, for the notifications of the phone. The last end stays, so that one can
+/// tell of it when nobody looks at the app.
+#[derive(Serialize)]
+struct Works<'a> {
+    title: Cow<'a, str>,
+    text: &'static str,
+    live: bool,
+    /// It goes on only with an answer.
+    asks: bool,
 }
 
 fn thousandths(part: u64, whole: u64) -> u32 {
@@ -199,71 +213,60 @@ impl Phone {
         Side {
             project: self.desk.project().map_or("", |project| &project.name),
             lines,
-            archived: (!archived.is_empty()).then_some(archived.len()),
+            archived: (!archived.is_empty())
+                .then(|| count!(archived.len(), "{n} chat", "{n} chats")),
             unfolded: self.archived,
             used: self.used(),
         }
     }
 
     /// What is used of the plan of the chosen provider, and of the month.
-    fn used(&self) -> Vec<Used> {
-        let Some(profile) = self.desk.profile() else {
-            return Vec::new();
-        };
+    fn used(&self) -> Option<Used> {
+        let profile = self.desk.profile()?;
         let now = seconds();
-        let left = self.known.left(&profile.id, now).unwrap_or_default();
-        let of_window = |window: &UsageWindow| {
-            let UsageWindow {
-                percent, limited, ..
-            } = window;
-            let name = say::allowance(window);
-            Used {
-                shown: format!("{percent}%"),
-                about: match say::starts_anew_in(window, now) {
-                    Some(time) => tr!(
-                        "{name}: {percent}% used, resets in {time}",
-                        name,
-                        percent,
-                        time
-                    ),
-                    None => tr!("{name}: {percent}% used", name, percent),
-                },
-                part: Some(u32::from(*percent).min(100) * 10),
-                full: *limited,
-                name,
-            }
-        };
-        let mut all: Vec<Used> = left.windows.iter().take(3).map(of_window).collect();
-        if let Some((used, limit)) = self.desk.month()
-            && (all.is_empty() || limit.is_some())
-        {
-            let month = say::month_alone(time::OffsetDateTime::now_utc().month());
-            let words = match limit {
-                Some(limit) => tr!(
-                    "{used} of {most} tokens",
-                    used = short(used),
-                    most = short(limit)
-                ),
-                None => tr!("{amount} tokens", amount = short(used)),
+        let left = self.known.left(&profile.id, now);
+        let all = standing(&profile.label, left, self.desk.month(), now)?;
+        Some(Used {
+            about: all.about.join(", "),
+            part: all.part.map(|part| (part * 1_000.) as u32),
+            full: all.full,
+            lines: all.lines,
+        })
+    }
+
+    fn works(&self) -> Option<Works<'_>> {
+        if let Some((count, row, state)) = self.desk.busy() {
+            let asks = state == State::NeedsYou;
+            let title = match row {
+                _ if count > 1 && !asks => count!(count, "{n} chat", "{n} chats").into(),
+                Some(row) => row.name().into(),
+                None => tr!("New chat").into(),
             };
-            all.push(Used {
-                name: month.to_owned(),
-                about: format!("{month}: {words}"),
-                shown: match limit {
-                    Some(limit) => {
-                        format!(
-                            "{} {}",
-                            short(used),
-                            tr!("of {limit}", limit = short(limit))
-                        )
-                    }
-                    None => short(used),
+            return Some(Works {
+                title,
+                text: if asks {
+                    tr!("Needs you")
+                } else {
+                    tr!("Working")
                 },
-                part: limit.map(|limit| thousandths(used, limit)),
-                full: limit.is_some_and(|limit| used >= limit),
+                live: true,
+                asks,
             });
         }
-        all
+        let (row, outcome, asks) = self.desk.last_end()?;
+        // What the owner stopped is no news.
+        let text = match outcome {
+            _ if asks => tr!("Needs you"),
+            Outcome::Done => tr!("Done"),
+            Outcome::Failed => tr!("Failed"),
+            Outcome::Running | Outcome::Stopped | Outcome::Skipped => return None,
+        };
+        Some(Works {
+            title: row.name().into(),
+            text,
+            live: false,
+            asks,
+        })
     }
 
     pub(crate) fn draw_parts(&mut self) {
@@ -302,6 +305,8 @@ impl Phone {
         });
         let toast = serde_json::to_string(&toast).unwrap_or_default();
         self.give("toast", toast);
+        let works = serde_json::to_string(&self.works()).unwrap_or_default();
+        self.give("works", works);
         // Drawing asked for what it lacks, such as a picture or an older part.
         if !self.desk.out.is_empty() {
             self.settle();

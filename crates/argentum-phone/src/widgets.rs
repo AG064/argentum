@@ -153,7 +153,7 @@ fn part(paper: &mut Paper, part: &DrawnPart, alone: bool) {
             let most = most.fold(0., f64::max);
             let columns = points.iter().map(|(name, value)| Column {
                 label: name.clone(),
-                about: format!("{value}{unit}"),
+                about: format!("{name}: {value}{unit}"),
                 height: if most > 0. {
                     (number(value) / most * 1000.).round() as u32
                 } else {
@@ -163,6 +163,12 @@ fn part(paper: &mut Paper, part: &DrawnPart, alone: bool) {
             });
             let row = Row::Chart {
                 columns: columns.collect(),
+                top: points
+                    .iter()
+                    .max_by(|(_, a), (_, b)| number(a).total_cmp(&number(b)))
+                    .map_or_else(String::new, |(_, value)| format!("{value}{unit}")),
+                names: Vec::new(),
+                at: None,
                 line: *shape == WidgetShape::Line,
             };
             let id = paper.place("chart");

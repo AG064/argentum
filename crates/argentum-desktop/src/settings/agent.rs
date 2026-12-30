@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use argentum_view::{
     domain::{AppCommand, learning::WorkflowRevision, memory::MemoryNote},
     forms::Form,
+    say,
     settings::Place,
 };
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*, px, relative};
@@ -33,20 +34,20 @@ fn instruction_file(label: &str) -> (String, String) {
 
 impl Settings {
     pub(super) fn agent(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let count = |number: usize| (number > 0).then(|| SharedString::from(number.to_string()));
+        let count = |place, number| Some(say::holds(place, number).into());
         let known = &self.known;
         let mut rows = vec![
             self.go(
                 None,
                 tr!("Instructions"),
-                count(known.instructions.len()),
+                count(Place::Instructions, known.instructions.len()),
                 Place::Instructions,
                 cx,
             ),
             self.go(
                 None,
                 tr!("Memory"),
-                count(known.memory.len()),
+                count(Place::Memory, known.memory.len()),
                 Place::Memory,
                 cx,
             ),
@@ -55,7 +56,7 @@ impl Settings {
             rows.push(self.go(
                 None,
                 tr!("Corrections"),
-                count(self.corrected().count()),
+                count(Place::Corrections, self.corrected().count()),
                 Place::Corrections,
                 cx,
             ));
@@ -63,7 +64,7 @@ impl Settings {
         rows.push(self.go(
             None,
             tr!("Checks"),
-            count(known.checks().len()),
+            count(Place::Checks, known.checks().len()),
             Place::Checks,
             cx,
         ));
@@ -71,7 +72,7 @@ impl Settings {
             rows.push(self.go(
                 None,
                 tr!("Hooks"),
-                count(known.hooks.len()),
+                count(Place::Hooks, known.hooks.len()),
                 Place::Hooks,
                 cx,
             ));

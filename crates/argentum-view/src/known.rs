@@ -54,7 +54,7 @@ mod server;
 mod spent;
 
 pub use allowed::Check;
-pub use left::Left;
+pub use left::{standing, Left, Standing};
 pub use server::{host, own_server, room};
 pub use spent::{Account, Day, Share, Spent};
 

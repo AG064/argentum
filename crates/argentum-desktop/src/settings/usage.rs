@@ -12,6 +12,7 @@ use argentum_view::{
     forms::Form,
     jobs::Job,
     known::Day,
+    panel::short,
     settings::Place,
 };
 use gpui::{
@@ -21,8 +22,8 @@ use time::OffsetDateTime;
 
 use super::{Key, Settings, SettingsEvent, rows::Stands};
 use crate::{
-    icons::icon_at,
-    kit::{Named, Segments, bar, name, panel, row, segments},
+    icons::{brand, icon, icon_at},
+    kit::{Named, Segments, bar, counted, name, panel, row, segments},
     theme::theme,
 };
 
@@ -47,9 +48,7 @@ impl Settings {
                 tr!("Usage sources"),
                 self.known
                     .usage_settings()
-                    .map(|usage| usage.sources.len())
-                    .filter(|count| *count > 0)
-                    .map(|count| count.to_string().into()),
+                    .map(|usage| say::holds(Place::Sources, usage.sources.len()).into()),
                 Place::Sources,
                 cx,
             ),
@@ -76,36 +75,46 @@ impl Settings {
             Some(day) => (day.tokens, day.cost, Some(date(day.date))),
             None => (spent.tokens, spent.cost, None),
         };
-        // Without prices there is no sum of money to show.
-        let (sum, about) = match cost {
-            Some(cost) => (
-                self.money(cost),
-                tr!("{amount} tokens", amount = tokens(used)),
-            ),
-            None => (SharedString::from(tokens(used)), tr!("tokens").to_owned()),
+        let when = match when {
+            Some(when) => when,
+            None if self.week => tr!("Last 7 days").to_owned(),
+            None => tr!("Last 30 days").to_owned(),
         };
-        let about = when.map_or(about.clone(), |when| format!("{when}, {about}"));
+        // Without prices there is no sum of money to show.
+        let mut counts = Vec::new();
+        counts.extend(cost.map(|cost| {
+            let about = if spent.is_partly() {
+                tr!("Some models have no price")
+            } else {
+                ""
+            };
+            (tr!("Cost"), self.money(cost).to_string(), about)
+        }));
+        counts.push((tr!("Tokens"), tokens(used), tr!("read and written")));
         let head = div()
             .px(px(16.))
             .pt(look.space(15.))
             .flex()
-            .items_center()
+            .items_start()
+            .gap(px(20.))
             .child(
                 div()
                     .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(look.space(10.))
                     .child(
                         div()
-                            .font_family(look.display.clone())
-                            .font_weight(FontWeight(350.))
-                            .text_size(look.size(26.))
-                            .line_height(relative(1.25))
-                            .child(sum),
+                            .id("period")
+                            .role(Role::Heading)
+                            .named(when.clone())
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(when),
                     )
                     .child(
                         div()
-                            .text_size(look.size(12.5))
-                            .text_color(look.text_3)
-                            .child(about),
+                            .max_w(look.size(400.))
+                            .child(counted(counts, 25., &look)),
                     ),
             )
             .child(segments(
@@ -127,8 +136,9 @@ impl Settings {
             .h(px(HEIGHT))
             .flex()
             .items_end()
+            .border_t_1()
             .border_b_1()
-            .border_color(look.line_strong)
+            .border_color(look.line)
             .children(days.iter().enumerate().map(|(ix, one)| {
                 let part = one.tokens as f32 / most as f32;
                 let lit = self.day == Some(ix);
@@ -186,53 +196,87 @@ impl Settings {
             .child(
                 div()
                     .px(px(16.))
-                    .pt(look.space(16.))
+                    .pt(look.space(20.))
                     .pb(look.space(14.))
+                    .child(
+                        div()
+                            .pb(px(4.))
+                            .flex()
+                            .justify_between()
+                            .text_size(look.size(12.))
+                            .text_color(look.text_3)
+                            .child(tr!("Tokens for each day"))
+                            // How much the highest day is, where its top is.
+                            .child(short(most)),
+                    )
                     .child(bars)
                     .child(axis),
             )
             .into_any_element();
         let all = spent.tokens.max(1) as f32;
+        let [wide, narrow, price_wide] = [96., 52., 72.].map(|wide| look.size(wide));
+        let at_end = |wide| div().w(wide).flex_none().flex().justify_end();
+        let titles = div()
+            .flex()
+            .gap(px(12.))
+            .text_size(look.size(12.))
+            .text_color(look.text_3)
+            .child(div().flex_1().child(tr!("Model")))
+            .child(at_end(wide).child(tr!("Tokens")))
+            .child(at_end(narrow).child(tr!(in "numbers", "Share")))
+            .child(at_end(price_wide).child(tr!("Cost")));
         let models = div()
             .px(px(16.))
             .py(look.space(13.))
             .flex()
             .flex_col()
-            .gap(look.space(12.))
+            .gap(look.space(13.))
+            .child(titles)
             .children(spent.models.iter().map(|one| {
-                let price = one.cost.map(|cost| self.money(cost));
-                let used = tokens(one.tokens);
-                let says = match &price {
-                    Some(price) => tr!(
-                        "{name}: {used} tokens, {price}",
-                        name = one.name,
-                        used,
-                        price
-                    ),
-                    None => tr!("{name}: {used} tokens", name = one.name, used),
+                let price = match one.cost {
+                    Some(cost) => self.money(cost),
+                    None if one.local => tr!("Free").into(),
+                    None => tr!("No price").into(),
                 };
+                let (used, share) = (tokens(one.tokens), spent.percent(one));
+                let says = tr!(
+                    "{name}: {used} tokens, {price}",
+                    name = one.name,
+                    used,
+                    price
+                );
+                let mark = one.maker.and_then(|maker| brand(maker.mark()));
+                let mark = mark.unwrap_or(if one.local { "cpu" } else { "server" });
                 div()
                     .id(SharedString::from(format!("share {}", one.model)))
                     .role(Role::Label)
                     .aria_value(says)
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(7.))
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .gap(px(12.))
                             .text_size(look.size(13.))
-                            .child(div().flex_1().min_w_0().truncate().child(one.name.clone()))
-                            .child(div().text_color(look.text_3).child(used))
-                            .children(price.map(|price| {
+                            .child(
                                 div()
-                                    .w(look.size(56.))
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .justify_end()
-                                    .text_color(look.text_2)
-                                    .child(price)
-                            })),
+                                    .items_center()
+                                    .gap(px(9.))
+                                    .child(icon(mark, look.text_2))
+                                    .child(div().min_w_0().truncate().child(one.name.clone())),
+                            )
+                            .child(at_end(wide).text_color(look.text_2).child(used))
+                            .child(at_end(narrow).text_color(look.text_2).child(share))
+                            .child(
+                                at_end(price_wide)
+                                    .when(one.cost.is_none(), |cost| cost.text_color(look.text_3))
+                                    .child(price),
+                            ),
                     )
                     .child(bar(one.tokens as f32 / all, look.silver, look.line_strong))
             }))
@@ -262,7 +306,8 @@ impl Settings {
                 continue;
             }
             if let Some(balance) = &account.balance {
-                rows.push(self.fact(account.name.clone(), say::amount(&balance.remaining), cx));
+                let left = say::amount(&balance.remaining);
+                rows.push(self.fact(account.name.clone(), tr!("{left} left", left), cx));
             }
             for window in &account.windows {
                 let label = format!("{}, {}", account.name, say::allowance(window));
@@ -335,7 +380,8 @@ impl Settings {
                 )
             })
             .collect();
-        (rows.len() > 1).then(|| self.section(tr!("Projects"), rows, cx))
+        let title = tr!("Projects since the start");
+        (rows.len() > 1).then(|| self.section(title, rows, cx))
     }
 
     /// One of the three prices of a model, as it is typed.

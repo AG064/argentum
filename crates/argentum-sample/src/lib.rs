@@ -316,7 +316,7 @@ impl Stage {
             outputs: HashMap::new(),
             profiles: vec![
                 profile("deepseek", "DeepSeek", "deepseek-flash", true),
-                profile("anthropic", "Anthropic", "claude-sonnet", false),
+                profile("anthropic", "Anthropic", "claude-sonnet-5-6", false),
             ],
             here: Vec::new(),
             preferences: UiPreferences {
@@ -1213,8 +1213,8 @@ impl Stage {
                 model("deepseek-pro", "DeepSeek V4.1 Pro", 128_000),
             ],
             "anthropic" => vec![
-                model("claude-opus", "Claude Opus 5.6", 1_000_000),
-                model("claude-sonnet", "Claude Sonnet 5.6", 1_000_000),
+                model("claude-opus-5-6", "Claude Opus 5.6", 1_000_000),
+                model("claude-sonnet-5-6", "Claude Sonnet 5.6", 1_000_000),
             ],
             _ => {
                 let here = self.here.iter();

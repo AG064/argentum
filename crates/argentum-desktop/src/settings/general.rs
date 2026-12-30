@@ -67,7 +67,7 @@ impl Settings {
                     self.go(
                         None,
                         tr!("Recent changes"),
-                        (count > 0).then(|| count.to_string().into()),
+                        Some(say::holds(Place::Changes, count).into()),
                         Place::Changes,
                         cx,
                     ),

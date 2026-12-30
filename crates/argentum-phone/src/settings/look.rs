@@ -12,21 +12,11 @@ use argentum_view::{
     settings::{By, Place, SETS, Value, themes},
 };
 
-use super::general::some_number;
 use crate::{
     Layer, Phone,
+    look::swatch,
     page::{Input, Paper, Row, Swatch, Tone},
 };
-
-/// What a theme looks like at a glance.
-fn swatch(name: &str, look: &UiPreferences) -> Swatch {
-    let colors = look.resolved_colors();
-    let color = |token: &str| colors.get(token).map_or_else(String::new, |one| hex(*one));
-    Swatch {
-        name: name.to_owned(),
-        colors: ["canvas", "surface-1", "surface-2", "text", "accent"].map(color),
-    }
-}
 
 impl Phone {
     pub(super) fn appearance(&self, paper: &mut Paper) {
@@ -39,7 +29,7 @@ impl Phone {
         let set = self.book.shown_set().map(|set| say::text(SETS[set].0));
         self.way(paper, Place::Shown, set.unwrap_or_default());
         let count = self.known.widgets.len();
-        self.way(paper, Place::Widgets, some_number(count));
+        self.way(paper, Place::Widgets, say::holds(Place::Widgets, count));
     }
 
     pub(crate) fn theme_row(&self, paper: &mut Paper) {

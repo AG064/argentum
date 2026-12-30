@@ -4,6 +4,7 @@
 //! What was used, by day and by model, and what it cost where a price is known.
 
 use argentum_domain::{
+    model_names::{model_maker, short_model_name, Maker},
     usage_settings::{estimated_cost, TokenCounts},
     AccountBalance, UsageDayRow, UsageWindow,
 };
@@ -23,7 +24,11 @@ pub struct Day {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Share {
     pub model: String,
+    /// Short where that says enough. Two models never share a name.
     pub name: String,
+    pub maker: Option<Maker>,
+    /// It runs on hardware of the owner, so it costs nothing.
+    pub local: bool,
     pub tokens: u64,
     pub cost: Option<u64>,
 }
@@ -36,6 +41,23 @@ pub struct Spent {
     pub models: Vec<Share>,
     pub tokens: u64,
     pub cost: Option<u64>,
+}
+
+impl Spent {
+    /// How much of all tokens went to one model: "58%", "<1%".
+    pub fn percent(&self, one: &Share) -> String {
+        let all = self.tokens.max(1);
+        match (one.tokens.saturating_mul(100) + all / 2) / all {
+            0 if one.tokens > 0 => "<1%".to_owned(),
+            percent => format!("{percent}%"),
+        }
+    }
+
+    /// Whether the sum of money leaves out a model, because it has no price.
+    pub fn is_partly(&self) -> bool {
+        let unknown = |one: &Share| one.cost.is_none() && !one.local && one.tokens > 0;
+        self.cost.is_some() && self.models.iter().any(unknown)
+    }
 }
 
 /// What an account has left, as its service says.
@@ -90,12 +112,28 @@ impl Known {
                     share.tokens = share.tokens.saturating_add(tokens);
                     add(&mut share.cost, cost);
                 }
-                None => spent.models.push(Share {
-                    model: row.model.clone(),
-                    name: self.name_of(&row.model),
-                    tokens,
-                    cost,
-                }),
+                None => {
+                    let name = self.name_of(&row.model);
+                    spent.models.push(Share {
+                        model: row.model.clone(),
+                        maker: model_maker(&row.model).or_else(|| model_maker(&name)),
+                        local: self.runs_here(&row.model),
+                        name,
+                        tokens,
+                        cost,
+                    });
+                }
+            }
+        }
+        let short: Vec<Option<String>> = spent
+            .models
+            .iter()
+            .map(|one| short_model_name(&one.name, false))
+            .collect();
+        for (ix, one) in spent.models.iter_mut().enumerate() {
+            let alone = short.iter().filter(|name| **name == short[ix]).count() == 1;
+            if let (Some(name), true) = (&short[ix], alone) {
+                one.name.clone_from(name);
             }
         }
         spent
@@ -114,6 +152,12 @@ impl Known {
                 output: row.output_tokens,
             },
         ))
+    }
+
+    fn runs_here(&self, model: &str) -> bool {
+        self.providers
+            .iter()
+            .any(|one| one.local && one.models.iter().any(|known| known.id == model))
     }
 
     /// The name of a model when only its ID was kept.

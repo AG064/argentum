@@ -7,6 +7,7 @@ use argentum_view::{
     access::{Access, Area, Mode, TOOLS, Tool},
     approvals::{Allowed, Filter, Kind, Line, ago, groups},
     domain::{AppCommand, AuditId},
+    say,
     settings::Place,
 };
 use time::OffsetDateTime;
@@ -45,7 +46,7 @@ impl Phone {
         paper.section("");
         let allowed = match self.standing().len() {
             0 => tr!("None").to_owned(),
-            count => count.to_string(),
+            count => say::holds(Place::Approvals, count),
         };
         self.way(paper, Place::Approvals, allowed);
         let on = self.tools_here().filter(|tool| self.known.is_on(tool.id));
@@ -165,9 +166,14 @@ impl Phone {
             let (ids, folded) = (group.ids(), name.clone());
             paper.section("");
             paper
-                .open(name, &group.label, ids.len().to_string(), move |phone| {
-                    phone.unfold(&folded);
-                })
+                .open(
+                    name,
+                    &group.label,
+                    say::holds(Place::Approvals, ids.len()),
+                    move |phone| {
+                        phone.unfold(&folded);
+                    },
+                )
                 .folds(open)
                 .press(
                     format!("all:{}", group.label),
@@ -187,9 +193,14 @@ impl Phone {
                         let days = all.iter().map(|one| one.days).min().unwrap_or(0);
                         let (ids, folded) = (line.ids(), mark.clone());
                         paper
-                            .open(&mark, name, all.len().to_string(), move |phone| {
-                                phone.unfold(&folded);
-                            })
+                            .open(
+                                &mark,
+                                name,
+                                say::holds(Place::Approvals, all.len()),
+                                move |phone| {
+                                    phone.unfold(&folded);
+                                },
+                            )
                             .folds(open)
                             .note(ago(days))
                             .icon("terminal")

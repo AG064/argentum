@@ -32,6 +32,8 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub label: &'static str,
+    /// How long it counts, in a word or two.
+    pub time: &'static str,
     /// What the answer covers, when it is more than this one call.
     pub covers: String,
     pub scope: ApprovalScope,
@@ -151,19 +153,22 @@ impl Ask {
                 Kind::Server => tr!("Every tool of every server"),
                 _ => tr!("Everything that needs the same permission"),
             };
-            let (label, covers) = if scope == ApprovalScope::Run {
+            let (label, time, covers) = if scope == ApprovalScope::Run {
                 (
                     tr!("Allow in this run"),
+                    tr!("This run"),
                     tr!("{what} in this run, without asking again", what),
                 )
             } else {
                 (
                     tr!("Allow in this chat"),
+                    tr!("This chat"),
                     tr!("{what} in this chat, without asking again", what),
                 )
             };
             Offer {
                 label,
+                time,
                 covers,
                 scope,
             }
@@ -172,21 +177,25 @@ impl Ask {
             // Nobody allows for good what they could not read.
             Kind::Command if whole => Some(Offer {
                 label: tr!("Always allow"),
+                time: tr!("Always"),
                 covers: tr!("Exactly this command in this project").to_owned(),
                 scope: ApprovalScope::Action,
             }),
             Kind::Web => Some(Offer {
                 label: tr!("Always allow"),
+                time: tr!("Always"),
                 covers: tr!("{target} in this project", target = request.target),
                 scope: ApprovalScope::Action,
             }),
             Kind::Server if !tool.is_empty() => Some(Offer {
                 label: tr!("Always allow"),
+                time: tr!("Always"),
                 covers: tr!("{tool} in this project, with any input", tool),
                 scope: ApprovalScope::Action,
             }),
             Kind::Code => Some(Offer {
                 label: tr!("Always allow"),
+                time: tr!("Always"),
                 covers: tr!("{target} in this project", target = request.target),
                 scope: ApprovalScope::Action,
             }),

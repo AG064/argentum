@@ -12,11 +12,11 @@ use argentum_view::{
     },
     forms::Form,
     hooks::{follows, time, tool, when},
+    say,
     settings::Place,
     voice::{Reading, SAMPLE},
 };
 
-use super::general::some_number;
 use crate::{
     Layer, Phone,
     page::{Paper, Row, Tone},
@@ -35,15 +35,27 @@ fn instruction_file(label: &str) -> (&str, &str) {
 impl Phone {
     pub(super) fn agent(&self, paper: &mut Paper) {
         let known = &self.known;
-        let count = some_number;
-        self.way(paper, Place::Instructions, count(known.instructions.len()));
-        self.way(paper, Place::Memory, count(known.memory.len()));
-        self.way(paper, Place::Corrections, count(self.corrected().count()));
+        let count = say::holds;
+        self.way(
+            paper,
+            Place::Instructions,
+            count(Place::Instructions, known.instructions.len()),
+        );
+        self.way(
+            paper,
+            Place::Memory,
+            count(Place::Memory, known.memory.len()),
+        );
+        self.way(
+            paper,
+            Place::Corrections,
+            count(Place::Corrections, self.corrected().count()),
+        );
         let checks = known.checks().len();
         if checks > 0 {
-            self.way(paper, Place::Checks, count(checks));
+            self.way(paper, Place::Checks, count(Place::Checks, checks));
         }
-        self.way(paper, Place::Hooks, count(known.hooks.len()));
+        self.way(paper, Place::Hooks, count(Place::Hooks, known.hooks.len()));
         let voice = self.book.get("voice.name");
         self.way(paper, Place::Voice, voice.word());
         self.group(paper, Place::Agent, "Web");

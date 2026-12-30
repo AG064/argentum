@@ -13,7 +13,7 @@ use argentum_view::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::Phone;
+use crate::{Phone, page::Swatch};
 
 /// How the phone is set up.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -25,6 +25,10 @@ pub struct System {
     pub offset: i32,
     /// The microphone and a voice are there.
     pub speech: bool,
+    /// Whether Android lets Argentum work in other apps. Nothing where it cannot.
+    pub control: Option<bool>,
+    /// The folder that the screen can share files from.
+    pub exports: std::path::PathBuf,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -75,6 +79,17 @@ const TRUST: Trust = Trust {
     mark: "#D9B36A",
 };
 
+/// What a theme looks like at a glance.
+pub fn swatch(name: impl Into<String>, preferences: &UiPreferences) -> Swatch {
+    let all = look(preferences);
+    let color = |token: &str| all.colors.get(token).cloned().unwrap_or_default();
+    Swatch {
+        name: name.into(),
+        colors: ["canvas", "surface-1", "surface-2", "text", "accent"].map(color),
+        fields: all.fields,
+    }
+}
+
 fn look(preferences: &UiPreferences) -> Look<'_> {
     let resolved = preferences.resolved_colors();
     let style = preferences.style();
@@ -121,15 +136,11 @@ fn words() -> BTreeMap<&'static str, &'static str> {
         ("add-to-run", tr!("Add to this run")),
         ("again", tr!("Try again")),
         ("all-chats", tr!("Archived")),
-        ("allow", tr!("Allow once")),
-        ("allow-more", tr!("Allow more")),
         ("answered", tr!("Answered")),
         ("app", tr!("Argentum")),
         ("ask-more", tr!("Side question")),
         ("back", tr!("Back")),
         ("bring-back", tr!("Bring back")),
-        ("changes", tr!("Changes")),
-        ("clear", tr!("Clear")),
         ("close", tr!("Close")),
         ("context", tr!("Context used")),
         ("continue", tr!("Continue in a new chat")),
@@ -139,11 +150,9 @@ fn words() -> BTreeMap<&'static str, &'static str> {
         ("dictate", tr!("Dictate")),
         ("dictating", tr!("Dictating")),
         ("discard", tr!("Cancel")),
-        ("dismiss", tr!("Dismiss")),
         ("done", tr!("Done")),
         ("edit", tr!("Edit")),
         ("include", tr!("Include")),
-        ("less", tr!("Less")),
         ("market", tr!("Marketplace")),
         ("menu", tr!("Chats")),
         ("message", tr!("Message Argentum")),
@@ -152,6 +161,8 @@ fn words() -> BTreeMap<&'static str, &'static str> {
         ("new-chat", tr!("New chat")),
         ("no-output", tr!("No output kept")),
         ("panel", tr!("Work")),
+        ("plan-first", tr!("Plan first")),
+        ("projects", tr!("Projects")),
         ("quote", tr!("Quote")),
         ("read", tr!("Read aloud")),
         ("remove", tr!("Remove")),
@@ -161,10 +172,10 @@ fn words() -> BTreeMap<&'static str, &'static str> {
         ("send", tr!("Send")),
         ("send-after", tr!("Send after this run")),
         ("settings", tr!("Settings")),
-        ("source", tr!("Open")),
         ("stop", tr!("Stop")),
         ("stop-reading", tr!("Stop reading")),
         ("talk", tr!("Talk")),
+        ("to-end", tr!("Go to the end")),
         ("undo", tr!("Undo")),
         ("undone", tr!("Undone")),
         ("working", tr!("Working")),

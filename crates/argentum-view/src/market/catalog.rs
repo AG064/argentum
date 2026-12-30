@@ -23,6 +23,8 @@ pub const CHECKED: time::Date = time::macros::date!(2026 - 12 - 26);
 pub const EXTENSIONS: &str = "extension.external";
 /// The module that models of this computer run with.
 pub const ENGINE: &str = "local-models";
+/// The module that works in other applications.
+pub const CONTROL: &str = "desktop.control";
 
 const fn t(text: &'static str) -> Text {
     Text::Borrowed(text)
@@ -272,7 +274,7 @@ fn modules() -> Vec<Item> {
         .reaches(vec![does(Device, "Speakers")]),
         item(
             Module,
-            "desktop.control",
+            CONTROL,
             "mouse-pointer",
             "Computer use",
             "Works in your other apps",
@@ -411,7 +413,7 @@ fn servers() -> Vec<Item> {
         item(
             Server,
             "server.github",
-            "Gh",
+            "brand-github",
             "GitHub",
             "Issues, pull requests and code",
             "Works with your repositories: issues, pull requests, reviews and workflow runs.",
@@ -439,7 +441,7 @@ fn servers() -> Vec<Item> {
         item(
             Server,
             "server.playwright",
-            "Pw",
+            "brand-microsoft",
             "Playwright",
             "Opens and tests web pages",
             "Drives a real browser: opens pages, clicks, fills in forms and takes pictures of the result.",
@@ -496,7 +498,7 @@ fn servers() -> Vec<Item> {
         item(
             Server,
             "server.deepwiki",
-            "Dw",
+            "brand-devin",
             "DeepWiki",
             "Explains public repositories",
             "Answers questions about a public GitHub repository from pages written about its code.",
@@ -522,7 +524,7 @@ fn servers() -> Vec<Item> {
         item(
             Server,
             "server.microsoft-learn",
-            "Ms",
+            "brand-microsoft",
             "Microsoft Learn",
             "Documentation of Windows, .NET and Azure",
             "Searches the documentation of Microsoft and finds code samples in it.",
@@ -549,7 +551,7 @@ fn servers() -> Vec<Item> {
         item(
             Server,
             "server.huggingface",
-            "Hf",
+            "brand-huggingface",
             "Hugging Face",
             "Finds models, data and papers",
             "Searches the models, datasets, demos and papers on Hugging Face.",
@@ -575,7 +577,7 @@ fn servers() -> Vec<Item> {
         item(
             Server,
             "server.cloudflare-docs",
-            "Cf",
+            "brand-cloudflare",
             "Cloudflare docs",
             "Documentation of Cloudflare",
             "Searches the documentation of Workers, Pages, R2 and the rest of Cloudflare.",
@@ -650,7 +652,7 @@ fn skills() -> Vec<Item> {
     vec![
         skill(
             "skill.frontend-design",
-            "Fd",
+            "brand-anthropic",
             "Frontend design",
             "Layout, type and color of a page",
             "Guides the agent when it designs a page, so the result does not look like a template.",
@@ -670,7 +672,7 @@ fn skills() -> Vec<Item> {
         .words("ui css web design"),
         skill(
             "skill.webapp-testing",
-            "Wt",
+            "brand-anthropic",
             "Web app testing",
             "Tests a local web app in a browser",
             "Shows the agent how to test a web app that runs on this computer, with Playwright.",
@@ -703,7 +705,7 @@ fn skills() -> Vec<Item> {
         .words("playwright browser qa"),
         skill(
             "skill.mcp-builder",
-            "Mb",
+            "brand-anthropic",
             "MCP builder",
             "Writes a new MCP server",
             "Guides the agent through planning, writing and testing an MCP server.",
@@ -791,7 +793,7 @@ fn models() -> Vec<Item> {
     vec![
         model(
             "model.qwen3.5-9b",
-            "Qw",
+            "brand-qwen",
             "Qwen3.5 9B",
             "All-round, quick on a graphics card",
             "A small all-round model for chat, code and tools.",
@@ -831,7 +833,7 @@ fn models() -> Vec<Item> {
         .words("alibaba gguf small"),
         model(
             "model.qwen3.5-4b",
-            "Qw",
+            "brand-qwen",
             "Qwen3.5 4B",
             "For older graphics cards",
             "A small model for short answers and simple edits.",
@@ -859,7 +861,7 @@ fn models() -> Vec<Item> {
         .words("alibaba gguf small"),
         model(
             "model.gemma-4-12b",
-            "Ge",
+            "brand-google",
             "Gemma 4 12B",
             "Writing and languages",
             "A mid-size model that writes well in many languages.",
@@ -899,7 +901,7 @@ fn models() -> Vec<Item> {
         .words("google gguf translate"),
         model(
             "model.qwen3-coder-next",
-            "Qw",
+            "brand-qwen",
             "Qwen3 Coder Next",
             "Large, for code",
             "A large model for long coding work. It needs a lot of memory.",
@@ -1089,6 +1091,51 @@ pub fn catalog() -> Vec<Item> {
     items.extend(models());
     items.extend(themes());
     items
+}
+
+/// The items for a phone. It has apps where a computer has windows, and one column.
+pub fn offered_on_phone() -> Vec<Item> {
+    let mut items = offered();
+    // It works with a browser that only a computer has.
+    items.retain(|item| item.id != "skill.webapp-testing");
+    for item in &mut items {
+        match &*item.id {
+            CONTROL => *item = phone_use(),
+            "module.read-aloud" => {
+                item.about = t(said!(
+                    "Adds a button to every reply that reads it to you, with the voice of your phone."
+                ));
+            }
+            WIDGETS => {
+                item.about = t(said!(
+                    "Ask for one in a chat: test results, a build, open issues, a checklist. It stands in the sidebar, above the message box, in the panel or on the new chat page, and you can move it."
+                ));
+            }
+            _ => {}
+        }
+    }
+    items
+}
+
+fn phone_use() -> Item {
+    item(
+        Kind::Module,
+        CONTROL,
+        "pointer",
+        said!("Phone use"),
+        said!("Works in your other apps"),
+        said!("The agent reads the app that is open and presses its buttons and fields."),
+    )
+    .words("phone control tap touch apps screen automation accessibility")
+    .reaches(vec![
+        does(Area::Device, said!("Text in the app that is open")),
+        asks(
+            Area::Device,
+            said!("Taps and typing, in the apps you allow"),
+        ),
+        does(Area::Tools, said!("Look at the phone")),
+        asks(Area::Tools, said!("Use an app")),
+    ])
 }
 
 /// The items that work on this system.

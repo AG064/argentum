@@ -16,7 +16,9 @@ use std::borrow::Cow;
 use crate::say;
 pub use crate::settings::By;
 
-pub use catalog::{catalog, offered, CHECKED, ENGINE, EXTENSIONS, PROGRAMS};
+pub use catalog::{
+    catalog, offered, offered_on_phone, CHECKED, CONTROL, ENGINE, EXTENSIONS, PROGRAMS,
+};
 pub use shelf::{agreed_to, Have, Hub, Loading, Shelf};
 pub use stand::{brief, Act, Fix, Stand};
 

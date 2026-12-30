@@ -116,7 +116,7 @@ impl Stage {
         self.store(new, asked, super::PLAN_RUN, 24);
         if let Some(plan) = self.chats[new].messages.last_mut() {
             plan.profile_id = "anthropic".into();
-            plan.model = "claude-sonnet".into();
+            plan.model = "claude-sonnet-5-6".into();
         }
         let ready = self.chats[new]
             .messages

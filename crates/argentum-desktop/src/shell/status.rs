@@ -124,7 +124,7 @@ impl Shell {
         let left = left.map(|(left, window)| {
             (
                 "bar context",
-                tr!("{left} left", left = short(left)),
+                tr!("{left} tokens left", left = short(left)),
                 tr!(
                     "Of {short} tokens the model can hold",
                     short = short(window)

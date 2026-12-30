@@ -9,17 +9,16 @@ use argentum_view::{
     domain::{UiPreferences, added::AddedTool},
     jobs::Job,
     market::{
-        Act, Area, By, CHECKED, ENGINE, Entry, Fix, Item, Kind, Need, PROGRAMS, Refused, Review,
-        Shelf, Stand, Text, Variant, brief, size,
+        Act, Area, By, CHECKED, CONTROL, ENGINE, Entry, Fix, Item, Kind, Need, PROGRAMS, Refused,
+        Review, Shelf, Stand, Text, Variant, brief, size,
     },
-    palette::hex,
     say::{self, inside, listed},
     settings::{Place, Value},
 };
 use serde_json::json;
 
 use crate::{
-    Layer, Phone,
+    Layer, Phone, look,
     page::{Input, Last, Paper, Row, Swatch, Tone},
 };
 
@@ -72,16 +71,11 @@ fn table(paper: &mut Paper, title: &str, entries: &[Entry]) {
 
 /// The colors of a theme that is offered.
 fn swatch(item: &Item) -> Option<Swatch> {
-    let look = UiPreferences {
+    let style = UiPreferences {
         preset: item.preset?.to_owned(),
         ..UiPreferences::default()
     };
-    let colors = look.resolved_colors();
-    let color = |token: &str| colors.get(token).map_or_else(String::new, |one| hex(*one));
-    Some(Swatch {
-        name: item.name.clone().into_owned(),
-        colors: ["canvas", "surface-1", "surface-2", "text", "accent"].map(color),
-    })
+    Some(look::swatch(item.name.clone(), &style))
 }
 
 impl Phone {
@@ -133,7 +127,12 @@ impl Phone {
         let updates = self.shelf.updates().len();
         let here = match updates {
             0 => tr!("Installed").to_owned(),
-            many => format!("{} {many}", tr!("Installed")),
+            many => count!(
+                many,
+                "{label}, {n} update",
+                "{label}, {n} updates",
+                label = tr!("Installed")
+            ),
         };
         let row = Row::Choice {
             chosen: Some(usize::from(installed)),
@@ -379,12 +378,8 @@ impl Phone {
         if self.loads(paper, item).is_some() {
             return;
         }
-        let have = self.shelf.have(&item.id);
-        let old = have.map(|have| have.version.clone()).unwrap_or_default();
-        let new = have.and_then(|have| have.update.as_ref());
-        let new = new.map(|new| new.version.clone()).unwrap_or_default();
         let plain = self.shelf.is_plain_update(&item.id);
-        let versions = tr!("{old} to {new}", old, new);
+        let versions = self.shelf.update_note(&item.id);
         let note = if plain {
             versions
         } else {
@@ -441,6 +436,14 @@ impl Phone {
             }
         } else if item.unread().is_some() {
             paper.section("").waits();
+        }
+        let asleep = *id == CONTROL && self.system.control == Some(false);
+        if asleep && self.shelf.is_on(id) {
+            paper.section("");
+            let row = paper.trouble(tr!("Phone use is still off in the settings of Android"));
+            row.press("wake", tr!("Open settings"), Tone::Plain, |phone| {
+                phone.want(&json!({ "kind": "control" }));
+            });
         }
         if !item.about.is_empty() {
             paper.section("").words(listed(&item.about));
@@ -1055,5 +1058,5 @@ fn own(skill: bool, layer: &Layer) -> Paper {
 
 /// What a phone can use: nothing that runs only on a computer.
 pub(crate) fn shelf() -> Shelf {
-    Shelf::new(argentum_view::market::offered())
+    Shelf::new(argentum_view::market::offered_on_phone())
 }

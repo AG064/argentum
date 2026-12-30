@@ -23,7 +23,16 @@ fn presses(on: &'static str, page: &Value) -> Vec<Step> {
     let mut all = Vec::new();
     for row in rows(page) {
         let id = &row["id"];
-        match row["kind"].as_str().expect("a kind") {
+        let kind = row["kind"].as_str().expect("a kind");
+        // The screen draws a button at the end of these rows only.
+        let ends = [
+            "switch", "choice", "slider", "text", "open", "fact", "words",
+        ];
+        assert!(
+            row["more"].is_null() || ends.contains(&kind),
+            "nobody sees the button: {row}"
+        );
+        match kind {
             "switch" => all.push(step(id, json!({ "on": !row["on"].as_bool().unwrap() }))),
             "choice" => {
                 let count = row["options"].as_array().map_or(0, Vec::len);
