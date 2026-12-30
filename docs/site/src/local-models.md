@@ -26,6 +26,10 @@ can work, and Argentum downloads only what you choose.
 **Settings > Models > Local models** starts and stops a model, measures its speed, and
 removes files you no longer need. A model runs until you stop it or close Argentum.
 
+While a model is loaded, a memory icon stands beside the name of the model at the message
+box. It says which model it is and how much RAM it uses, and **Unload** gives that memory
+back. Closing Argentum always unloads the model.
+
 ![Local models in the settings](images/local-models.webp)
 
 **Fine tuning** on the same page is for those who know what they are looking for. The
