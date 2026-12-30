@@ -196,7 +196,32 @@ private fun RowScope.Name(line: Line, style: TextStyle = LocalLook.current.row) 
             else -> style
         }
         if (line.label.isNotEmpty()) Say(line.label, shown)
-        if (line.note.isNotEmpty()) Say(line.note, look.note, Modifier.padding(top = 2.dp))
+        val takes = line.takes
+        if (takes != null) {
+            RowBox(
+                Modifier.padding(top = 3.dp),
+                Arrangement.spacedBy(10.dp),
+                Alignment.CenterVertically,
+            ) {
+                Takes(takes)
+                if (line.note.isNotEmpty()) Say(line.note, look.note)
+            }
+        } else if (line.note.isNotEmpty()) {
+            Say(line.note, look.note, Modifier.padding(top = 2.dp))
+        }
+    }
+}
+
+/** What a model takes in, as small icons. The words are for those who hear the page. */
+@Composable
+fun Takes(takes: Inputs) {
+    val look = LocalLook.current
+    RowBox(
+        Modifier.clearAndSetSemantics { contentDescription = takes.words },
+        Arrangement.spacedBy(6.dp),
+        Alignment.CenterVertically,
+    ) {
+        takes.icons.forEach { Icon(it, look.text3, 15.dp) }
     }
 }
 
@@ -447,6 +472,8 @@ private fun StepperRow(line: Line, row: Row.Stepper, place: Place) {
     var written by remember(row.text) { mutableStateOf(row.text) }
     var writes by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
+    val field = remember { Any() }
+    DisposableEffect(field) { onDispose { Unsaved.drop(field) } }
     Line {
         Name(line)
         IconButton("minus", "\u2212", size = 18.dp) { place.number(line.id, -1) }
@@ -477,8 +504,6 @@ private fun StepperRow(line: Line, row: Row.Stepper, place: Place) {
                 singleLine = true,
                 cursorBrush = SolidColor(look.silver),
                 keyboardOptions = KeyboardOptions(
-    val field = remember { Any() }
-    DisposableEffect(field) { onDispose { Unsaved.drop(field) } }
                     keyboardType = KeyboardType.Text,
                     imeAction = ImeAction.Done,
                 ),
@@ -546,7 +571,12 @@ fun WritingField(
     val focus = LocalFocusManager.current
     var written by remember(id) { mutableStateOf(text) }
     var focused by remember(id) { mutableStateOf(false) }
+    val known by rememberUpdatedState(text)
+    val turnedDown by rememberUpdatedState(refused)
+    val gives by rememberUpdatedState(wrote)
+    val field = remember(id) { Any() }
     LaunchedEffect(text) { if (!focused) written = text }
+    DisposableEffect(field) { onDispose { Unsaved.drop(field) } }
     val shape = look.corner(12f)
     BasicTextField(
         written,
@@ -574,12 +604,7 @@ fun WritingField(
             PasswordVisualTransformation()
         } else {
             VisualTransformation.None
-    val known by rememberUpdatedState(text)
-    val turnedDown by rememberUpdatedState(refused)
-    val gives by rememberUpdatedState(wrote)
-    val field = remember(id) { Any() }
         },
-    DisposableEffect(field) { onDispose { Unsaved.drop(field) } }
         keyboardOptions = KeyboardOptions(
             capitalization = KeyboardCapitalization.None,
             autoCorrectEnabled = if (secret || number) false else null,

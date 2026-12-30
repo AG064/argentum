@@ -1155,6 +1155,85 @@ fn files_and_a_skill_go_with_a_message_and_wait_for_a_run() {
     assert_eq!((back.files.len(), back.skill.is_some()), (1, true));
 }
 
+/// A model in use of which this is known, and a message with a picture for it.
+fn with_picture(inputs: Option<&[ModelInput]>) -> Stage {
+    let mut stage = Stage::new();
+    stage.event(AppEvent::ProviderModelsSnapshot {
+        provider_id: "cloud".into(),
+        selected_model: "big".into(),
+        models: vec![ProviderModel {
+            id: "big".into(),
+            inputs: inputs.map(<[ModelInput]>::to_vec),
+            ..ProviderModel::default()
+        }],
+        source: Default::default(),
+    });
+    stage.desk.out.clear();
+    stage
+        .desk
+        .attach(vec![Raw::File("A:/work/screen.png".into())]);
+    let Some(Order::Read { id, .. }) = stage.desk.out.pop() else {
+        panic!("nothing is read");
+    };
+    let read = Ok(loaded("screen.png", b"\x89PNG\r\n\x1a\n"));
+    stage.desk.news(News::Read { id, read }, NOW);
+    stage.desk.compose.write("What is wrong here?");
+    stage
+}
+
+#[test]
+fn a_picture_goes_to_a_model_nobody_knows_about_but_not_to_one_that_reads_none() {
+    use ModelInput::{Image, Text};
+    let mut book = Book::default();
+    let why = |inputs: Option<&[ModelInput]>, book: &Book| {
+        let blind = with_picture(inputs).desk.blind(book);
+        blind.map(|(blind, _)| (blind, blind.stops()))
+    };
+    assert_eq!(why(Some(&[Text, Image]), &book), Some((Blind::Off, true)));
+    book.set_modules(vec!["module.images".into()]);
+    assert_eq!(why(Some(&[Text, Image]), &book), None);
+    assert_eq!(why(Some(&[Text]), &book), Some((Blind::No, true)));
+    assert_eq!(why(None, &book), Some((Blind::Unsure, false)));
+    // The owner knows better.
+    let own = crate::settings::Value::is("small, big");
+    book.load("models.images", own).expect("a list");
+    assert_eq!(why(Some(&[Text]), &book), None);
+    assert_eq!(why(None, &book), None);
+}
+
+#[test]
+fn a_refused_picture_is_said_where_nobody_knew() {
+    use ModelInput::{Image, Text};
+    let said = |inputs: Option<&[ModelInput]>, error: &str| {
+        let mut stage = with_picture(inputs);
+        let message = stage.desk.compose.take().expect("a message");
+        assert!(stage.desk.send(message, NOW));
+        let Some(Order::Send { run, .. }) = stage.desk.out.pop() else {
+            panic!("nothing was sent");
+        };
+        stage.state(run, TaskLifecycle::Planning);
+        let error = Some(error.to_owned());
+        let sent = News::Sent {
+            run,
+            taken: true,
+            error,
+        };
+        stage.desk.news(sent, NOW);
+        let problem = stage.desk.turn(0).unwrap().problem.clone();
+        problem.expect("a problem")
+    };
+    let refused = "provider returned HTTP 400: unknown variant image_url";
+    let problem = said(None, refused);
+    assert!(problem.text.contains("refused the picture"), "{problem:?}");
+    assert_eq!(problem.act, Some(Act::ChooseModel));
+    // It has another reason with a model that reads pictures, or with another answer.
+    let sure = said(Some(&[Text, Image]), refused);
+    let busy = said(None, "provider returned retryable HTTP 503");
+    for other in [sure, busy] {
+        assert!(!other.text.contains("picture"), "{other:?}");
+    }
+}
+
 #[test]
 fn stored_files_come_with_their_message_and_are_read_once() {
     let mut stage = Stage::new();
@@ -1512,6 +1591,8 @@ mod goals {
         stage.has_goal(Some(&goal));
         stage.state(first.0, TaskLifecycle::Complete);
         assert!(stage.starts().is_empty(), "its last reports may still come");
+        let shown = stage.desk.goal_shown(NOW).unwrap();
+        assert_eq!((shown.stand, shown.word), (Stand::Working, None));
         stage.ends(first.0, TaskLifecycle::Complete);
         let next = stage.starts().remove(0);
         assert_eq!(next.1, Some(chat));
@@ -1524,6 +1605,8 @@ mod goals {
         used_a_tool(&mut goal);
         reports(&mut goal, next.0, GoalReportStatus::Complete);
         stage.has_goal(Some(&goal));
+        stage.state(next.0, TaskLifecycle::Complete);
+        assert_eq!(stage.desk.goal_shown(NOW).unwrap().stand, Stand::Waits);
         stage.ends(next.0, TaskLifecycle::Complete);
         assert!(stage.starts().is_empty(), "the person has the last word");
         assert_eq!(stage.desk.state(chat), State::NeedsYou);
@@ -1591,8 +1674,6 @@ mod goals {
         let paused = |goal: &mut Goal| goal.lifecycle = GoalLifecycle::Paused;
         assert_eq!(ends(&mut stage, TaskLifecycle::Complete, &paused), 0);
         // Hidden goals do nothing.
-        let shown = stage.desk.goal_shown(NOW).unwrap();
-        assert_eq!((shown.stand, shown.word), (Stand::Working, None));
         let counts = ends(&mut stage, TaskLifecycle::Complete, &same);
         assert_eq!(counts, 1);
         stage.desk.count_goals(false);
@@ -1605,8 +1686,6 @@ mod goals {
 
     #[test]
     fn stopping_a_run_pauses_the_goal_it_works_for() {
-        stage.state(next.0, TaskLifecycle::Complete);
-        assert_eq!(stage.desk.goal_shown(NOW).unwrap().stand, Stand::Waits);
         let mut stage = Stage::new();
         let chat = stage.chat();
         let mut goal = crate::goal::tests::goal("Import faster");

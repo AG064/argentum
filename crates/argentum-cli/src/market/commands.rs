@@ -23,15 +23,16 @@ use argentum_view::{
     market::{
         offered, size, By, Entry, Item, Kind, Need, Refused, Review, Run, Shelf, Variant, ENGINE,
     },
+    takes,
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::{apart, fit_of, fits, get_engine, get_model, plain, remove_engine, Market};
+use super::{apart, fit_of, fits, get_engine, get_model, plain, remove_engine, Market, Wanted};
 use crate::{
     local_hub::hub_token,
     local_setup::{self, memory_facts},
-    local_use::{delete_model_files, local_model_files},
+    local_use::{delete_model_files, local_model_files, set_projector},
     LocalCommandHandle,
 };
 
@@ -39,7 +40,7 @@ pub const HELP: &str = "\
 argentum market list [--json]
 argentum market search [TEXT] [--kind module|server|skill|model] [--huggingface] [--json]
 argentum market show ID [--json]
-argentum market add ID [--variant NAME] [--yes]
+argentum market add ID [--variant NAME] [--text-only] [--yes]
 argentum market add-server NAME ADDRESS [--key]
 argentum market add-server NAME [--key VARIABLE] -- PROGRAM [ARGUMENT ...]
 argentum market add-skill FOLDER
@@ -55,6 +56,7 @@ project. Models are shared by all of them.
 Adding, turning on and keys need a person at a terminal. Nothing is turned on before you
 have read what it can reach and said yes. --yes agrees to a model download or a removal
 only. `search` contacts nobody unless --huggingface is given.
+A model that can read pictures comes with the file for it. --text-only leaves that out.
 ";
 
 /// The person at the console.
@@ -78,6 +80,7 @@ pub struct Asked {
     without: Option<Vec<String>>,
     json: bool,
     hub: bool,
+    text_only: bool,
     remove: bool,
     yes: bool,
     pub workspace: Option<PathBuf>,
@@ -107,6 +110,7 @@ impl Asked {
                 "--json" => asked.json = true,
                 "--huggingface" => asked.hub = true,
                 "--remove" => asked.remove = true,
+                "--text-only" => asked.text_only = true,
                 "--yes" => asked.yes = true,
                 "--all" => asked.without = Some(Vec::new()),
                 "--key" => asked.key = Some(next().unwrap_or_default()),
@@ -325,9 +329,18 @@ impl<'a> Desk<'a> {
         match job {
             Job::GetEngine => get_engine(&models()?, &tell, stop).await?,
             Job::GetModel {
-                repo, file, sha256, ..
+                repo,
+                file,
+                sha256,
+                pictures,
+                ..
             } => {
-                let model = (&**repo, &**file, &**sha256);
+                let model = Wanted {
+                    repo,
+                    file,
+                    sha256,
+                    pictures: pictures.as_deref(),
+                };
                 let token = hub_token(self.secrets.as_ref());
                 get_model(&models()?, token, model, &tell, stop).await?;
             }
@@ -335,6 +348,12 @@ impl<'a> Desk<'a> {
                 let layout = models()?;
                 self.local.unload_local_model().await.map_err(plain)?;
                 apart(move || remove_engine(&layout)).await?;
+            }
+            Job::LeavePictures { file, .. } => {
+                if self.local.local_model_ready(file).await {
+                    self.local.unload_local_model().await.map_err(plain)?;
+                }
+                set_projector(&models()?.models_dir, file, None).map_err(plain)?;
             }
             Job::DeleteModel { name } => {
                 if self.local.local_model_ready(name).await {
@@ -519,6 +538,11 @@ impl<'a> Desk<'a> {
                 "name": one.name,
                 "version": one.version,
                 "bytes": one.bytes,
+                "reads_pictures": match item.kind {
+                    Kind::Model => self.shelf.reads_pictures(item, one),
+                    _ => None,
+                },
+                "picture_bytes": one.pictures.as_ref().map(|part| part.bytes),
                 "file": one.file(),
                 "cost": one.cost,
                 "fits": one.fits.map(|fits| fits.label()),
@@ -571,7 +595,7 @@ impl<'a> Desk<'a> {
             let _ = write!(text, "\n{}\n", item.choice);
             for one in &item.variants {
                 let mut facts = vec![one.name.to_string()];
-                facts.extend(one.bytes.map(size));
+                facts.extend(self.shelf.size(item, one).map(size));
                 facts.extend(one.fits.map(|fits| fits.label().to_owned()));
                 facts.extend(one.cost.as_ref().map(ToString::to_string));
                 if self.shelf.is_ready(&item.id, &one.id) && !item.comes_along() {
@@ -601,6 +625,7 @@ impl<'a> Desk<'a> {
                 repo: repo.to_owned(),
                 license: String::new(),
                 gated: false,
+                pictures: None,
             }],
         });
         let of = |item: &&Item| item.repo() == Some(repo);
@@ -634,9 +659,23 @@ impl<'a> Desk<'a> {
             Some(problem) => trouble(problem),
             None => self.state(item),
         };
-        let bytes = variant.bytes.map(size).unwrap_or_default();
+        let bytes = self.shelf.size(item, variant).map(size);
+        let bytes = bytes.unwrap_or_default();
+        let takes = if item.kind == Kind::Model {
+            let reads = takes::with_pictures(self.shelf.reads_pictures(item, variant));
+            let part = self.shelf.picture_choice(item, variant);
+            let part = part
+                .filter(|(reads, _)| *reads)
+                .map(|(_, bytes)| size(bytes));
+            let part = part.map(|size| format!(" ({size} of the size are for pictures)"));
+            let words = takes::in_words(reads.as_deref());
+            let words = words.strip_prefix("Takes ").unwrap_or(&words);
+            format!("{words}{}", part.unwrap_or_default())
+        } else {
+            String::new()
+        };
         let fits = variant.fits.map(|fits| fits.label()).unwrap_or_default();
-        let facts: [(&str, &str); 11] = [
+        let facts: [(&str, &str); 12] = [
             ("Kind", item.kind.one()),
             ("State", state),
             ("From", &item.publisher),
@@ -645,6 +684,7 @@ impl<'a> Desk<'a> {
             ("Place", &runs),
             ("Version", &variant.version),
             ("Size", &bytes),
+            ("Takes", &takes),
             ("Memory", fits),
             ("Price", variant.cost.as_deref().unwrap_or_default()),
             ("Needs", variant.requires.as_deref().unwrap_or_default()),
@@ -684,6 +724,35 @@ impl<'a> Desk<'a> {
         let item = self.item(&id)?.clone();
         let variant = self.variant(&item, asked.variant.as_deref())?;
         let ready = self.shelf.is_ready(&id, &variant.id);
+        let pictures = self.shelf.picture_choice(&item, &variant);
+        if asked.text_only && pictures.is_none() {
+            return Err("--text-only is for a model that can read pictures.".to_owned());
+        }
+        // The model that is here gets what it needs to read pictures, or loses it.
+        let part = pictures.filter(|(reads, _)| ready && *reads == asked.text_only);
+        if let Some((reads, bytes)) = part {
+            let question = if reads {
+                format!("Remove what lets {} read pictures?", item.name)
+            } else {
+                format!(
+                    "Download {} so {} can read pictures?",
+                    size(bytes),
+                    item.name
+                )
+            };
+            if !asked.yes {
+                self.agreed(&question)?;
+            }
+            let orders = self.shelf.set_pictures(&id, &variant.id, !reads, By::Owner);
+            self.act(orders.map_err(refused)?).await?;
+            let now = if reads { "text only" } else { "pictures too" };
+            self.owner.say(&format!("{} now reads {now}.", item.name));
+            return Ok(());
+        }
+        if asked.text_only {
+            let orders = self.shelf.set_pictures(&id, &variant.id, false, By::Owner);
+            orders.map_err(refused)?;
+        }
         if ready && !item.has_switch() {
             self.owner.say(&format!("{} is already here.", item.name));
             return Ok(());
@@ -887,9 +956,10 @@ fn engine(layout: &Layout) -> Engine {
     let memory = memory_facts(&argentum_platform::detect_hardware());
     let models = local_model_files(&layout.models_dir).into_iter();
     let models = models.map(|model| LocalModel {
-        fit: fit_of(model.size_bytes, &memory),
+        fit: fit_of(model.size_bytes, model.projector_bytes, &memory),
         name: model.name,
         bytes: model.size_bytes,
+        pictures: model.projector_bytes,
         context: 0,
     });
     let offer = argentum_providers::local_runtime_offers().first();

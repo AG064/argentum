@@ -75,6 +75,8 @@ pub struct RepoSummary {
     pub likes: u64,
     pub license: Option<String>,
     pub gated: bool,
+    /// What the kind of model its page names says about pictures.
+    pub reads_pictures: Option<bool>,
 }
 
 /// Whether a GGUF file is a model or a vision projector for one.
@@ -104,13 +106,36 @@ pub struct Variant {
     pub kind: VariantKind,
     /// In part order. The first part is the one the runtime opens.
     pub files: Vec<RepoFile>,
+    /// The file that lets a model read pictures, when the repository has one. It is
+    /// downloaded with the model.
+    pub projector: Option<RepoFile>,
 }
 
 impl Variant {
+    /// The model alone, without what lets it read pictures.
     pub fn size_bytes(&self) -> u64 {
         self.files
             .iter()
             .fold(0_u64, |total, file| total.saturating_add(file.size_bytes))
+    }
+
+    /// Everything that is downloaded, the model first.
+    pub fn downloads(&self) -> impl Iterator<Item = &RepoFile> {
+        self.files.iter().chain(&self.projector)
+    }
+
+    /// The same model for text only.
+    #[must_use]
+    pub fn text_only(mut self) -> Self {
+        self.projector = None;
+        self
+    }
+
+    /// Whether it is the other one, with or without what lets it read pictures.
+    fn is_same_model(&self, other: &Self) -> bool {
+        let projector = self.projector.is_none() || self.projector == other.projector;
+        projector
+            && (&self.quant, self.kind, &self.files) == (&other.quant, other.kind, &other.files)
     }
 
     /// The local file name the runtime is pointed at.
@@ -167,6 +192,8 @@ struct WireSummary {
     tags: Vec<String>,
     #[serde(default)]
     gated: serde_json::Value,
+    #[serde(default)]
+    pipeline_tag: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -324,6 +351,55 @@ fn split_part(name: &str) -> Option<(&str, u32, u32)> {
     (part >= 1 && part <= total && total <= 256).then_some((base, part, total))
 }
 
+/// What a projector's file name says besides being one: the name of its model, or nothing.
+fn projector_stem(name: &str) -> String {
+    let mut stem = name.to_ascii_lowercase().replace("mmproj", "");
+    if let Some(quant) = quant_of(name) {
+        stem = stem.replace(&quant.to_ascii_lowercase(), "");
+    }
+    let stem = stem.trim_end_matches(".gguf").trim_matches(['-', '.', '_']);
+    // The name llama.cpp's converter gives to every one.
+    if stem == "model" {
+        String::new()
+    } else {
+        stem.to_owned()
+    }
+}
+
+/// The projector for a model of this repository: one that names the model, or the only
+/// one there is. Half precision first, which every graphics card runs. It gets a local
+/// name of its own, because most repositories call theirs the same.
+fn projector_for(repo_id: &str, model: &RepoFile, projectors: &[RepoFile]) -> Option<RepoFile> {
+    let named = model.local_name.to_ascii_lowercase();
+    let stems: Vec<_> = projectors
+        .iter()
+        .map(|file| projector_stem(&file.local_name))
+        .collect();
+    let single = stems.iter().all(|stem| *stem == stems[0]);
+    let rank = |file: &RepoFile| match quant_of(&file.local_name).as_deref() {
+        Some("F16") => 0,
+        Some("BF16") => 1,
+        Some("F32") => 2,
+        Some("Q8_0") => 3,
+        _ => 4,
+    };
+    let (file, _) = projectors
+        .iter()
+        .zip(&stems)
+        .filter(|(_, stem)| single || (!stem.is_empty() && named.contains(stem.as_str())))
+        // The longest name is the closest one: `x-mini` before `x`.
+        .min_by_key(|(file, stem)| (std::cmp::Reverse(stem.len()), rank(file)))?;
+    let name = repo_id.rsplit('/').next().unwrap_or(repo_id);
+    let name = ["-GGUF", "-gguf"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .unwrap_or(name);
+    Some(RepoFile {
+        local_name: format!("mmproj-{name}-{}.gguf", file.sha256.get(..8)?),
+        ..file.clone()
+    })
+}
+
 /// A split set: its folder and stem, and how many parts it has.
 type SplitKey = (String, u32);
 
@@ -398,6 +474,7 @@ pub fn parse_repo(payload: &[u8]) -> Result<Repo, UpdateError> {
             quant: quant_of(&file.local_name),
             kind: kind_of(&file.local_name),
             files: vec![file],
+            projector: None,
         })
         .collect();
     for ((_, total), mut parts) in splits {
@@ -416,6 +493,7 @@ pub fn parse_repo(payload: &[u8]) -> Result<Repo, UpdateError> {
             quant: quant_of(&files[0].local_name),
             kind: kind_of(&files[0].local_name),
             files,
+            projector: None,
         });
     }
     // Two files with the same local name in different folders cannot both be placed.
@@ -430,6 +508,16 @@ pub fn parse_repo(payload: &[u8]) -> Result<Repo, UpdateError> {
         }
         unique
     });
+    let projectors: Vec<RepoFile> = variants
+        .iter()
+        .filter(|variant| variant.kind == VariantKind::Projector && variant.files.len() == 1)
+        .map(|variant| variant.files[0].clone())
+        .collect();
+    for variant in &mut variants {
+        if variant.kind == VariantKind::Model && !projectors.is_empty() {
+            variant.projector = projector_for(&wire.id, &variant.files[0], &projectors);
+        }
+    }
     variants.sort_by(|left, right| {
         (left.kind == VariantKind::Projector, left.size_bytes())
             .cmp(&(right.kind == VariantKind::Projector, right.size_bytes()))
@@ -463,6 +551,11 @@ pub fn parse_search(payload: &[u8]) -> Result<Vec<RepoSummary>, UpdateError> {
         .map(|summary| RepoSummary {
             license: license_from_tags(&summary.tags),
             gated: is_gated(&summary.gated),
+            reads_pictures: match summary.pipeline_tag.as_deref() {
+                Some("image-text-to-text" | "any-to-any") => Some(true),
+                Some("text-generation") => Some(false),
+                _ => None,
+            },
             id: summary.id,
             downloads: summary.downloads,
             likes: summary.likes,
@@ -524,7 +617,7 @@ pub fn plan_download(
         resumed_bytes: 0,
         free_bytes: free_space(existing_ancestor(models_dir)),
     };
-    for file in &variant.files {
+    for file in variant.downloads() {
         let target = models_dir.join(&file.local_name);
         match fs::symlink_metadata(&target) {
             Ok(meta) if meta.is_file() && meta.len() == file.size_bytes => {
@@ -645,7 +738,7 @@ fn resumable_length(repo: &Repo, file: &RepoFile, target: &Path) -> u64 {
 
 /// Delete the partial download of every file in `variant`, for "Discard".
 pub fn discard_partial(variant: &Variant, models_dir: &Path) {
-    for file in &variant.files {
+    for file in variant.downloads() {
         let (partial, record) = partial_paths(&models_dir.join(&file.local_name));
         let _ = fs::remove_file(partial);
         let _ = fs::remove_file(record);
@@ -803,7 +896,7 @@ impl Hub {
         models_dir: &Path,
         mut progress: impl FnMut(Progress),
     ) -> Result<PathBuf, UpdateError> {
-        if !repo.variants.contains(variant) {
+        if !repo.variants.iter().any(|one| variant.is_same_model(one)) {
             return fail("That file is not in the listed repository.");
         }
         let plan = plan_download(repo, variant, models_dir)?;
@@ -813,8 +906,8 @@ impl Hub {
         fs::create_dir_all(models_dir).map_err(|error| {
             UpdateError(format!("The model folder could not be created: {error}"))
         })?;
-        let files = variant.files.len();
-        for (index, file) in variant.files.iter().enumerate() {
+        let files = variant.downloads().count();
+        for (index, file) in variant.downloads().enumerate() {
             let target = models_dir.join(&file.local_name);
             let mut report = |received, checking| {
                 progress(Progress {

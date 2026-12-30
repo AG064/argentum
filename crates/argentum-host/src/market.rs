@@ -9,7 +9,7 @@ use std::sync::Arc;
 use argentum_cli::{
     local_hub::hub_token,
     local_setup,
-    market::{self, Market},
+    market::{self, Market, Wanted},
 };
 use argentum_providers::MemoryFacts;
 use argentum_update::{addon::Layout, hub::HubToken};
@@ -29,6 +29,7 @@ fn item_of(job: &Job) -> Option<&str> {
         Job::GetEngine | Job::RemoveEngine => Some(ENGINE),
         Job::PutItem { item, .. } => Some(&item.id),
         Job::GetModel { item, .. }
+        | Job::LeavePictures { item, .. }
         | Job::SaveItemKey { item, .. }
         | Job::RemoveItemKey { item }
         | Job::SetTools { item, .. }
@@ -153,12 +154,27 @@ impl Desk {
                 self.tell_engine().await;
                 worked
             }
+            Job::LeavePictures { file, .. } => {
+                let layout = self.tools.models()?;
+                let worked = self.leave_pictures(layout, file).await;
+                self.tell_engine().await;
+                worked
+            }
             Job::GetModel {
-                repo, file, sha256, ..
+                repo,
+                file,
+                sha256,
+                pictures,
+                ..
             } => {
                 let layout = self.tools.models()?;
                 let token = self.token().await;
-                let model = (&*repo, &*file, &*sha256);
+                let model = Wanted {
+                    repo: &repo,
+                    file: &file,
+                    sha256: &sha256,
+                    pictures: pictures.as_deref(),
+                };
                 let worked = market::get_model(&layout, token, model, &tell, &stop).await;
                 self.tell_engine().await;
                 worked

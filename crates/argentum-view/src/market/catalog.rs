@@ -10,7 +10,7 @@ use argentum_domain::{UiMaterial, UiPreferences};
 use super::{Area, Entry, Fits, Item, Kind, Need, Run, Sign, Text, Variant};
 use argentum_domain::{code::CODE_CAPABILITY, helpers::HELPERS_CAPABILITY};
 
-use crate::desk::widgets::WIDGETS;
+use crate::{desk::widgets::WIDGETS, jobs::PicturePart};
 
 /// Whether a program of this computer can be a server. Only Windows can hold one to its
 /// limits so far.
@@ -73,6 +73,7 @@ fn item(
         preset: None,
         own: false,
         found: false,
+        pictures: None,
     }
 }
 
@@ -855,6 +856,9 @@ fn skills() -> Vec<Item> {
 
 struct File(&'static str, u64, &'static str, Fits);
 
+/// The size and the checksum of what lets a model read pictures.
+type Eyes = Option<(u64, &'static str)>;
+
 /// Fits were worked out for 8 GB of graphics memory and 32 GB of main memory. The
 /// runtime replaces them with those of the computer it runs on.
 fn models() -> Vec<Item> {
@@ -865,6 +869,7 @@ fn models() -> Vec<Item> {
                  line,
                  about,
                  (repo, stem): (&'static str, &'static str),
+                 eyes: Eyes,
                  files: Vec<File>| {
         let variants = files
             .into_iter()
@@ -872,6 +877,10 @@ fn models() -> Vec<Item> {
                 id: t(name),
                 name: t(name),
                 bytes: Some(bytes),
+                pictures: eyes.map(|(bytes, sha256)| PicturePart {
+                    bytes,
+                    sha256: sha256.to_owned(),
+                }),
                 sha256: Some(t(sha256)),
                 fits: Some(fits),
                 run: Run::Hub {
@@ -892,6 +901,10 @@ fn models() -> Vec<Item> {
             "All-round, quick on a graphics card",
             "A small all-round model for chat, code and tools.",
             ("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B"),
+            Some((
+                918_166_080,
+                "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f",
+            )),
             vec![
                 File(
                     "Q3_K_M",
@@ -932,6 +945,10 @@ fn models() -> Vec<Item> {
             "For older graphics cards",
             "A small model for short answers and simple edits.",
             ("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B"),
+            Some((
+                672_423_616,
+                "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864",
+            )),
             vec![
                 File(
                     "Q4_K_M",
@@ -960,6 +977,10 @@ fn models() -> Vec<Item> {
             "Writing and languages",
             "A mid-size model that writes well in many languages.",
             ("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it"),
+            Some((
+                175_115_840,
+                "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e",
+            )),
             vec![
                 File(
                     "Q3_K_M",
@@ -1000,6 +1021,7 @@ fn models() -> Vec<Item> {
             "Large, for code",
             "A large model for long coding work. It needs a lot of memory.",
             ("unsloth/Qwen3-Coder-Next-GGUF", "Qwen3-Coder-Next"),
+            None,
             vec![
                 File(
                     "UD-Q2_K_XL",

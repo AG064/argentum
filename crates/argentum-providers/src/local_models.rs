@@ -810,6 +810,7 @@ impl ModelProvider for LocalLlamaCppProvider {
     ) -> Result<(), ProviderError> {
         crate::validate_model_tool_payload(&request)?;
         if !request.tools.is_empty()
+            || !request.prompt_images.is_empty()
             || !request.tool_exchanges.is_empty()
             || request.history.iter().any(|m| m.tool_exchange.is_some())
         {

@@ -18,7 +18,7 @@ use crate::local_setup::{
     confirmed, fit_badge, percent, size_text, Console, EXIT_CANCELLED, EXIT_FAILED,
     EXIT_NOT_CONFIRMED, EXIT_OK,
 };
-use crate::local_use::{suggested_start, LocalModelFile};
+use crate::local_use::{set_projector, suggested_start, LocalModelFile};
 
 /// Where the optional token is kept in the OS credential store.
 pub const HUB_TOKEN_KEY: &str = "marketplace/huggingface-token";
@@ -40,6 +40,8 @@ pub enum HubCommand {
     Download {
         repo: String,
         file: Option<String>,
+        /// Leaves out the file that lets the model read pictures.
+        text_only: bool,
         yes: bool,
     },
 }
@@ -65,7 +67,7 @@ pub async fn run(
             return EXIT_FAILED;
         }
     };
-    let (repo_id, file, yes) = match command {
+    let (repo_id, file, text_only, yes) = match command {
         HubCommand::Search { query } => {
             return match hub.search(&query).await {
                 Ok(results) if results.is_empty() => {
@@ -95,7 +97,12 @@ pub async fn run(
                 }
             };
         }
-        HubCommand::Download { repo, file, yes } => (repo, file, yes),
+        HubCommand::Download {
+            repo,
+            file,
+            text_only,
+            yes,
+        } => (repo, file, text_only, yes),
     };
     let repo = match hub.repo(&repo_id).await {
         Ok(repo) => repo,
@@ -117,6 +124,11 @@ pub async fn run(
         );
         return EXIT_FAILED;
     };
+    let mut variant = variant.clone();
+    if text_only {
+        variant = variant.text_only();
+    }
+    let variant = &variant;
     let plan = match hub::plan_download(&repo, variant, &layout.models_dir) {
         Ok(plan) => plan,
         Err(error) => {
@@ -162,6 +174,16 @@ pub async fn run(
     };
     match result {
         Some(Ok(path)) => {
+            let eyes = variant.projector.as_ref().map(|file| &*file.local_name);
+            let linked = eyes.map_or(Ok(()), |eyes| {
+                set_projector(&layout.models_dir, variant.model_file(), Some(eyes))
+            });
+            if let Err(error) = linked {
+                let _ = writeln!(
+                    out,
+                    "The model was downloaded but cannot read pictures: {error}"
+                );
+            }
             let _ = writeln!(
                 out,
                 "Downloaded and checked: {}\nUse it with: argentum local use {}",
@@ -217,11 +239,16 @@ fn files_text(repo: &Repo, memory: &MemoryFacts) -> String {
                     name: variant.model_file().into(),
                     size_bytes: variant.size_bytes(),
                     trained_context: repo.context_length,
+                    projector_bytes: variant.projector.as_ref().map(|file| file.size_bytes),
                 },
                 memory,
             );
+            let reads = match &variant.projector {
+                Some(file) => format!(", reads pictures with {} more", size_text(file.size_bytes)),
+                None => String::new(),
+            };
             format!(
-                "{}, {}K context",
+                "{}, {}K context{reads}",
                 fit_badge(start.fit),
                 start.context_tokens / 1024
             )
@@ -256,14 +283,19 @@ pub fn review_text(
         repo.id,
         &repo.commit[..12]
     )];
-    for file in &variant.files {
+    for file in variant.downloads() {
         let state = if plan.present.contains(&file.local_name) {
             " Already in the model folder, checked again before it is kept."
         } else {
             ""
         };
+        let what = if variant.projector.as_ref() == Some(file) {
+            ", so the model can read pictures (leave it out with --text-only)"
+        } else {
+            ""
+        };
         lines.push(format!(
-            "{}: {}, checked against the SHA-256 Hugging Face publishes ({}...).{state}",
+            "{}{what}: {}, checked against the SHA-256 Hugging Face publishes ({}...).{state}",
             file.path,
             hub::size_text(file.size_bytes),
             &file.sha256[..16]

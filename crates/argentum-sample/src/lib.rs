@@ -36,6 +36,7 @@ use argentum_view::{
         attachments::MessageAttachment,
         code::CODE_TOOL,
         drafts::ComposerDrafts,
+        model_inputs::ModelInput,
         recap::Recap,
         reply_steps::{step_start, thought_mark, tool_mark},
         session_work::{ChatPlan, CompactionMark, Continues},
@@ -286,13 +287,25 @@ fn profile(id: &str, label: &str, model: &str, selected: bool) -> ProviderProfil
     }
 }
 
+/// What the models of the sample take in.
+fn taken_by(id: &str) -> Option<Vec<ModelInput>> {
+    use ModelInput::{File, Image, Text};
+    Some(match id {
+        _ if id.contains("claude") => vec![Text, Image, File],
+        "deepseek-flash" => vec![Text, Image],
+        "deepseek-pro" => vec![Text],
+        // The models of this computer say it themselves.
+        _ => return None,
+    })
+}
+
 fn model(id: &str, label: &str, window: u64) -> ProviderModel {
     ProviderModel {
         id: id.into(),
         label: label.into(),
         context_window_tokens: Some(window),
         thinking_levels: vec![ThinkingMode::Low, ThinkingMode::High, ThinkingMode::Max],
-        accepts_images: Some(id.contains("claude")),
+        inputs: taken_by(id),
         release_date: None,
         canonical_id: None,
         maximum_output_tokens: None,

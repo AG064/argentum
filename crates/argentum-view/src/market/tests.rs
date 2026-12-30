@@ -166,9 +166,20 @@ impl Desk {
 
     /// What is on this computer.
     fn engine(&mut self, version: Option<&str>, models: &[&str]) {
-        let model = |name: &&str| LocalModel {
+        let models: Vec<_> = models.iter().map(|name| (*name, None)).collect();
+        self.runs(version, &models);
+    }
+
+    /// The same with the size of what lets each read pictures.
+    fn models(&mut self, models: &[(&str, Option<u64>)]) {
+        self.runs(Some("b12650"), models);
+    }
+
+    fn runs(&mut self, version: Option<&str>, models: &[(&str, Option<u64>)]) {
+        let model = |(name, pictures): &(&str, Option<u64>)| LocalModel {
             name: (*name).to_owned(),
             bytes: 1_000,
+            pictures: *pictures,
             context: 8_192,
             fit: Fit::Graphics,
         };
@@ -707,6 +718,65 @@ fn models_and_their_engine_are_what_is_on_this_computer() {
 }
 
 #[test]
+fn a_model_comes_with_what_reads_pictures_unless_the_owner_wants_text_only() {
+    let mut desk = Desk::new();
+    let (id, size, file) = ("model.qwen3.5-4b", "Q4_K_M", "Qwen3.5-4B-Q4_K_M.gguf");
+    let of = |desk: &Desk| {
+        let item = desk.shelf.find(id).unwrap();
+        let variant = item.variant(size).unwrap();
+        (
+            desk.shelf.reads_pictures(item, variant),
+            desk.shelf.size(item, variant).unwrap() - variant.bytes.unwrap(),
+        )
+    };
+    let part = 672_423_616;
+    assert_eq!(of(&desk), (Some(true), part));
+
+    // The choice is kept until it is fetched.
+    let set = |desk: &mut Desk, on| desk.shelf.set_pictures(id, size, on, By::Owner);
+    assert_eq!(set(&mut desk, false), Ok(Vec::new()));
+    assert_eq!(of(&desk), (Some(false), 0));
+    let asks = |orders: &[Order]| match orders.last() {
+        Some(Order::Job(Job::GetModel { pictures, .. })) => pictures.clone(),
+        other => panic!("{other:?}"),
+    };
+    let orders = desk.shelf.get(id, size, By::Owner).unwrap();
+    assert_eq!(asks(&orders), None);
+    desk.engine(Some("b12650"), &[file]);
+    desk.act(orders);
+    assert_eq!(of(&desk), (Some(false), 0));
+
+    // One that is here gets the missing file, and only that is new.
+    let orders = set(&mut desk, true).unwrap();
+    assert_eq!(asks(&orders).unwrap().len(), 64);
+    desk.act(orders);
+    desk.models(&[(file, Some(part))]);
+    assert_eq!(of(&desk), (Some(true), part));
+    assert_eq!(set(&mut desk, true), Ok(Vec::new()));
+    let orders = set(&mut desk, false).unwrap();
+    assert!(matches!(
+        &orders[..],
+        [Order::Job(Job::LeavePictures { file: left, .. })] if left == file
+    ));
+    assert_eq!(
+        desk.shelf.set_pictures(id, size, true, By::Agent),
+        Err(Refused::Owner)
+    );
+    // Nothing to choose where the model reads text only.
+    let coder = "model.qwen3-coder-next";
+    let refused = desk.shelf.set_pictures(coder, "Q4_K_M", true, By::Owner);
+    assert_eq!(refused, Err(Refused::Unknown));
+
+    // A file nobody describes says it by what lies beside it.
+    desk.models(&[("mine.gguf", Some(7)), ("other.gguf", None)]);
+    for (name, reads) in [("mine", true), ("other", false)] {
+        let item = desk.shelf.find(&format!("file.{name}.gguf")).unwrap();
+        assert_eq!(desk.shelf.reads_pictures(item, item.best()), Some(reads));
+        assert!(desk.shelf.picture_choice(item, item.best()).is_none());
+    }
+}
+
+#[test]
 fn the_last_word_of_what_was_stopped_is_not_heard() {
     let mut desk = Desk::new();
     let id = "model.qwen3.5-4b";
@@ -906,6 +976,7 @@ fn hugging_face_is_asked_and_what_it_lists_can_be_had() {
         repo: repo.into(),
         license: "apache-2.0".into(),
         gated: false,
+        pictures: repo.contains("Devstral").then_some(true),
     };
     let models = vec![
         found("unsloth/Devstral-Small-2-GGUF"),
@@ -927,6 +998,9 @@ fn hugging_face_is_asked_and_what_it_lists_can_be_had() {
     let id = ids[0].clone();
     assert_eq!(desk.shelf.find(&id).unwrap().name, "Devstral-Small-2");
     assert!(desk.shelf.search("devstral", None).is_empty());
+    let item = desk.shelf.find(&id).unwrap();
+    let reads = desk.shelf.reads_pictures(item, item.best());
+    assert_eq!(reads, Some(true));
 
     let look = desk.shelf.look_at(&id);
     assert!(matches!(&look[..], [Order::Job(Job::LookAtModel { .. })]));
@@ -939,8 +1013,13 @@ fn hugging_face_is_asked_and_what_it_lists_can_be_had() {
             bytes: 14_000,
             sha256: "0".repeat(64),
             fit: Fit::Shared,
+            pictures: None,
         }],
     }));
+    let item = desk.shelf.find(&id).unwrap();
+    // Its files say more than the kind of model its page names.
+    let reads = desk.shelf.reads_pictures(item, item.best());
+    assert_eq!(reads, Some(false));
     assert!(desk.shelf.look_at(&id).is_empty(), "it was read");
     let orders = desk.shelf.get(&id, "Q4_K_M", By::Owner).unwrap();
     assert_eq!(orders.len(), 2);

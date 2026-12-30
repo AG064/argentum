@@ -6,9 +6,10 @@
 use argentum_view::domain::{AppCommand, usage_settings::parse_price};
 use argentum_view::forms::{shown_tokens, tokens};
 use argentum_view::jobs::{Job, Secret};
-use argentum_view::known::{Known, room};
+use argentum_view::known::{Known, Listed, room};
 use argentum_view::say::{self, Said};
-use argentum_view::settings::{Kind, Place, Reach, SETTINGS, Setting, Unit, Value, find};
+use argentum_view::settings::{Book, Kind, Place, Reach, SETTINGS, Setting, Unit, Value, find};
+use argentum_view::takes::Takes;
 use gpui::{
     AnyElement, App, Context, Div, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
     Role, SharedString, Window, div, prelude::*, px, uniform_list,
@@ -18,8 +19,8 @@ use super::{Drag, Key, Settings};
 use crate::{
     icons::{icon, icon_at},
     kit::{
-        Named, Segments, below, button, floating, icon_button, input, name, panel, part_at,
-        pressable, quiet, row, section, segments, select, slider, switch,
+        Named, Segments, below, button, floating, icon_button, input, models_width, name, panel,
+        part_at, pressable, quiet, row, section, segments, select, slider, switch, takes,
     },
     theme::{family, theme},
 };
@@ -29,6 +30,8 @@ pub struct Choice {
     pub value: SharedString,
     pub label: SharedString,
     pub detail: SharedString,
+    /// What a model takes in.
+    pub takes: Option<Takes>,
 }
 
 impl Choice {
@@ -37,6 +40,16 @@ impl Choice {
             value: value.to_owned().into(),
             label: value.to_owned().into(),
             detail: detail.to_owned().into(),
+            takes: None,
+        }
+    }
+
+    pub fn model(one: Listed, book: &Book) -> Self {
+        Self {
+            takes: Some(one.takes(book)),
+            value: one.value.into(),
+            label: one.name.into(),
+            detail: one.provider.to_owned().into(),
         }
     }
 }
@@ -246,9 +259,8 @@ impl Settings {
                     let list = choices
                         .iter()
                         .map(|(word, label)| Choice {
-                            value: (*word).into(),
                             label: say::look(label).into(),
-                            detail: "".into(),
+                            ..Choice::new(word, "")
                         })
                         .collect();
                     self.picker(setting, &value, list, cx)
@@ -702,15 +714,10 @@ impl Settings {
                 .iter()
                 .map(|voice| Choice::new(voice, ""))
                 .collect(),
-            _ => self
-                .known
-                .models(setting.id)
-                .map(|(value, name, provider)| Choice {
-                    value: value.into(),
-                    label: name.to_owned().into(),
-                    detail: provider.to_owned().into(),
-                })
-                .collect(),
+            _ => {
+                let models = self.known.models(setting.id);
+                models.map(|one| Choice::model(one, &self.book)).collect()
+            }
         };
         if let Kind::Pick { empty: Some(empty) } = setting.kind {
             list.insert(
@@ -718,7 +725,7 @@ impl Settings {
                 Choice {
                     value: "".into(),
                     label: say::look(empty).into(),
-                    detail: "".into(),
+                    ..Choice::new("", "")
                 },
             );
         }
@@ -834,6 +841,8 @@ impl Settings {
                 })
                 .collect(),
         );
+        let places = shown.iter().filter_map(|one| one.takes.as_ref());
+        let places = places.map(Takes::places).max().unwrap_or_default();
         let line = {
             let (look, shown) = (look.clone(), shown.clone());
             move |ix: usize, cx: &mut Context<Self>| {
@@ -867,6 +876,11 @@ impl Settings {
                             .when(fonts, |name| name.font_family(family(&one.value)))
                             .child(one.label.clone()),
                     )
+                    .children(
+                        one.takes
+                            .clone()
+                            .map(|one| takes(("takes", ix), one, places, cx)),
+                    )
                     .when(!one.detail.is_empty(), |row| {
                         row.child(
                             div()
@@ -888,11 +902,18 @@ impl Settings {
         };
         let count = shown.len();
         let height = look.space(34.) * count.min(9) as f32;
+        let wide = if places > 0 {
+            models_width(&look, self.across)
+        } else if long {
+            px(300.)
+        } else {
+            px(280.)
+        };
         let body = div()
             .id("list")
             .role(Role::ListBox)
             .named(label)
-            .w(px(if long { 300. } else { 280. }))
+            .w(wide)
             .p(px(5.))
             .on_key_down(|event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {

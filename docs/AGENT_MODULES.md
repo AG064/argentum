@@ -278,17 +278,27 @@ in Settings > Modules.
 
 - At most four pictures per message, each at most 5 MiB and 8192 pixels a side.
   The format and size are checked from the file header before anything is sent.
-- A picture is sent only when the selected model reads images: the provider's
-  model list that Argentum last loaded in this app session says so
-  (`input_modalities`, as DeepSeek and OpenRouter report), or the owner listed
-  the model id in the module's `image-models` setting. Otherwise the message is
-  refused with the reason, and nothing is sent.
+- What a model takes in is shown with small icons wherever models are listed.
+  It comes from the provider's own model list, from the provider's published
+  documentation where the list does not say it, or, for a local model, from
+  whether its picture part (projector) is there. Where none of them says it, the
+  icons end with a question mark. Argentum does not guess from a model's name.
+- A picture is refused with the reason, and nothing is sent, when the selected
+  model is known not to read pictures. When it is not known, the message box says
+  so and the picture is sent. If the provider then refuses the request, the chat
+  says that it was the picture.
+- A model id in the module's `image-models` setting always counts as one that
+  reads pictures.
 - Pictures go with every request of that one run and are then dropped. They are
   never written to the session database or the event log when attached with
   `--image`. Pictures attached as files (the composer's Attach button, `--file`)
   are kept with the message; see [Attaching files](FILE_ATTACHMENTS.md).
 - The OpenAI-compatible, Anthropic and ChatGPT routes send them in their own
-  formats. The local sidecar route refuses them.
+  formats. A local llama.cpp model gets them when it was started with its
+  projector, a second file that belongs to the model. The Marketplace and
+  `argentum local download` fetch it with the model, by checksum, unless you turn
+  "Read pictures" off or pass `--text-only`. The engine inside the Android app
+  takes text only.
 
 ```powershell
 argentum harness capability module.images enable

@@ -19,7 +19,7 @@ use serde_json::json;
 
 use crate::{
     Layer, Phone, look,
-    page::{Input, Last, Paper, Row, Swatch, Tone},
+    page::{Input, Inputs, Last, Paper, Row, Swatch, Tone},
 };
 
 /// Where the Marketplace opens.
@@ -360,7 +360,10 @@ impl Phone {
         let best = self.shelf.chosen(item);
         let shown = match stand {
             Stand::Says(text) => text.to_owned(),
-            _ if item.kind == Kind::Model => best.bytes.map_or_else(String::new, size),
+            _ if item.kind == Kind::Model => {
+                let bytes = self.shelf.size(item, best);
+                bytes.map_or_else(String::new, size)
+            }
             _ => String::new(),
         };
         let line = listed(&item.line);
@@ -369,6 +372,7 @@ impl Phone {
                 phone.show_item(id.clone());
             })
             .note(line)
+            .takes(self.shelf.takes(item, best))
             .icon(&item.mark);
         if let Stand::Does(act) = stand {
             let (id, variant) = (item.id.clone(), best.id.clone());
@@ -393,7 +397,10 @@ impl Phone {
             (Some(why), _) => why.clone(),
             (None, true) if self.shelf.is_on(&item.id) => tr!("On").to_owned(),
             (None, true) => tr!("Off").to_owned(),
-            (None, false) => variant.bytes.map_or_else(String::new, size),
+            (None, false) => {
+                let bytes = self.shelf.size(item, variant);
+                bytes.map_or_else(String::new, size)
+            }
         };
         let id = item.id.clone();
         paper
@@ -401,6 +408,7 @@ impl Phone {
                 phone.show_item(id.clone());
             })
             .note(detail)
+            .takes(self.shelf.takes(item, variant))
             .icon(&item.mark)
             .tone(if trouble.is_some() { "danger" } else { "" });
     }
@@ -455,6 +463,7 @@ impl Phone {
         let mut paper = Paper::new(format!("market:{id}"), item.title());
         paper.page.about = item.by_line();
         paper.page.icon = item.mark.clone().into_owned();
+        paper.page.takes = self.shelf.takes(item, variant).map(Inputs::from);
         self.main_part(&mut paper, item, variant);
         if let Some((text, fix)) = self.shelf.stuck(item) {
             paper.section("");
@@ -493,6 +502,7 @@ impl Phone {
                 self.variant_row(&mut paper, item, one, one.id == variant.id);
             }
         }
+        self.pictures(&mut paper, item, variant);
         self.saved_key(&mut paper, item, variant);
         self.item_tools(&mut paper, item);
         self.languages(&mut paper, item);
@@ -573,10 +583,26 @@ impl Phone {
             .state(turn(&item.title(), on));
     }
 
+    /// Whether a model comes with what lets it read pictures.
+    fn pictures(&self, paper: &mut Paper, item: &Item, variant: &Variant) {
+        let choice = self.shelf.picture_choice(item, variant);
+        let Some((on, bytes)) = choice.filter(|_| self.shelf.loading(&item.id).is_none()) else {
+            return;
+        };
+        let (id, which) = (item.id.clone(), variant.id.clone());
+        paper
+            .section("")
+            .switch("pictures", tr!("Read pictures"), on, move |phone, on| {
+                let done = phone.shelf.set_pictures(&id, &which, on, By::Owner);
+                phone.pass_all(done.unwrap_or_default());
+            })
+            .note(tr!("{size} more", size = size(bytes)));
+    }
+
     fn variant_row(&self, paper: &mut Paper, item: &Item, one: &Variant, chosen: bool) {
         let id = one.id.clone();
         let stands = self.shelf.variant_stands(item, one);
-        let bytes = one.bytes.filter(|_| one.fits.is_some());
+        let bytes = self.shelf.size(item, one).filter(|_| one.fits.is_some());
         let shown = match (stands, bytes) {
             ("", Some(bytes)) => size(bytes),
             _ => stands.to_owned(),

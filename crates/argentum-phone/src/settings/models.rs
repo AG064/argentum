@@ -14,6 +14,7 @@ use argentum_view::{
     known::{room, set_compact_point},
     say,
     settings::{Kind, Place, Unit, find},
+    takes::Takes,
 };
 
 use super::{Choice, usage::part_of};
@@ -55,7 +56,6 @@ impl Phone {
     /// The models whose chats are summarized at a percentage of their own, and a way to
     /// give one to another.
     fn compact_points(&self, paper: &mut Paper) {
-        let mut any = false;
         let Some(setting) = find("models.compact") else {
             return;
         };
@@ -65,7 +65,6 @@ impl Phone {
         // The mark on the track shows where all other chats are.
         let usual = self.book.get(setting.id);
         for (model, short, percent) in self.known.compact_points() {
-            any = true;
             let id = format!("compact:{model}");
             let row = Row::Slider {
                 min,
@@ -97,22 +96,15 @@ impl Phone {
         if self.known.without_compact_point().next().is_none() {
             return;
         }
-        let label = if any {
-            tr!("With another model at")
-        } else {
-            tr!("With one model at")
-        };
+        let label = tr!("Own value for a model");
         paper.open("compact-with", label, tr!("Choose a model"), |phone| {
             phone.desk.want_models();
             phone.pick(
                 tr!("Choose a model"),
                 |phone| {
                     let models = phone.known.without_compact_point();
-                    let list = models.map(|(value, name, provider)| Choice {
-                        note: provider.to_owned(),
-                        ..Choice::new(value, name)
-                    });
-                    (list.collect(), String::new())
+                    let models = models.map(|one| Choice::model(one, &phone.book));
+                    (models.collect(), String::new())
                 },
                 |phone, model| {
                     let command = phone.known.start_compact_point(model);
@@ -383,11 +375,17 @@ impl Phone {
                 facts.push(tr!("{amount} tokens", amount = shown_tokens(window)));
             }
             let value = facts.join(", ");
-            paper.row(
-                format!("model:{}", model.id),
-                &model.name,
-                Row::Fact { value },
-            );
+            paper
+                .row(
+                    format!("model:{}", model.id),
+                    &model.name,
+                    Row::Fact { value },
+                )
+                .takes(Some(Takes::by(
+                    &self.book,
+                    &model.id,
+                    model.inputs.as_deref(),
+                )));
         }
         if found.is_empty() {
             paper.words(tr!("Nothing found"));

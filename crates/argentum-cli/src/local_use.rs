@@ -9,9 +9,10 @@
 use std::io::Read;
 use std::path::Path;
 
-use argentum_domain::AppCommand;
+use argentum_domain::{model_inputs::ModelInput, AppCommand};
 use argentum_providers::{
-    local_model_fit, LocalModelFit, MemoryFacts, SIDECAR_CONTEXT_TOKENS, SIDECAR_CONTEXT_VARIANTS,
+    local_model_adapters, local_model_adapters_path, local_model_fit, LocalModelComponentKind,
+    LocalModelFit, MemoryFacts, SIDECAR_CONTEXT_TOKENS, SIDECAR_CONTEXT_VARIANTS,
 };
 
 use crate::{HostError, LocalCommandHandle, DEFAULT_PROVIDER_ID};
@@ -32,6 +33,19 @@ pub struct LocalModelFile {
     pub size_bytes: u64,
     /// The context length the model was trained for, when the file says it.
     pub trained_context: Option<u64>,
+    /// The size of the file that lets it read pictures, when it is there and linked.
+    pub projector_bytes: Option<u64>,
+}
+
+impl LocalModelFile {
+    pub fn reads_pictures(&self) -> bool {
+        self.projector_bytes.is_some()
+    }
+
+    fn fit(&self, context_tokens: u32, memory: &MemoryFacts) -> LocalModelFit {
+        let bytes = self.size_bytes + self.projector_bytes.unwrap_or_default();
+        local_model_fit(bytes, self.reads_pictures(), context_tokens, memory).fit
+    }
 }
 
 /// How a model would be started here.
@@ -79,6 +93,9 @@ pub fn local_model_files(models_dir: &Path) -> Vec<LocalModelFile> {
                 name: name.clone(),
                 size_bytes,
                 trained_context: trained_context(&models_dir.join(name)),
+                projector_bytes: projector(models_dir, name)
+                    .and_then(|file| files.iter().find(|(name, _)| *name == file))
+                    .map(|(_, size)| *size),
             }
         })
         .collect::<Vec<_>>();
@@ -86,13 +103,88 @@ pub fn local_model_files(models_dir: &Path) -> Vec<LocalModelFile> {
     models
 }
 
-/// Deletes a model that [`local_model_files`] lists, with all its parts. Everything else
-/// in the folder stays.
+/// The file that lets this model read pictures, as its list of extra files names it.
+fn projector(models_dir: &Path, model: &str) -> Option<String> {
+    let listed = local_model_adapters(models_dir, model).ok()?;
+    let mut listed = listed.into_iter();
+    let found = listed.find(|extra| extra.kind == LocalModelComponentKind::Mmproj);
+    found.map(|extra| extra.filename)
+}
+
+/// What a model takes in, for a list. Not known is said, not guessed.
+pub fn takes(inputs: Option<&[ModelInput]>) -> String {
+    match inputs {
+        Some(inputs) => argentum_view::takes::list(inputs),
+        None => "text, pictures not known".to_owned(),
+    }
+}
+
+/// Whether a projector came with a download: `mmproj-<model>-<checksum>.gguf`. One that the
+/// owner put here is left alone.
+fn came_with_a_download(name: &str) -> bool {
+    let stem = name.strip_prefix("mmproj-");
+    let sum = stem.and_then(|stem| stem.strip_suffix(".gguf")?.rsplit_once('-'));
+    sum.is_some_and(|(_, sum)| sum.len() == 8 && sum.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Links the file that lets a model read pictures, or takes it away with `None`. Other
+/// extra files the owner listed for the model stay.
+pub fn set_projector(models_dir: &Path, model: &str, file: Option<&str>) -> std::io::Result<()> {
+    let before = projector(models_dir, model);
+    if before.as_deref() == file {
+        return Ok(());
+    }
+    let path = local_model_adapters_path(models_dir, model);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    let is_projector = |line: &&str| {
+        let word = line.split_whitespace().next().unwrap_or_default();
+        word.eq_ignore_ascii_case("mmproj")
+    };
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|line| !is_projector(line))
+        .map(str::to_owned)
+        .collect();
+    lines.extend(file.map(|file| format!("mmproj {file}")));
+    if lines.iter().all(|line| line.trim().is_empty()) {
+        std::fs::remove_file(&path)?;
+    } else {
+        let fresh = path.with_extension("adapters.new");
+        std::fs::write(&fresh, lines.join("\n") + "\n")?;
+        std::fs::rename(&fresh, &path)?;
+    }
+    match before {
+        Some(before) => delete_unused_projector(models_dir, &before),
+        None => Ok(()),
+    }
+}
+
+/// Deletes a projector that came with a download once no model names it.
+fn delete_unused_projector(models_dir: &Path, name: &str) -> std::io::Result<()> {
+    let used = local_model_files(models_dir)
+        .iter()
+        .any(|model| projector(models_dir, &model.name).as_deref() == Some(name));
+    if used || !came_with_a_download(name) {
+        return Ok(());
+    }
+    match std::fs::remove_file(models_dir.join(name)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Deletes a model that [`local_model_files`] lists, with all its parts and what came with
+/// it for pictures. Everything else in the folder stays.
 pub fn delete_model_files(models_dir: &Path, name: &str) -> std::io::Result<()> {
     let gone = || std::io::Error::from(std::io::ErrorKind::NotFound);
     let listed = local_model_files(models_dir);
     let model = listed.iter().find(|model| model.name == name);
     let name = model.ok_or_else(gone)?.name.as_str();
+    let projector = projector(models_dir, name);
     let parts = split_part(name).map(|(stem, _)| {
         let entries = std::fs::read_dir(models_dir).into_iter().flatten();
         entries
@@ -108,7 +200,14 @@ pub fn delete_model_files(models_dir: &Path, name: &str) -> std::io::Result<()> 
     for part in parts {
         std::fs::remove_file(models_dir.join(part))?;
     }
-    Ok(())
+    match std::fs::remove_file(local_model_adapters_path(models_dir, name)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    match projector {
+        Some(projector) => delete_unused_projector(models_dir, &projector),
+        None => Ok(()),
+    }
 }
 
 /// `model-00002-of-00005.gguf` is part 2 of `model`.
@@ -131,7 +230,7 @@ fn split_part(name: &str) -> Option<(&str, u32)> {
 pub fn suggested_start(model: &LocalModelFile, memory: &MemoryFacts) -> SuggestedStart {
     let fit = |context_tokens| SuggestedStart {
         context_tokens,
-        fit: local_model_fit(model.size_bytes, false, context_tokens, memory).fit,
+        fit: model.fit(context_tokens, memory),
     };
     let sizes = SIDECAR_CONTEXT_VARIANTS
         .iter()
@@ -168,7 +267,7 @@ pub fn start_with(
     match chosen {
         Some(context_tokens) => SuggestedStart {
             context_tokens,
-            fit: local_model_fit(model.size_bytes, false, context_tokens, memory).fit,
+            fit: model.fit(context_tokens, memory),
         },
         None => suggested_start(model, memory),
     }
@@ -385,6 +484,57 @@ mod tests {
     }
 
     #[test]
+    fn what_a_model_takes_in_is_said_or_not_known() {
+        let both = [ModelInput::Text, ModelInput::Image];
+        assert_eq!(takes(Some(&both)), "text, pictures");
+        assert_eq!(takes(None), "text, pictures not known");
+    }
+
+    #[test]
+    fn what_reads_pictures_is_linked_counted_and_goes_with_its_last_model() {
+        let folder = tempfile::tempdir().unwrap();
+        let models = folder.path();
+        let eyes = "mmproj-Tiny-0123abcd.gguf";
+        for (name, size) in [("tiny-q4.gguf", 4), ("tiny-q8.gguf", 8), (eyes, 3)] {
+            std::fs::write(models.join(name), vec![0; size]).unwrap();
+        }
+        let list = local_model_adapters_path(models, "tiny-q4.gguf");
+        std::fs::write(&list, "# mine\nlora style.gguf\n").unwrap();
+        let reads = || {
+            let all = local_model_files(models);
+            all.iter()
+                .map(|one| one.projector_bytes)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(reads(), [None, None]);
+        for model in ["tiny-q4.gguf", "tiny-q8.gguf"] {
+            set_projector(models, model, Some(eyes)).unwrap();
+            set_projector(models, model, Some(eyes)).unwrap();
+        }
+        assert_eq!(reads(), [Some(3), Some(3)]);
+        let kept = std::fs::read_to_string(&list).unwrap();
+        assert_eq!(kept, format!("# mine\nlora style.gguf\nmmproj {eyes}\n"));
+
+        // The other model still needs it.
+        delete_model_files(models, "tiny-q4.gguf").unwrap();
+        assert!(!list.exists() && models.join(eyes).exists());
+        set_projector(models, "tiny-q8.gguf", None).unwrap();
+        assert_eq!(reads(), [None]);
+        assert!(!models.join(eyes).exists());
+        assert!(!local_model_adapters_path(models, "tiny-q8.gguf").exists());
+
+        // One that the owner put here stays, and one that is gone does not count.
+        std::fs::write(models.join("mmproj-own.gguf"), b"own").unwrap();
+        set_projector(models, "tiny-q8.gguf", Some("mmproj-own.gguf")).unwrap();
+        assert_eq!(reads(), [Some(3)]);
+        delete_model_files(models, "tiny-q8.gguf").unwrap();
+        assert!(models.join("mmproj-own.gguf").exists());
+        std::fs::write(models.join("tiny-q8.gguf"), b"GGUF").unwrap();
+        set_projector(models, "tiny-q8.gguf", Some("mmproj-gone-0123abcd.gguf")).unwrap();
+        assert_eq!(reads(), [None]);
+    }
+
+    #[test]
     fn broken_metadata_is_ignored() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("m.gguf");
@@ -416,6 +566,7 @@ mod tests {
             name: "m.gguf".into(),
             size_bytes,
             trained_context,
+            projector_bytes: None,
         };
         let start = |size, trained, memory| suggested_start(&model(size, trained), &memory);
         let small = start(GB, Some(262_144), pc(32, Some(8)));

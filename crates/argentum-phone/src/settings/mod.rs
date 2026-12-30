@@ -15,9 +15,10 @@ pub(crate) use models::PLAN;
 
 use argentum_view::{
     jobs::Start,
-    known::Known,
+    known::{Known, Listed},
     say,
-    settings::{Hit, Kind, Place, Reach, SETTINGS, Setting, Unit, Value, find, search},
+    settings::{Book, Hit, Kind, Place, Reach, SETTINGS, Setting, Unit, Value, find, search},
+    takes::Takes,
 };
 
 use crate::{
@@ -98,6 +99,8 @@ pub struct Choice {
     pub value: String,
     pub label: String,
     pub note: String,
+    /// What a model takes in.
+    pub takes: Option<Takes>,
 }
 
 impl Choice {
@@ -106,6 +109,15 @@ impl Choice {
             value: value.into(),
             label: label.into(),
             note: String::new(),
+            takes: None,
+        }
+    }
+
+    pub(super) fn model(one: Listed, book: &Book) -> Self {
+        Self {
+            note: one.provider.to_owned(),
+            takes: Some(one.takes(book)),
+            ..Self::new(one.value, one.name)
         }
     }
 }
@@ -487,6 +499,7 @@ impl Phone {
                         act(phone, &value);
                     })
                     .note(one.note)
+                    .takes(one.takes)
                     .chosen(one.value == chosen);
             }
             if !any {
@@ -526,14 +539,10 @@ impl Phone {
                 let voices = self.known.voices.iter();
                 voices.map(|voice| Choice::new(voice, voice)).collect()
             }
-            id => self
-                .known
-                .models(id)
-                .map(|(value, name, provider)| Choice {
-                    note: provider.to_owned(),
-                    ..Choice::new(value, name)
-                })
-                .collect(),
+            id => {
+                let models = self.known.models(id);
+                models.map(|one| Choice::model(one, &self.book)).collect()
+            }
         };
         if let Kind::Pick { empty: Some(empty) } = setting.kind {
             list.insert(0, Choice::new("", say::look(empty)));

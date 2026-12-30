@@ -26,6 +26,7 @@ pub mod palette;
 pub mod panel;
 pub mod question;
 pub mod settings;
+pub mod takes;
 pub mod turn;
 pub mod voice;
 pub mod words;

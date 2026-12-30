@@ -12,7 +12,10 @@ use argentum_view::{
         RunId, Sha256Digest,
         added::{AddedFile, AddedItem, AddedKind, AddedState, AddedTool},
     },
-    jobs::{Added, Engine, Fit, FoundModel, Job, LocalModel, ModelFacts, ModelFile, Report, Step},
+    jobs::{
+        Added, Engine, Fit, FoundModel, Job, LocalModel, ModelFacts, ModelFile, PicturePart,
+        Report, Step,
+    },
     market::{Entry, Fits, Item, Kind, Run, Sign, Variant, agreed_to, catalog},
 };
 
@@ -25,6 +28,12 @@ const SOME: [(&str, &str); 2] = [
 
 /// A file's name, its size and its checksum.
 type HubFile = (&'static str, u64, &'static str);
+
+/// What lets the second of them read pictures.
+const EYES: (u64, &str) = (
+    878_054_048,
+    "236bb4f0500620164917f26749cd402485b7d749034ea817c6a2d65253b126b9",
+);
 
 /// Two models of Hugging Face, with files that are there.
 const FOUND: [(&str, &str, &[HubFile]); 2] = [
@@ -213,9 +222,10 @@ fn item_of(job: &Job) -> Option<&str> {
     match job {
         Job::GetEngine => Some(argentum_view::market::ENGINE),
         Job::PutItem { item, .. } => Some(&item.id),
-        Job::GetModel { item, .. } | Job::SaveItemKey { item, .. } | Job::LeaveItem { item } => {
-            Some(item)
-        }
+        Job::GetModel { item, .. }
+        | Job::LeavePictures { item, .. }
+        | Job::SaveItemKey { item, .. }
+        | Job::LeaveItem { item } => Some(item),
         _ => None,
     }
 }
@@ -348,10 +358,26 @@ impl Shop {
                 engine.running = None;
                 vec![say(Report::Engine(engine.clone())), done(job)]
             }
-            Job::GetModel { file, repo, .. } => {
+            Job::LeavePictures { file, .. } => {
+                let models = engine.models.iter_mut();
+                for model in models.filter(|model| model.name == *file) {
+                    model.pictures = None;
+                }
+                vec![say(Report::Engine(engine.clone())), done(job)]
+            }
+            Job::GetModel {
+                file,
+                repo,
+                pictures,
+                ..
+            } => {
                 let items = catalog();
-                let mut listed = items.iter().flat_map(|item| &item.variants);
-                let listed = listed.find(|one| one.file() == Some(file));
+                let listed = items.iter().flat_map(|item| &item.variants);
+                let mut listed = listed.filter(|one| one.file() == Some(file));
+                let listed = listed.next();
+                let part = listed.and_then(|one| one.pictures.as_ref());
+                let part = part.map_or(EYES.0, |part| part.bytes);
+                let part = pictures.as_ref().map(|_| part);
                 let bytes = listed.and_then(|one| one.bytes);
                 let bytes = bytes.or_else(|| {
                     let files = files(repo)?;
@@ -362,13 +388,16 @@ impl Shop {
                 });
                 let bytes = bytes.unwrap_or_default();
                 let fits = engine.fits.get(file).copied();
+                engine.models.retain(|model| model.name != *file);
                 engine.models.push(LocalModel {
                     name: file.clone(),
                     bytes,
+                    pictures: part,
                     context: 32_768,
                     fit: fits.unwrap_or_else(|| fit(bytes)),
                 });
-                Self::comes(job, bytes, vec![say(Report::Engine(engine.clone()))])
+                let whole = bytes + part.unwrap_or_default();
+                Self::comes(job, whole, vec![say(Report::Engine(engine.clone()))])
             }
             Job::PutItem {
                 item,
@@ -439,6 +468,7 @@ impl Shop {
                     repo: (*repo).into(),
                     license: (*license).into(),
                     gated: false,
+                    pictures: repo.contains("gpt-oss").then_some(false),
                 });
                 let models = models.filter(|one| one.repo.to_lowercase().contains(&wanted));
                 let found = Report::Found {
@@ -471,6 +501,10 @@ fn files(repo: &str) -> Option<Vec<ModelFile>> {
         bytes: *bytes,
         sha256: (*sum).into(),
         fit: fit(*bytes),
+        pictures: name.contains("Devstral").then(|| PicturePart {
+            bytes: EYES.0,
+            sha256: EYES.1.into(),
+        }),
     });
     Some(files.collect())
 }

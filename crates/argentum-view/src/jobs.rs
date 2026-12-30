@@ -116,6 +116,13 @@ pub enum Job {
         file: String,
         /// The checksum the list has for it. Empty where it only comes from there.
         sha256: String,
+        /// The checksum of what lets it read pictures. Nothing gets it for text only.
+        pictures: Option<String>,
+    },
+    /// Takes away what lets a model read pictures. The model stays.
+    LeavePictures {
+        item: String,
+        file: String,
     },
     /// Puts a server or a skill in its place. With `on` its access was read and agreed to.
     PutItem {
@@ -268,6 +275,7 @@ impl Job {
             Self::GetEngine
                 | Self::RemoveEngine
                 | Self::GetModel { .. }
+                | Self::LeavePictures { .. }
                 | Self::PutItem { .. }
                 | Self::TurnOff { .. }
                 | Self::RemoveItem { .. }
@@ -330,9 +338,18 @@ pub struct LocalModel {
     /// The name of its file.
     pub name: String,
     pub bytes: u64,
+    /// The size of what lets it read pictures. Nothing when it reads text only.
+    pub pictures: Option<u64>,
     /// The context it starts with, in tokens.
     pub context: u32,
     pub fit: Fit,
+}
+
+impl LocalModel {
+    /// What it takes on the disk with all that belongs to it.
+    pub fn size(&self) -> u64 {
+        self.bytes + self.pictures.unwrap_or_default()
+    }
 }
 
 /// llama.cpp and the models beside it.
@@ -416,6 +433,8 @@ pub struct FoundModel {
     pub license: String,
     /// Whether it asks for a token first.
     pub gated: bool,
+    /// Whether it reads pictures. Nothing where its page does not say.
+    pub pictures: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -426,6 +445,15 @@ pub struct ModelFile {
     pub bytes: u64,
     pub sha256: String,
     pub fit: Fit,
+    /// What it needs besides, to read pictures.
+    pub pictures: Option<PicturePart>,
+}
+
+/// The file beside a model that lets it read pictures.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PicturePart {
+    pub bytes: u64,
+    pub sha256: String,
 }
 
 /// The files of a model on Hugging Face.

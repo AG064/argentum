@@ -3035,6 +3035,7 @@ where
                     .context_window_tokens
                     .map(|tokens| format!("; context {tokens}"))
                     .unwrap_or_else(|| "; context unknown".into());
+                let takes = argentum_cli::local_use::takes(model.inputs.as_deref());
                 let notes = model_picker::model_notes(model)
                     .into_iter()
                     .map(|note| format!(" [{note}]"))
@@ -3042,11 +3043,12 @@ where
                 write_setup_text(
                     writer,
                     &format!(
-                        "  {}. {}  {}{}{}\n",
+                        "  {}. {}  {}{}; takes {}{}\n",
                         index + 1,
                         model.id,
                         model.label,
                         context,
+                        takes,
                         notes
                     ),
                 )
@@ -3314,11 +3316,16 @@ async fn run_local_use_command(
         for model in &models {
             let start = local_use::suggested_start(model, &memory);
             println!(
-                "{:<56} {:>9}  {}, {}K context",
+                "{:<56} {:>9}  {}, {}K context, reads {}",
                 model.name,
                 local_setup::size_text(model.size_bytes),
                 local_setup::fit_badge(start.fit),
-                start.context_tokens / 1024
+                start.context_tokens / 1024,
+                if model.reads_pictures() {
+                    "text and pictures"
+                } else {
+                    "text"
+                }
             );
         }
         if models.is_empty() {
@@ -7065,8 +7072,9 @@ async fn print_provider_model_catalog(
             .into_iter()
             .flatten()
             .collect::<String>();
+            let takes = argentum_cli::local_use::takes(model.inputs.as_deref());
             println!(
-                "{marker} {}  {}{context}{build}{notes}",
+                "{marker} {}  {}{context}  takes {takes}{build}{notes}",
                 model.id, model.label
             );
         }
@@ -12301,7 +12309,7 @@ argentum local install-runtime [--yes]\n  \
 argentum local models [--json]\n  \
 argentum local download MODEL_ID [--yes]\n  \
 argentum local search WORDS\n  \
-argentum local download OWNER/NAME [FILE_OR_QUANTIZATION] [--yes]  (Hugging Face)\n  \
+argentum local download OWNER/NAME [FILE_OR_QUANTIZATION] [--text-only] [--yes]  (Hugging Face)\n  \
 argentum local use [MODEL_FILE] [--context 32K] [--workspace PATH] [--database PATH]\n\n\
 Commands:\n  \
 no command  Open the interactive terminal shell\n  \
@@ -14877,7 +14885,7 @@ mod tests {
     fn model_picker_accepts_bounded_indices_exact_ids_and_optional_manual_entry() {
         let models = vec![
             argentum_domain::ProviderModel {
-                accepts_images: None,
+                inputs: None,
                 release_date: None,
                 canonical_id: None,
                 id: "qwen-small".into(),
@@ -14889,7 +14897,7 @@ mod tests {
                 supports_tools: None,
             },
             argentum_domain::ProviderModel {
-                accepts_images: None,
+                inputs: None,
                 release_date: None,
                 canonical_id: None,
                 id: "remote-model".into(),

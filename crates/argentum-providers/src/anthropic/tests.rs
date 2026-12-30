@@ -784,7 +784,10 @@ async fn loopback_models_list_uses_the_credential_headers() {
     let request = requests.recv().expect("requests").remove(0);
     assert_eq!(models[0].context_window_tokens, Some(1_000_000));
     assert_eq!(models[0].maximum_output_tokens, Some(128_000));
-    assert_eq!(models[0].accepts_images, Some(true));
+    assert!(models[0]
+        .inputs
+        .as_ref()
+        .is_some_and(|inputs| inputs.contains(&argentum_domain::model_inputs::ModelInput::Image)));
     assert!(request.starts_with("GET /v1/models?limit=1000 "));
     assert!(request
         .to_ascii_lowercase()

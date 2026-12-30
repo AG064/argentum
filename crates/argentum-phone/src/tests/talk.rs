@@ -387,6 +387,35 @@ fn themes_of_the_marketplace_are_pictures_that_lead_to_their_page() {
     assert_eq!(rig.page()["title"], all[2]["name"]);
 }
 
+/// What the first row with this name takes in, in words.
+fn takes(part: &Value, name: &str) -> Value {
+    let row = rows(part).into_iter().rfind(|row| row["label"] == name);
+    row.unwrap_or_else(|| panic!("no {name}: {part}"))["takes"]["words"].clone()
+}
+
+#[test]
+fn a_model_says_what_it_takes_in() {
+    let mut rig = Rig::new();
+    rig.act(json!({ "do": "show", "what": "models" }));
+    let sheet = rig.part("sheet");
+    let claude = takes(&sheet, "Claude Opus 5.6");
+    assert_eq!(claude, "Takes text, pictures, files");
+    assert_eq!(takes(&sheet, "DeepSeek V4.1 Pro"), "Takes text");
+}
+
+#[test]
+#[cfg_attr(not(windows), ignore = "models of the Marketplace are for Windows")]
+fn a_model_comes_with_or_without_pictures() {
+    let mut rig = Rig::new();
+    rig.act(json!({ "do": "show", "what": "market" }));
+    rig.press("page", "kind", &json!({ "number": 4 }));
+    assert_eq!(takes(&rig.page(), "Qwen3.5 9B"), "Takes text, pictures");
+    rig.press("page", "item:model.qwen3.5-9b", &json!("press"));
+    assert_eq!(rig.page()["takes"]["words"], "Takes text, pictures");
+    rig.press("page", "pictures", &json!({ "on": false }));
+    assert_eq!(rig.page()["takes"]["words"], "Takes text");
+}
+
 /// What the page or list on top has, by name.
 fn ids(part: &Value) -> Vec<String> {
     let all = rows(part).into_iter();

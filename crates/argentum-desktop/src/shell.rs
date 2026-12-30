@@ -210,6 +210,8 @@ pub struct Shell {
     chat: Entity<Chat>,
     /// How high what stands under the chat is.
     dock: Rc<Cell<Pixels>>,
+    /// How wide the window is.
+    across: Pixels,
     /// What the main button of the message box does, and since when.
     main: Cell<(Main, Instant)>,
     /// How long it stands still before it takes a press that starts or stops something.
@@ -476,6 +478,7 @@ impl Shell {
             rush: false,
             chat,
             dock: Rc::default(),
+            across: px(0.),
             main: Cell::new((Main::Send, cx.background_executor().now())),
             rests: if cfg!(test) { Duration::ZERO } else { STILL },
             shown: None,
@@ -1027,7 +1030,7 @@ impl Shell {
             // Nothing is written, so it is about the answer that was chosen.
             return self.answer_question(window, cx);
         }
-        if !self.desk.compose.is_ready() || !self.desk.ready() || self.blind(cx).is_some() {
+        if !self.desk.compose.is_ready() || !self.desk.ready() || self.blind(cx) {
             return;
         }
         let live = self.live();
@@ -1760,6 +1763,7 @@ pub fn narrow(window: &Window) -> bool {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = theme(cx).clone();
+        self.across = room(window).width;
         let live = self.live();
         let hint = if live {
             said!("Add to this run")

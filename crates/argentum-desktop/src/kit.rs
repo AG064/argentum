@@ -5,6 +5,7 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
+use argentum_view::takes::Takes;
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, AnyView, App, Bounds, Div, ElementId, FocusHandle,
     FontWeight, Hsla, IntoElement, PathBuilder, Pixels, Render, Role, SharedString, Stateful,
@@ -516,6 +517,11 @@ pub fn floating(id: impl Into<ElementId>, body: impl IntoElement, cx: &App) -> i
         })
 }
 
+/// How wide a list of models is. It grows with the text as far as the window goes.
+pub fn models_width(look: &Theme, window: Pixels) -> Pixels {
+    look.size(392.).min(window - px(16.))
+}
+
 /// One line of a small menu.
 pub fn menu_line(
     id: impl Into<ElementId>,
@@ -1003,6 +1009,51 @@ pub fn row(label: AnyElement, control: impl IntoElement, cx: &App) -> Div {
         .gap_y(px(6.))
         .child(div().flex_1().min_w(px(150.)).child(label))
         .child(div().flex_none().max_w_full().flex().child(control))
+}
+
+/// What a model takes in, as small icons with the words behind them. In a list all rows
+/// keep the same number of places, so that the icons stand under each other.
+pub fn takes(id: impl Into<ElementId>, takes: Takes, places: usize, cx: &App) -> AnyElement {
+    let theme = theme(cx);
+    let color = theme.text_3;
+    let places = places as f32;
+    let words = SharedString::from(takes.words);
+    div()
+        .id(id)
+        .role(Role::Label)
+        .named(words.clone())
+        .tooltip(tip(words))
+        .flex_none()
+        .min_w(px((places * 18. - 5.).max(0.)))
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .children(
+            takes
+                .icons
+                .into_iter()
+                .map(|one| icon_at(one, px(13.), color)),
+        )
+        .when(takes.unsure, |row| {
+            row.child(
+                div()
+                    .w(px(13.))
+                    .text_size(theme.size(11.5))
+                    .text_color(color)
+                    .child("?"),
+            )
+        })
+        .into_any_element()
+}
+
+/// The second line of a model: what it takes in and a few words.
+pub fn describes(id: impl Into<ElementId>, one: Takes, words: SharedString, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(takes(id, one, 0, cx))
+        .child(div().min_w_0().truncate().child(words))
 }
 
 /// A name, and under it only what costs money, sends data out or is a value itself.

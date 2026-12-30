@@ -20,8 +20,8 @@ use super::{Market, MarketEvent, Sheet, Tab};
 use crate::{
     icons::{brand, icon, icon_alone, icon_at, known},
     kit::{
-        Named, OnPane, bar, button, button_for, icon_button, input, live_dot, main_button, name,
-        panel, pressable, quiet, row, section, switch,
+        Named, OnPane, bar, button, button_for, describes, icon_button, input, live_dot,
+        main_button, name, panel, pressable, quiet, row, section, switch,
     },
     settings::small_window,
     shell::narrow,
@@ -634,8 +634,11 @@ impl Market {
 
     fn model_row(&self, item: &Item, small: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
-        let best = self.shelf.read(cx).chosen(item).clone();
+        let shelf = self.shelf.read(cx);
+        let best = shelf.chosen(item);
         let fits = best.fits.filter(|_| !small);
+        let (reads, bytes) = (shelf.takes(item, best), shelf.size(item, best));
+        let line = SharedString::from(listed(&item.line));
         let id = item.id.clone();
         pressable(item.title(), cx)
             .pl(px(12.))
@@ -650,11 +653,14 @@ impl Market {
                             .truncate()
                             .text_size(look.size(12.5))
                             .text_color(look.text_2)
-                            .child(SharedString::from(listed(&item.line))),
+                            .child(match reads {
+                                Some(reads) => describes("takes", reads, line, cx),
+                                None => div().child(line),
+                            }),
                     ),
             )
             .children(fits.map(|fits| quietly(fits.label(), cx)))
-            .children(best.bytes.map(|bytes| {
+            .children(bytes.map(|bytes| {
                 div()
                     .flex_none()
                     .w(px(58.))
@@ -961,7 +967,7 @@ impl Market {
             .here(Kind::Model)
             .into_iter()
             .filter(|item| shelf.have(&item.id).is_some())
-            .filter_map(|item| shelf.chosen(item).bytes)
+            .filter_map(|item| shelf.size(item, shelf.chosen(item)))
             .sum();
         let mut sections = Vec::new();
         if !updates.is_empty() {
@@ -1053,7 +1059,7 @@ impl Market {
     fn here_row(&self, item: &Item, small: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
         let shelf = self.shelf.read(cx);
-        let variant = shelf.chosen(item).clone();
+        let variant = shelf.chosen(item);
         let detail = match item.kind {
             Kind::Model => listed(&variant.name),
             _ if item.variants.len() > 1 => listed(&variant.name),
@@ -1081,14 +1087,17 @@ impl Market {
                                 .truncate()
                                 .text_size(look.size(12.5))
                                 .text_color(look.text_2)
-                                .child(SharedString::from(detail)),
+                                .child(match shelf.takes(item, variant) {
+                                    Some(one) => describes("takes", one, detail.into(), cx),
+                                    None => div().child(SharedString::from(detail)),
+                                }),
                         )
                     }),
             )
             .children(trouble)
             .children(
-                variant
-                    .bytes
+                shelf
+                    .size(item, variant)
                     .filter(|_| item.kind == Kind::Model)
                     .map(|bytes| quietly(size(bytes), cx)),
             )
@@ -1204,6 +1213,7 @@ impl Market {
             let title = SharedString::from(listed(&item.choice));
             page.push(section(title, None, panel(rows, cx), cx));
         }
+        page.extend(self.pictures(item, &variant, cx));
         page.extend(self.saved(item, &variant, cx));
         page.extend(self.tools(item, cx));
         page.extend(self.languages(item, cx));
@@ -1299,7 +1309,15 @@ impl Market {
                             .text_size(look.size(13.))
                             .text_color(look.text_3)
                             .child(item.by_line()),
-                    ),
+                    )
+                    .children(self.shelf.read(cx).takes(item, variant).map(|one| {
+                        let words = one.words.clone();
+                        div()
+                            .pt(px(5.))
+                            .text_size(look.size(13.))
+                            .text_color(look.text_3)
+                            .child(describes("takes", one, words.into(), cx))
+                    })),
             )
             .child(self.main_action(item, variant, cx))
             .into_any_element()
@@ -1351,6 +1369,38 @@ impl Market {
             .into_any_element()
     }
 
+    /// Whether a model comes with what lets it read pictures.
+    fn pictures(
+        &self,
+        item: &Item,
+        variant: &Variant,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let shelf = self.shelf.read(cx);
+        let (on, bytes) = shelf.picture_choice(item, variant)?;
+        if shelf.loading(&item.id).is_some() {
+            return None;
+        }
+        let label = tr!("Read pictures");
+        let note = tr!("{size} more", size = size(bytes));
+        let (id, which) = (item.id.clone(), variant.id.clone());
+        let line = row(
+            name(label, Some(note.into()), cx),
+            switch("read pictures", label.to_owned(), on, false, cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let _ = this.act(cx, |shelf| shelf.set_pictures(&id, &which, !on, By::Owner));
+                },
+            )),
+            cx,
+        );
+        Some(section(
+            "",
+            None,
+            panel(vec![line.into_any_element()], cx),
+            cx,
+        ))
+    }
+
     fn variant_row(
         &self,
         item: &Item,
@@ -1399,8 +1449,8 @@ impl Market {
                     .child(fits.label())
             }))
             .children(
-                variant
-                    .bytes
+                shelf
+                    .size(item, variant)
                     .filter(|_| variant.fits.is_some())
                     .map(|bytes| {
                         div()

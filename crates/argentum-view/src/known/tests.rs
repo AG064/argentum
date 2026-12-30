@@ -504,15 +504,21 @@ fn models_are_offered_with_the_provider_they_belong_to() {
             name: "Gamma".into(),
             picked: false,
             free: false,
-            pictures: false,
+            inputs: None,
             window: None,
         }],
     }];
     let all: Vec<_> = known.models("models.plans").collect();
-    assert_eq!(all, [("two/vendor/gamma".to_owned(), "Gamma", "Two")]);
+    let one = Listed {
+        value: "two/vendor/gamma".to_owned(),
+        name: "Gamma".to_owned(),
+        provider: "Two",
+        inputs: None,
+    };
+    assert_eq!(all, [one]);
     // The chat is with another provider, where a step of its work stays.
     assert_eq!(known.models("models.editing").count(), 0);
-    assert_eq!(chosen(&all[0].0), Some(("two", "vendor/gamma")));
+    assert_eq!(chosen(&all[0].value), Some(("two", "vendor/gamma")));
     assert_eq!(known.model_name("two", "vendor/gamma"), "Gamma");
     assert_eq!(known.name_of("vendor/gamma"), "Gamma");
     assert_eq!(known.model_name("one", "local.gguf"), "local");
@@ -557,7 +563,7 @@ fn one_model_gets_a_percentage_of_its_own() {
             name: model.to_uppercase(),
             picked: false,
             free: false,
-            pictures: false,
+            inputs: None,
             window: None,
         }],
         mark: None,
@@ -568,7 +574,7 @@ fn one_model_gets_a_percentage_of_its_own() {
     known.providers = vec![provider("one", "alpha"), provider("two", "vendor/beta")];
     let free = |known: &Known| -> Vec<String> {
         let models = known.without_compact_point();
-        models.map(|(value, ..)| value).collect()
+        models.map(|one| one.value).collect()
     };
     assert_eq!(free(&known), ["one/alpha", "two/vendor/beta"]);
     let own = |command: Option<AppCommand>| match command {

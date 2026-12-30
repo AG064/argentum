@@ -10,6 +10,7 @@ use argentum_view::{
     desk::Choice,
     domain::{ThinkingMode, model_tiers::ChosenModel},
     panel::{Tab, holds, short},
+    takes::Takes,
 };
 use gpui::{MouseButton, Stateful, uniform_list};
 
@@ -17,7 +18,7 @@ use super::*;
 use crate::{
     field,
     icons::{brand, icon_at},
-    kit::{OnPane, Segments, chip, input, ring, segments, tip},
+    kit::{OnPane, Segments, chip, input, models_width, ring, segments, takes, tip},
 };
 
 /// Longer lists get a field to find a model in.
@@ -49,7 +50,7 @@ impl Shell {
         let live = self.live();
         let compose = &self.desk.compose;
         let written = !compose.text().trim().is_empty() || !compose.files().is_empty();
-        let ready = compose.is_ready() && self.blind(cx).is_none();
+        let ready = compose.is_ready() && !self.blind(cx);
         let dictation = self.dictation(cx);
         let writes = dictation.is_none();
         let main = if live {
@@ -462,6 +463,14 @@ impl Shell {
         let look = theme(cx).clone();
         let entries = self.entries(cx);
         let (count, line) = (entries.len(), look.space(34.));
+        let book = self.settings.read(cx).book();
+        let places = |entry: &Entry| match entry {
+            Entry::Model(_, _, model) => {
+                Takes::by(book, &model.id, model.inputs.as_deref()).places()
+            }
+            Entry::Provider(..) => 0,
+        };
+        let places = entries.iter().map(places).max().unwrap_or_default();
         let finds = self.finds_models();
         let height = (line * count as f32).min(px(374.));
         let list = uniform_list(
@@ -470,7 +479,7 @@ impl Shell {
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let entries = this.entries(cx);
                 range
-                    .filter_map(|ix| Some(this.model_line(ix, entries.get(ix)?, cx)))
+                    .filter_map(|ix| Some(this.model_line(ix, entries.get(ix)?, places, cx)))
                     .collect::<Vec<_>>()
             }),
         );
@@ -487,7 +496,7 @@ impl Shell {
         let body = div()
             .id("models")
             .role(Role::Menu)
-            .w(px(360.))
+            .w(models_width(&look, self.across))
             .p(px(6.))
             .text_size(look.size(13.5))
             .when(plans, |body| {
@@ -559,7 +568,13 @@ impl Shell {
         floating("models-open", body, cx)
     }
 
-    fn model_line(&self, ix: usize, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
+    fn model_line(
+        &self,
+        ix: usize,
+        entry: &Entry,
+        places: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let look = theme(cx).clone();
         let line = look.space(34.);
         let (provider, local, model) = match entry {
@@ -606,6 +621,8 @@ impl Shell {
         let free = model.free.then(|| tr!("Free").to_owned());
         let facts: Vec<_> = free.into_iter().chain(model.window.map(holds)).collect();
         let note = (!facts.is_empty()).then(|| facts.join(", "));
+        let book = self.settings.read(cx).book();
+        let reads = Takes::by(book, &model.id, model.inputs.as_deref());
         div()
             .id(("model", ix))
             .role(Role::MenuItemRadio)
@@ -626,14 +643,21 @@ impl Shell {
             .focus_visible(move |style| style.border_1().border_color(focus))
             .child(icon(mark, look.text_2))
             .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(takes(("takes", ix), reads, places, cx))
             .children(note.map(|note| {
                 div()
                     .flex_none()
+                    .min_w(look.size(76.))
+                    .text_right()
                     .text_size(look.size(12.))
                     .text_color(look.text_3)
                     .child(note)
             }))
-            .when(model.picked, |row| row.child(icon("check", look.text)))
+            .child(if model.picked {
+                icon("check", look.text).into_any_element()
+            } else {
+                div().flex_none().w(px(16.)).into_any_element()
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.choose_model(&provider, &id, window, cx);
             }))

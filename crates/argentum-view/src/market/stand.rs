@@ -277,7 +277,8 @@ impl Shelf {
 
     /// What goes with an item that is removed.
     pub fn lost_with(&self, item: &Item, variant: &str) -> String {
-        let bytes = item.variant(variant).and_then(|one| one.bytes);
+        let one = item.variant(variant);
+        let bytes = one.and_then(|one| self.size(item, one));
         match item.kind {
             _ if item.id == ENGINE => {
                 tr!("Models that run on this computer stop. Their files stay.").to_owned()

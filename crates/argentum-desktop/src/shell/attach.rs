@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use argentum_view::{
     compose::Raw,
-    desk::{Skill, Slashed},
+    desk::{Blind, Skill, Slashed},
     domain::drafts::draft_preview,
     goal,
     market::Kind,
@@ -279,23 +279,10 @@ impl Shell {
         )
     }
 
-    /// Whether the pictures of this message cannot be sent, and what helps.
-    pub(super) fn blind(&self, cx: &App) -> Option<(String, bool)> {
-        if !self.desk.compose.has_pictures() {
-            return None;
-        }
-        let book = self.settings.read(cx).book();
-        if !book.has_module(PICTURES) {
-            return Some((tr!("Pictures in messages are off").to_owned(), true));
-        }
-        let model = self.desk.model()?;
-        let listed = book.get("models.images");
-        let mut listed = listed.word().split(',').map(str::trim);
-        if self.desk.reads_pictures() || listed.any(|one| one == model) {
-            return None;
-        }
-        let name = self.desk.model_name().unwrap_or_default();
-        Some((tr!("{name} does not read pictures", name), false))
+    /// Whether the pictures of this message cannot be sent.
+    pub(super) fn blind(&self, cx: &App) -> bool {
+        let blind = self.desk.blind(self.settings.read(cx).book());
+        blind.is_some_and(|(why, _)| why.stops())
     }
 
     pub(super) fn no_pictures(
@@ -303,8 +290,13 @@ impl Shell {
         look: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let (why, module) = self.blind(cx)?;
-        let button = if module {
+        let (blind, why) = self.desk.blind(self.settings.read(cx).book())?;
+        let color = if blind.stops() {
+            look.warn
+        } else {
+            look.text_3
+        };
+        let button = if blind == Blind::Off {
             button("pictures on", tr!("Turn on"), cx).on_click(cx.listener(
                 |this, _, window, cx| {
                     // What it does is agreed to in the Marketplace, once.
@@ -327,7 +319,7 @@ impl Shell {
         };
         Some(
             self.bar(look)
-                .child(icon("image", look.warn))
+                .child(icon("image", color))
                 .child(
                     div()
                         .id("no pictures")

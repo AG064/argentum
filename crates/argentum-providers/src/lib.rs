@@ -55,6 +55,7 @@ pub use local_fit::{
     estimated_kv_cache_bytes, launcher_context_tokens, launcher_fit_target_mib, local_model_fit,
     LocalModelFit, LocalModelFitEstimate, MemoryFacts,
 };
+mod listed_inputs;
 mod local_models;
 mod local_speed;
 pub use local_speed::{LocalSpeedMeasurement, SPEED_OUTPUT_TOKENS, SPEED_PROMPT};
@@ -746,9 +747,9 @@ pub struct ModelToolResult {
 pub struct ModelImage {
     data_url: String,
     media_type: &'static str,
-    pub sha256: String,
     /// What the model needs to look at it, estimated from its size.
     tokens: u64,
+    pub sha256: String,
     pub origin: String,
     extension_binding: Option<ExtensionImageBinding>,
 }
@@ -879,8 +880,8 @@ impl ModelImage {
                 base64::engine::general_purpose::STANDARD.encode(bytes)
             ),
             media_type: "image/png",
-            sha256: hash,
             tokens: argentum_domain::context_budget::picture_tokens(width, height),
+            sha256: hash,
             origin,
             extension_binding: None,
         })
@@ -911,8 +912,8 @@ impl ModelImage {
                 base64::engine::general_purpose::STANDARD.encode(bytes)
             ),
             media_type,
-            sha256: hex::encode(sha2::Sha256::digest(bytes)),
             tokens: argentum_domain::context_budget::picture_tokens(width, height),
+            sha256: hex::encode(sha2::Sha256::digest(bytes)),
             origin: "owner-attachment".into(),
             extension_binding: None,
         })
@@ -938,7 +939,6 @@ impl ModelImage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 impl ModelRequest {
     /// The serialized `body` of this request without the data of its pictures,
     /// and what those pictures are. A picture that a route leaves out of the
@@ -976,6 +976,7 @@ impl ModelRequest {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelToolExchange {
     #[serde(skip)]
     pub chatgpt_continuation: Option<Box<ChatGptAssistantState>>,
@@ -1007,9 +1008,9 @@ pub struct ProviderModel {
     pub context_window_tokens: Option<u64>,
     /// Effort levels the provider reports for this model, lowest first.
     pub thinking_levels: Vec<argentum_domain::ThinkingMode>,
-    /// Whether the provider's model list says the model reads images.
-    /// `None` when the list does not say.
-    pub accepts_images: Option<bool>,
+    /// What the model takes in, by its provider's list or documentation, or by the files
+    /// of a local model. `None` when neither says.
+    pub inputs: Option<Vec<argentum_domain::model_inputs::ModelInput>>,
     /// The release date the provider publishes for the build behind this id.
     pub release_date: Option<String>,
     /// The canonical id the provider names for the build behind this id.
@@ -2095,6 +2096,13 @@ const USAGE_SOURCE_TIMEOUT: Duration = Duration::from_secs(10);
 const MODEL_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const LOCAL_SIDECAR_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PROBE_BODY_BYTES: usize = 256 * 1024;
+/// Model lists of routers are long: OpenRouter's has 1 MB, Requesty's 1.3 MB (2026-12-30).
+const MAX_MODEL_LIST_BYTES: usize = 8 * 1024 * 1024;
+/// How many times the time of a short question a model list may take.
+const MODEL_LIST_PATIENCE: u32 = 4;
+/// The most models of one server that are asked about one by one, and how many at a time.
+const MAX_MODEL_QUESTIONS: usize = 64;
+const MODEL_QUESTIONS_AT_ONCE: usize = 8;
 const MAX_PROBE_MODELS: usize = 4_096;
 const MAX_PROBE_MODEL_ID_BYTES: usize = 1_024;
 const MAX_STREAM_EVENT_BYTES: usize = 256 * 1024;
@@ -2459,23 +2467,27 @@ impl OpenAiCompatibleProvider {
     }
 
     async fn read_probe_body(&self, response: reqwest::Response) -> Result<Vec<u8>, ProviderError> {
+        self.read_body(response, MAX_PROBE_BODY_BYTES).await
+    }
+
+    async fn read_body(
+        &self,
+        response: reqwest::Response,
+        limit_bytes: usize,
+    ) -> Result<Vec<u8>, ProviderError> {
         if response
             .content_length()
-            .is_some_and(|length| length > MAX_PROBE_BODY_BYTES as u64)
+            .is_some_and(|length| length > limit_bytes as u64)
         {
-            return Err(ProviderError::ProbeResponseTooLarge {
-                limit_bytes: MAX_PROBE_BODY_BYTES,
-            });
+            return Err(ProviderError::ProbeResponseTooLarge { limit_bytes });
         }
 
         let mut body = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|error| self.map_probe_request_error(error))?;
-            if body.len().saturating_add(chunk.len()) > MAX_PROBE_BODY_BYTES {
-                return Err(ProviderError::ProbeResponseTooLarge {
-                    limit_bytes: MAX_PROBE_BODY_BYTES,
-                });
+            if body.len().saturating_add(chunk.len()) > limit_bytes {
+                return Err(ProviderError::ProbeResponseTooLarge { limit_bytes });
             }
             body.extend_from_slice(&chunk);
         }
@@ -2486,7 +2498,7 @@ impl OpenAiCompatibleProvider {
         let mut request = self
             .probe_client
             .get(self.models_url()?)
-            .timeout(self.probe_timeout);
+            .timeout(self.probe_timeout * MODEL_LIST_PATIENCE);
         if let Some(api_key) = &self.api_key {
             request = request.bearer_auth(api_key.expose());
         }
@@ -2502,7 +2514,7 @@ impl OpenAiCompatibleProvider {
             });
         }
 
-        let body = self.read_probe_body(response).await?;
+        let body = self.read_body(response, MAX_MODEL_LIST_BYTES).await?;
         let _ = parse_models_response(&body)?;
 
         let mut status = self.status();
@@ -2555,7 +2567,7 @@ impl OpenAiCompatibleProvider {
         let mut request = self
             .probe_client
             .get(self.models_url()?)
-            .timeout(self.probe_timeout);
+            .timeout(self.probe_timeout * MODEL_LIST_PATIENCE);
         if let Some(api_key) = &self.api_key {
             request = request.bearer_auth(api_key.expose());
         }
@@ -2569,12 +2581,83 @@ impl OpenAiCompatibleProvider {
                 status: status.as_u16(),
             });
         }
-        let body = self.read_probe_body(response).await?;
-        let models = parse_models_response(&body)?;
+        let body = self.read_body(response, MAX_MODEL_LIST_BYTES).await?;
+        let mut models = parse_models_response(&body)?;
         if is_openrouter_route(&self.endpoint) {
             record_listed_reasoning(&self.endpoint, &body);
         }
+        self.ask_about_inputs(&mut models).await;
         Ok(models)
+    }
+
+    /// Asks what the models take in where the list leaves it out and the same server has
+    /// another place that says it. A question that fails leaves the model not known.
+    async fn ask_about_inputs(&self, models: &mut Vec<ProviderModel>) {
+        if models.iter().all(|model| model.inputs.is_some()) {
+            return;
+        }
+        if is_xai_route(&self.endpoint) {
+            let Some(entries) = self.xai_language_models().await else {
+                return;
+            };
+            for model in models.iter_mut().filter(|model| model.inputs.is_none()) {
+                model.inputs = entries
+                    .iter()
+                    .find(|entry| listed_inputs::is_named(entry, &model.id))
+                    .and_then(listed_inputs::inputs);
+            }
+        } else if is_ollama_server(&self.endpoint) {
+            let questions = models.iter().take(MAX_MODEL_QUESTIONS);
+            let questions: Vec<_> = questions
+                .map(|model| self.ollama_model(&model.id))
+                .collect();
+            let answers: Vec<_> = futures_util::stream::iter(questions)
+                .buffered(MODEL_QUESTIONS_AT_ONCE)
+                .collect()
+                .await;
+            for (model, answer) in models.iter_mut().zip(&answers) {
+                model.inputs = answer.as_ref().and_then(listed_inputs::ollama_inputs);
+            }
+            let mut answers = answers.into_iter();
+            models.retain(|_| {
+                let answer = answers.next().flatten();
+                answer.is_none_or(|answer| listed_inputs::ollama_writes_text(&answer))
+            });
+        }
+    }
+
+    async fn ask(&self, request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
+        let mut request = request.timeout(self.probe_timeout);
+        if let Some(api_key) = &self.api_key {
+            request = request.bearer_auth(api_key.expose());
+        }
+        let response = request.send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        self.read_body(response, MAX_MODEL_LIST_BYTES).await.ok()
+    }
+
+    /// <https://docs.x.ai/developers/rest-api-reference/inference/models>
+    async fn xai_language_models(&self) -> Option<Vec<listed_inputs::Entry>> {
+        #[derive(Deserialize)]
+        struct Answer {
+            models: Vec<listed_inputs::Entry>,
+        }
+        let url = self.endpoint.join("language-models").ok()?;
+        let body = self.ask(self.probe_client.get(url)).await?;
+        let answer: Answer = serde_json::from_slice(&body).ok()?;
+        Some(answer.models)
+    }
+
+    /// <https://docs.ollama.com/api-reference/show-model-details>
+    async fn ollama_model(&self, id: &str) -> Option<listed_inputs::Entry> {
+        let url = self.endpoint.join("/api/show").ok()?;
+        let question = serde_json::json!({ "model": id });
+        let body = self
+            .ask(self.probe_client.post(url).json(&question))
+            .await?;
+        serde_json::from_slice(&body).ok()
     }
 
     async fn stream_openai(
@@ -3072,6 +3155,20 @@ fn is_deepseek_route(endpoint: &Url, model: &str) -> bool {
     direct || (is_opencode_go_route(endpoint) && model.starts_with("deepseek-"))
 }
 
+fn is_xai_route(endpoint: &Url) -> bool {
+    endpoint.scheme() == "https"
+        && endpoint.host_str() == Some("api.x.ai")
+        && endpoint.port_or_known_default() == Some(443)
+        && endpoint.path().trim_end_matches('/') == "/v1"
+}
+
+/// A server of Ollama: the port it uses everywhere, or its own hosted one.
+fn is_ollama_server(endpoint: &Url) -> bool {
+    let path = endpoint.path().trim_end_matches('/') == "/v1";
+    let hosted = endpoint.scheme() == "https" && endpoint.host_str() == Some("ollama.com");
+    path && (hosted || endpoint.port() == Some(11_434))
+}
+
 /// OpenAI's own API, where Chat Completions takes `reasoning_effort`.
 fn is_openai_route(endpoint: &Url) -> bool {
     endpoint.scheme() == "https"
@@ -3335,7 +3432,7 @@ impl LocalLmStudioProvider {
             Ok(response) if response.status().is_success() => response,
             Ok(_) | Err(_) => return self.inner.list_openai_models().await,
         };
-        let body = self.inner.read_probe_body(response).await?;
+        let body = self.inner.read_body(response, MAX_MODEL_LIST_BYTES).await?;
         match parse_lm_studio_models_response(&body) {
             Ok(models) => Ok(models),
             Err(ProviderError::InvalidResponse(_)) => self.inner.list_openai_models().await,
@@ -4027,6 +4124,9 @@ impl ProviderRegistry {
         }
         let endpoint = Url::parse(&profile.endpoint).ok();
         for model in &mut models {
+            if model.inputs.is_none() {
+                model.inputs = documented_inputs(&profile.endpoint, &model.id);
+            }
             model.context_window_tokens = match (
                 model.context_window_tokens,
                 canonical_context_window(&profile.id, &model.id),
@@ -4610,11 +4710,6 @@ fn build_chat_request_with_effort(
             "model and positive output limit are required",
         ));
     }
-    if sidecar && !request.prompt_images.is_empty() {
-        return Err(ProviderError::InvalidRequest(
-            "this local model route has no image input",
-        ));
-    }
     if request.require_tool_call && (sidecar || request.tools.is_empty()) {
         return Err(ProviderError::InvalidRequest(
             "required tool response needs a compatible hosted tool catalog",
@@ -4880,6 +4975,8 @@ fn prepare_compatible_wire(
         .ok_or(ProviderError::InvalidRequest("wire accounting overflow"))?;
     // OpenAI's own models are counted with their tokenizer. Every other
     // endpoint keeps the byte-based estimate, labelled as an estimate.
+    let (text, pictures) = request.text_and_pictures(&encoded);
+    let sizes = [messages, catalog, envelope];
     let counted =
         token_count::tokenizer_for(&budget.endpoint, &budget.model).and_then(|tokenizer| {
             token_count::count_body_tokens(tokenizer, &text).map(|count| (tokenizer, count))
@@ -4974,8 +5071,6 @@ pub fn bundled_context_window(profile: &ProviderProfile) -> Option<u64> {
         profile.kind,
         ProviderKind::OpenAiCompatible | ProviderKind::Anthropic
     ) {
-    let (text, pictures) = request.text_and_pictures(&encoded);
-    let sizes = [messages, catalog, envelope];
         return None;
     }
     let endpoint = Url::parse(&profile.endpoint).ok()?;
@@ -5773,19 +5868,11 @@ struct ModelDescriptor {
     // field cannot lose the catalog.
     #[serde(default)]
     effort: Option<serde_json::Value>,
-    // DeepSeek reports `input_modalities`; OpenRouter reports
-    // `architecture.input_modalities`. Loose for the same reason.
-    #[serde(default)]
-    input_modalities: Option<serde_json::Value>,
-    #[serde(default)]
-    architecture: Option<serde_json::Value>,
     // Context sizes, read from the field names each provider reports. Each is
     // loose (`Value`), so a malformed one is ignored and the catalog is kept.
     // See `listed_context_window` for the order and the sources.
     #[serde(default)]
     limit: Option<serde_json::Value>,
-    #[serde(default)]
-    model_spec: Option<serde_json::Value>,
     #[serde(default)]
     top_provider: Option<serde_json::Value>,
     #[serde(default)]
@@ -5796,8 +5883,6 @@ struct ModelDescriptor {
     context_window: Option<serde_json::Value>,
     #[serde(default)]
     context_size: Option<serde_json::Value>,
-    #[serde(default)]
-    metadata: Option<serde_json::Value>,
     #[serde(default)]
     providers: Option<serde_json::Value>,
     // OpenCode publishes the build behind an id in `release_date` and
@@ -5820,8 +5905,10 @@ struct ModelDescriptor {
     max_input_tokens: Option<serde_json::Value>,
     #[serde(default)]
     max_tokens: Option<serde_json::Value>,
-    #[serde(default)]
-    capabilities: Option<serde_json::Value>,
+    // Everything else, among it what the model takes in and what it answers with. See
+    // `listed_inputs` for the fields of each provider.
+    #[serde(flatten)]
+    rest: listed_inputs::Entry,
 }
 
 impl ModelDescriptor {
@@ -5915,13 +6002,17 @@ impl ModelDescriptor {
     fn listed_context_window(&self) -> Option<u64> {
         [
             nested_value(&self.limit, &["context"]),
-            nested_value(&self.model_spec, &["availableContextTokens"]),
+            self.rest
+                .get("model_spec")
+                .and_then(|spec| spec.get("availableContextTokens")),
             nested_value(&self.top_provider, &["context_length"]),
             self.max_model_len.as_ref(),
             self.context_length.as_ref(),
             self.context_window.as_ref(),
             self.context_size.as_ref(),
-            nested_value(&self.metadata, &["context_length"]),
+            self.rest
+                .get("metadata")
+                .and_then(|metadata| metadata.get("context_length")),
             self.max_input_tokens.as_ref(),
         ]
         .into_iter()
@@ -5951,26 +6042,6 @@ impl ModelDescriptor {
             .or_else(|| self.max_input_tokens.as_ref().and(self.max_tokens.as_ref()))
             .and_then(serde_json::Value::as_u64)
             .filter(|tokens| (1..=MAX_LISTED_CONTEXT_TOKENS).contains(tokens))
-    }
-
-    /// Whether the list says the model reads images, or `None` if it does not say.
-    fn accepts_images(&self) -> Option<bool> {
-        if let Some(reads) = nested_value(&self.capabilities, &["image_input", "supported"])
-            .and_then(serde_json::Value::as_bool)
-        {
-            return Some(reads);
-        }
-        let modalities = self.input_modalities.as_ref().or_else(|| {
-            self.architecture
-                .as_ref()
-                .and_then(|architecture| architecture.get("input_modalities"))
-        })?;
-        let modalities = modalities.as_array()?;
-        Some(
-            modalities
-                .iter()
-                .any(|modality| modality.as_str() == Some("image")),
-        )
     }
 
     /// Whether the list prices input and output at zero. A price that is
@@ -6065,6 +6136,8 @@ struct LmStudioModel {
     loaded_instances: Vec<LmStudioLoadedInstance>,
     #[serde(default)]
     max_context_length: Option<u64>,
+    #[serde(flatten)]
+    rest: listed_inputs::Entry,
 }
 
 #[derive(Debug, Deserialize)]
@@ -6105,9 +6178,10 @@ fn parse_lm_studio_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, Pr
                 "models response exceeded {MAX_PROBE_MODELS} entries"
             )));
         }
+        let inputs = listed_inputs::inputs(&model.rest);
         for instance in model.loaded_instances {
             result.push(ProviderModel {
-                accepts_images: None,
+                inputs: inputs.clone(),
                 release_date: None,
                 canonical_id: None,
                 id: instance.id,
@@ -6123,7 +6197,7 @@ fn parse_lm_studio_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, Pr
             });
         }
         result.push(ProviderModel {
-            accepts_images: None,
+            inputs,
             release_date: None,
             canonical_id: None,
             id: model.key,
@@ -6139,8 +6213,18 @@ fn parse_lm_studio_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, Pr
 }
 
 fn parse_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, ProviderError> {
-    let response: ModelsResponse = serde_json::from_slice(body)
+    let mut response: ModelsResponse = serde_json::from_slice(body)
         .map_err(|error| ProviderError::InvalidResponse(error.to_string()))?;
+    // A list of other models only is shown as it is, so nothing looks lost.
+    if response
+        .data
+        .iter()
+        .any(|model| listed_inputs::writes_text(&model.rest))
+    {
+        response
+            .data
+            .retain(|model| listed_inputs::writes_text(&model.rest));
+    }
     if response.data.len() > MAX_PROBE_MODELS {
         return Err(ProviderError::InvalidResponse(format!(
             "models response exceeded {MAX_PROBE_MODELS} entries"
@@ -6162,7 +6246,7 @@ fn parse_models_response(body: &[u8]) -> Result<Vec<ProviderModel>, ProviderErro
             .map(|model| ProviderModel {
                 label: model.label(),
                 thinking_levels: model.thinking_levels(),
-                accepts_images: model.accepts_images(),
+                inputs: listed_inputs::inputs(&model.rest),
                 context_window_tokens: model.listed_context_window(),
                 release_date: model.release_date(),
                 canonical_id: model.canonical_id(),
@@ -6204,7 +6288,7 @@ fn sanitize_provider_models(
             label: label.to_owned(),
             context_window_tokens: model.context_window_tokens,
             thinking_levels: model.thinking_levels,
-            accepts_images: model.accepts_images,
+            inputs: model.inputs,
             release_date: model.release_date,
             canonical_id: model.canonical_id,
             maximum_output_tokens: model.maximum_output_tokens,
@@ -6284,7 +6368,7 @@ pub fn known_provider_models(profile: &ProviderProfile) -> Vec<ProviderModel> {
         .chain((!configured.is_empty() && !ids.contains(&configured)).then_some(configured))
         .map(|id| {
             let mut model = ProviderModel {
-                accepts_images: None,
+                inputs: documented_inputs(&profile.endpoint, id),
                 release_date: None,
                 canonical_id: None,
                 id: id.to_owned(),
@@ -6300,6 +6384,13 @@ pub fn known_provider_models(profile: &ProviderProfile) -> Vec<ProviderModel> {
             model
         })
         .collect()
+}
+
+fn documented_inputs(
+    endpoint: &str,
+    model: &str,
+) -> Option<Vec<argentum_domain::model_inputs::ModelInput>> {
+    argentum_domain::model_inputs::documented_inputs(endpoint, model).map(<[_]>::to_vec)
 }
 
 fn canonical_context_window(profile_id: &str, model_id: &str) -> Option<u64> {
@@ -6453,6 +6544,54 @@ mod tests {
         expected.as_object_mut().unwrap().remove("oneOf");
         plain_object_schema(&mut schema);
         assert_eq!(schema, expected);
+    }
+
+    #[tokio::test]
+    async fn a_local_model_gets_a_picture_only_with_the_file_that_reads_it() {
+        let props = |vision: bool| {
+            serde_json::json!({"default_generation_settings":{"n_ctx":8192},
+                "chat_template":"text only","modalities":{"vision":vision,"audio":false}})
+            .to_string()
+        };
+        let reply = |body: String| {
+            format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len())
+        };
+        let picture = large_picture();
+        let mut request = tool_catalog_request(0);
+        request.model = "fixture.gguf".into();
+        request.output_limit = 0;
+        request.prompt_images = vec![picture.clone()];
+        for (answers, reads) in [
+            (vec![props(false)], false),
+            (
+                vec![props(true), r#"{"input_tokens":1900}"#.to_owned()],
+                true,
+            ),
+        ] {
+            let asked = answers.len();
+            let answers = answers.into_iter().map(reply).collect();
+            let (endpoint, requests, worker) = spawn_mock_server_sequence(answers);
+            let provider = OpenAiCompatibleProvider::new_local_sidecar(
+                &endpoint,
+                "fixture.gguf",
+                SecretValue::new("synthetic-auth"),
+            )
+            .unwrap();
+            let checked = provider.validate_request(&request).await;
+            let requests = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+            worker.join().unwrap();
+            assert_eq!(requests.len(), asked);
+            if reads {
+                assert_eq!(checked.unwrap().exact_input_tokens, Some(1900));
+                assert!(requests[1].contains(picture.data_url()));
+            } else {
+                assert!(matches!(
+                    checked,
+                    Err(ProviderError::LocalCapabilityUnsupported { capability })
+                        if capability.starts_with("pictures")
+                ));
+            }
+        }
     }
 
     #[tokio::test]
@@ -8910,7 +9049,7 @@ Connection: close
             models,
             vec![
                 ProviderModel {
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: "model-a".into(),
@@ -8922,7 +9061,7 @@ Connection: close
                     supports_tools: None,
                 },
                 ProviderModel {
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: "model-z".into(),
@@ -8969,7 +9108,7 @@ Connection: close
             models,
             vec![
                 ProviderModel {
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: "publisher/model".into(),
@@ -8981,7 +9120,7 @@ Connection: close
                     supports_tools: None,
                 },
                 ProviderModel {
-                    accepts_images: None,
+                    inputs: None,
                     release_date: None,
                     canonical_id: None,
                     id: "publisher/model:loaded".into(),
@@ -9244,6 +9383,93 @@ Connection: close
         assert!(!format!("{png:?}").contains(png.base64_data()));
     }
 
+    /// A picture of a phone's screen in a file of 400 KB.
+    pub(super) fn large_picture() -> ModelImage {
+        let mut bytes = tiny_png(1220, 2712);
+        bytes.extend((0..400_000_u32).map(|at| (at.wrapping_mul(2_654_435_761) >> 24) as u8));
+        ModelImage::from_attachment(&bytes).expect("a large picture")
+    }
+
+    #[test]
+    fn a_picture_fits_every_route_by_its_size_in_pixels() {
+        let mut routes = Vec::new();
+        for (id, kind, endpoint, model) in [
+            (
+                "own",
+                ProviderKind::OpenAiCompatible,
+                "http://127.0.0.1:18080/v1/",
+                "stand-in",
+            ),
+            (
+                "openai",
+                ProviderKind::OpenAiCompatible,
+                "https://api.openai.com/v1/",
+                "gpt-4o",
+            ),
+            (
+                "claude",
+                ProviderKind::Anthropic,
+                "https://api.anthropic.com/v1/",
+                "claude-test",
+            ),
+            (
+                "chatgpt",
+                ProviderKind::OpenAiCompatible,
+                "https://api.openai.com/v1/",
+                "gpt-5",
+            ),
+        ] {
+            let profile = ProviderProfile {
+                id: id.into(),
+                label: id.into(),
+                kind,
+                endpoint: endpoint.into(),
+                model: model.into(),
+                selected: true,
+            };
+            let budget = argentum_domain::context_budget::ModelBudget {
+                revision: uuid::Uuid::new_v4(),
+                profile_id: id.into(),
+                provider_kind: kind,
+                endpoint: endpoint.into(),
+                model: model.into(),
+                usable_context_tokens: 32_000,
+                input_limit_tokens: None,
+                maximum_output_tokens: 4_000,
+                // The plan route takes no output limit.
+                requested_output_tokens: if id == "chatgpt" { 0 } else { 2_000 },
+                uncertainty_tokens: 1_000,
+            };
+            let mut request = empty_model_request();
+            request.model = model.into();
+            request.output_limit = budget.requested_output_tokens;
+            request.prompt = "what is in this picture?".into();
+            let account = |request: &ModelRequest| {
+                if id == "chatgpt" {
+                    chatgpt::ChatGptProvider::account_request(&profile, &budget, request)
+                } else if kind == ProviderKind::Anthropic {
+                    anthropic::prepare_messages_wire(&profile, &budget, request, None)
+                        .map(|(_, accounting)| accounting)
+                } else {
+                    prepare_compatible_wire(&profile, &budget, request)
+                        .map(|(_, accounting)| accounting)
+                }
+                .unwrap_or_else(|error| panic!("{id}: {error}"))
+            };
+            let plain = account(&request);
+            request.prompt_images = vec![large_picture(), large_picture()];
+            let with = account(&request);
+            assert!(with.fits, "{id}: {}", with.accounted_input);
+            let more = with.accounted_input - plain.accounted_input;
+            assert!((8_536..8_800).contains(&more), "{id}: {more}");
+            // The whole body is still accounted for, byte by byte.
+            assert!(with.wire_bytes() > Some(1_000_000), "{id}");
+            assert_eq!(with.pictures().tokens, 8_536, "{id}");
+            routes.push(with.method);
+        }
+        assert!(routes[1].contains("estimated_pictures"), "{routes:?}");
+    }
+
     #[test]
     fn compatible_route_sends_prompt_images_as_content_parts() {
         let mut request = empty_model_request();
@@ -9276,9 +9502,177 @@ Connection: close
             .expect("messages")
             .iter()
             .any(|message| message["content"] == "what is in this picture?"));
-        // The local sidecar route has no image input.
-        request.prompt_images = vec![image];
-        assert!(build_chat_request_inner(request, false, false, true).is_err());
+        // A local model gets them the same way.
+        request.prompt_images = vec![image.clone()];
+        let body = build_chat_request_inner(request, false, false, true).expect("request");
+        let body = serde_json::to_string(&body).expect("json");
+        assert!(body.contains(image.data_url()));
+    }
+
+    /// A server that gives each path its own answer, for as many requests as come.
+    async fn many_answers(answer: fn(&str, &str) -> Option<String>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut asked = Vec::new();
+                    let mut part = [0_u8; 4096];
+                    while let Ok(read @ 1..) = stream.read(&mut part).await {
+                        asked.extend_from_slice(&part[..read]);
+                        let text = String::from_utf8_lossy(&asked);
+                        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                            continue;
+                        };
+                        let length = head.lines().find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            let named = name.eq_ignore_ascii_case("content-length");
+                            named.then(|| value.trim().parse().ok())?
+                        });
+                        if body.len() < length.unwrap_or(0_usize) {
+                            continue;
+                        }
+                        let path = head.split(' ').nth(1).unwrap_or_default();
+                        let reply = answer(path, body).map_or_else(
+                            || json_response("404 Not Found", "{}"),
+                            |body| json_response("200 OK", &body),
+                        );
+                        let _ = stream.write_all(reply.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
+                });
+            }
+        });
+        format!("http://{address}/v1/")
+    }
+
+    #[tokio::test]
+    async fn ollama_is_asked_about_each_model() {
+        use argentum_domain::model_inputs::ModelInput::{Image, Text};
+        let endpoint = many_answers(|path, body| {
+            (path == "/api/show").then_some(())?;
+            Some(match body {
+                body if body.contains("sees") => {
+                    r#"{"capabilities":["completion","vision","tools"]}"#.into()
+                }
+                body if body.contains("reads") => r#"{"capabilities":["completion"]}"#.into(),
+                body if body.contains("measures") => r#"{"capabilities":["embedding"]}"#.into(),
+                body if body.contains("old") => r#"{"details":{}}"#.into(),
+                _ => return None,
+            })
+        })
+        .await;
+        let provider = test_provider(&endpoint, None);
+        let named = |id: &str| ProviderModel {
+            id: id.into(),
+            ..ProviderModel::default()
+        };
+        let mut found = Vec::new();
+        for id in ["sees", "reads", "measures", "old", "gone"] {
+            found.push((id, provider.ollama_model(id).await));
+        }
+        let takes = |at: usize| found[at].1.as_ref().and_then(listed_inputs::ollama_inputs);
+        assert_eq!(takes(0), Some(vec![Text, Image]));
+        assert_eq!(takes(1), Some(vec![Text]));
+        assert_eq!(takes(3), None);
+        assert!(found[4].1.is_none());
+        let writes = |at: usize| {
+            found[at]
+                .1
+                .as_ref()
+                .is_none_or(listed_inputs::ollama_writes_text)
+        };
+        assert_eq!([0, 1, 2, 3, 4].map(writes), [true, true, false, true, true]);
+
+        // The port says whose server it is; any other one is not asked.
+        let own = |text: &str| is_ollama_server(&Url::parse(text).unwrap());
+        assert!(own("http://127.0.0.1:11434/v1/"));
+        assert!(own("http://192.168.1.20:11434/v1"));
+        assert!(own("https://ollama.com/v1/"));
+        assert!(!own("http://127.0.0.1:8080/v1/"));
+        assert!(!own("https://ollama.com.example.com/v1/"));
+        let mut models = vec![named("sees")];
+        provider.ask_about_inputs(&mut models).await;
+        assert_eq!(models[0].inputs, None);
+    }
+
+    #[tokio::test]
+    async fn xai_says_it_in_its_second_list() {
+        use argentum_domain::model_inputs::ModelInput::{Image, Text};
+        let endpoint = many_answers(|path, _| {
+            (path == "/v1/language-models").then(|| {
+                r#"{"models":[{"id":"grok-5-0101","aliases":["grok-5"],"input_modalities":["text","image"]},
+                {"id":"grok-code","aliases":[],"input_modalities":["text"]}]}"#
+                    .into()
+            })
+        })
+        .await;
+        let provider = test_provider(&endpoint, None);
+        let entries = provider.xai_language_models().await.expect("the list");
+        let takes = |id: &str| {
+            let entry = entries
+                .iter()
+                .find(|entry| listed_inputs::is_named(entry, id));
+            entry.and_then(listed_inputs::inputs)
+        };
+        assert_eq!(takes("grok-5"), Some(vec![Text, Image]));
+        assert_eq!(takes("grok-5-0101"), Some(vec![Text, Image]));
+        assert_eq!(takes("grok-code"), Some(vec![Text]));
+        assert_eq!(takes("grok-2"), None);
+        assert!(is_xai_route(&Url::parse("https://api.x.ai/v1/").unwrap()));
+        assert!(!is_xai_route(
+            &Url::parse("https://api.x.ai.example.com/v1/").unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_long_list_of_a_router_is_read_whole() {
+        let endpoint = many_answers(|path, _| {
+            let words = "a model for long texts ".repeat(120);
+            let models: Vec<_> = (0..500)
+                .map(|at| {
+                    serde_json::json!({
+                        "id": format!("maker/model-{at}"), "description": words,
+                        "architecture": { "input_modalities": ["text", "image"] },
+                    })
+                })
+                .collect();
+            (path == "/v1/models").then(|| serde_json::json!({ "data": models }).to_string())
+        })
+        .await;
+        let mut provider = test_provider(&endpoint, None);
+        provider.probe_timeout = Duration::from_secs(10);
+        let models = provider.list_openai_models().await.expect("the list");
+        assert_eq!(models.len(), 500);
+        assert!(models.iter().all(|model| model.inputs.is_some()));
+    }
+
+    #[test]
+    fn documentation_fills_what_a_list_leaves_out() {
+        use argentum_domain::model_inputs::ModelInput::{Image, Text};
+        let profile = |id: &str, endpoint: &str| ProviderProfile {
+            id: id.into(),
+            label: id.into(),
+            kind: ProviderKind::OpenAiCompatible,
+            endpoint: endpoint.into(),
+            model: String::new(),
+            selected: true,
+        };
+        let known = known_provider_models(&profile("openai", "https://api.openai.com/v1/"));
+        assert!(known
+            .iter()
+            .all(|model| model.inputs == Some(vec![Text, Image])));
+        let known = known_provider_models(&profile("minimax", "https://api.minimax.io/v1/"));
+        let takes = |id: &str| {
+            let model = known.iter().find(|model| model.id == id);
+            model.and_then(|model| model.inputs.clone())
+        };
+        assert_eq!(takes("MiniMax-M2.7"), Some(vec![Text]));
+        assert!(takes("MiniMax-M3").is_some_and(|inputs| inputs.contains(&Image)));
     }
 
     #[test]
@@ -9297,7 +9691,9 @@ Connection: close
                 .iter()
                 .find(|model| model.id == id)
                 .expect("model")
-                .accepts_images
+                .inputs
+                .as_ref()
+                .map(|inputs| inputs.contains(&argentum_domain::model_inputs::ModelInput::Image))
         };
         assert_eq!(accepts("vision"), Some(true));
         assert_eq!(accepts("text"), Some(false));
@@ -9520,7 +9916,7 @@ Connection: close
         let go = Url::parse("https://opencode.ai/inference/go/openai/v1/").unwrap();
         let other = Url::parse("https://api.example.com/v1/").unwrap();
         let reported = |id: &str, levels: Vec<argentum_domain::ThinkingMode>| ProviderModel {
-            accepts_images: None,
+            inputs: None,
             release_date: None,
             canonical_id: None,
             id: id.into(),
@@ -10111,7 +10507,7 @@ Connection: close
         let server = spawn_mock_server(
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                MAX_PROBE_BODY_BYTES + 1
+                MAX_MODEL_LIST_BYTES + 1
             ),
             Duration::ZERO,
         );
@@ -10120,7 +10516,7 @@ Connection: close
         assert!(matches!(
             provider.probe().await,
             Err(ProviderError::ProbeResponseTooLarge {
-                limit_bytes: MAX_PROBE_BODY_BYTES
+                limit_bytes: MAX_MODEL_LIST_BYTES
             })
         ));
         let _ = server.finish();
@@ -10806,7 +11202,10 @@ Connection: close
             let free = model(&models, "vendor/free-model:free");
             // `top_provider.context_length` is read before `context_length`.
             assert_eq!(free.context_window_tokens, Some(32_768));
-            assert_eq!(free.accepts_images, Some(false));
+            assert_eq!(
+                free.inputs.as_deref(),
+                Some(&[argentum_domain::model_inputs::ModelInput::Text][..])
+            );
             assert_eq!(free.label, "Vendor: Free Model (free)");
         }
 

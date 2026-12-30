@@ -8,7 +8,7 @@
 //! and putting a theme on all take one way, and nothing is written that was not read
 //! before.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use argentum_domain::{
     code::CodeServer,
@@ -19,7 +19,8 @@ use argentum_domain::{
     is_supported_hosted_credential_provider_id,
     learning::LearningState,
     memory::MemoryNote,
-    model_names::short_model_name_among,
+    model_inputs::ModelInput,
+    model_names::{short_model_name, short_model_name_among},
     model_tiers::{ChosenModel, ModelStep, ModelTier, ModelTierSettings},
     modules::ModuleSettings,
     modules::{
@@ -46,6 +47,7 @@ use crate::{
     desk::{News, Order, Provider},
     jobs::{Devices, Engine, Job, Pairing, Report, SignIn, Speed, Start, Update},
     settings::{find, look_change, Book, By, Place, Value, SETTINGS},
+    takes::Takes,
     voice::OwnVoice,
 };
 
@@ -794,7 +796,10 @@ impl Known {
             Job::LetDevices(_) | Job::ForgetDevice { .. } | Job::KeepDevice { .. } => {
                 Job::LoadDevices
             }
-            Job::StartModel | Job::StopModel | Job::DeleteModel { .. } => Job::LoadEngine,
+            Job::StartModel
+            | Job::StopModel
+            | Job::DeleteModel { .. }
+            | Job::LeavePictures { .. } => Job::LoadEngine,
             _ => return None,
         }))
     }
@@ -1408,10 +1413,10 @@ impl Known {
     }
 
     /// The models that can still get one, as [`Self::models`] gives them.
-    pub fn without_compact_point(&self) -> impl Iterator<Item = (String, &str, &str)> {
+    pub fn without_compact_point(&self) -> impl Iterator<Item = Listed<'_>> {
         let has = |value: &str| self.compact_points().any(|(own, _, _)| own == value);
         self.models("models.compact")
-            .filter(move |(value, _, _)| !has(value))
+            .filter(move |one| !has(&one.value))
     }
 
     /// Gives a model a percentage of its own. A new one starts with that of all chats.
@@ -1430,22 +1435,56 @@ impl Known {
         Ok(percent.and_then(|percent| set_compact_point(model, Some(percent))))
     }
 
-    /// The models a setting can use, by their value, with their name and their provider.
+    /// The models a setting can use.
     /// A step of the work stays with the provider of the chat.
-    pub fn models(&self, id: &str) -> impl Iterator<Item = (String, &str, &str)> {
+    pub fn models(&self, id: &str) -> impl Iterator<Item = Listed<'_>> {
         let stays = STEPS.iter().any(|(step, _)| *step == id);
         let chat = self.selected().map(|chat| chat.id.as_str());
         let all = self.providers.iter();
         let all = all.filter(move |one| !stays || chat.is_none_or(|chat| one.id == chat));
         all.flat_map(|provider| {
-            provider.models.iter().map(|model| {
-                (
-                    choice(&provider.id, &model.id),
-                    model.name.as_str(),
-                    provider.name.as_str(),
-                )
-            })
+            let names = provider.models.iter();
+            let names = names.map(|model| short_model_name(&model.name, false));
+            let names: Vec<Option<String>> = names.collect();
+            let mut used: HashMap<&str, usize> = HashMap::new();
+            for name in names.iter().flatten() {
+                *used.entry(name.as_str()).or_default() += 1;
+            }
+            // Two models of a provider never share a name.
+            let alone: Vec<bool> = names
+                .iter()
+                .map(|name| name.as_deref().is_some_and(|name| used[name] == 1))
+                .collect();
+            let models = provider.models.iter().zip(names).zip(alone);
+            let models = models.map(|((model, short), alone)| Listed {
+                value: choice(&provider.id, &model.id),
+                name: short
+                    .filter(|_| alone)
+                    .unwrap_or_else(|| model.name.clone()),
+                provider: &provider.name,
+                inputs: model.inputs.as_deref(),
+            });
+            models.collect::<Vec<_>>()
         })
+    }
+}
+
+/// A model that a setting can use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed<'a> {
+    pub value: String,
+    /// Its short name, or its full one where another of the provider has the same.
+    pub name: String,
+    /// The name of its provider.
+    pub provider: &'a str,
+    /// What it takes in, where that is known.
+    pub inputs: Option<&'a [ModelInput]>,
+}
+
+impl Listed<'_> {
+    pub fn takes(&self, book: &Book) -> Takes {
+        let model = self.value.split_once('/').map_or("", |(_, model)| model);
+        Takes::by(book, model, self.inputs)
     }
 }
 

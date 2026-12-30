@@ -174,6 +174,9 @@ fn files_are_dropped_and_pasted_and_text_stays_text() {
 fn a_picture_waits_for_a_model_that_reads_it() {
     let folder = Folder::new();
     let mut desk = Desk::new();
+    desk.shell(|shell, window, cx| shell.show_open(crate::shell::Open::Models, window, cx));
+    desk.arrive();
+    desk.click("DeepSeek V4.1 Pro");
     desk.adds(vec![folder.file("screen.png", PICTURE)]);
     desk.write("What is wrong here?");
     desk.sent();

@@ -21,7 +21,8 @@ use argentum_cli::{
     local_hub::{HUB_TOKEN_KEY, hub_token},
     local_setup,
     local_use::{
-        LocalModelFile, SuggestedStart, delete_model_files, local_model_files, start_with,
+        LocalModelFile, SuggestedStart, delete_model_files, local_model_files, set_projector,
+        start_with,
     },
     market::{Market, fit, fits},
     pairing::{self, Attempt, PAIRING_PORT, reached_at},
@@ -633,6 +634,7 @@ impl Desk {
                 LocalModel {
                     name: model.name,
                     bytes: model.size_bytes,
+                    pictures: model.projector_bytes,
                     context: start.context_tokens,
                     fit: fit(start.fit),
                 }
@@ -741,6 +743,13 @@ impl Desk {
         let size = |bytes| say::own_point(local_setup::size_text(bytes));
         let facts = vec![
             (tr!("Model"), size(model.size_bytes)),
+            (
+                tr!("Pictures"),
+                match model.projector_bytes {
+                    Some(bytes) => tr!("Reads them, {size}", size = size(bytes)),
+                    None => tr!("Does not read them").to_owned(),
+                },
+            ),
             (
                 tr!("Memory"),
                 tr!("Up to {size}", size = size(plan.managed_job_memory_bytes)),
@@ -868,12 +877,28 @@ impl Desk {
         }
     }
 
-    async fn delete_model(self: &Arc<Self>, name: String) -> Result<(), String> {
-        let layout = self.tools.layout().ok_or(tr!("There is no engine here."))?;
-        if self.running().await.as_deref() == Some(name.as_str()) {
+    /// Stops a model whose files are about to change.
+    async fn let_go_of(self: &Arc<Self>, name: &str) -> Result<(), String> {
+        if self.running().await.as_deref() == Some(name) {
             self.leave_speed();
             self.local.unload_local_model().await.map_err(plain)?;
         }
+        Ok(())
+    }
+
+    /// Takes away what lets a model read pictures.
+    pub(super) async fn leave_pictures(
+        self: &Arc<Self>,
+        layout: Layout,
+        file: String,
+    ) -> Result<(), String> {
+        self.let_go_of(&file).await?;
+        apart(move || set_projector(&layout.models_dir, &file, None).map_err(plain)).await
+    }
+
+    async fn delete_model(self: &Arc<Self>, name: String) -> Result<(), String> {
+        let layout = self.tools.layout().ok_or(tr!("There is no engine here."))?;
+        self.let_go_of(&name).await?;
         apart(move || delete_model_files(&layout.models_dir, &name).map_err(plain)).await
     }
 

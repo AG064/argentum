@@ -326,6 +326,17 @@ sealed interface Row {
     }
 }
 
+/** What a model takes in. */
+@Immutable
+data class Inputs(val icons: List<String>, val words: String) {
+    companion object {
+        fun of(json: JSONObject) = Inputs(
+            json.getJSONArray("icons").words(),
+            json.word("words"),
+        )
+    }
+}
+
 @Immutable
 data class Line(
     val id: String,
@@ -333,6 +344,7 @@ data class Line(
     val note: String,
     val icon: String,
     val mark: String,
+    val takes: Inputs?,
     val state: String,
     val tone: String,
     val depth: Int,
@@ -347,6 +359,7 @@ data class Line(
             json.word("note"),
             json.word("icon"),
             json.word("mark"),
+            json.optJSONObject("takes")?.let(Inputs::of),
             json.word("state"),
             json.word("tone"),
             json.optInt("depth"),
@@ -394,6 +407,7 @@ data class Page(
     val title: String,
     val about: String,
     val icon: String,
+    val takes: Inputs?,
     val trust: Boolean,
     val find: String?,
     val finds: String,
@@ -410,6 +424,7 @@ data class Page(
             json.word("title"),
             json.word("about"),
             json.word("icon"),
+            json.optJSONObject("takes")?.let(Inputs::of),
             json.flag("trust"),
             json.wordOrNull("find"),
             json.word("finds"),

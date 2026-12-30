@@ -215,8 +215,8 @@ fn a_model_gets_a_percentage_of_its_own_and_loses_it() {
     let model = desk.shell(|shell, _, cx| {
         let settings = shell.settings().read(cx);
         let mut models = settings.known().without_compact_point();
-        let (value, name, _) = models.next().expect("a model");
-        (value, name.to_owned())
+        let one = models.next().expect("a model");
+        (one.value, one.name)
     });
     let points = |desk: &mut Desk| {
         desk.shell(|shell, _, cx| {
@@ -224,8 +224,8 @@ fn a_model_gets_a_percentage_of_its_own_and_loses_it() {
             points.collect::<Vec<_>>()
         })
     };
-    desk.comes("With one model at");
-    desk.click("With one model at");
+    desk.comes("Own value for a model");
+    desk.click("Own value for a model");
     desk.click(&model.1);
     desk.arrive();
     let all = points(&mut desk);

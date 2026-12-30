@@ -538,7 +538,7 @@ impl Settings {
         }
         let (id, variant_id) = (item.id.clone(), variant.id.clone());
         let file = variant.file().map(str::to_owned)?;
-        let bytes = size(variant.bytes.unwrap_or_default());
+        let bytes = size(shelf.size(item, variant).unwrap_or_default());
         let loading = shelf.loading(&item.id).cloned();
         let ready = shelf.is_ready(&item.id, &variant.id);
         let failed = shelf

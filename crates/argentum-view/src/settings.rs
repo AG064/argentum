@@ -1630,6 +1630,12 @@ impl Book {
         self.modules.iter().any(|module| module == id)
     }
 
+    /// Whether the owner says that a model reads pictures.
+    pub fn is_said_to_see(&self, model: &str) -> bool {
+        let said = self.get("models.images");
+        said.word().split(',').any(|one| one.trim() == model)
+    }
+
     /// Whether a page is there: some belong to a module.
     pub fn has_place(&self, place: Place) -> bool {
         (self.places.is_empty() || self.places.contains(&place))

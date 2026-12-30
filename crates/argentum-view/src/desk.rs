@@ -14,9 +14,11 @@ use std::{
 };
 
 use argentum_domain::{
+    attachments::AttachmentKind,
     claude::claude_always_thinks,
     context_budget::ModelBudget,
     known_thinking_levels, model_display_name,
+    model_inputs::ModelInput,
     model_names::{model_maker, provider_mark, short_model_name_among, Maker},
     questions, AppCommand, AppEvent, ConversationMessageStatus, ConversationRole,
     ConversationSnapshot, FileChangeOrigin, FileChangeRecord, GitStatusSnapshot, GitViewState,
@@ -36,6 +38,7 @@ use crate::{
     panel::changed,
     question::Question,
     say,
+    settings::Book,
     turn::{Act, Change, Outcome, Phase, Problem, Turn},
 };
 
@@ -297,13 +300,31 @@ impl Slashed {
     }
 }
 
+/// What stands between the pictures of a message and the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blind {
+    /// Pictures in messages are turned off.
+    Off,
+    /// The model does not read them.
+    No,
+    /// Its provider does not say. The message can be sent.
+    Unsure,
+}
+
+impl Blind {
+    pub const fn stops(self) -> bool {
+        !matches!(self, Self::Unsure)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub id: String,
     pub name: String,
     pub picked: bool,
     pub free: bool,
-    pub pictures: bool,
+    /// What it takes in. Nothing where its provider does not say.
+    pub inputs: Option<Vec<ModelInput>>,
     pub window: Option<u64>,
 }
 
@@ -391,6 +412,8 @@ pub struct Desk {
     goals: goal::Goals,
     profiles: Vec<ProviderProfile>,
     lists: HashMap<String, Vec<ProviderModel>>,
+    /// The models of this computer, and whether they read pictures.
+    here: HashMap<String, bool>,
     /// Why a provider did not say which models it has.
     unlisted: HashMap<String, String>,
     /// The provider whose old list was kept. The runtime says why right after.
@@ -717,11 +740,46 @@ impl Desk {
         Some(self.name(&self.profile()?.id, self.model()?))
     }
 
-    /// Whether the model in use is known to read pictures. A provider that says nothing
-    /// about it counts as no.
-    pub fn reads_pictures(&self) -> bool {
-        self.listed()
-            .is_some_and(|model| model.accepts_images == Some(true))
+    /// What a model takes in: what its provider says, or how it was put on this computer.
+    pub fn inputs(&self, profile: &str, model: &str) -> Option<Vec<ModelInput>> {
+        let listed = self.listed_as(profile, model);
+        if let Some(inputs) = listed.and_then(|model| model.inputs.clone()) {
+            return Some(inputs);
+        }
+        let known = self.profiles.iter().find(|known| known.id == profile);
+        let here = known.is_some_and(|known| known.kind == ProviderKind::LocalLlamaCpp);
+        let reads = self.here.get(model).copied().filter(|_| here);
+        crate::takes::with_pictures(reads)
+    }
+
+    /// Whether the model in use reads pictures. Nothing where that is not known.
+    pub fn reads_pictures(&self) -> Option<bool> {
+        let inputs = self.inputs(&self.profile()?.id, self.model()?)?;
+        Some(inputs.contains(&ModelInput::Image))
+    }
+
+    /// Why the pictures of the message cannot be sent, or that it is not known whether the
+    /// model reads them.
+    pub fn blind(&self, book: &Book) -> Option<(Blind, String)> {
+        if !self.compose.has_pictures() {
+            return None;
+        }
+        if !book.has_module("module.images") {
+            return Some((Blind::Off, tr!("Pictures in messages are off").to_owned()));
+        }
+        let model = self.model()?;
+        if book.is_said_to_see(model) {
+            return None;
+        }
+        let name = self.model_name().unwrap_or_default();
+        match self.reads_pictures() {
+            Some(true) => None,
+            Some(false) => Some((Blind::No, tr!("{name} does not read pictures", name))),
+            None => Some((
+                Blind::Unsure,
+                tr!("It is not known whether {name} reads pictures", name),
+            )),
+        }
     }
 
     /// The name people know a model by.
@@ -855,7 +913,7 @@ impl Desk {
                         name: self.name(&profile.id, &model.id),
                         picked: profile.selected && model.id == current,
                         free: model.free == Some(true),
-                        pictures: model.accepts_images == Some(true),
+                        inputs: self.inputs(&profile.id, &model.id),
                         window: model.context_window_tokens,
                     })
                     .collect();
@@ -867,7 +925,7 @@ impl Desk {
                             name: self.name(&profile.id, current),
                             picked: profile.selected,
                             free: false,
-                            pictures: false,
+                            inputs: self.inputs(&profile.id, current),
                             window: None,
                         },
                     );
@@ -1537,6 +1595,12 @@ impl Desk {
             // The pages that asked for anything else say so themselves.
             News::Report(report) => match &report {
                 Report::Aside { chat, id, heard } => self.aside_heard(*chat, *id, heard, now),
+                Report::Engine(engine) => {
+                    let models = engine.models.iter();
+                    let models = models.map(|one| (one.name.clone(), one.pictures.is_some()));
+                    self.here = models.collect();
+                    self.dirty.head = true;
+                }
                 report => self.side_report(report),
             },
             News::NotOpened(why) => {
@@ -1604,8 +1668,17 @@ impl Desk {
         self.over(run, chat, outcome, now);
     }
 
-    fn set_problem(&mut self, run: RunId, problem: Problem) {
+    fn set_problem(&mut self, run: RunId, mut problem: Problem) {
+        let sure = self.reads_pictures() == Some(true);
         if let Some(turn) = self.turns.get_mut(&run) {
+            // Nobody knew whether the model reads pictures, and the provider refused one.
+            let mut files = turn.files.iter();
+            if !sure
+                && files.any(|file| file.meta.kind == AttachmentKind::Image)
+                && trouble::is_refused(&problem.from)
+            {
+                problem = trouble::problem(trouble::PICTURE_REFUSED);
+            }
             Arc::make_mut(turn).problem = Some(problem);
             self.touch(run);
         }

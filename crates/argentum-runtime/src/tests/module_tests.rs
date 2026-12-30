@@ -6,6 +6,7 @@
 //! fake server on 127.0.0.1.
 
 use super::*;
+use argentum_domain::model_inputs::ModelInput;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -454,6 +455,25 @@ impl Fixture {
         .await
     }
 
+    /// What the provider's list says that the model takes in.
+    fn lists_as(&self, inputs: Option<Vec<ModelInput>>) {
+        let runtime = &self.owner.runtime;
+        let profile = runtime
+            .store
+            .selected_provider_profile(runtime.project_id)
+            .unwrap()
+            .unwrap();
+        let model = DomainProviderModel {
+            id: profile.model.clone(),
+            label: profile.model.clone(),
+            inputs,
+            ..DomainProviderModel::default()
+        };
+        runtime
+            .replace_profile_model_catalog(&profile.id, &[model], ProviderCatalogSource::Live)
+            .unwrap();
+    }
+
     async fn turn_on_images(&self, list_model: bool) {
         self.owner
             .dispatch(AppCommand::SetHarnessCapabilityEnabled {
@@ -484,12 +504,32 @@ async fn pictures_need_the_images_module_and_a_model_that_reads_them() {
     ));
     assert!(fixture.requests.lock().unwrap().is_empty());
 
+    // Its provider says that it reads text only.
     fixture.turn_on_images(false).await;
+    fixture.lists_as(Some(vec![ModelInput::Text]));
     assert!(matches!(
         fixture.submit_with_pictures("what is this?").await,
         Err(RuntimeError::ImagesRefused(_))
     ));
     assert!(fixture.requests.lock().unwrap().is_empty());
+
+    // The owner knows it better.
+    fixture.turn_on_images(true).await;
+    fixture.submit_with_pictures("what is this?").await.unwrap();
+    assert!(!fixture.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_model_nobody_knows_about_gets_the_picture() {
+    let fixture = Fixture::new().await;
+    fixture.turn_on_images(false).await;
+    for inputs in [None, Some(vec![ModelInput::Text, ModelInput::Image])] {
+        fixture.lists_as(inputs);
+        fixture.submit_with_pictures("what is this?").await.unwrap();
+        let requests = fixture.requests.lock().unwrap();
+        assert!(requests.iter().all(|one| one.prompt_images.len() == 1));
+        assert!(!requests.is_empty());
+    }
 }
 
 #[tokio::test]

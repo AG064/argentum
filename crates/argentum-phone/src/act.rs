@@ -448,27 +448,15 @@ impl Phone {
         self.desk.working().is_some()
     }
 
-    /// Why the pictures of the message cannot be sent, and whether turning them on helps.
-    pub(crate) fn blind(&self) -> Option<(String, bool)> {
-        if !self.desk.compose.has_pictures() {
-            return None;
-        }
-        if !self.book.has_module("module.images") {
-            return Some((tr!("Pictures in messages are off").to_owned(), true));
-        }
-        let model = self.desk.model()?;
-        let listed = self.book.get("models.images");
-        let mut listed = listed.word().split(',').map(str::trim);
-        if self.desk.reads_pictures() || listed.any(|one| one == model) {
-            return None;
-        }
-        let name = self.desk.model_name().unwrap_or_default();
-        Some((tr!("{name} does not read pictures", name), false))
+    /// Whether the pictures of the message cannot be sent.
+    pub(crate) fn blind(&self) -> bool {
+        let blind = self.desk.blind(&self.book);
+        blind.is_some_and(|(why, _)| why.stops())
     }
 
     pub(crate) fn submit_message(&mut self, after: bool) {
         let ready = self.desk.compose.is_ready() && self.desk.ready();
-        if !ready || self.blind().is_some() {
+        if !ready || self.blind() {
             return;
         }
         if !self.live() && self.desk.model().is_none() {
