@@ -17,6 +17,9 @@ mkdir -p "$out"
 
 adb wait-for-device
 until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
+# On a busy machine the launcher of the emulator can hang, and the system's message about it
+# would cover the app. An app that hangs is ended instead, which these tests notice for ours.
+adb shell settings put global hide_error_dialogs 1
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard || true
 
