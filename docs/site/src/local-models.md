@@ -9,8 +9,9 @@ changes.
 1. Open the **Marketplace** and look at **Models**. Each one says how it fits this
    computer: in the memory of the graphics card, partly in main memory, or not at all.
 2. Open a model and choose its size. A larger file answers better and needs more memory.
-3. Press **Get**. The engine, llama.cpp, comes with the first one.
-4. Choose the model in the message box. Argentum shows what it will start and asks once.
+3. **Read pictures** gets a second file that lets the model see. Turn it off to save space.
+4. Press **Get**. The engine, llama.cpp, comes with the first one.
+5. Choose the model in the message box. Argentum shows what it will start and asks once.
 
 ![A model for this computer](images/local-model.webp)
 

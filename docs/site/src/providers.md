@@ -35,6 +35,15 @@ their prices where they are known, and the thinking level below.
 
 ![The list of models](images/models.webp)
 
+Small icons show what a model takes in: text, pictures, audio, video and files. Point at them
+to read the words. They come from the provider. A question mark means that the provider does
+not say whether the model reads pictures.
+
+To send pictures, turn on **Images** in the Marketplace. A model that reads only
+text refuses them before anything is sent. If it is not known, you can try. If you know that a
+model reads pictures, write its name under **Settings > Models > Other models that read
+images**. Argentum sends text and pictures today, and no audio or video.
+
 ## A model for each task
 
 **Settings > Models > For each task** can use a cheaper model for simple work: for later
