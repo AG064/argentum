@@ -75,6 +75,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -85,6 +87,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -110,7 +113,25 @@ fun App() {
             }
             Sheets(edges)
             Questions()
+            StrayKeyboard()
         }
+    }
+}
+
+/**
+ * Puts away a keyboard that has nothing to write in. On a slow phone it comes up only after
+ * its field is gone, would stay over the next pages, and take the first Back for itself.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun StrayKeyboard() {
+    if (!WindowInsets.isImeVisible) return
+    val view = LocalView.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Screen.page?.name, Screen.sheet?.name) {
+        // Between two fields there is a moment without one.
+        delay(300)
+        if (!view.onCheckIsTextEditor()) keyboard?.hide()
     }
 }
 
@@ -178,8 +199,8 @@ private fun Drawered(edges: PaddingValues, width: Dp) {
             Front(edges) { go(1f) }
         }
         if (open.value > 0f) {
-            // What lies over the list goes first.
-            BackHandler(Screen.sheet == null && Screen.asks == null) { go(0f) }
+            // What lies over the list goes first, and so does a page it is just making room for.
+            BackHandler(!covered && Screen.sheet == null && Screen.asks == null) { go(0f) }
             Scrim(open.value) { go(0f) }
             Box(
                 Modifier

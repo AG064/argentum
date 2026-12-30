@@ -14,6 +14,8 @@ import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.io.File;
@@ -157,6 +159,7 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
 
     /** Back closes the settings, then the menu, then the drawer, and the app stays open. */
     private void backTest(Activity activity) throws Exception {
+        strayKeyboard(activity);
         pressBack(activity);
         waitFor("back", STEP_TIMEOUT_MS, () -> isThere("Message Argentum") && !isThere("General"));
         press("back", "Chats");
@@ -175,6 +178,22 @@ public final class ArgentumUiInstrumentation extends Instrumentation {
             throw new TestFailure("back", "Back left the app while something was open");
         }
         results.put("back", "pass");
+    }
+
+    /** On a slow phone the keyboard can come up after its field is gone. It goes away again. */
+    private void strayKeyboard(Activity activity) throws Exception {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return;
+        }
+        View view = activity.getWindow().getDecorView();
+        Look keyboard = () -> view.getRootWindowInsets().isVisible(WindowInsets.Type.ime());
+        runOnMainSync(() -> view.getWindowInsetsController().show(WindowInsets.Type.ime()));
+        long until = SystemClock.uptimeMillis() + 3_000;
+        while (!keyboard.test() && SystemClock.uptimeMillis() < until) {
+            SystemClock.sleep(20);
+        }
+        results.put("stray_keyboard", keyboard.test() ? "came" : "did not come");
+        waitFor("back", STEP_TIMEOUT_MS, () -> !keyboard.test());
     }
 
     /**
