@@ -115,6 +115,10 @@ private fun glow(color: Color = LocalLook.current.pressed): IndicationNodeFactor
     return remember(color, edge) { Glow(color, edge) }
 }
 
+/** While something covers it, a screen reader neither reads it nor gets to it. */
+fun Modifier.under(covered: Boolean): Modifier =
+    if (covered) clearAndSetSemantics { } else this
+
 /** What is under it can be pressed, all of it. */
 @Composable
 fun Modifier.press(
