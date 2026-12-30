@@ -20,7 +20,7 @@ argentum-security.workspace = true
 argentum-workspaces.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-toml = "=1.1.6"
+toml = "=1.2.3"
 serde_yaml.workspace = true
 sha2.workspace = true
 hex.workspace = true
