@@ -1591,6 +1591,8 @@ mod goals {
         let paused = |goal: &mut Goal| goal.lifecycle = GoalLifecycle::Paused;
         assert_eq!(ends(&mut stage, TaskLifecycle::Complete, &paused), 0);
         // Hidden goals do nothing.
+        let shown = stage.desk.goal_shown(NOW).unwrap();
+        assert_eq!((shown.stand, shown.word), (Stand::Working, None));
         let counts = ends(&mut stage, TaskLifecycle::Complete, &same);
         assert_eq!(counts, 1);
         stage.desk.count_goals(false);
@@ -1603,6 +1605,8 @@ mod goals {
 
     #[test]
     fn stopping_a_run_pauses_the_goal_it_works_for() {
+        stage.state(next.0, TaskLifecycle::Complete);
+        assert_eq!(stage.desk.goal_shown(NOW).unwrap().stand, Stand::Waits);
         let mut stage = Stage::new();
         let chat = stage.chat();
         let mut goal = crate::goal::tests::goal("Import faster");

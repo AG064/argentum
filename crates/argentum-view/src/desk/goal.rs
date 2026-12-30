@@ -136,6 +136,19 @@ impl Desk {
         self.is_held(chat) || (ran.is_some() && ran == goal)
     }
 
+    /// Whether a run for this goal ended well and its last reports are still on their way.
+    fn is_between(&self, chat: SessionId, goal: &Goal) -> bool {
+        let ended = Some((chat, Outcome::Done));
+        let mut runs = self.goals.runs.iter();
+        !self.goals.pausing.contains(&chat)
+            && runs.any(|(run, ran)| {
+                ran.goal == Some(goal.id)
+                    && ran.ended == ended
+                    && !ran.plan
+                    && goal::goes_on(goal, *run)
+            })
+    }
+
     /// Whether something works in the open chat, or will in a moment.
     pub fn is_busy(&self) -> bool {
         self.goals.setting.is_some()
@@ -163,8 +176,10 @@ impl Desk {
             .filter(|_| goal.lifecycle == GoalLifecycle::Active);
         let mut shown = goal::shown(goal, self.goal_work(), running);
         let idle = self.goals.rounds.get(&chat).copied().unwrap_or_default();
-        if self.goals.going.contains(&chat) && shown.stand != Stand::Reached {
-            // It goes on when the run that works now is over.
+        // It goes on when the run that works now is over, or when all of the last one is here.
+        let next = shown.stand == Stand::Waits && self.is_between(chat, goal);
+        let goes = self.goals.going.contains(&chat) || next;
+        if goes && shown.stand != Stand::Reached {
             (shown.stand, shown.word) = (Stand::Working, None);
         }
         if shown.stand == Stand::Waits && shown.word.is_none() && idle.is_idle() {
