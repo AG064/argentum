@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use argentum_sample::{Script, Stage};
 use argentum_view::desk::{News, Order};
-use argentum_view::domain::UiPreferences;
+use argentum_view::domain::{AppCommand, UiPreferences};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
 
@@ -51,7 +51,11 @@ pub fn start() -> (UnboundedSender<Order>, UnboundedReceiver<News>) {
             .enable_time()
             .build();
         if let Ok(runtime) = runtime {
-            let stage = Stage::new(UiPreferences::default());
+            let mut stage = Stage::new(UiPreferences::default());
+            for kept in argentum_sample::widgets::examples() {
+                let kept = Box::new(kept);
+                stage.order(Order::App(AppCommand::SaveWidget { kept }));
+            }
             runtime.block_on(answers(stage, asked, news));
         }
     };

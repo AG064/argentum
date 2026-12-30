@@ -34,6 +34,15 @@ const PLACES: [WidgetPlace; 4] = [
     WidgetPlace::SidePanel,
 ];
 
+/// Where a widget stands here. A phone has no status bar and no window, so what belongs
+/// there is in the side panel.
+pub(crate) const fn place_here(place: WidgetPlace) -> WidgetPlace {
+    match place {
+        WidgetPlace::StatusBar | WidgetPlace::Floating => WidgetPlace::SidePanel,
+        place => place,
+    }
+}
+
 /// What the widgets of this phone remember while the app runs.
 #[derive(Default)]
 pub struct Widgets {
@@ -185,10 +194,7 @@ impl Phone {
 
     /// The widgets that stand in one of the four places of a phone.
     fn widgets_in(&self, place: WidgetPlace) -> impl Iterator<Item = &KeptWidget> {
-        let here = move |kept: &&KeptWidget| match kept.widget.place {
-            WidgetPlace::StatusBar | WidgetPlace::Floating => place == WidgetPlace::SidePanel,
-            own => own == place,
-        };
+        let here = move |kept: &&KeptWidget| place_here(kept.widget.place) == place;
         let shown = self.has_widgets();
         self.desk
             .widgets()
@@ -457,10 +463,7 @@ impl Phone {
         let widget = &kept.widget;
         let mut paper = Paper::new("widget", widget.title.clone());
         let own = || id.to_owned();
-        let place = match widget.place {
-            WidgetPlace::StatusBar | WidgetPlace::Floating => WidgetPlace::SidePanel,
-            place => place,
-        };
+        let place = place_here(widget.place);
         if layer.is_open("moves") {
             paper.page.name = "widget-moves".into();
             paper.page.title = tr!("Move to").to_owned();
