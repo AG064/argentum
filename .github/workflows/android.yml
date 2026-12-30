@@ -11,7 +11,6 @@ on:
     paths:
       - 'crates/**'
       - 'platforms/android/**'
-      - 'ui/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/android.yml'

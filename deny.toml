@@ -40,8 +40,6 @@ allow = [
     "CDLA-Permissive-2.0",
     "GPL-3.0-only",
     "ISC",
-    "LicenseRef-Slint-Royalty-free-2.0",
-    "LicenseRef-Slint-Software-3.0",
     "MIT",
     "MPL-2.0",
     "NCSA",

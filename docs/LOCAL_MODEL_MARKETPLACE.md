@@ -129,5 +129,6 @@ sent. See the no telemetry rule in `SECURITY.md`.
   automatically. Add an `mmproj <file>` line as described in
   `docs/LOCAL_MODEL_ADDON.md`.
 - The code is in `crates/argentum-update/src/hub.rs` (client and download) and
-  `crates/argentum-desktop/src/market/` (desktop) and `crates/argentum-app/src/market.rs`
-  (Android).
+  `crates/argentum-view/src/market/` (what the Marketplace shows). The window draws it in
+  `crates/argentum-desktop/src/market/` and the Android app in
+  `crates/argentum-phone/src/market.rs`.

@@ -1,174 +1,75 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 AG064
 
+# The icons are Lucide drawings with one line width. Each is recorded with its hash, and
+# each is used: what neither app draws does not stay.
+
 [CmdletBinding()]
 param()
 
 $ErrorActionPreference = "Stop"
 
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
-$manifestPath = Join-Path $workspaceRoot "ui\assets\icons\catalog.json"
-$galleryPath = Join-Path $workspaceRoot "ui\gallery\icon-gallery.slint"
-$runnerPath = Join-Path $workspaceRoot "crates\argentum-icon-gallery\src\main.rs"
-$appPath = Join-Path $workspaceRoot "ui\app.slint"
-$iconComponentPath = Join-Path $workspaceRoot "ui\components\icon.slint"
-$conversationSurfacePath = Join-Path $workspaceRoot "ui\workbench\chat.slint"
+$iconRoot = Join-Path $workspaceRoot "crates/argentum-desktop/assets/icons"
+$catalog = [System.IO.File]::ReadAllText((Join-Path $iconRoot "catalog.json")) | ConvertFrom-Json -AsHashtable
 $failures = [System.Collections.Generic.List[string]]::new()
-$productionIconMap = [ordered]@{
-    "new-task" = "square-pen.svg"
-    "search" = "search.svg"
-    "sessions" = "message-square.svg"
-    "activity" = "activity.svg"
-    "plan" = "list-checks.svg"
-    "trajectory" = "git-branch.svg"
-    "changes" = "file-diff.svg"
-    "inspector" = "panel-right.svg"
-    "provider" = "server.svg"
-    "model" = "cpu.svg"
-    "workspace" = "folder.svg"
-    "approval" = "shield-check.svg"
-    "run" = "play.svg"
-    "stop" = "square.svg"
-    "settings" = "settings.svg"
-    "more" = "ellipsis.svg"
-    "plus" = "plus.svg"
-    "menu" = "menu.svg"
-    "close" = "x.svg"
-    "folder" = "folder.svg"
-    "file" = "file.svg"
-    "check" = "check.svg"
-    "play" = "play.svg"
-    "chevron-right" = "chevron-right.svg"
-    "chevron-down" = "chevron-down.svg"
-    "lock" = "lock.svg"
-    "sliders" = "sliders-horizontal.svg"
-    "command" = "command.svg"
-    "paperclip" = "paperclip.svg"
-    "panel" = "panel-right.svg"
-    "terminal" = "terminal.svg"
-    "session" = "message-square.svg"
-    "review" = "list-checks.svg"
-    "diff" = "file-diff.svg"
-    "verify" = "shield-check.svg"
-    "motion" = "activity.svg"
-    "timeline" = "git-branch.svg"
-    "alert" = "triangle-alert.svg"
-    "goal" = "target.svg"
-}
-$requiredRoles = @($productionIconMap.Keys)
 
-if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-    throw "Icon catalog is missing at ui/assets/icons/catalog.json"
+if ($catalog.schema_version -ne 1) { $failures.Add("Icon catalog schema_version must be 1") }
+if ($catalog.source.name -ne "Lucide") { $failures.Add("Icon catalog source must be Lucide") }
+if ($catalog.source.license -ne "ISC AND MIT") { $failures.Add("Icon catalog must record the Lucide license") }
+if (-not (Test-Path -LiteralPath (Join-Path $iconRoot "LICENSE") -PathType Leaf)) {
+    $failures.Add("The Lucide license text is missing beside the icons")
 }
 
-$catalog = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-if ($catalog.schema_version -ne 1) {
-    $failures.Add("Icon catalog schema_version must be 1")
-}
-if ($catalog.source.name -ne "Lucide") {
-    $failures.Add("Icon catalog source must be Lucide")
-}
-if ($catalog.source.commit -notmatch '^[0-9a-f]{40}$') {
-    $failures.Add("Icon catalog must pin a full upstream commit")
-}
-if ($catalog.source.license -ne "ISC") {
-    $failures.Add("Icon catalog must record the Lucide ISC license")
-}
-
-$entries = @($catalog.icons)
-$roleNames = @($entries | ForEach-Object { $_.role })
-foreach ($role in $requiredRoles) {
-    if ($roleNames -notcontains $role) {
-        $failures.Add("Icon catalog is missing required role '$role'")
-    }
-}
-if (($roleNames | Sort-Object -Unique).Count -ne $roleNames.Count) {
-    $failures.Add("Icon catalog roles must be unique")
-}
-
-foreach ($entry in $entries) {
-    if ($entry.file -notmatch '^lucide/[a-z0-9-]+\.svg$') {
-        $failures.Add("Icon '$($entry.role)' has an invalid local file path")
+$recorded = $catalog.icons
+$files = @(Get-ChildItem -LiteralPath $iconRoot -Filter "*.svg" -File)
+foreach ($file in $files) {
+    $name = $file.BaseName
+    if (-not $recorded.Contains($name)) {
+        $failures.Add("Icon '$name' is not in the catalog")
         continue
     }
-
-    $assetPath = Join-Path (Split-Path -Parent $manifestPath) $entry.file
-    if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
-        $failures.Add("Icon asset is missing for role '$($entry.role)': $($entry.file)")
-        continue
+    # Line ends differ between working copies and say nothing about the drawing.
+    $svg = [System.IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n")
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($svg)
+    $hash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+    if ($hash -ne $recorded[$name]) {
+        $failures.Add("Icon '$name' does not match its recorded SHA-256")
     }
-
-    $svg = Get-Content -LiteralPath $assetPath -Raw
     if ($svg -notmatch 'viewBox="0 0 24 24"') {
-        $failures.Add("Icon '$($entry.role)' must use the canonical 24 px Lucide viewBox")
+        $failures.Add("Icon '$name' must use the 24 px Lucide viewBox")
     }
-    if ($svg -match '<(?:script|image|text)\b|(?:href|xlink:href)\s*=') {
-        $failures.Add("Icon '$($entry.role)' contains forbidden active, raster, text, or linked content")
+    if ($svg -notmatch 'stroke-width="1\.75"') {
+        $failures.Add("Icon '$name' must use the line width 1.75")
     }
-    $actualHash = (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualHash -ne $entry.sha256) {
-        $failures.Add("Icon '$($entry.role)' does not match its recorded SHA-256")
+    if ($svg -match '<(?:script|image|text|style|foreignObject)\b|(?:href|xlink:href|on[a-z]+)\s*=') {
+        $failures.Add("Icon '$name' contains active, raster, text, or linked content")
+    }
+}
+foreach ($name in $recorded.Keys) {
+    if ($files.BaseName -notcontains $name) {
+        $failures.Add("Icon '$name' of the catalog has no file")
     }
 }
 
-foreach ($requiredFile in @($galleryPath, $runnerPath)) {
-    if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
-        $relative = [System.IO.Path]::GetRelativePath($workspaceRoot, $requiredFile)
-        $failures.Add("Required icon gallery file is missing: $relative")
-    }
+$sources = foreach ($root in @(
+    "crates/argentum-desktop/src", "crates/argentum-phone/src", "crates/argentum-view/src",
+    "platforms/android/app/src/main/kotlin"
+)) {
+    Get-ChildItem -LiteralPath (Join-Path $workspaceRoot $root) -File -Recurse |
+        Where-Object { $_.Extension -in @(".rs", ".kt") -and $_.Name -ne "icons.rs" } |
+        ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }
 }
-
-if (Test-Path -LiteralPath $galleryPath -PathType Leaf) {
-    $gallerySource = Get-Content -LiteralPath $galleryPath -Raw
-    if ($gallerySource -notmatch '(?s)width:\s*AgTheme\.accent-bar-width;\s*height:\s*parent\.height;\s*x:\s*0px;') {
-        $failures.Add("Gallery state accent bars must be anchored to the left edge")
-    }
-}
-
-if (Test-Path -LiteralPath $appPath -PathType Leaf) {
-    $appSource = Get-Content -LiteralPath $appPath -Raw
-    if ($appSource -match 'icon-gallery|IconGallery') {
-        $failures.Add("Production app.slint must not import the development icon gallery")
-    }
-    if ($appSource -match 'BrandLockup\s*\{') {
-        $failures.Add("Persistent navigation must use a text product label, not the Argentum mark")
-    }
-}
-
-if (Test-Path -LiteralPath $conversationSurfacePath -PathType Leaf) {
-    $conversationSurfaceSource = Get-Content -LiteralPath $conversationSurfacePath -Raw
-    $conversationBrandMarkCount = ([regex]::Matches($conversationSurfaceSource, 'BrandMark\s*\{')).Count
-    if ($conversationBrandMarkCount -ne 1) {
-        $failures.Add("Conversation UI must reserve exactly one Argentum mark for the new-task empty state")
-    }
-}
-
-if (-not (Test-Path -LiteralPath $iconComponentPath -PathType Leaf)) {
-    $failures.Add("Production AgIcon component is missing")
-} else {
-    $iconComponentSource = Get-Content -LiteralPath $iconComponentPath -Raw
-    foreach ($role in $productionIconMap.Keys) {
-        $escapedRole = [regex]::Escape($role)
-        $escapedFile = [regex]::Escape($productionIconMap[$role])
-        if ($iconComponentSource -notmatch "root\.name\s*==\s*`"$escapedRole`"") {
-            $failures.Add("Production AgIcon is missing semantic role '$role'")
-        }
-        if ($iconComponentSource -notmatch "assets/icons/lucide/$escapedFile") {
-            $failures.Add("Production AgIcon role '$role' is not backed by lucide/$($productionIconMap[$role])")
-        }
-    }
-}
-
-if (Test-Path -LiteralPath $iconComponentPath -PathType Leaf) {
-    $iconComponentSource = Get-Content -LiteralPath $iconComponentPath -Raw
-    if ($iconComponentSource -match 'assets/icons/(?!lucide/)') {
-        $failures.Add("Production AgIcon must use only pinned Lucide SVG assets")
+$sources = $sources -join "`n"
+foreach ($name in $recorded.Keys) {
+    if (-not $sources.Contains("`"$name`"")) {
+        $failures.Add("Icon '$name' is used by neither app")
     }
 }
 
 if ($failures.Count -gt 0) {
-    $failures | ForEach-Object { Write-Error $_ }
+    $failures | ForEach-Object { Write-Host "  $_" }
     throw "Icon-system validation failed with $($failures.Count) issue(s)"
 }
 
-Write-Output "Argentum icon-system validation passed for $($entries.Count) curated SVG roles"
+Write-Output "Argentum icon-system validation passed for $($files.Count) icons"

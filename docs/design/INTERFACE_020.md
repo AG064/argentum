@@ -121,8 +121,7 @@ three bars, and Argentum itself is the logo.
 | layout-dashboard | Widgets | arrow-right-left | Web requests; move to another place |
 | git-merge | Bring changes into the project | code | Code checks |
 
-`scripts/validate-icon-system.ps1` gets a check that every icon used in the
-interface is in the catalog, with one role each.
+`scripts/validate-icon-system.ps1` checks that every icon is recorded, unchanged and used.
 
 ## Layout
 
@@ -204,7 +203,7 @@ with its name, and nothing else moves. How they work is in `docs/UI_MODULES.md`.
 
 ### Where every current action goes
 
-The interface before has 217 actions (`callback` in `ui/workbench/state.slint`).
+The interface before had 217 actions (`callback` in `ui/workbench/state.slint`, version 0.1.10).
 Each has a place:
 
 | Place | Actions | What they do |
@@ -562,8 +561,9 @@ checked the German and Russian texts yet, so corrections are welcome.
 
 ## Steps
 
-Each step ends with something that can be tried. Steps 1 to 6 are built, and the new
-window is the desktop app. Slint stays in the Android app until step 7.
+Each step ends with something that can be tried. Steps 1 to 7 are built: the new window
+is the desktop app, the Android app draws the same core with Compose, and Slint is gone.
+Step 7 was checked on an emulated phone, not yet on a real one.
 
 | Step | Result | Done when |
 | --- | --- | --- |
@@ -600,7 +600,7 @@ State on 2026-12-25, on one Windows computer:
 | Screen reader | The tree Windows gets holds messages, steps, buttons and the whole question. On every page of the settings and the Marketplace each control has a name, a kind and its value. The page behind a question is still read, because the toolkit cannot mark a question as modal. Not listened to with Narrator |
 | Tests | Passed. Pictures come from a window that is never shown, clicks and keys from tests with their own clipboard |
 | Speed | Optimized build, three runs: 10,000 messages open in 25 to 33 ms, a frame while scrolling takes 1.8 to 1.9 ms to prepare and 4.9 ms at most, 96 to 99 MB. The first frame comes 34 to 134 ms after the window is asked for. Not yet compared with 0.1.10 on the same computer |
-| Build | Licences, sources and advisories pass. The newer Rust is used only in `crates/argentum-desktop`, which stays a workspace of its own until Slint is gone from the Android app |
+| Build | Licences, sources and advisories pass. The newer Rust is used only in `crates/argentum-desktop`, which is a workspace of its own for that reason |
 | Graphics | Not checked without a dedicated card |
 
 The checks that run online cover the window as well: format, lint and its tests on
@@ -666,9 +666,9 @@ all, so the window also draws its shadow and takes hold at its edges there
 (`crates/argentum-desktop/src/frame.rs`). `--pictures FOLDER bar` asks a real, hidden
 window on Windows whether its bar works.
 
-The old desktop program is gone. `crates/argentum-app`, `crates/argentum-ui` and `ui/`
-stay for Android. When its new screens are there, they go too, and the window joins the
-root workspace.
+The interface before is gone, with `crates/argentum-app`, `crates/argentum-ui`, `ui/` and
+the copy of Slint's window code. The window stays a workspace of its own, because GPUI
+needs a newer Rust than the rest.
 
 ## Where every 0.2.0 item goes
 

@@ -39,7 +39,6 @@ mod goal;
 mod help;
 mod languages;
 mod market;
-mod moved;
 mod panel;
 mod planning;
 mod reader;

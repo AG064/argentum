@@ -12,7 +12,6 @@ on:
     branches: [development]
     paths:
       - 'crates/**'
-      - 'ui/**'
       - 'platforms/android/**'
       - 'ci/pull-request/fake_provider.py'
       - 'Cargo.toml'

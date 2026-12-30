@@ -209,7 +209,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pillow install failed' }
           ./scripts/validate-design-system.ps1
           ./scripts/validate-icon-system.ps1
-          ./scripts/validate-mobile-design.ps1
       - name: Credential-free tests
         shell: pwsh
         run: ./scripts/test-offline.ps1 -OutputDirectory "$env:RUNNER_TEMP/offline-tests" -Jobs 4 -CiNullAccess

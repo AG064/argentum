@@ -356,9 +356,9 @@ macOS development has stopped.
 | --- | --- |
 | [`crates/argentum-desktop`](crates/argentum-desktop/README.md) | Desktop app |
 | [`crates/argentum-cli`](crates/argentum-cli/README.md) | Genesis CLI and terminal shell |
-| [`ui/`](ui/) | Interface of the Android app, in Slint |
+| [`platforms/android`](platforms/android/) | Android app, in Kotlin over the shared core |
 | [`crates/`](crates/) | Shared runtime, store, tools, providers, and security |
-| [`platforms/`](platforms/README.md) | Native platform targets |
+| [`platforms/`](platforms/README.md) | What each platform is built from |
 | [`docs/`](docs/README.md) | Documentation |
 
 ## Contact

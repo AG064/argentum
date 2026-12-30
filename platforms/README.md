@@ -1,7 +1,7 @@
 # Platforms
 
 Argentum keeps platform behavior behind `argentum-platform`. The desktop app draws its
-window with GPUI, and the Android app still uses Slint.
+window with GPUI, and the Android app draws its screens with Jetpack Compose.
 
 | Platform | Release files | Notes |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ window with GPUI, and the Android app still uses Slint.
 
 Support details are in [the support matrix](../docs/SUPPORT_MATRIX.md).
 
-Android has a native activity, safe-area and keyboard handling, Keystore and
+Android has Compose screens over the shared core, safe-area and keyboard handling, Keystore and
 workspace bridges, and optional app-private on-device inference. Release APKs are
 signed in CI with the project key. The repository holds no signing key.
 

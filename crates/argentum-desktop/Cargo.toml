@@ -2,8 +2,7 @@
 # Copyright (C) 2026 AG064
 
 # The desktop app. It is a workspace of its own with its own lock file, because GPUI
-# needs a newer Rust and faster development builds than the rest. It joins the root
-# workspace when the Android app no longer uses Slint.
+# needs a newer Rust and faster development builds than the rest.
 [package]
 name = "argentum-desktop"
 version = "0.2.0-dev"

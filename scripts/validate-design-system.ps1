@@ -1,196 +1,104 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 AG064
 
+# Rules of the interface that a compiler does not know: colors come from the theme, the
+# question before a permission keeps its own colors, what is pressed on a phone is large
+# enough, texts use plain characters, and the brand files are the ones of the source image.
+
 [CmdletBinding()]
 param()
 
 $ErrorActionPreference = "Stop"
 
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
-$uiRoot = Join-Path $workspaceRoot "ui"
-$appSlint = Join-Path $uiRoot "app.slint"
-$tokenSlint = Join-Path $uiRoot "tokens.slint"
-$themeSlint = Join-Path $uiRoot "workbench\theme.slint"
-$kitSlint = Join-Path $uiRoot "workbench\kit.slint"
-$shellSlint = Join-Path $uiRoot "workbench\shell.slint"
+$windowRoot = Join-Path $workspaceRoot "crates/argentum-desktop/src"
+$phoneRoot = Join-Path $workspaceRoot "crates/argentum-phone/src"
+$screenRoot = Join-Path $workspaceRoot "platforms/android/app/src/main/kotlin/com/argentum"
 $brandScript = Join-Path $PSScriptRoot "brand_assets.py"
 $failures = [System.Collections.Generic.List[string]]::new()
-$rawSpacingDebtLimit = 0
-$rawBreakpointDebtLimit = 0
 
-# Only what the app compiles is held to these rules.
-function Get-ActiveSlintFiles {
-    param([string]$UiRoot)
+function Get-Sources {
+    param([string]$Root, [string]$Extension, [string[]]$Except = @())
 
-    $active = @(
-        (Join-Path $UiRoot "app.slint"),
-        (Join-Path $UiRoot "view-models.slint"),
-        (Join-Path $UiRoot "tokens.slint"),
-        (Join-Path $UiRoot "components\icon.slint"),
-        (Join-Path $UiRoot "components\brand.slint")
-    ) | ForEach-Object { Get-Item -LiteralPath $_ }
-    return @($active) + @(Get-ChildItem -LiteralPath (Join-Path $UiRoot "workbench") -Filter "*.slint" -File)
+    $files = @(
+        Get-ChildItem -LiteralPath $Root -File -Recurse |
+            Where-Object {
+                $_.Extension -eq $Extension -and
+                $_.Name -notin $Except -and
+                $_.FullName -notmatch '[\\/]tests(?:[\\/]|\.rs$)'
+            }
+    )
+    if ($files.Count -eq 0) {
+        throw "No $Extension files under $Root"
+    }
+    return $files
 }
 
 function Add-MatchFailures {
-    param(
-        [System.IO.FileInfo[]]$Files,
-        [string]$Pattern,
-        [string]$Message,
-        [string[]]$AllowedValues = @()
-    )
+    param([System.IO.FileInfo[]]$Files, [string]$Pattern, [string]$Message)
 
+    $rule = [regex]::new($Pattern, [System.Text.RegularExpressions.RegexOptions]"Multiline")
     foreach ($file in $Files) {
-        $lineNumber = 0
-        foreach ($line in Get-Content -LiteralPath $file.FullName) {
-            $lineNumber += 1
-            foreach ($match in [regex]::Matches($line, $Pattern)) {
-                if ($AllowedValues.Count -eq 0 -or $AllowedValues -notcontains $match.Groups[1].Value) {
-                    $relative = [System.IO.Path]::GetRelativePath($workspaceRoot, $file.FullName)
-                    $failures.Add("$Message at ${relative}:$lineNumber")
-                }
-            }
+        $text = [System.IO.File]::ReadAllText($file.FullName)
+        foreach ($match in $rule.Matches($text)) {
+            $lineNumber = $text.Substring(0, $match.Index).Split("`n").Count
+            $relative = [System.IO.Path]::GetRelativePath($workspaceRoot, $file.FullName)
+            $failures.Add("$Message at ${relative}:$lineNumber")
         }
     }
 }
 
-$slintFiles = @(Get-ActiveSlintFiles -UiRoot $uiRoot)
-$nonTokenSlintFiles = @($slintFiles | Where-Object { $_.FullName -ne $tokenSlint -and $_.FullName -ne $themeSlint })
-$appFile = @(Get-Item -LiteralPath $appSlint)
-
-$activeTextFiles = @(
+$textFiles = @(
     Get-ChildItem -LiteralPath $workspaceRoot -File |
         Where-Object { $_.Extension -in @(".md", ".toml", ".yml", ".yaml") }
-    foreach ($relativeRoot in @(".github", "crates", "docs", "scripts", "ui")) {
-        $root = Join-Path $workspaceRoot $relativeRoot
-        if (Test-Path -LiteralPath $root) {
-            Get-ChildItem -LiteralPath $root -File -Recurse |
-                Where-Object {
-                    $_.Extension -in @(".json", ".md", ".ps1", ".py", ".rs", ".slint", ".toml", ".yml", ".yaml") -and
-                    $_.FullName -notmatch '[\\/]legacy[\\/]'
-                }
-        }
-    }
-)
-
-Add-MatchFailures -Files $slintFiles -Pattern "\bradius-pill\b" -Message "Pill radius token is forbidden"
-Add-MatchFailures -Files $slintFiles -Pattern 'text\s*:\s*"Ag"' -Message "Synthesized Ag brand mark is forbidden"
-Add-MatchFailures -Files $slintFiles -Pattern '(?:name|icon)\s*:\s*"mark"' -Message "Generic mark icon substitute is forbidden"
-Add-MatchFailures -Files $slintFiles -Pattern 'argentum-app\.svg' -Message "Retired synthesized app icon is forbidden"
-Add-MatchFailures -Files $slintFiles -Pattern '\bStateBadge\b' -Message "Retired boxed state badge is forbidden"
-Add-MatchFailures -Files $slintFiles -Pattern '\b(?:inspector_open|activity_open|trajectory_open)\b' -Message "Independent inspector shell booleans are forbidden"
-Add-MatchFailures -Files $nonTokenSlintFiles -Pattern '#[0-9A-Fa-f]{6,8}' -Message "Raw colors belong in ui/workbench/theme.slint"
-Add-MatchFailures -Files $activeTextFiles -Pattern '[\u2013\u2014]' -Message "Em dash and en dash characters are forbidden"
-Add-MatchFailures -Files $activeTextFiles -Pattern '[\u2600-\u27BF]|\p{Cs}' -Message "Emoji characters are forbidden"
-
-$checkIcon = Join-Path $uiRoot "assets\icons\check.svg"
-$checkIconText = Get-Content -LiteralPath $checkIcon -Raw
-if (-not [regex]::IsMatch($checkIconText, 'stroke-width="1\.7"')) {
-    $failures.Add("Check icon must use the standard 1.7 px stroke at ui/assets/icons/check.svg")
-}
-
-$rawSpacingDebt = 0
-$rawBreakpointDebt = 0
-$rawSpacingStatementPattern = '(?m)^\s*(?:spacing|padding(?:-left|-right|-top|-bottom)?)\s*:\s*([^;]+);'
-$rawLengthPattern = '\b[0-9]+(?:\.[0-9]+)?px\b'
-$dimensionPattern = '\b(?:[A-Za-z_][A-Za-z0-9_-]*\.)*(?:width|height)\b'
-$rawBreakpointPattern = "(?:$dimensionPattern\s*(?:<=|>=|<|>)\s*$rawLengthPattern|$rawLengthPattern\s*(?:<=|>=|<|>)\s*$dimensionPattern)"
-
-foreach ($file in $nonTokenSlintFiles) {
-    $source = Get-Content -LiteralPath $file.FullName -Raw
-    foreach ($statement in [regex]::Matches($source, $rawSpacingStatementPattern)) {
-        if ([regex]::IsMatch($statement.Groups[1].Value, $rawLengthPattern)) {
-            $rawSpacingDebt += 1
-        }
-    }
-    $rawBreakpointDebt += [regex]::Matches($source, $rawBreakpointPattern).Count
-}
-
-if ($rawSpacingDebt -gt $rawSpacingDebtLimit) {
-    $failures.Add(
-        "Raw spacing debt increased to $rawSpacingDebt declarations; limit is $rawSpacingDebtLimit and release target is 0"
-    )
-}
-if ($rawBreakpointDebt -gt $rawBreakpointDebtLimit) {
-    $failures.Add(
-        "Raw local breakpoint debt increased to $rawBreakpointDebt comparisons; limit is $rawBreakpointDebtLimit and release target is 0"
-    )
-}
-
-Write-Output "Design migration debt: raw spacing declarations $rawSpacingDebt/$rawSpacingDebtLimit, release target 0"
-Write-Output "Design migration debt: raw local breakpoint comparisons $rawBreakpointDebt/$rawBreakpointDebtLimit, release target 0"
-foreach ($file in $appFile) {
-    $appText = Get-Content -LiteralPath $file.FullName -Raw
-    foreach ($statement in [regex]::Matches($appText, 'font-weight\s*:\s*([^;]+);')) {
-        foreach ($weight in [regex]::Matches($statement.Groups[1].Value, '\b([0-9]{3})\b')) {
-            if (@("400", "500", "600", "700") -notcontains $weight.Groups[1].Value) {
-                $absoluteOffset = $statement.Groups[1].Index + $weight.Index
-                $lineNumber = [regex]::Matches(
-                    $appText.Substring(0, $absoluteOffset),
-                    "\r?\n"
-                ).Count + 1
-                $relative = [System.IO.Path]::GetRelativePath($workspaceRoot, $file.FullName)
-                $failures.Add("Unsupported numeric font weight at ${relative}:$lineNumber")
+    foreach ($relativeRoot in @(".github", "crates", "docs", "platforms/android/app/src", "scripts")) {
+        Get-ChildItem -LiteralPath (Join-Path $workspaceRoot $relativeRoot) -File -Recurse |
+            Where-Object {
+                $_.Extension -in @(".json", ".kt", ".md", ".ps1", ".py", ".rs", ".toml", ".yml", ".yaml") -and
+                $_.FullName -notmatch '[\\/](?:legacy|target|build|node_modules)[\\/]'
             }
-        }
     }
-}
-
-$activeSourceFiles = @(
-    Get-ChildItem -LiteralPath $uiRoot -File -Recurse |
-        Where-Object { $_.Extension -in @(".slint", ".rs", ".toml") }
-    Get-ChildItem -LiteralPath (Join-Path $workspaceRoot "crates\argentum-app") -File -Recurse |
-        Where-Object { $_.Extension -in @(".rs", ".toml") }
-    Get-ChildItem -LiteralPath (Join-Path $workspaceRoot "crates\argentum-ui") -File -Recurse |
-        Where-Object { $_.Extension -in @(".rs", ".toml") }
-    Get-ChildItem -LiteralPath (Join-Path $workspaceRoot "crates\argentum-runtime") -File -Recurse |
-        Where-Object { $_.Extension -in @(".rs", ".toml") }
 )
-Add-MatchFailures -Files $activeSourceFiles -Pattern '(?i)(?:^|["''])(?:\.\.[\\/])*legacy[\\/]' -Message "Active source references the legacy tree"
+Add-MatchFailures -Files $textFiles -Pattern '[\u2013\u2014]' -Message "Em dash and en dash characters are forbidden"
+Add-MatchFailures -Files $textFiles -Pattern '[\u2600-\u27BF]|\p{Cs}' -Message "Emoji characters are forbidden"
 
-$appText = Get-Content -LiteralPath $appSlint -Raw
-$shellText = Get-Content -LiteralPath $shellSlint -Raw
-$kitText = Get-Content -LiteralPath $kitSlint -Raw
-if (-not [regex]::IsMatch($appText, 'import\s*\{\s*Workbench\s*\}\s*from\s*"workbench/shell\.slint"\s*;')) {
-    $failures.Add("ui/app.slint must import the Workbench shell")
-}
-if ([regex]::IsMatch($appText, 'from\s*"(?:shells|surfaces)/')) {
-    $failures.Add("ui/app.slint must not import a retired shell or surface")
-}
-if ([regex]::Matches($shellText, '\bSidePanel\s*\{').Count -ne 3) {
-    $failures.Add("The shell must host one SidePanel for each of the left, right, and overlay positions")
-}
-foreach ($panel in @("ChangesPanel", "GitPanel", "BrowserPanel", "UsagePanel", "PlanPanel", "ActivityPanel", "TrajectoryPanel")) {
-    if ([regex]::Matches($shellText, "\b$panel\s*\{").Count -ne 1) {
-        $failures.Add("SidePanel must own exactly one $panel branch")
+$rustFiles = @(
+    foreach ($crate in @("argentum-desktop", "argentum-host", "argentum-phone", "argentum-runtime", "argentum-view")) {
+        Get-ChildItem -LiteralPath (Join-Path $workspaceRoot "crates/$crate") -File -Recurse |
+            Where-Object { $_.Extension -in @(".rs", ".toml") -and $_.FullName -notmatch '[\\/]target[\\/]' }
+    }
+)
+Add-MatchFailures -Files $rustFiles -Pattern '(?i)(?:^|["''])(?:\.\.[\\/])*legacy[\\/]' -Message "Active source references the legacy tree"
+
+# A color written where it is used does not change with the theme.
+$window = Get-Sources -Root $windowRoot -Extension ".rs" -Except @("theme.rs")
+$phone = Get-Sources -Root $phoneRoot -Extension ".rs" -Except @("look.rs")
+$screen = Get-Sources -Root $screenRoot -Extension ".kt" -Except @("Look.kt")
+Add-MatchFailures -Files $window -Pattern '\brgba?\(\s*0x|\bhsla?\(\s*[0-9]' -Message "Colors of the window belong in theme.rs"
+Add-MatchFailures -Files $phone -Pattern '"#[0-9A-Fa-f]{6,8}"' -Message "Colors of the phone belong in look.rs"
+Add-MatchFailures -Files $screen -Pattern '\bColor\(\s*0x' -Message "Colors of the phone belong in Look.kt"
+
+# A permission is asked for in colors that no theme and no agent can change.
+foreach ($trust in @(
+    @{ File = "crates/argentum-desktop/src/theme.rs"; Name = "pub struct Trust" },
+    @{ File = "crates/argentum-phone/src/look.rs"; Name = "trust" },
+    @{ File = "platforms/android/app/src/main/kotlin/com/argentum/Look.kt"; Name = "Trust" }
+)) {
+    $path = Join-Path $workspaceRoot $trust.File
+    if (-not [System.IO.File]::ReadAllText($path).Contains($trust.Name)) {
+        $failures.Add("The fixed colors of a permission question are missing in $($trust.File)")
     }
 }
-# A permission decision stays readable and on top whatever the theme or modules are.
-$approvalSource = ($shellText -split 'component ApprovalPrompt')[1]
-if ($null -ne $approvalSource) {
-    $approvalSource = ($approvalSource -split 'component Palette')[0]
-    if ($approvalSource.Replace("TrustTheme.", "") -match '\bTheme\.') {
-        $failures.Add("The approval prompt must use only TrustTheme colors")
-    }
-}
-else {
-    $failures.Add("The shell must define ApprovalPrompt")
-}
-if ($shellText -notmatch 'if App\.approval_open: ApprovalPrompt') {
-    $failures.Add("The approval prompt must not depend on a module")
-}
-if ($shellText -match 'Mods\.approvals') {
-    $failures.Add("Approvals cannot be a switchable module")
-}
-foreach ($control in @("Btn", "IconBtn", "Switch", "Chip", "Row")) {
-    $source = ($kitText -split "export component $control inherits")[1]
-    if ($null -eq $source -or (($source -split 'export component ')[0]) -notmatch '\bFocus \{|:= Focus \{') {
-        $failures.Add("$control must be reachable by keyboard through Focus")
-    }
+
+# What is pressed with a finger is at least 48 dp high.
+$screenText = ($screen + (Get-Item -LiteralPath (Join-Path $screenRoot "Look.kt")) |
+    ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }) -join "`n"
+if ($screenText -notmatch 'val TOUCH(?:\s*:\s*Dp)?\s*=\s*48\.dp') {
+    $failures.Add("TOUCH, the least height of what is pressed on a phone, must be 48.dp")
 }
 
 if ($failures.Count -gt 0) {
-    $failures | ForEach-Object { Write-Error $_ }
+    $failures | ForEach-Object { Write-Host "  $_" }
     throw "Design-system validation failed with $($failures.Count) issue(s)"
 }
 
@@ -201,7 +109,7 @@ if ($null -ne $python) {
 else {
     $py = Get-Command py -ErrorAction SilentlyContinue
     if ($null -eq $py) {
-        throw "Python with Pillow $([string]::Join('.', @(12, 2, 0))) is required to verify brand assets"
+        throw "Python with Pillow 12.2.0 is required to verify brand assets"
     }
     & $py.Source -3 $brandScript
 }
@@ -209,4 +117,4 @@ if ($LASTEXITCODE -ne 0) {
     throw "Brand asset validation failed with exit code $LASTEXITCODE"
 }
 
-Write-Output "Argentum design-system validation passed"
+Write-Output "Argentum design-system validation passed for $($window.Count + $phone.Count + $screen.Count) interface files"
