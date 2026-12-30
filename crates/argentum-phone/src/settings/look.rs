@@ -50,7 +50,11 @@ impl Phone {
         } else {
             themes().position(|preset| preset.id == look.preset)
         };
-        let row = Row::Themes { chosen, all };
+        let row = Row::Themes {
+            chosen,
+            all,
+            opens: false,
+        };
         paper.acts("look.theme", tr!("Theme"), row, |phone, input| {
             let ix = usize::try_from(input.number()).unwrap_or(usize::MAX);
             match themes().nth(ix) {

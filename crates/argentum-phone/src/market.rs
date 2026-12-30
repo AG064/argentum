@@ -205,19 +205,43 @@ impl Phone {
             let items = items.filter(|item| {
                 item.kind == kind && !item.found && !item.own && !shown.contains(&item.id)
             });
+            self.items_of(paper, kind, items);
+        }
+    }
+
+    /// Themes are pictures, everything else is a row of words.
+    fn items_of<'a>(&self, paper: &mut Paper, kind: Kind, items: impl Iterator<Item = &'a Item>) {
+        if kind != Kind::Theme {
             for item in items {
                 self.item_row(paper, item);
             }
+            return;
         }
+        let (all, ids): (Vec<_>, Vec<_>) = items
+            .filter_map(|item| Some((swatch(item)?, item.id.clone())))
+            .unzip();
+        if all.is_empty() {
+            return;
+        }
+        let row = Row::Themes {
+            chosen: all.iter().position(|swatch| swatch.name == self.worn()),
+            all,
+            opens: true,
+        };
+        paper.acts("themes", kind.label(), row, move |phone, input| {
+            let ix = usize::try_from(input.number()).unwrap_or(usize::MAX);
+            if let Some(id) = ids.get(ix) {
+                phone.show_item(id.clone());
+            }
+        });
     }
 
     fn market_finds(&self, paper: &mut Paper, text: &str, chosen: Option<Kind>) {
         let found = self.shelf.search(text, chosen);
         for kind in Kind::ALL {
             paper.section(kind.label());
-            for item in found.iter().filter(|item| item.kind == kind) {
-                self.item_row(paper, item);
-            }
+            let items = found.iter().copied().filter(|item| item.kind == kind);
+            self.items_of(paper, kind, items);
         }
         if found.is_empty() && self.shelf.hub().is_none() {
             paper.section("").words(tr!("Nothing found"));
@@ -455,6 +479,7 @@ impl Phone {
             let row = Row::Themes {
                 chosen: None,
                 all: vec![swatch],
+                opens: false,
             };
             paper.section("").row("preview", item.title(), row);
         }

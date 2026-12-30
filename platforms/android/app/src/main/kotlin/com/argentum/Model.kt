@@ -216,7 +216,7 @@ sealed interface Row {
 
     data class Says(val bad: Boolean, val exact: Boolean) : Row
 
-    data class Themes(val chosen: Int?, val all: List<Swatch>) : Row
+    data class Themes(val chosen: Int?, val all: List<Swatch>, val opens: Boolean) : Row
 
     data class Color(val color: String, val choices: List<String>) : Row
 
@@ -291,6 +291,7 @@ sealed interface Row {
                         it.optJSONArray("fields").words(),
                     )
                 },
+                json.flag("opens"),
             )
             "color" -> Color(json.word("color"), json.optJSONArray("choices").words())
             "counts" -> Counts(
@@ -494,32 +495,32 @@ data class Side(
     val lines: List<SideLine>,
     val archived: String?,
     val unfolded: Boolean,
+    val away: List<SideLine.Chat>,
     val used: Used?,
 ) {
     companion object {
-        val EMPTY = Side("", emptyList(), null, false, null)
+        val EMPTY = Side("", emptyList(), null, false, emptyList(), null)
 
         fun of(json: JSONObject) = Side(
             json.word("project"),
             json.getJSONArray("lines").all {
-                if (it.has("heading")) {
-                    SideLine.Heading(it.word("heading"))
-                } else {
-                    SideLine.Chat(
-                        it.word("id"),
-                        it.word("name"),
-                        it.word("ago"),
-                        it.word("state"),
-                        it.flag("open"),
-                        it.flag("pinned"),
-                    )
-                }
+                if (it.has("heading")) SideLine.Heading(it.word("heading")) else chat(it)
             },
             json.wordOrNull("archived"),
             json.flag("unfolded"),
+            json.optJSONArray("away").all(::chat),
             json.optJSONObject("used")?.let {
                 Used(it.optJSONArray("lines").words(), it.word("about"), it.numberOrNull("part"), it.flag("full"))
             },
+        )
+
+        private fun chat(json: JSONObject) = SideLine.Chat(
+            json.word("id"),
+            json.word("name"),
+            json.word("ago"),
+            json.word("state"),
+            json.flag("open"),
+            json.flag("pinned"),
         )
     }
 }
