@@ -64,12 +64,12 @@ pub(super) fn account_request(
     let encoded = serde_json::to_vec(&body)
         .map_err(|_| ProviderError::InvalidRequest("request serialization failed"))?;
     let total = encoded.len() as u64;
-    let mut result = RequestAccounting::from_wire_body(
+    let (text, pictures) = request.text_and_pictures(&encoded);
+    let mut result = RequestAccounting::from_wire_text(
         budget,
-        &encoded,
-        messages,
-        tools,
-        total.saturating_sub(messages + tools),
+        &text,
+        pictures,
+        [messages, tools, total.saturating_sub(messages + tools)],
     )
     .map_err(ProviderError::InvalidRequest)?;
     result.capacity_source =

@@ -238,6 +238,37 @@ fn the_parts_of_the_context_add_up_to_what_is_used() {
 }
 
 #[test]
+fn a_picture_does_not_make_tools_and_instructions_look_small() {
+    let mut request: RequestAccounting = serde_json::from_value(serde_json::json!({
+        "method": "estimated", "capacity_source": "", "budget_revision": Uuid::nil(),
+        "profile_id": "p", "model": "m", "provider_endpoint": "", "provider_kind": "OpenAiCompatible",
+        "accounted_input": 40_000, "serialized_message_bytes": 40_000, "message_components": {
+            "host_guidance_and_fresh_instructions": 20_000
+        },
+        "serialized_catalog_bytes": 50_000, "serialized_envelope_bytes": 0, "output_reserve": 4_000,
+        "uncertainty_allowance": 0, "usable_context": 200_000, "separate_input_limit": null,
+        "maximum_output": 8_000, "bundled_model_context_limit": null,
+        "profile_catalog_context_limit": null, "profile_catalog_source": null, "fits": true
+    }))
+    .unwrap();
+    // A picture of half a megabyte that takes 4,000 tokens.
+    request.serialized_message_bytes += 512_000;
+    let sizes = [
+        ("encoded_picture_bytes", 512_000),
+        ("estimated_picture_tokens", 4_000),
+    ];
+    for (name, value) in sizes {
+        request.message_components.insert(name.into(), value);
+    }
+    assert_eq!(request.pictures().tokens, 4_000);
+    let filled = Filled::new(&request, 0, 0, &[]);
+    let tokens = |part| filled.parts.iter().find(|(of, _)| *of == part).unwrap().1;
+    assert_eq!(tokens(Part::Tools), 20_000);
+    assert_eq!(tokens(Part::Chat), 12_000);
+    assert_eq!(tokens(Part::Instructions), 8_000);
+}
+
+#[test]
 fn a_bar_stands_for_what_was_sent_and_a_total_says_when_a_price_is_missing() {
     let request = |input_tokens, cached_input_tokens, took_ms| RequestWork {
         run_id: RunId::nil(),

@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use argentum_domain::context_budget::{estimated_tokens_for_wire_bytes, RequestAccounting};
+use argentum_domain::context_budget::RequestAccounting;
 
 use super::{RuntimeError, RuntimeService};
 
@@ -27,24 +27,42 @@ const MINIMUM_REPORT: u64 = 2_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ReportedCount {
     estimated: u64,
+    /// The part of the estimate that stands for pictures.
+    pictures: u64,
     reported: u64,
 }
 
 impl ReportedCount {
     /// `None` when the report is too small or too far from the estimate to be
     /// a count of the same request.
-    pub(super) fn new(estimated: u64, reported: u64) -> Option<Self> {
+    pub(super) fn new(estimated: u64, pictures: u64, reported: u64) -> Option<Self> {
         (reported >= MINIMUM_REPORT
+            && pictures < estimated
             && reported <= estimated.saturating_mul(2)
             && reported.saturating_mul(4) >= estimated)
             .then_some(Self {
                 estimated,
+                pictures,
                 reported,
             })
     }
 
-    /// The tokens of a request estimated at `estimated`.
-    pub(super) fn count(self, estimated: u64) -> u64 {
+    /// The tokens of a request estimated at `estimated`, `pictures` of them for
+    /// pictures.
+    pub(super) fn count(self, estimated: u64, pictures: u64) -> u64 {
+        if pictures < self.pictures {
+            // Pictures go with one message only. Nobody knows how much of the
+            // report was theirs, so all of it is taken for the text.
+            let text = Self {
+                estimated: self.estimated - self.pictures,
+                pictures: 0,
+                reported: self.reported,
+            };
+            return text
+                .count(estimated.saturating_sub(pictures), 0)
+                .saturating_add(pictures)
+                .min(estimated);
+        }
         if estimated >= self.estimated {
             return self.reported.saturating_add(estimated - self.estimated);
         }
@@ -65,9 +83,13 @@ impl RuntimeService {
         accounting: &RequestAccounting,
         reported: Option<u64>,
     ) -> Result<(), RuntimeError> {
-        let Some(count) =
-            reported.and_then(|tokens| ReportedCount::new(accounting.accounted_input, tokens))
-        else {
+        let Some(count) = reported.and_then(|tokens| {
+            ReportedCount::new(
+                accounting.accounted_input,
+                accounting.pictures().tokens,
+                tokens,
+            )
+        }) else {
             return Ok(());
         };
         self.reported_counts
@@ -96,8 +118,8 @@ impl RuntimeService {
                 let stored = self
                     .store
                     .last_reported_request(self.project_id, &key.0, &key.1)?
-                    .and_then(|(wire_bytes, reported)| {
-                        ReportedCount::new(estimated_tokens_for_wire_bytes(wire_bytes), reported)
+                    .and_then(|(estimated, pictures, reported)| {
+                        ReportedCount::new(estimated, pictures, reported)
                     });
                 self.reported_counts
                     .lock()
@@ -107,7 +129,7 @@ impl RuntimeService {
             }
         };
         if let Some(count) = count {
-            let tokens = count.count(accounting.accounted_input);
+            let tokens = count.count(accounting.accounted_input, accounting.pictures().tokens);
             accounting.recount(tokens, REPORTED_USAGE_METHOD);
         }
         Ok(())
@@ -124,20 +146,35 @@ mod tests {
 
     #[test]
     fn a_report_counts_the_next_request_plus_what_was_added() {
-        let count = ReportedCount::new(145_000, 100_000).expect("usable report");
-        assert_eq!(count.count(145_000), 100_000);
-        assert_eq!(count.count(155_000), 110_000);
+        let count = ReportedCount::new(145_000, 0, 100_000).expect("usable report");
+        assert_eq!(count.count(145_000, 0), 100_000);
+        assert_eq!(count.count(155_000, 0), 110_000);
         // Half the text: half the tokens and a tenth on top.
-        assert_eq!(count.count(72_500), 55_000);
+        assert_eq!(count.count(72_500, 0), 55_000);
         // Never more than the larger request took.
-        assert_eq!(count.count(144_999), 100_000);
+        assert_eq!(count.count(144_999, 0), 100_000);
+        // A picture that is added counts in full.
+        assert_eq!(count.count(149_000, 4_000), 104_000);
+    }
+
+    #[test]
+    fn pictures_of_an_earlier_message_do_not_make_text_look_small() {
+        // Four large pictures counted for 60,000 and really took 6,000.
+        let count = ReportedCount::new(160_000, 60_000, 76_000).expect("usable report");
+        // The same text without them took 70,000.
+        assert_eq!(count.count(100_000, 0), 76_000);
+        assert!(count.count(80_000, 0) >= 56_000);
+        assert_eq!(count.count(110_000, 0), 86_000);
+        // A smaller picture is added in full, and never above the estimate.
+        assert_eq!(count.count(101_000, 1_000), 77_000);
+        assert_eq!(count.count(10_000, 9_000), 9_836);
     }
 
     #[test]
     fn a_report_of_something_else_is_not_used() {
-        assert_eq!(ReportedCount::new(100_000, 10), None);
-        assert_eq!(ReportedCount::new(100_000, 20_000), None);
-        assert_eq!(ReportedCount::new(10_000, 21_000), None);
-        assert!(ReportedCount::new(10_000, 20_000).is_some());
+        assert_eq!(ReportedCount::new(100_000, 0, 10), None);
+        assert_eq!(ReportedCount::new(100_000, 0, 20_000), None);
+        assert_eq!(ReportedCount::new(10_000, 0, 21_000), None);
+        assert!(ReportedCount::new(10_000, 0, 20_000).is_some());
     }
 }

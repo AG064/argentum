@@ -2266,14 +2266,14 @@ impl Store {
         })
     }
 
-    /// The wire bytes of the newest request to `model` whose input tokens the
-    /// provider reported, and that report.
+    /// The estimated tokens of the newest request to `model` whose input the
+    /// provider reported, how many of them are pictures, and that report.
     pub fn last_reported_request(
         &self,
         project_id: ProjectId,
         profile_id: &str,
         model: &str,
-    ) -> Result<Option<(u64, u64)>, StoreError> {
+    ) -> Result<Option<(u64, u64, u64)>, StoreError> {
         let connection = self.reader()?;
         let found = connection
             .query_row(
@@ -2305,8 +2305,8 @@ impl Store {
                     Ok(AppEvent::ContextRequestAccounted { accounting, .. }),
                     Ok(AppEvent::ModelUsageUpdated { usage, .. }),
                 ) if accounting.model == model && accounting.profile_id == profile_id => accounting
-                    .wire_bytes()
-                    .map(|bytes| (bytes, usage.input_tokens)),
+                    .estimate_from_sizes()
+                    .map(|estimated| (estimated, accounting.pictures().tokens, usage.input_tokens)),
                 _ => None,
             },
         )

@@ -27,11 +27,13 @@ pub(crate) enum OfflineTokenizer {
 }
 
 impl OfflineTokenizer {
-    /// The label stored with the accounting.
-    pub(crate) fn method(self) -> &'static str {
-        match self {
-            Self::O200kBase => "exact_openai_o200k_base_wire_body_v1",
-            Self::Cl100kBase => "exact_openai_cl100k_base_wire_body_v1",
+    /// The label stored with the accounting. Only text is counted exactly.
+    pub(crate) fn method(self, pictures: bool) -> &'static str {
+        match (self, pictures) {
+            (Self::O200kBase, false) => "exact_openai_o200k_base_wire_body_v1",
+            (Self::Cl100kBase, false) => "exact_openai_cl100k_base_wire_body_v1",
+            (Self::O200kBase, true) => "openai_o200k_base_text_with_estimated_pictures_v1",
+            (Self::Cl100kBase, true) => "openai_cl100k_base_text_with_estimated_pictures_v1",
         }
     }
 
@@ -136,9 +138,14 @@ mod tests {
 
     #[test]
     fn the_method_label_names_the_tokenizer() {
-        assert!(OfflineTokenizer::O200kBase.method().contains("o200k_base"));
+        assert!(OfflineTokenizer::O200kBase
+            .method(false)
+            .contains("o200k_base"));
         assert!(OfflineTokenizer::Cl100kBase
-            .method()
+            .method(false)
             .contains("cl100k_base"));
+        // With pictures the count is not exact, and the label says so.
+        let label = OfflineTokenizer::O200kBase.method(true);
+        assert!(label.contains("estimated_pictures") && !label.contains("exact"));
     }
 }

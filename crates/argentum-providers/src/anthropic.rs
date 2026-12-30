@@ -437,12 +437,12 @@ pub(crate) fn prepare_messages_wire(
         .and_then(|n| n.checked_sub(system))
         .and_then(|n| n.checked_sub(catalog))
         .ok_or(ProviderError::InvalidRequest("wire accounting overflow"))?;
-    let mut accounting = argentum_domain::context_budget::RequestAccounting::from_wire_body(
+    let (text, pictures) = request.text_and_pictures(&encoded);
+    let mut accounting = argentum_domain::context_budget::RequestAccounting::from_wire_text(
         budget,
-        &encoded,
-        messages + system,
-        catalog,
-        envelope,
+        &text,
+        pictures,
+        [messages + system, catalog, envelope],
     )
     .map_err(ProviderError::InvalidRequest)?;
     accounting

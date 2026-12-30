@@ -162,7 +162,68 @@ pub fn estimated_tokens_for_wire(body: &[u8]) -> u64 {
         .saturating_add(non_ascii.div_ceil(2))
 }
 
+/// The pictures inside a serialized request. Their encoded data is not text:
+/// a model looks at a picture in patches, however large its file is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PictureData {
+    /// Bytes of encoded picture data in the request body.
+    pub bytes: u64,
+    /// Estimated tokens the model needs to look at them.
+    pub tokens: u64,
+}
+
+/// Pixels along one side of the patches a picture is counted in.
+const PICTURE_PATCH: u32 = 28;
+/// The least and the most one picture counts for.
+const PICTURE_TOKENS: std::ops::RangeInclusive<u64> = 85..=16_384;
+
+/// Estimated tokens for one picture of this size.
+///
+/// Claude counts one token for each patch of 28 by 28 pixels and shrinks a
+/// picture before it needs more than 4,784. Other models use larger patches or
+/// tiles, or shrink later. A picture is therefore counted in full, up to a
+/// limit well above what those models need.
+#[must_use]
+pub fn picture_tokens(width: u32, height: u32) -> u64 {
+    let patches =
+        u64::from(width.div_ceil(PICTURE_PATCH)) * u64::from(height.div_ceil(PICTURE_PATCH));
+    patches.clamp(*PICTURE_TOKENS.start(), *PICTURE_TOKENS.end())
+}
+
+const PICTURE_BYTES: &str = "encoded_picture_bytes";
+const PICTURE_COUNT: &str = "estimated_picture_tokens";
+
 impl RequestAccounting {
+    /// Counts the pictures of a request whose text was counted without them.
+    /// `tokens` are the tokens of that text.
+    fn with_pictures(mut self, pictures: PictureData) -> Self {
+        if pictures.bytes > 0 {
+            self.message_components
+                .insert(PICTURE_BYTES.into(), pictures.bytes);
+            self.message_components
+                .insert(PICTURE_COUNT.into(), pictures.tokens);
+        }
+        self
+    }
+
+    /// The pictures this request carries.
+    #[must_use]
+    pub fn pictures(&self) -> PictureData {
+        let named = |name| self.message_components.get(name).copied().unwrap_or(0);
+        PictureData {
+            bytes: named(PICTURE_BYTES),
+            tokens: named(PICTURE_COUNT),
+        }
+    }
+
+    /// The estimate from the stored sizes alone, whatever count replaced it.
+    #[must_use]
+    pub fn estimate_from_sizes(&self) -> Option<u64> {
+        let pictures = self.pictures();
+        let text = self.wire_bytes()?.checked_sub(pictures.bytes)?;
+        Some(estimated_tokens_for_wire_bytes(text).saturating_add(pictures.tokens))
+    }
+
     /// Estimated tokens from the serialized UTF-8 wire bytes when only their
     /// length is known, at 2.5 bytes per token, plus an owner allowance for
     /// unknown tokenization and protocol overhead. Prefer `from_wire_body`,
@@ -196,47 +257,66 @@ impl RequestAccounting {
         catalog_bytes: u64,
         envelope_bytes: u64,
     ) -> Result<Self, &'static str> {
-        let wire_bytes = message_bytes
-            .checked_add(catalog_bytes)
-            .and_then(|n| n.checked_add(envelope_bytes))
-            .ok_or("context accounting overflow")?;
-        if wire_bytes != body.len() as u64 {
-            return Err("wire byte components do not match the request body");
-        }
-        Self::build(
+        Self::from_wire_text(
             budget,
-            estimated_tokens_for_wire(body),
+            body,
+            PictureData::default(),
             [message_bytes, catalog_bytes, envelope_bytes],
-            "estimated_utf8_wire_content_v3_dense_aware_not_tokenizer_upper_bound",
         )
     }
 
-    /// Accounting from a tokenizer's count of the serialized request body.
+    /// The same for a body that carries pictures. `text` is the body without
+    /// their encoded data; the byte sizes are those of the whole body.
+    pub fn from_wire_text(
+        budget: &ModelBudget,
+        text: &[u8],
+        pictures: PictureData,
+        sizes: [u64; 3],
+    ) -> Result<Self, &'static str> {
+        let accounting = Self::build(
+            budget,
+            estimated_tokens_for_wire(text)
+                .checked_add(pictures.tokens)
+                .ok_or("context accounting overflow")?,
+            sizes,
+            "estimated_utf8_wire_content_v3_dense_aware_not_tokenizer_upper_bound",
+        )?;
+        accounting.checked_against(text, pictures)
+    }
+
+    fn checked_against(self, text: &[u8], pictures: PictureData) -> Result<Self, &'static str> {
+        let body = pictures
+            .bytes
+            .checked_add(text.len() as u64)
+            .ok_or("context accounting overflow")?;
+        if self.wire_bytes().ok_or("context accounting overflow")? != body {
+            return Err("wire byte components do not match the request body");
+        }
+        Ok(self.with_pictures(pictures))
+    }
+
+    /// Accounting from a tokenizer's count of the serialized request body
+    /// without its pictures, which are estimated and added.
     /// `method` names the tokenizer and the body it counted, so the count is
     /// labelled wherever the accounting is shown. The owner's uncertainty
     /// allowance still applies on top of the count.
-    pub fn from_counted_wire_body(
+    pub fn from_counted_wire_text(
         budget: &ModelBudget,
-        body: &[u8],
+        text: &[u8],
         counted_tokens: u64,
-        message_bytes: u64,
-        catalog_bytes: u64,
-        envelope_bytes: u64,
+        pictures: PictureData,
+        sizes: [u64; 3],
         method: &str,
     ) -> Result<Self, &'static str> {
-        let wire_bytes = message_bytes
-            .checked_add(catalog_bytes)
-            .and_then(|n| n.checked_add(envelope_bytes))
-            .ok_or("context accounting overflow")?;
-        if wire_bytes != body.len() as u64 {
-            return Err("wire byte components do not match the request body");
-        }
-        Self::build(
+        let accounting = Self::build(
             budget,
-            counted_tokens,
-            [message_bytes, catalog_bytes, envelope_bytes],
+            counted_tokens
+                .checked_add(pictures.tokens)
+                .ok_or("context accounting overflow")?,
+            sizes,
             method,
-        )
+        )?;
+        accounting.checked_against(text, pictures)
     }
 
     /// Accounting from token counts a provider path already estimated, such
@@ -505,13 +585,13 @@ mod tests {
     fn a_counted_body_uses_the_count_and_keeps_its_method_label() {
         let (_profile, budget) = fixture();
         let body = br#"{"model":"x"}"#;
-        let accounting = RequestAccounting::from_counted_wire_body(
+        let none = PictureData::default();
+        let accounting = RequestAccounting::from_counted_wire_text(
             &budget,
             body,
             9,
-            4,
-            0,
-            9,
+            none,
+            [4, 0, 9],
             "exact_openai_o200k_base_wire_body_v1",
         )
         .expect("counted accounting");
@@ -522,7 +602,44 @@ mod tests {
         assert_eq!(accounting.wire_bytes(), Some(13));
         // Components that do not match the body are refused.
         assert!(
-            RequestAccounting::from_counted_wire_body(&budget, body, 9, 4, 0, 10, "x").is_err()
+            RequestAccounting::from_counted_wire_text(&budget, body, 9, none, [4, 0, 10], "x")
+                .is_err()
         );
+    }
+
+    #[test]
+    fn a_picture_counts_by_its_size_and_not_by_its_file() {
+        assert_eq!(picture_tokens(1, 1), 85);
+        assert_eq!(picture_tokens(1000, 1000), 1_296);
+        // A phone's whole screen, and the largest picture that can be attached.
+        assert_eq!(picture_tokens(1220, 2712), 4_268);
+        assert_eq!(picture_tokens(8192, 8192), 16_384);
+
+        let (_profile, budget) = fixture();
+        let text = br#"{"messages":[{"image":""}]}"#;
+        let pictures = PictureData {
+            bytes: 512_000,
+            tokens: picture_tokens(280, 280),
+        };
+        let whole = text.len() as u64 + pictures.bytes;
+        let accounting =
+            RequestAccounting::from_wire_text(&budget, text, pictures, [whole, 0, 0]).unwrap();
+        let plain =
+            RequestAccounting::from_wire_body(&budget, text, text.len() as u64, 0, 0).unwrap();
+        assert_eq!(accounting.accounted_input, plain.accounted_input + 100);
+        // The bytes stay exact, because they are checked against the body.
+        assert_eq!(accounting.wire_bytes(), Some(whole));
+        assert_eq!(accounting.pictures(), pictures);
+        assert_eq!(accounting.estimate_from_sizes(), Some(111));
+        assert_eq!(plain.pictures(), PictureData::default());
+        assert!(plain.message_components.is_empty());
+        // Picture data that is not in the sizes is refused.
+        assert!(RequestAccounting::from_wire_text(
+            &budget,
+            text,
+            pictures,
+            [text.len() as u64, 0, 0]
+        )
+        .is_err());
     }
 }
