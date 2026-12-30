@@ -99,6 +99,8 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Row as RowBox
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 
 /** Where the rows stand, so that the core finds what they do. */
 class Place(private val on: String) {
@@ -243,8 +245,22 @@ private fun ChoiceRow(line: Line, row: Row.Choice, place: Place) {
             Segments(row.options, row.chosen, below) { place.number(line.id, it) }
             return@Column
         }
+        val scroll = rememberScrollState()
+        // Where the chosen one starts and ends, so that it never stands cut at the edge.
+        var sight by remember { mutableStateOf(0 to 0) }
+        val beyond = with(LocalDensity.current) { 32.dp.roundToPx() }
+        LaunchedEffect(sight, scroll.viewportSize) {
+            val (start, end) = sight
+            val wide = scroll.viewportSize
+            if (wide == 0 || end == 0) return@LaunchedEffect
+            if (start - beyond < scroll.value) {
+                scroll.animateScrollTo(maxOf(0, start - beyond))
+            } else if (end + beyond > scroll.value + wide) {
+                scroll.animateScrollTo(end + beyond - wide)
+            }
+        }
         RowBox(
-            below.selectableGroup().horizontalScroll(rememberScrollState()),
+            below.selectableGroup().horizontalScroll(scroll),
             Arrangement.spacedBy(6.dp),
         ) {
             val inner = look.corner(10f)
@@ -252,6 +268,10 @@ private fun ChoiceRow(line: Line, row: Row.Choice, place: Place) {
                 val chosen = row.chosen == ix
                 Box(
                     Modifier
+                        .onPlaced {
+                            val start = it.positionInParent().x.roundToInt()
+                            if (chosen) sight = start to start + it.size.width
+                        }
                         .heightIn(min = TOUCH)
                         .clip(inner)
                         .background(if (chosen) look.chosen else look.code.copy(alpha = 0f))
@@ -837,19 +857,24 @@ private fun ThemesRow(line: Line, row: Row.Themes, place: Place) {
         Small(row.all[0], false, Modifier.fillMaxWidth().aspectRatio(1.7f))
         return
     }
-    Column(Modifier.padding(vertical = 16.dp).selectableGroup(), Arrangement.spacedBy(14.dp)) {
+    val group = Modifier.padding(vertical = 16.dp)
+    Column(if (row.opens) group else group.selectableGroup(), Arrangement.spacedBy(14.dp)) {
         for ((at, pair) in row.all.chunked(3).withIndex()) {
             RowBox(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 for ((ix, swatch) in pair.withIndex()) {
                     val number = at * 3 + ix
                     val chosen = row.chosen == number
+                    val tile = Modifier.weight(1f).clip(look.corner(12f))
                     Column(
-                        Modifier
-                            .weight(1f)
-                            .clip(look.corner(12f))
-                            .selectable(chosen, role = Role.RadioButton) {
+                        if (row.opens) {
+                            tile
+                                .press { place.number(line.id, number) }
+                                .semantics { selected = chosen }
+                        } else {
+                            tile.selectable(chosen, role = Role.RadioButton) {
                                 place.number(line.id, number)
-                            },
+                            }
+                        },
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Small(swatch, chosen, Modifier.fillMaxWidth().aspectRatio(1.12f))

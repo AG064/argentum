@@ -53,6 +53,9 @@ struct Side<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     archived: Option<String>,
     unfolded: bool,
+    /// The chats that are put away, once their row is opened.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    away: Vec<Line>,
     /// What is used up of the plan or of the month.
     #[serde(skip_serializing_if = "Option::is_none")]
     used: Option<Used>,
@@ -211,15 +214,18 @@ impl Phone {
             }
         }
         let archived = self.desk.archived();
-        if self.archived {
-            lines.extend(archived.iter().map(|row| self.line(row, now)));
-        }
+        let away = if self.archived {
+            archived.iter().map(|row| self.line(row, now)).collect()
+        } else {
+            Vec::new()
+        };
         Side {
             project: self.here(),
             lines,
             archived: (!archived.is_empty())
                 .then(|| count!(archived.len(), "{n} chat", "{n} chats")),
             unfolded: self.archived,
+            away,
             used: self.used(),
         }
     }

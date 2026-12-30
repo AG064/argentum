@@ -228,6 +228,9 @@ pub enum Row {
         #[serde(skip_serializing_if = "Option::is_none")]
         chosen: Option<usize>,
         all: Vec<Swatch>,
+        /// A picture leads to the page of its theme. Without it, it is a choice.
+        #[serde(skip_serializing_if = "is_false")]
+        opens: bool,
     },
     /// A color, some that go with the others, and any other one.
     Color {

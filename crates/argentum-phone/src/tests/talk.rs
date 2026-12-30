@@ -279,3 +279,38 @@ fn phone_use_says_that_android_has_it_off() {
     rig.act(json!({ "do": "system", "languages": ["en-US"], "speech": true, "control": true }));
     assert!(!page(&mut rig).contains("settings of Android"));
 }
+
+#[test]
+fn archived_chats_stand_under_their_own_row() {
+    let mut rig = Rig::new();
+    let chat = rig.phone.desk.open().expect("a chat");
+    rig.phone.desk.archive(chat, true);
+    rig.act(json!({ "do": "show", "what": "new" }));
+    let side = rig.part("side");
+    assert_eq!(side["archived"], "1 chat");
+    assert_eq!(side["away"], Value::Null);
+    let listed = side["lines"].clone();
+    rig.act(json!({ "do": "show", "what": "archived" }));
+    let side = rig.part("side");
+    assert_eq!(side["lines"], listed);
+    assert_eq!(side["away"][0]["id"], json!(chat));
+    rig.act(json!({ "do": "show", "what": "archived" }));
+    assert_eq!(rig.part("side")["away"], Value::Null);
+}
+
+#[test]
+fn themes_of_the_marketplace_are_pictures_that_lead_to_their_page() {
+    let mut rig = Rig::new();
+    rig.act(json!({ "do": "show", "what": "market" }));
+    let page = rig.page();
+    let themes = rows(&page).into_iter().find(|row| row["id"] == "themes");
+    let themes = themes.expect("the themes");
+    assert_eq!(themes["opens"], true);
+    let (all, chosen) = (
+        themes["all"].as_array().expect("pictures"),
+        &themes["chosen"],
+    );
+    assert!(all.len() > 10 && chosen.is_u64(), "{themes}");
+    rig.press("page", "themes", &json!({ "number": 2 }));
+    assert_eq!(rig.page()["title"], all[2]["name"]);
+}

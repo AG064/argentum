@@ -294,6 +294,8 @@ private fun TableBox(table: Piece.Table, modifier: Modifier) {
             .background(look.panel)
             .border(1.dp, look.line, shape)
             .horizontalScroll(rememberScrollState()),
+        // A table is never narrower than its frame.
+        propagateMinConstraints = true,
     ) {
         Layout(
             {

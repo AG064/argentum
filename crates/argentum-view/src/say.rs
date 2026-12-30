@@ -7,6 +7,10 @@
 //! file of a language. Where a translation is missing, the English one shows. Only texts
 //! of Argentum go through here: what a person, a model or a tool wrote stays as it is.
 
+// On Android the values of a thread are made by other code of the standard library, where
+// the lint does not see that ours are constant already.
+#![cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local))]
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};

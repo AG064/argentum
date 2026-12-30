@@ -94,6 +94,7 @@ fun SideView(edges: PaddingValues, modifier: Modifier = Modifier, done: () -> Un
                         Fold(side.unfolded)
                     }
                 }
+                itemsIndexed(side.away, { _, chat -> chat.id }) { _, chat -> ChatEntry(chat, done) }
             }
             itemsIndexed(Screen.beside, { _, card -> "card:${card.id}" }) { _, card ->
                 CardBox(card, place, Modifier.padding(horizontal = 12.dp).padding(top = 12.dp))
