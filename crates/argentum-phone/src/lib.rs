@@ -28,6 +28,7 @@ mod words;
 
 use std::{
     collections::HashMap,
+    path::Path,
     rc::Rc,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -58,6 +59,20 @@ use page::{Deed, Page, Paper};
 pub trait Screen {
     /// This part of the screen looks like this now.
     fn show(&self, part: &'static str, json: &str);
+}
+
+/// Whether this is the folder the app keeps for itself. Nobody chose its name.
+fn is_own(root: &Path) -> bool {
+    root.starts_with("/data") && root.ends_with("files/workspace")
+}
+
+/// What a project is called on a phone.
+fn called<'a>(name: &'a str, root: &Path) -> &'a str {
+    if is_own(root) {
+        tr!("On this phone")
+    } else {
+        name
+    }
 }
 
 /// Between two drawings, so a fast answer does not keep the phone busy.
@@ -311,6 +326,12 @@ impl Phone {
         phone
     }
 
+    /// The name of the open project.
+    fn here(&self) -> &str {
+        let project = self.desk.project();
+        project.map_or("", |one| called(&one.name, &one.workspace_root))
+    }
+
     fn number(&mut self) -> u64 {
         self.count += 1;
         self.count
@@ -440,7 +461,11 @@ impl Phone {
     }
 
     fn hear_settings(&mut self, news: &News) {
+        let gained = self.known.gains_provider(news);
         let took = self.known.hear(news, &mut self.book);
+        if gained {
+            self.leave_presets();
+        }
         match news {
             News::Ready => self.pass_all(Known::first()),
             News::Report(Report::Done(job)) => {

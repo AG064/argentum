@@ -18,7 +18,7 @@ use argentum_view::{
 use time::OffsetDateTime;
 
 use crate::{
-    Layer, Phone,
+    Layer, Phone, called,
     page::{Column, Count, Paper, Row, Tone},
     seconds,
 };
@@ -178,7 +178,10 @@ impl Phone {
             .known
             .projects
             .iter()
-            .map(|one| (one.name.as_str(), one.input_tokens + one.output_tokens))
+            .map(|one| {
+                let name = called(&one.name, one.workspace_root.as_ref());
+                (name, one.input_tokens + one.output_tokens)
+            })
             .filter(|(_, tokens)| *tokens > 0)
             .collect();
         // One project alone is the sum above.

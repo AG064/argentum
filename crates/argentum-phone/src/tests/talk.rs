@@ -3,7 +3,7 @@
 
 //! Writing to the agent and reading what it does.
 
-use argentum_view::domain::AppCommand;
+use argentum_view::domain::{AppCommand, AppEvent, ChangePreview, FileChangeKind};
 
 use super::*;
 
@@ -43,6 +43,36 @@ fn answers(rig: &Rig) -> usize {
         )
     };
     rig.sent.iter().filter(is).count()
+}
+
+#[test]
+fn a_question_carries_each_line_that_would_change() {
+    let mut rig = asking();
+    let ask = rig.part("ask");
+    assert_eq!(ask.get("files"), None);
+    let approval_id = serde_json::from_value(ask["id"].clone()).expect("an id");
+    let preview = AppEvent::ApprovalPreview {
+        approval_id,
+        run_id: Default::default(),
+        changes: vec![ChangePreview {
+            relative_path: "notes.md".into(),
+            kind: FileChangeKind::Added,
+            additions: 2,
+            removals: 0,
+            diff: Some("@@ -0,0 +1,2 @@\n+one\n+two\n".into()),
+            truncated: true,
+        }],
+    };
+    rig.phone.hear(vec![News::Event(Box::new(preview))]);
+    rig.settle();
+    let file = &rig.part("ask")["files"][0];
+    assert_eq!(file["lines"], json!(["+one", "+two"]));
+    assert_eq!(
+        (&file["path"], &file["word"]),
+        (&json!("notes.md"), &json!("New"))
+    );
+    assert_eq!((&file["added"], &file["removed"]), (&json!(2), &json!(0)));
+    assert!(file["note"].is_string());
 }
 
 #[test]

@@ -43,6 +43,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
@@ -53,12 +57,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import kotlinx.coroutines.delay
 
 private val dock = Place("dock")
@@ -110,13 +119,13 @@ private fun Above(behind: Behind) {
                 if (ix < bars.lastIndex || card != null) Rule(Modifier.fillMaxWidth())
             }
         }
-        card?.let { key(it.id) { BarView(it, isCard = true) } }
+        card?.let { key(it.id) { CardView(it) } }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BarView(bar: Bar, isCard: Boolean = false) {
+private fun BarView(bar: Bar) {
     val look = LocalLook.current
     val opens = bar.open
     val does = when {
@@ -127,7 +136,7 @@ private fun BarView(bar: Bar, isCard: Boolean = false) {
     val icons = bar.acts.filter { it.icon.isNotEmpty() }
     val words = bar.acts.filter { it.icon.isEmpty() }
     // One short button stands beside the words, more of them under it.
-    val beside = !isCard && words.size <= 1
+    val beside = words.size <= 1
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
@@ -169,6 +178,64 @@ private fun BarView(bar: Bar, isCard: Boolean = false) {
                 Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                 Arrangement.spacedBy(8.dp),
             ) { for (press in words) PressButton(press) { dock.press(press.id) } }
+        }
+    }
+}
+
+/** A question that is no approval. It is built like one, in the colors of the look. */
+@Composable
+private fun CardView(card: Bar) {
+    val look = LocalLook.current
+    Column(Modifier.padding(14.dp), Arrangement.spacedBy(13.dp)) {
+        CardHead(card.icon, look.text2, look.raised, card.text) {
+            if (card.more.isNotEmpty()) Say(card.more, look.small)
+        }
+        if (card.rows.isNotEmpty()) {
+            Column { for (line in card.rows) key(line.id) { ShowRow(line, dock, false) } }
+        }
+        val (yes, others) = card.acts.partition { it.tone == Tone.Main }
+        if (yes.isEmpty()) {
+            // Each one is an answer, and all of them count the same.
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (one in others) CardButton(one, Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (one in others) CardButton(one, Modifier.weight(0.7f))
+                for (one in yes) CardButton(one, Modifier.weight(1.3f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardButton(press: Press, modifier: Modifier) {
+    PushButton(press.label, press.tone, about = press.about, modifier = modifier, wide = true) {
+        dock.press(press.id)
+    }
+}
+
+/** What a card asks, beside its sign. */
+@Composable
+private fun CardHead(
+    icon: String,
+    ink: Color,
+    tile: Color,
+    title: String,
+    under: @Composable () -> Unit,
+) {
+    val look = LocalLook.current
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(40.dp).clip(look.corner(12f)).background(tile),
+            Alignment.Center,
+        ) { Icon(icon, ink, 20.dp) }
+        Column(Modifier.weight(1f)) {
+            Say(title, look.type(17f, weight = 600, height = 1.3f))
+            under()
         }
     }
 }
@@ -215,7 +282,8 @@ private fun AskView(ask: Ask) {
             Arrangement.spacedBy(13.dp),
         ) {
             AskHead(ask)
-            if (ask.what.isNotEmpty()) AskWhat(ask)
+            if (ask.files.isNotEmpty()) AskFiles(ask.files)
+            else if (ask.what.isNotEmpty()) AskWhat(ask)
             if (ask.notes.isNotEmpty()) {
                 Column(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(3.dp)) {
                     for (note in ask.notes) Say(note, look.type(14f, look.text2))
@@ -265,27 +333,14 @@ private fun AskView(ask: Ask) {
 @Composable
 private fun AskHead(ask: Ask) {
     val look = LocalLook.current
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(40.dp)
-                .clip(look.corner(12f))
-                .background(look.warn.copy(alpha = 0.13f)),
-            Alignment.Center,
-        ) { Icon(ask.icon, look.warn, 20.dp) }
-        Column(Modifier.weight(1f)) {
-            Say(ask.title, look.type(17f, weight = 600, height = 1.3f))
-            if (ask.project.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon("folder", look.text2, 13.dp)
-                    Say(ask.project, look.type(13.5f, look.text2, height = 1.35f), lines = 1)
-                }
+    CardHead(ask.icon, look.warn, look.warn.copy(alpha = 0.13f), ask.title) {
+        if (ask.project.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon("folder", look.text2, 13.dp)
+                Say(ask.project, look.type(13.5f, look.text2, height = 1.35f), lines = 1)
             }
         }
     }
@@ -322,6 +377,90 @@ private fun AskWhat(ask: Ask) {
         }
         BasicText(text, Modifier.weight(1f), look.mono)
     }
+}
+
+/** What would become of each file, line by line. Nothing is cut off at the side. */
+@Composable
+private fun AskFiles(files: List<Touched>) {
+    val look = LocalLook.current
+    val inner = look.corner(13f)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(inner)
+            .background(look.code)
+            .border(1.dp, look.line.copy(alpha = look.line.alpha * 0.5f), inner)
+            .heightIn(max = 300.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 11.dp),
+        Arrangement.spacedBy(14.dp),
+    ) {
+        for (file in files) {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp),
+                    Arrangement.spacedBy(8.dp),
+                    Alignment.CenterVertically,
+                ) {
+                    Say(file.path, look.type(14f, weight = 600), Modifier.weight(1f))
+                    file.word?.let { Say(it, look.type(13f, look.text2), lines = 1) }
+                    Counts(file.added, file.removed)
+                }
+                if (file.lines.isNotEmpty()) ChangedLines(file.lines)
+                file.note?.let {
+                    Say(it, look.type(13f, look.text2), Modifier.padding(horizontal = 14.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChangedLines(lines: List<String>) {
+    val look = LocalLook.current
+    val style = look.mono.copy(fontSize = look.mono.fontSize * 0.92f)
+    // Where each line starts and ends, with the color that goes from edge to edge.
+    val marked = remember(lines) { mutableListOf<Triple<Int, Int, Color>>() }
+    val text = remember(lines, look) {
+        marked.clear()
+        buildAnnotatedString {
+            for (line in lines) {
+                val from = length
+                val (color, back) = when (line.first()) {
+                    '+' -> look.added to look.addedBack
+                    '-' -> look.removed to look.removedBack
+                    '@' -> look.text2 to null
+                    else -> look.text to null
+                }
+                val sign = if (line.first() == '-') "\u2212" else line.take(1)
+                // What does not fit goes on under the text, not under the sign.
+                withStyle(ParagraphStyle(textIndent = TextIndent(restLine = 1.2.em))) {
+                    withStyle(SpanStyle(color)) {
+                        append(if (sign == "@") line.drop(1) else "$sign ${line.drop(1)}")
+                    }
+                }
+                if (back != null) marked += Triple(from, length, back)
+            }
+        }
+    }
+    var laid by remember { mutableStateOf<TextLayoutResult?>(null) }
+    BasicText(
+        text,
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val all = laid ?: return@drawBehind
+                for ((from, to, color) in marked) {
+                    if (to > all.layoutInput.text.length) continue
+                    val top = all.getLineTop(all.getLineForOffset(from))
+                    val end = all.getLineBottom(all.getLineForOffset(maxOf(from, to - 1)))
+                    drawRect(color, Offset(0f, top), Size(size.width, end - top))
+                }
+            }
+            .padding(horizontal = 14.dp),
+        style,
+        onTextLayout = { laid = it },
+    )
 }
 
 private val OPTION = Regex("(?<=\\s)--?[A-Za-z][\\w-]*")

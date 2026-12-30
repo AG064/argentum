@@ -13,7 +13,7 @@ use argentum_view::{
 use serde_json::json;
 
 use crate::{
-    Phone,
+    Phone, called, is_own,
     page::{Paper, Row, Tone},
 };
 
@@ -134,22 +134,25 @@ impl Phone {
     pub(super) fn projects(&self, paper: &mut Paper) {
         for project in &self.known.projects {
             let folder = project.workspace_root.clone();
+            let name = called(&project.name, folder.as_ref()).to_owned();
+            // Where the app keeps its own things says nothing to anyone.
+            let note = if is_own(folder.as_ref()) { "" } else { &folder };
             if project.current {
                 paper
-                    .open(format!("open:{folder}"), &project.name, "", |phone| {
+                    .open(format!("open:{folder}"), &name, "", |phone| {
                         phone.close_all();
                     })
-                    .note(folder)
+                    .note(note)
                     .icon("folder")
                     .chosen(true);
                 continue;
             }
-            let (open, gone, name) = (folder.clone(), folder.clone(), project.name.clone());
+            let (open, gone) = (folder.clone(), folder.clone());
             paper
-                .open(format!("open:{folder}"), &project.name, "", move |phone| {
+                .open(format!("open:{folder}"), &name, "", move |phone| {
                     phone.open_project(open.clone().into());
                 })
-                .note(folder)
+                .note(note)
                 .icon("folder")
                 .press(
                     format!("forget:{gone}"),

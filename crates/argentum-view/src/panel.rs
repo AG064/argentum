@@ -631,7 +631,20 @@ pub fn only_lines(diff: &str) -> String {
     let mut out = String::with_capacity(lines.len());
     for line in lines.split_inclusive('\n') {
         let Some((at, inside)) = goes_on(line) else {
-            out.push_str(line);
+            // What Git says of a last line without an end is nothing one can see.
+            if line.starts_with("\\ ") {
+                continue;
+            }
+            // The sign stands apart from what the line says.
+            let (sign, text) = match line.as_bytes().first() {
+                Some(b'+' | b'-' | b' ') => line.split_at(1),
+                _ => ("", line),
+            };
+            out.push_str(sign);
+            if !sign.is_empty() && !text.trim_end().is_empty() {
+                out.push(' ');
+            }
+            out.push_str(text);
             continue;
         };
         // The start of a file needs no word.
@@ -645,11 +658,12 @@ pub fn only_lines(diff: &str) -> String {
         }
         out.push('\n');
     }
+    out.truncate(out.trim_end_matches('\n').len());
     out
 }
 
 /// What Git writes above each group of lines, such as `@@ -41,7 +43,9 @@ fn a() {`.
-fn goes_on(line: &str) -> Option<(u32, &str)> {
+pub(crate) fn goes_on(line: &str) -> Option<(u32, &str)> {
     let (_, now) = line.strip_prefix("@@ -")?.split_once(" +")?;
     let (now, inside) = now.split_once(" @@")?;
     let at = now.split(',').next()?.parse().ok()?;

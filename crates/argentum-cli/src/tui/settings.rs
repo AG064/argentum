@@ -580,6 +580,15 @@ pub(super) fn approval(t: &mut TuiState, request: &ApprovalRequest) {
     );
     state_mut(t).unwrap().approval = Some(request.id);
 }
+/// Puts what would change under the question it belongs to.
+pub(super) fn preview(t: &mut TuiState, approval: argentum_domain::ApprovalId, lines: &[String]) {
+    if let Some(state) = state_mut(t).filter(|state| state.approval == Some(approval)) {
+        for line in lines {
+            state.notice.push('\n');
+            state.notice.push_str(line);
+        }
+    }
+}
 pub(super) fn dispatch(
     t: &mut TuiState,
     local: &LocalCommandHandle,

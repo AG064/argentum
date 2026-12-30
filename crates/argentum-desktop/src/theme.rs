@@ -503,6 +503,8 @@ pub mod trust {
         pub other: Hsla,
         pub other_hover: Hsla,
         pub mark: Hsla,
+        pub added: Hsla,
+        pub removed: Hsla,
     }
 
     pub fn colors() -> Trust {
@@ -518,6 +520,8 @@ pub mod trust {
             other: c(0x2C2C33),
             other_hover: c(0x393941),
             mark: c(0xD9B36A),
+            added: c(0x93D5A8),
+            removed: c(0xF0A3A0),
         }
     }
 }

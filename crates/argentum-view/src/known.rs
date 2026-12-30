@@ -35,9 +35,10 @@ use argentum_domain::{
     widgets::KeptWidget,
     worktrees::Worktrees,
     AppCommand, AppEvent, HarnessAvailability, HarnessCapabilityState, HarnessSnapshot,
-    ProjectOverview, ProviderPresetSummary, ProviderProfile, ProviderUsageRow, RecordLine, RunId,
-    StandingApproval, SurfaceId, ThinkingMode, UiChangeSource, UiPatch, UiPreferences, UsageDayRow,
-    UsageReport, VerificationRunnerInspection, VerificationRunnerReview,
+    ProjectOverview, ProviderKind, ProviderPresetSummary, ProviderProfile, ProviderUsageRow,
+    RecordLine, RunId, StandingApproval, SurfaceId, ThinkingMode, UiChangeSource, UiPatch,
+    UiPreferences, UsageDayRow, UsageReport, VerificationRunnerInspection,
+    VerificationRunnerReview,
 };
 
 use crate::{
@@ -279,6 +280,22 @@ fn holds_values(news: &News) -> bool {
 }
 
 impl Known {
+    /// Whether a report brings a provider that someone added. Asked before it is taken.
+    pub fn gains_provider(&self, news: &News) -> bool {
+        let News::Event(event) = news else {
+            return false;
+        };
+        let AppEvent::ProviderProfilesSnapshot { profiles } = &**event else {
+            return false;
+        };
+        // The first list says what is there, not what came.
+        !self.profiles.is_empty()
+            && profiles.iter().any(|one| {
+                // A model of this computer comes by itself when it has started.
+                one.kind != ProviderKind::LocalLlamaCpp && self.profile(&one.id).is_none()
+            })
+    }
+
     /// Takes a report, and hands what it changed of the settings to the book. A change
     /// made here that is not stored yet stays.
     pub fn hear(&mut self, news: &News, book: &mut Book) -> Took {

@@ -4,8 +4,8 @@
 //! Permission questions, in colours no theme can change. A question never takes the
 //! keyboard, so nothing that is typed can answer it.
 
-use argentum_view::desk::{Ask, Kind, Offer};
-use gpui::Stateful;
+use argentum_view::desk::{Ask, Changing, Kind, Offer, Sign};
+use gpui::{Hsla, Stateful};
 
 use super::*;
 use crate::{
@@ -55,6 +55,43 @@ const fn mark(kind: Kind) -> &'static str {
         Kind::Code => "code",
         Kind::App | Kind::Other => "shield-check",
     }
+}
+
+fn count_of(count: u32, sign: Sign, color: Hsla, look: &Theme) -> Option<Div> {
+    (count > 0).then(|| {
+        div()
+            .flex_none()
+            .font_family(look.mono.clone())
+            .text_size(px(12.5))
+            .text_color(color)
+            .child(format!("{}{count}", sign.mark()))
+    })
+}
+
+/// One line of a change. What does not fit goes on under the text, not under the sign.
+fn changed_line((sign, text): &(Sign, String), trust: &Trust) -> Div {
+    let (color, back) = match sign {
+        Sign::Added => (trust.added, Some(trust.added.opacity(0.11))),
+        Sign::Removed => (trust.removed, Some(trust.removed.opacity(0.11))),
+        Sign::Same => (trust.text, None),
+        Sign::Place => (trust.text_2, None),
+    };
+    div()
+        .w_full()
+        .px(px(13.))
+        .flex()
+        .text_color(color)
+        .when_some(back, |line, back| line.bg(back))
+        .when(*sign != Sign::Place, |line| {
+            line.child(div().flex_none().w(px(17.)).child(sign.mark()))
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h(px(18.75))
+                .child(text.clone()),
+        )
 }
 
 impl Shell {
@@ -149,33 +186,39 @@ impl Shell {
                             .child(title),
                     ),
             )
-            .when(!ask.what.trim().is_empty(), |card| {
-                card.child(
-                    // All of it can be read before the answer.
-                    div()
-                        .relative()
-                        .mt(px(12.))
-                        .rounded(px(9.))
-                        .bg(trust.code)
-                        .child(
-                            div()
-                                .id("what")
-                                .role(Role::Label)
-                                .aria_value(ask.what.clone())
-                                .px(px(13.))
-                                .py(px(11.))
-                                .max_h(px(190.))
-                                .overflow_y_scroll()
-                                .track_scroll(&self.asked_scroll)
-                                .font_family(look.mono.clone())
-                                .font_weight(look.mono_weight)
-                                .text_size(px(13.))
-                                .line_height(relative(1.5))
-                                .child(ask.what.clone()),
-                        )
-                        .children(self.asked_more(&trust)),
-                )
+            .when(!ask.changes.is_empty(), |card| {
+                card.child(self.asked_changes(&ask.changes, &trust, &look))
             })
+            .when(
+                ask.changes.is_empty() && !ask.what.trim().is_empty(),
+                |card| {
+                    card.child(
+                        // All of it can be read before the answer.
+                        div()
+                            .relative()
+                            .mt(px(12.))
+                            .rounded(px(9.))
+                            .bg(trust.code)
+                            .child(
+                                div()
+                                    .id("what")
+                                    .role(Role::Label)
+                                    .aria_value(ask.what.clone())
+                                    .px(px(13.))
+                                    .py(px(11.))
+                                    .max_h(px(190.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.asked_scroll)
+                                    .font_family(look.mono.clone())
+                                    .font_weight(look.mono_weight)
+                                    .text_size(px(13.))
+                                    .line_height(relative(1.5))
+                                    .child(ask.what.clone()),
+                            )
+                            .children(self.asked_more(&trust)),
+                    )
+                },
+            )
             .when(!ask.notes.is_empty(), |card| {
                 card.child(
                     div()
@@ -210,6 +253,94 @@ impl Shell {
                 SharedString::from(format!("asks {}", ask.id)),
                 arrive(),
                 |card, time| card.opacity(time),
+            )
+    }
+
+    /// What would become of each file, line by line. Nothing is cut off at the side.
+    fn asked_changes(&self, all: &[Changing], trust: &Trust, look: &Theme) -> impl IntoElement {
+        let files = all.iter().enumerate().map(|(ix, one)| {
+            let mut says = one.path.clone();
+            for word in one.word.iter().chain(&one.note) {
+                says = format!("{says}, {word}");
+            }
+            let text: Vec<String> = one
+                .lines
+                .iter()
+                .map(|(sign, line)| format!("{} {line}", sign.mark()))
+                .collect();
+            div()
+                .id(("file", ix))
+                .role(Role::Label)
+                .named(says)
+                .aria_value(text.join("\n"))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    // The mark of the scroll area stands at the right edge.
+                    div()
+                        .pl(px(13.))
+                        .pr(px(18.))
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(one.path.clone()),
+                        )
+                        .children(one.word.map(|word| {
+                            div()
+                                .flex_none()
+                                .text_size(px(12.5))
+                                .text_color(trust.text_2)
+                                .child(word)
+                        }))
+                        .children(count_of(one.added, Sign::Added, trust.added, look))
+                        .children(count_of(one.removed, Sign::Removed, trust.removed, look)),
+                )
+                .when(!one.lines.is_empty(), |file| {
+                    file.child(
+                        div()
+                            .font_family(look.mono.clone())
+                            .font_weight(look.mono_weight)
+                            .text_size(px(12.5))
+                            .line_height(relative(1.5))
+                            .children(one.lines.iter().map(|line| changed_line(line, trust))),
+                    )
+                })
+                .children(one.note.map(|note| {
+                    div()
+                        .px(px(13.))
+                        .text_size(px(12.5))
+                        .text_color(trust.text_2)
+                        .child(note)
+                }))
+        });
+        // The colored lines end before the round corners, which cut nothing off.
+        div()
+            .mt(px(12.))
+            .py(px(9.))
+            .rounded(px(9.))
+            .bg(trust.code)
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .id("what")
+                            .py(px(2.))
+                            .max_h(px(266.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.asked_scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(px(13.))
+                            .children(files),
+                    )
+                    .children(self.asked_more(trust)),
             )
     }
 

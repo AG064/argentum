@@ -8,7 +8,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use argentum_view::{
     compose::about,
-    desk::{Ask, Back, Earlier, Rewriting},
+    desk::{Ask, Back, Changing, Earlier, Rewriting, Sign},
     domain::{
         DEFAULT_PROVIDER_ID, ThinkingMode, attachments::AttachmentKind, widgets::WidgetPlace,
     },
@@ -160,6 +160,42 @@ struct Answer<'a> {
     wide: bool,
 }
 
+/// A file that would change, line by line.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Touched<'a> {
+    path: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    word: Option<&'static str>,
+    added: u32,
+    removed: u32,
+    /// Each line behind its sign: `+`, `-`, a space, or `@` for the place it goes on at.
+    lines: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
+}
+
+impl<'a> Touched<'a> {
+    fn new(one: &'a Changing) -> Self {
+        let line = |(sign, text): &(Sign, String)| {
+            let sign = match sign {
+                Sign::Same => ' ',
+                Sign::Added => '+',
+                Sign::Removed => '-',
+                Sign::Place => '@',
+            };
+            format!("{sign}{text}")
+        };
+        Self {
+            path: &one.path,
+            word: one.word,
+            added: one.added,
+            removed: one.removed,
+            lines: one.lines.iter().map(line).collect(),
+            note: one.note,
+        }
+    }
+}
+
 /// A question about an approval. It is never short of what it is about.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Question<'a> {
@@ -167,6 +203,9 @@ struct Question<'a> {
     icon: &'static str,
     title: &'a str,
     what: &'a str,
+    /// The files that would change. They say more than their names in `what`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files: Vec<Touched<'a>>,
     notes: &'a [String],
     /// It was answered and is on its way.
     sent: bool,
@@ -201,6 +240,7 @@ impl<'a> Question<'a> {
             icon: mark(ask.kind),
             title: &ask.title,
             what: ask.what.trim_end(),
+            files: ask.changes.iter().map(Touched::new).collect(),
             notes: &ask.notes,
             sent,
             project,
@@ -331,7 +371,7 @@ impl Phone {
 
         let ask = self.desk.ask();
         let id = ask.map(|ask| ask.id);
-        let project = self.desk.project().map_or("", |project| &project.name);
+        let project = self.here();
         let question = ask.map(|ask| Question::new(ask, project, self.desk.answering(ask)));
         let question = serde_json::to_string(&question).unwrap_or_default();
         if self.asked.map(|(id, _)| id) != id {

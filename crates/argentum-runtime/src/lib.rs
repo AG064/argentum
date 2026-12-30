@@ -4298,11 +4298,10 @@ impl RuntimeService {
                     });
                     Ok(())
                 } else {
-                    let result = Err(RuntimeError::ProviderCatalogFailed(
+                    // The one who asked hears it. Nobody else has to.
+                    Err(RuntimeError::ProviderCatalogFailed(
                         provider_catalog_failure_detail(&profile.label, &error_value),
-                    ));
-                    self.publish_profile_command_error(&result);
-                    result
+                    ))
                 }
             }
             Err(error_value) => Err(error_value),
@@ -15494,6 +15493,7 @@ fn trajectory_entry_from_record(record: StoredEventRecord) -> Option<TrajectoryE
         | AppEvent::WorkspaceDirectoryLoaded { .. }
         | AppEvent::WorkspaceFilePreviewLoaded { .. }
         | AppEvent::UnifiedDiffLoaded(_)
+        | AppEvent::ApprovalPreview { .. }
         | AppEvent::ChangeRecoverySnapshotLoaded(_)
         | AppEvent::HarnessSnapshotLoaded(_)
         | AppEvent::LayoutChanged(_)
@@ -15601,6 +15601,7 @@ fn event_run_id(event: &AppEvent) -> Option<RunId> {
         | AppEvent::ModelFallback { run_id, .. } => Some(*run_id),
         AppEvent::SteeringChanged(status) => Some(status.run_id),
         AppEvent::PlanUpdated { run_id, .. }
+        | AppEvent::ApprovalPreview { run_id, .. }
         | AppEvent::QuestionAsked { run_id, .. }
         | AppEvent::CompactionUsageRecorded { run_id, .. }
         | AppEvent::RunStatusChanged { run_id, .. }
@@ -17828,6 +17829,10 @@ mod tests {
             } if entry.kind == TrajectoryKind::Approval
                 && entry.state == TrajectoryState::Attention
         ));
+        assert!(matches!(
+            events.recv().await.expect("the change itself"),
+            AppEvent::ApprovalPreview { approval_id: shown, .. } if shown == approval_id
+        ));
         let policy = runtime.load_execution_policy().expect("policy");
         let read_only = runtime
             .with_harness(|harness| harness.apply_execution_profile(&policy, "read-only"))
@@ -19062,6 +19067,26 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
+    /// With no list to fall back on, the one who asked gets the reason, and nobody else.
+    #[tokio::test]
+    async fn a_first_model_list_that_fails_is_told_only_to_the_one_who_asked() {
+        let mut providers = ProviderRegistry::default();
+        providers.register(FlakyCatalogProvider {
+            calls: Arc::new(AtomicUsize::new(1)),
+        });
+        let (runtime, mut events) = runtime_with_providers(providers);
+        configure_selected_provider(&runtime, "flaky-catalog").await;
+        let _ = drain_events(&mut events);
+        let error = runtime
+            .dispatch(AppCommand::ListProviderModels {
+                provider_id: "flaky-catalog".into(),
+            })
+            .await
+            .expect_err("no list");
+        assert!(matches!(error, RuntimeError::ProviderCatalogFailed(_)));
+        assert!(drain_events(&mut events).is_empty());
+    }
+
     #[tokio::test]
     async fn cancelled_provider_model_catalog_does_not_publish_success() {
         let started = Arc::new(Notify::new());
@@ -19541,6 +19566,94 @@ mod tests {
             .any(|tool| tool.id == "check_rust"));
         assert!(!TaskLifecycle::Running.is_terminal());
         assert_eq!(Capability::WriteFiles.label(), "Write files");
+    }
+
+    #[tokio::test]
+    async fn an_approval_for_files_comes_with_the_change_itself() {
+        let folder = tempfile::tempdir().expect("workspace");
+        std::fs::write(folder.path().join("old.txt"), "one\r\ntwo\r\n").expect("file");
+        std::fs::write(folder.path().join("picture.bin"), [0, 159, 146, 150]).expect("file");
+        let broker =
+            CapabilityBroker::new(folder.path(), ApprovalPolicy::default()).expect("broker");
+        let workspace = WorkspaceManager::new(broker);
+        let tools = ToolRegistry::with_builtins(workspace.clone());
+        let store = Store::open_in_memory().expect("store");
+        let runtime = test_runtime(store, ProviderRegistry::default(), tools, workspace);
+        let mut events = runtime.subscribe();
+        let run_id = Uuid::new_v4();
+        let mut asked = async |input: ToolInput| {
+            let call_id = Uuid::new_v4();
+            let request = ToolRequest {
+                call_id,
+                run_id,
+                input,
+            };
+            runtime.request_tool(request).await.expect("request");
+            let mut asked = None;
+            let mut shown = Vec::new();
+            for event in drain_events(&mut events) {
+                match event {
+                    AppEvent::ApprovalRequested(request) => asked = Some(request.id),
+                    AppEvent::ApprovalPreview {
+                        approval_id,
+                        changes,
+                        ..
+                    } => {
+                        assert_eq!(Some(approval_id), asked, "after its own question");
+                        shown = changes;
+                    }
+                    _ => {}
+                }
+            }
+            let approval_id = asked.expect("a question");
+            let no = AppCommand::RejectTool { approval_id };
+            runtime.dispatch(no).await.expect("a no");
+            drain_events(&mut events);
+            shown
+        };
+
+        // A letter that turns the text around is written out.
+        let hidden = "one\r\nthree \u{202e}\r\n";
+        let shown = asked(ToolInput::WriteText {
+            path: "old.txt".into(),
+            content: hidden.into(),
+        })
+        .await;
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].kind, FileChangeKind::Modified);
+        assert_eq!((shown[0].additions, shown[0].removals), (1, 1));
+        let diff = shown[0].diff.as_deref().expect("text");
+        assert!(
+            diff.contains("\n one\n-two\n+three \\u{202e}\n"),
+            "{diff:?}"
+        );
+
+        // A long one is cut, and says so.
+        let shown = asked(ToolInput::WriteText {
+            path: "long.txt".into(),
+            content: "a line\n".repeat(9_000),
+        })
+        .await;
+        assert_eq!(
+            (shown[0].kind, shown[0].additions),
+            (FileChangeKind::Added, 9_000)
+        );
+        assert!(shown[0].truncated);
+        assert!(shown[0].diff.as_ref().expect("its start").len() <= 16 * 1024);
+
+        // What is no text is named, without pretending that there is nothing.
+        let shown = asked(ToolInput::DeleteFile {
+            path: "picture.bin".into(),
+        })
+        .await;
+        assert_eq!(
+            (shown[0].kind, &shown[0].diff),
+            (FileChangeKind::Deleted, &None)
+        );
+        // Nothing was written after all these answers.
+        let left = std::fs::read_to_string(folder.path().join("old.txt")).expect("file");
+        assert_eq!(left, "one\r\ntwo\r\n");
+        assert!(!folder.path().join("long.txt").exists());
     }
 
     #[tokio::test]

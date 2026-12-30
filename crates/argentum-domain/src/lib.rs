@@ -2611,6 +2611,20 @@ pub struct UnifiedDiffSnapshot {
     pub unavailable_reason: String,
 }
 
+/// What a tool is about to do to one file, for whoever decides about it. It is worked out
+/// from the very change that is made after a yes, and it is never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangePreview {
+    pub relative_path: String,
+    pub kind: FileChangeKind,
+    pub additions: u32,
+    pub removals: u32,
+    /// The difference. There is none for a file that is not text or is too large.
+    pub diff: Option<String>,
+    /// Only the start of the difference is here.
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoreResult {
     pub run_id: RunId,
@@ -3983,6 +3997,12 @@ pub enum AppEvent {
         truncated: bool,
     },
     UnifiedDiffLoaded(UnifiedDiffSnapshot),
+    /// Comes right after the approval it belongs to.
+    ApprovalPreview {
+        approval_id: ApprovalId,
+        run_id: RunId,
+        changes: Vec<ChangePreview>,
+    },
     RestoreCompleted(RestoreResult),
     ChangeRecoverySnapshotLoaded(ChangeRecoverySnapshot),
     ChangeRecoveryResolved {
@@ -4273,6 +4293,7 @@ impl AppEvent {
             Self::WorkspaceDirectoryLoaded { .. } => "workspace_directory_loaded",
             Self::WorkspaceFilePreviewLoaded { .. } => "workspace_file_preview_loaded",
             Self::UnifiedDiffLoaded(_) => "unified_diff_loaded",
+            Self::ApprovalPreview { .. } => "approval_preview",
             Self::RestoreCompleted(_) => "restore_completed",
             Self::ChangeRecoverySnapshotLoaded(_) => "change_recovery_snapshot_loaded",
             Self::ChangeRecoveryResolved { .. } => "change_recovery_resolved",

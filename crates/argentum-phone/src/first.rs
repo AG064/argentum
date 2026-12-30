@@ -12,7 +12,7 @@ use argentum_view::{
 };
 
 use crate::{
-    Phone,
+    Phone, called, is_own,
     page::{Last, Paper, Tone},
     settings::PLAN,
 };
@@ -167,9 +167,11 @@ fn which_folder(paper: &mut Paper, folder: &Folder) {
             paper.waits();
         }
         Folder::Here { name, path } => {
+            let note = if is_own(path.as_ref()) { "" } else { path };
+            let name = called(name, path.as_ref());
             paper
                 .button("other", name, tr!("Change"), Tone::Plain, picks)
-                .note(path)
+                .note(note)
                 .icon("folder");
         }
         Folder::Wanted | Folder::Not(_) => {
