@@ -14747,15 +14747,24 @@ fn bounded_tool_result(result: ToolResult) -> String {
 /// and say how much is hidden; the approval still binds the whole command.
 const APPROVAL_COMMAND_LIMIT: usize = 2_000;
 
-/// Characters that change how text looks without being seen themselves.
+/// Characters that change how text looks without being seen themselves. The last ones
+/// are letters that no font draws, which can carry a whole hidden text.
 fn invisible(character: char) -> bool {
     matches!(
         character,
-        '\u{061c}'
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{180e}'
             | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
             | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e007f}'
     )
 }
 
@@ -16363,6 +16372,9 @@ mod tests {
         assert!(shown.contains("\\u{202e}"), "{shown}");
         assert!(shown.contains("\\u{000d}"), "{shown}");
         assert!(!shown.contains('\u{202e}') && !shown.contains('\r'));
+        // Letters that no font draws are written out, a line break of another kind too.
+        let shown = approval_command_text("cp a.md\u{e0072}\u{2028}b.md\u{3164}");
+        assert_eq!(shown, "cp a.md\\u{e0072}\\u{2028}b.md\\u{3164}");
         let long = "x".repeat(APPROVAL_COMMAND_LIMIT + 500);
         let shown = approval_command_text(&long);
         assert!(shown.ends_with("[500 more bytes not shown]"), "{shown}");

@@ -123,9 +123,7 @@ const PREVIEWS_BYTES: usize = 64 * 1024;
 fn seen(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (at, letter) in text.char_indices() {
-        let hidden = letter.is_control() && !matches!(letter, '\n' | '\t')
-            || argentum_domain::undo::turns_direction(letter)
-            || matches!(letter, '\u{200b}' | '\u{2060}' | '\u{feff}');
+        let hidden = letter.is_control() && !matches!(letter, '\n' | '\t') || invisible(letter);
         // The end of a line in a file from Windows is no letter.
         if letter == '\r' && text[at + 1..].starts_with('\n') {
             continue;
