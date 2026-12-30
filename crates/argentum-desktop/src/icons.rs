@@ -80,6 +80,7 @@ icons![
     "layout-dashboard",
     "list-checks",
     "maximize",
+    "memory-stick",
     "message-circle",
     "message-circle-question",
     "mic",

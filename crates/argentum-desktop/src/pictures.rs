@@ -372,6 +372,12 @@ fn status(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_session(1, cx);
 }
 
+/// The mark of a local model in memory, pressed.
+fn in_memory(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    shell.show_session(1, cx);
+    shell.show_open(crate::shell::Open::Memory, window, cx);
+}
+
 /// A plan with allowances: its limits are in the bar and in the sidebar.
 fn allowances(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     status(shell, window, cx);
@@ -1913,6 +1919,9 @@ const SCENES: &[Scene] = &[
     scene("status", "argentum", 1., WIDE, status),
     scene("status-light", "silver", 1.5, (1100., 760.), status),
     scene("status-small", "argentum", 1.5, (520., 760.), status),
+    scene("in-memory", "argentum", 1.5, WIDE, in_memory),
+    scene("in-memory-light", "silver", 1.5, WIDE, in_memory),
+    scene("in-memory-small", "argentum", 1.5, (520., 760.), in_memory),
     scene("allowances", "argentum", 1., WIDE, allowances),
     scene("provider-left", "argentum", 1., WIDE, provider_left),
     scene("page-none", "argentum", 1., WIDE, reads_page),

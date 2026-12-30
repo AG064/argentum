@@ -32,8 +32,8 @@ use argentum_view::{
         usage_settings::{ModelPrice, UsageSettings, UsageSourceConfig},
     },
     jobs::{
-        Device, Devices, Engine, Fit, Job, LocalModel, Pairing, Report, SignIn, Speed, SpeedReport,
-        Start, Update,
+        Device, Devices, Engine, Fit, InMemory, Job, LocalModel, Pairing, Report, SignIn, Speed,
+        SpeedReport, Start, Update,
     },
     market::EXTENSIONS,
     voice::{OwnVoice, Stage},
@@ -360,6 +360,17 @@ impl Kept {
                 open_at: None,
             },
         }
+    }
+
+    /// The model that runs here, with most of it in the memory of the computer.
+    pub fn in_memory(&self) -> Report {
+        let runs = |model: &&LocalModel| Some(&model.name) == self.engine.running.as_ref();
+        let model = self.engine.models.iter().find(runs);
+        Report::InMemory(model.map(|model| InMemory {
+            model: model.name.clone(),
+            loading: false,
+            bytes: Some(model.bytes / 5 * 4),
+        }))
     }
 
     /// Nothing was added, saved or written yet.
@@ -809,8 +820,14 @@ impl Kept {
                 };
                 self.engine.running = Some(name.clone());
                 vec![
-                    say(Report::Start(Start::Starting(name))),
+                    say(Report::Start(Start::Starting(name.clone()))),
+                    say(Report::InMemory(Some(InMemory {
+                        model: name,
+                        loading: true,
+                        bytes: None,
+                    }))),
                     (1_800, News::Report(Report::Start(Start::Idle))),
+                    say(self.in_memory()),
                     say(Report::Engine(self.engine.clone())),
                 ]
             }
@@ -839,6 +856,7 @@ impl Kept {
             Job::StopModel => {
                 self.engine.running = None;
                 vec![
+                    say(self.in_memory()),
                     say(Report::Start(Start::Idle)),
                     say(Report::Engine(self.engine.clone())),
                 ]

@@ -87,8 +87,9 @@ pub use local_runtime::{
     local_runtime_recording_test_fixture, local_runtime_test_fixture, LocalRuntimeTestControl,
 };
 pub use local_runtime::{
-    LocalRuntimeAuxiliaryFile, LocalRuntimeClient, LocalRuntimeConfig, LocalRuntimeLaunchApproval,
-    LocalRuntimeLaunchPlan, LocalRuntimeModule, PreparedLocalRuntime, SidecarLease,
+    LocalModelInMemory, LocalRuntimeAuxiliaryFile, LocalRuntimeClient, LocalRuntimeConfig,
+    LocalRuntimeLaunchApproval, LocalRuntimeLaunchPlan, LocalRuntimeModule, PreparedLocalRuntime,
+    SidecarLease,
 };
 pub use runtime_bundles::{
     install_local_runtime, local_runtime_bundle_path, local_runtime_offers,

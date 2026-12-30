@@ -139,6 +139,8 @@ pub enum Open {
     Place,
     /// The wider answers to a question.
     Wider,
+    /// The local model that takes memory now.
+    Memory,
     Projects,
     /// The menu under the name of the app.
     App,

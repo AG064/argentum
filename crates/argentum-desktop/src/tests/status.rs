@@ -46,6 +46,14 @@ fn the_status_bar_shows_the_numbers_that_are_chosen() {
     assert_eq!(desk.with_words("% from cache"), ["78% from cache"]);
     let money = desk.with_words("$18.40 left");
     assert_eq!(money, ["31% of limit, $18.40 left", "$18.40 left"]);
+    // A local model that takes memory is there too, whichever numbers are chosen.
+    desk.click("24.1 GB in RAM");
+    assert_eq!(
+        desk.shell(|shell, _, _| shell.open),
+        Some(crate::shell::Open::Memory)
+    );
+    desk.click("24.1 GB in RAM");
+    assert_eq!(desk.shell(|shell, _, _| shell.open), None);
     // A number opens what tells more about it, and closes it again.
     let left = left[0].clone();
     desk.click(&left);

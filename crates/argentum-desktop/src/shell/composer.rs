@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use argentum_view::say;
 use argentum_view::{
-    desk::Choice,
-    domain::{ThinkingMode, model_tiers::ChosenModel},
+    desk::{Choice, Order},
+    domain::{DEFAULT_PROVIDER_ID, ThinkingMode, model_tiers::ChosenModel},
+    jobs::{InMemory, Job},
+    market::size,
     panel::{Tab, holds, short},
     takes::Takes,
 };
@@ -18,7 +20,7 @@ use super::*;
 use crate::{
     field,
     icons::{brand, icon_at},
-    kit::{OnPane, Segments, chip, input, models_width, ring, segments, takes, tip},
+    kit::{OnPane, Segments, button, chip, input, models_width, ring, segments, takes, tip},
 };
 
 /// Longer lists get a field to find a model in.
@@ -121,6 +123,7 @@ impl Shell {
                     .gap(px(2.))
                     .child(self.add_button(cx))
                     .child(div().flex_1())
+                    .children(self.memory_chip(cx))
                     .child(self.model_chip(cx))
                     .children(self.dictate_button(cx))
                     .child(div().w(px(4.)))
@@ -194,6 +197,107 @@ impl Shell {
                     ),
             )
             .when(open, |slot| slot.child(self.over_end(self.models(cx))))
+    }
+
+    /// Stands beside the model while a local one takes memory, whichever the chat uses.
+    fn memory_chip(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let look = theme(cx).clone();
+        let (now, words) = self.in_memory(cx)?;
+        let open = self.open == Some(Open::Memory);
+        let (hover, pressed, focus) = (look.hover, look.pressed, look.accent_ink);
+        let color = if now.loading { look.text_3 } else { look.ok };
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .child(
+                    div()
+                        .id("memory")
+                        .role(Role::Button)
+                        .named(words.clone())
+                        .tab_index(0)
+                        .size(look.space(30.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(look.round(8.))
+                        .cursor_pointer()
+                        .when(open, |chip| chip.bg(hover))
+                        .hover(move |style| style.bg(hover))
+                        .active(move |style| style.bg(pressed))
+                        .focus_visible(move |style| style.border_1().border_color(focus))
+                        .child(icon_at("memory-stick", px(16.), color))
+                        .when(!open, |chip| chip.tooltip(tip(words)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle(Open::Memory, window, cx);
+                        })),
+                )
+                .when(open, |slot| {
+                    slot.child(self.over_end(self.memory_card(&now, cx)))
+                }),
+        )
+    }
+
+    /// The local model that takes memory, and what is said about it.
+    pub(super) fn in_memory(&self, cx: &App) -> Option<(InMemory, String)> {
+        let known = self.settings.read(cx).known();
+        let now = known.in_memory.clone()?;
+        let words = say::in_memory(&known.model_name(DEFAULT_PROVIDER_ID, &now.model), &now);
+        Some((now, words))
+    }
+
+    /// Which model it is, how much it takes, and the way to get the memory back.
+    fn memory_card(&self, now: &InMemory, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = theme(cx).clone();
+        let known = self.settings.read(cx).known();
+        let name = known.model_name(DEFAULT_PROVIDER_ID, &now.model);
+        let state = match now.bytes {
+            _ if now.loading => tr!("Loading into RAM").to_owned(),
+            Some(bytes) => tr!("Loaded, uses {amount} of RAM", amount = size(bytes)),
+            None => tr!("Loaded in RAM").to_owned(),
+        };
+        let (act, job) = if now.loading {
+            (tr!("Stop"), Job::LeaveModel)
+        } else {
+            (tr!("Unload"), Job::StopModel)
+        };
+        let body = div()
+            .id("memory card")
+            .w(px(300.))
+            .pl(px(14.))
+            .pr(px(10.))
+            .py(look.space(10.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(relative(1.4))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(look.size(13.5))
+                            .text_color(look.text)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_size(look.size(12.))
+                            .text_color(look.text_3)
+                            .child(state),
+                    ),
+            )
+            .child(
+                button("unload", act, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    this.dismiss(cx);
+                    this.pass(Order::Job(job.clone()), cx);
+                    this.settle(cx);
+                })),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss(cx)));
+        floating("memory-open", body, cx)
     }
 
     /// What the agent may do, which holds for every message.

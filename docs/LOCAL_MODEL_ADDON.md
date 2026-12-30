@@ -37,6 +37,25 @@ it is missing.
 Installing does not start the model. The runtime starts only when you choose the
 local model and approve it.
 
+## While a model is loaded
+
+A loaded model takes gigabytes of RAM, whichever model a chat uses.
+
+- A memory icon stands beside the name of the model at the message box, from the moment
+  the model begins to load until it is unloaded. It says which model it is and how much
+  RAM it uses now. Press it to unload the model.
+- The status bar shows the same number, when it is on.
+- `argentum chat` shows it at the bottom, such as `5.2 GB in RAM`.
+
+Closing Argentum always unloads the model. This holds for closing the window, for leaving
+the terminal, and when Argentum crashes or is ended in the Task Manager: Windows then ends
+the process of the model together with Argentum.
+
+Ollama, LM Studio and a llama-server of your own are other programs. Argentum uses them,
+but neither loads nor unloads what they hold.
+
+## Without the add-on
+
 If llama.cpp is selected and the add-on is not installed, Argentum says "the local
 model add-on is not installed" and points you to Settings.
 

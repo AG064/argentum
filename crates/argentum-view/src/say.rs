@@ -23,7 +23,7 @@ use argentum_domain::{
     UsageWindow, UsageWindowKind,
 };
 
-use crate::settings::Place;
+use crate::{jobs::InMemory, market::size, settings::Place};
 
 /// A text of the window in the language of its owner.
 ///
@@ -238,6 +238,19 @@ pub fn provider(profile: &ProviderProfile) -> String {
         ProviderKind::LocalLlamaCpp if cfg!(target_os = "android") => tr!("This phone").to_owned(),
         ProviderKind::LocalLlamaCpp => tr!("This computer").to_owned(),
         _ => profile.label.clone(),
+    }
+}
+
+/// What the mark of a loaded local model says: which one, and how much RAM it uses.
+pub fn in_memory(name: &str, now: &InMemory) -> String {
+    match now.bytes {
+        _ if now.loading => tr!("{name} is loading into RAM", name),
+        Some(bytes) => tr!(
+            "{name} is loaded and uses {amount} of RAM",
+            name,
+            amount = size(bytes)
+        ),
+        None => tr!("{name} is loaded in RAM", name),
     }
 }
 

@@ -3,7 +3,12 @@
 
 //! The message box: one button that talks, sends or stops, and the model beside it.
 
-use argentum_view::{desk::Order, domain::AppCommand, jobs::Job, voice::Ear};
+use argentum_view::{
+    desk::{News, Order},
+    domain::AppCommand,
+    jobs::{InMemory, Job, Report},
+    voice::Ear,
+};
 
 use super::*;
 use crate::shell::Open;
@@ -100,6 +105,46 @@ fn a_late_press_neither_listens_nor_stops() {
     desk.cx.advance_clock(Duration::from_millis(600));
     desk.click("Talk");
     assert!(desk.listens());
+}
+
+#[test]
+fn a_local_model_in_memory_is_seen_and_unloaded_at_the_message_box() {
+    let mut desk = Desk::new();
+    desk.shell(|shell, _, cx| shell.show_session(1, cx));
+    let name = "Qwen3-Coder-Next-UD-Q2_K_XL";
+    let words = format!("{name} is loaded and uses 24.1 GB of RAM");
+    // The chat uses another model, and the status bar is off.
+    assert!(desk.spot(&words).is_some());
+    assert!(desk.spot("24.1 GB in RAM").is_none());
+    desk.click(&words);
+    assert_eq!(desk.shell(|shell, _, _| shell.open), Some(Open::Memory));
+    desk.sent();
+    desk.click("Unload");
+    let sent = desk.sent();
+    assert!(
+        sent.iter()
+            .any(|order| matches!(order, Order::Job(Job::StopModel))),
+        "{sent:?}"
+    );
+    desk.arrive();
+    assert!(desk.spot(&words).is_none());
+    assert_eq!(desk.shell(|shell, _, _| shell.open), None);
+
+    let loads = Report::InMemory(Some(InMemory {
+        model: format!("{name}.gguf"),
+        loading: true,
+        bytes: None,
+    }));
+    desk.shell(|shell, _, cx| shell.hear(vec![News::Report(loads)], cx));
+    desk.click(&format!("{name} is loading into RAM"));
+    desk.sent();
+    desk.click("Stop");
+    let sent = desk.sent();
+    assert!(
+        sent.iter()
+            .any(|order| matches!(order, Order::Job(Job::LeaveModel))),
+        "{sent:?}"
+    );
 }
 
 #[test]

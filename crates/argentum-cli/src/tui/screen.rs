@@ -66,6 +66,23 @@ fn status_row(state: &TuiState) -> Option<Row> {
     Some(Row::toned(state.status.clone(), Tone::Muted))
 }
 
+/// A local model that takes memory: `5.2 GB in RAM`. Another one than the model that
+/// answers is named.
+fn in_ram(now: &argentum_view::jobs::InMemory, answers: bool) -> String {
+    let short = argentum_domain::model_names::short_model_name(&now.model, false);
+    let name = short.unwrap_or_else(|| now.model.trim_end_matches(".gguf").to_owned());
+    let what = match now.bytes {
+        _ if now.loading => "loading into RAM".to_owned(),
+        Some(bytes) => format!("{} in RAM", argentum_view::market::size(bytes)),
+        None => "in RAM".to_owned(),
+    };
+    if answers {
+        what
+    } else {
+        format!("{name} {what}")
+    }
+}
+
 fn footer_row(state: &TuiState, hint: &str, columns: usize) -> Row {
     let model = if !state.model_name.is_empty() {
         state.model_name.as_str()
@@ -90,6 +107,15 @@ fn footer_row(state: &TuiState, hint: &str, columns: usize) -> Row {
     if state.plans_first() {
         left.push(" \u{00b7} ", Tone::Faint);
         left.push("plan first", Tone::Muted);
+    }
+    if let Some(now) = &state.in_memory {
+        let long = in_ram(now, state.model == now.model);
+        let short = in_ram(now, true);
+        let fits = |text: &String| cells(&left.text) + 3 + cells(text) < columns;
+        if let Some(text) = [long, short].into_iter().find(fits) {
+            left.push(" \u{00b7} ", Tone::Faint);
+            left.push(&text, Tone::Strong);
+        }
     }
     if let Some((session, used, usable)) = state.context_use {
         if Some(session) == state.active_session_id && usable > 0 {

@@ -45,7 +45,7 @@ use argentum_domain::{
 use crate::{
     access::Mode,
     desk::{News, Order, Provider},
-    jobs::{Devices, Engine, Job, Pairing, Report, SignIn, Speed, Start, Update},
+    jobs::{Devices, Engine, InMemory, Job, Pairing, Report, SignIn, Speed, Start, Update},
     settings::{find, look_change, Book, By, Place, Value, SETTINGS},
     takes::Takes,
     voice::OwnVoice,
@@ -161,6 +161,8 @@ pub struct Known {
     pub engine: Engine,
     /// Whether it was read what of the engine is here.
     pub(crate) engine_read: bool,
+    /// The local model that takes memory now, whatever model a chat uses.
+    pub in_memory: Option<InMemory>,
     pub start: Start,
     pub speed: Speed,
     pub token: bool,
@@ -605,6 +607,12 @@ impl Known {
                     known.speed = Speed::Unknown;
                 }
                 put(&mut known.engine, engine.clone()) || first
+            }),
+            Report::InMemory(now) => self.shown(|known| {
+                if now.is_none() {
+                    known.engine.running = None;
+                }
+                put(&mut known.in_memory, now.clone())
             }),
             Report::Start(start) => self.shown(|known| put(&mut known.start, start.clone())),
             Report::Speed(speed) => self.shown(|known| put(&mut known.speed, speed.clone())),
