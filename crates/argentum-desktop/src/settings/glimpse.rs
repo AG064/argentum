@@ -89,15 +89,6 @@ impl Glimpse {
 
     fn side(&self) -> impl IntoElement {
         let look = &self.look;
-        let entry = |icon: &'static str, label: &'static str| {
-            div()
-                .px(px(6.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(icon_at(icon, px(13.), look.text_3))
-                .child(self.text(11.5, look.text_2).child(label))
-        };
         div()
             .flex_none()
             .w(relative(0.29))
@@ -126,47 +117,57 @@ impl Glimpse {
                         self.text(12., look.text)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tr!("Argentum")),
-                    ),
+                    )
+                    .child(icon_at("chevron-down", px(11.), look.text_3)),
             )
             .child(
                 div()
-                    .h(px(34.))
-                    .px(px(8.))
+                    .px(px(6.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(look.round(8.))
-                    .bg(look.surface)
-                    .border_1()
-                    .border_color(look.line)
-                    .child(icon_at("folder", px(13.), look.text_3))
-                    .child(match &self.folder {
-                        Some(name) => shows(
-                            format!("folder {name}"),
-                            self.text(11.5, look.text)
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(name.clone()),
-                        ),
-                        None => blank(62., look).into_any_element(),
-                    }),
+                    .child(icon_at("square-pen", px(13.), look.text_3))
+                    .child(self.text(11.5, look.text_2).child(tr!("New chat"))),
             )
-            .child(entry("square-pen", tr!("New chat")))
-            .child(entry("search", tr!("Search")))
-            .child(entry("boxes", tr!("Marketplace")))
-            .when(self.chats, |side| {
-                side.child(
-                    div()
-                        .pt(px(6.))
-                        .px(px(6.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.))
-                        .child(self.text(10.5, look.text_3).child(tr!("Today")))
-                        .children([88., 66., 104., 74.].map(|width| blank(width, look))),
-                )
-            })
+            .when(self.chats, |side| side.child(self.list()))
+    }
+
+    /// The chats under their folder. The open one flows into the page.
+    fn list(&self) -> impl IntoElement {
+        let look = &self.look;
+        let folder = div()
+            .pt(px(4.))
+            .pb(px(5.))
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(icon_at("folder", px(13.), look.text_3))
+            .child(match &self.folder {
+                Some(name) => shows(
+                    format!("folder {name}"),
+                    self.text(11.5, look.text)
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name.clone()),
+                ),
+                None => blank(62., look).into_any_element(),
+            });
+        let rows = [88., 66., 104., 74.].into_iter().enumerate();
+        div().child(folder).children(rows.map(|(ix, width)| {
+            div()
+                .h(px(24.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .rounded_l(look.round(7.))
+                .when(ix == 0, |row| match look.apart() {
+                    true => row.rounded_r(look.round(7.)).bg(look.pressed),
+                    false => row.mr(px(-10.)).bg(look.sheet()),
+                })
+                .child(blank(width, look))
+        }))
     }
 
     /// What it did by itself, as the chat shows it.
@@ -306,7 +307,7 @@ impl Glimpse {
             )
     }
 
-    /// The box, and under it what the next message is sent with.
+    /// The box, and under it what holds for the whole chat.
     fn message_box(&self, cx: &gpui::App) -> impl IntoElement {
         let look = &self.look;
         let part = |icon: &'static str, chosen: Option<SharedString>, width: f32| {
@@ -374,7 +375,9 @@ impl Glimpse {
                     .px(px(13.))
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(px(12.))
+                    .child(part("folder", self.folder.clone(), 46.))
+                    .child(div().flex_1())
                     .child(part("shield-check", mode, 46.))
                     .when(self.ring, |under| under.child(ring(0.24, px(13.), cx))),
             )

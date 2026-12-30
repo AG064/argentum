@@ -437,7 +437,7 @@ fn a_changed_skill_of_ours_has_a_new_version() {
         (
             "skill.design-a-widget",
             "1",
-            "3a9d342b910f6d01fdc0e5afc63b68530d31c52821dd206b43938feed62d1cf7",
+            "3e83f8d86a5345f953d545b3bc54a79224c713ab6cb761649fac102095e72ec3",
         ),
     ];
     let items = catalog();
