@@ -100,6 +100,20 @@ fn the_time_of_a_run_is_never_counted_twice() {
 }
 
 #[test]
+fn what_a_model_holds_is_named_as_people_know_it() {
+    for (tokens, shown) in [
+        (128_000, "128k context"),
+        (131_072, "128k context"),
+        (65_536, "64k context"),
+        (200_000, "200k context"),
+        (1_000_000, "1M context"),
+        (1_048_576, "1M context"),
+    ] {
+        assert_eq!(holds(tokens), shown);
+    }
+}
+
+#[test]
 fn numbers_are_short() {
     let tokens = [
         812, 1_000, 7_449, 9_990, 128_400, 999_600, 1_240_000, 12_000_000,

@@ -7,6 +7,7 @@ use argentum_view::{
     domain::AppCommand,
     forms::Form,
     jobs::{Job, Pairing, Update},
+    say,
     settings::{By, Place},
 };
 use serde_json::json;
@@ -30,7 +31,7 @@ impl Phone {
         paper.open("set-up", tr!("Set up again"), "", Self::set_up_again);
         paper.section("");
         let changes = self.book.changes().len();
-        self.way(paper, Place::Changes, some_number(changes));
+        self.way(paper, Place::Changes, say::holds(Place::Changes, changes));
         self.way(paper, Place::Diagnostics, "");
         paper.section("");
         self.link(
@@ -301,7 +302,7 @@ impl Phone {
                             phone.open_form(Form::Pair);
                         },
                     )
-                    .icon("keyboard");
+                    .icon("pencil");
             }
         }
         self.group(paper, Place::Devices, "");
@@ -334,14 +335,5 @@ impl Phone {
             },
         );
         self.leave_with(Self::stop_waiting);
-    }
-}
-
-/// A number that is only worth saying when there is something.
-pub(super) fn some_number(count: usize) -> String {
-    if count == 0 {
-        String::new()
-    } else {
-        count.to_string()
     }
 }

@@ -7,7 +7,7 @@ use argentum_view::{
     access::{Access, Area, Mode, TOOLS},
     approvals::{Allowed, Filter, Kind, Line, ago, groups},
     domain::AuditId,
-    say::Said,
+    say::{self, Said},
     settings::Place,
 };
 use gpui::{
@@ -584,7 +584,7 @@ impl Settings {
                             div()
                                 .text_size(look.size(12.5))
                                 .text_color(look.text_3)
-                                .child(count.to_string()),
+                                .child(say::holds(Place::Approvals, count)),
                         ),
                     )
                     .child(self.quiet(
@@ -678,7 +678,7 @@ impl Settings {
                             div()
                                 .text_size(look.size(12.5))
                                 .text_color(look.text_3)
-                                .child(all.len().to_string()),
+                                .child(say::holds(Place::Approvals, all.len())),
                         )
                         .child(icon_at(
                             if open {

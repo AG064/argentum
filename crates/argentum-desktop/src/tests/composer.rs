@@ -127,7 +127,7 @@ fn the_model_that_is_shown_is_the_one_the_menu_changes() {
     desk.shell(|shell, _, cx| {
         let settings = shell.settings().clone();
         settings.update(cx, |settings, cx| {
-            settings.plan_with(Some(("anthropic", "claude-sonnet")), cx);
+            settings.plan_with(Some(("anthropic", "claude-sonnet-5-6")), cx);
         });
     });
     desk.arrive();
@@ -143,12 +143,12 @@ fn the_model_that_is_shown_is_the_one_the_menu_changes() {
     desk.click("Claude Opus 5.6");
     assert_eq!(
         desk.picked(),
-        (Vec::new(), vec![Some("claude-opus".to_owned())])
+        (Vec::new(), vec![Some("claude-opus-5-6".to_owned())])
     );
     // The chat's own model makes the plans again.
     desk.shell(|shell, window, cx| shell.show_open(Open::Models, window, cx));
     desk.arrive();
-    desk.click(own);
+    desk.click("DeepSeek V4.1 Flash");
     assert_eq!(desk.picked(), (Vec::new(), vec![None]));
     desk.arrive();
     // Without one for plans, a choice is for the chat.

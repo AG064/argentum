@@ -335,6 +335,8 @@ pub struct Desk {
     live: HashMap<RunId, Live>,
     /// A run came to its end, and nobody asked yet.
     ended: bool,
+    /// How the last run ended that belongs to a chat.
+    last_end: Option<(SessionId, Outcome)>,
     /// Runs with a hole in what was seen of them.
     holes: HashSet<RunId>,
     /// Runs other surfaces started, before their number is known.
@@ -524,6 +526,27 @@ impl Desk {
     /// Whether a run works anywhere in this project.
     pub fn is_working(&self) -> bool {
         !self.live.is_empty()
+    }
+
+    /// How many chats work, and one of them: the one that waits for an answer first, then
+    /// the open one.
+    pub fn busy(&self) -> Option<(usize, Option<&Row>, State)> {
+        let mut chats: Vec<_> = self.live.values().map(|live| live.chat).collect();
+        chats.sort_unstable();
+        chats.dedup();
+        let first = |chat: &&Option<SessionId>| {
+            let state = chat.map_or(State::Live, |chat| self.state(chat));
+            (state != State::NeedsYou, **chat != self.open)
+        };
+        let chat = *chats.iter().min_by_key(first)?;
+        let state = chat.map_or(State::Live, |chat| self.state(chat));
+        Some((chats.len(), chat.and_then(|chat| self.row(chat)), state))
+    }
+
+    /// The chat whose run ended last, how it did, and whether the agent asks something now.
+    pub fn last_end(&self) -> Option<(&Row, Outcome, bool)> {
+        let (chat, outcome) = self.last_end?;
+        Some((self.row(chat)?, outcome, self.questions.contains_key(&chat)))
     }
 
     pub fn row(&self, chat: SessionId) -> Option<&Row> {
@@ -1510,6 +1533,7 @@ impl Desk {
         self.out.push(Order::App(AppCommand::LoadProviderUsage));
         self.widgets_after_run();
         let Some(chat) = chat else { return };
+        self.last_end = Some((chat, outcome));
         if self.open == Some(chat) {
             // Files, Git and what was recorded may all be other now.
             self.want_side();

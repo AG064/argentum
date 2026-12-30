@@ -510,6 +510,18 @@ pub fn total(used: &[SessionModelUsage], prices: Option<&UsageSettings>) -> Tota
     total
 }
 
+/// What a model can hold: "128k context". Such sizes are often counted in steps of 1024, and
+/// 131072 is known as 128k. 128000 is a round number both ways, and it is 128k too.
+pub fn holds(tokens: u64) -> String {
+    let size = match tokens {
+        _ if tokens.is_multiple_of(1_000) => short(tokens),
+        1.. if tokens.is_multiple_of(1 << 20) => format!("{}M", tokens >> 20),
+        1.. if tokens.is_multiple_of(1 << 10) => format!("{}k", tokens >> 10),
+        _ => short(tokens),
+    };
+    tr!("{size} context", size)
+}
+
 /// A number of tokens at a glance: 812, 7.4k, 128k, 1.2M.
 pub fn short(tokens: u64) -> String {
     let tenths = |unit: u64| {

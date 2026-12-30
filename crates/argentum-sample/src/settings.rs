@@ -62,7 +62,7 @@ const SHARES: [(&str, u64); 4] = [
     ("deepseek-flash", 58),
     (RUNS, 24),
     ("deepseek-pro", 14),
-    ("claude-opus", 4),
+    ("claude-opus-5-6", 4),
 ];
 
 pub struct Kept {
@@ -271,7 +271,7 @@ impl Kept {
                 prices: vec![
                     price("deepseek-flash", 70_000, 7_000, 280_000),
                     price("deepseek-pro", 270_000, 27_000, 1_100_000),
-                    price("claude-opus", 5_000_000, 500_000, 25_000_000),
+                    price("claude-opus-5-6", 5_000_000, 500_000, 25_000_000),
                 ],
                 ..UsageSettings::default()
             },
@@ -384,11 +384,11 @@ impl Kept {
         profiles.push(added);
     }
 
-    /// The model files of this computer and their names.
+    /// The model files of this computer and their names. A phone runs no models itself.
     pub fn here(&self) -> Vec<(String, String)> {
         let models = self.engine.models.iter();
         models
-            .filter(|_| self.engine.version.is_some())
+            .filter(|_| self.engine.version.is_some() && !cfg!(target_os = "android"))
             .map(|model| {
                 let name = model.name.trim_end_matches(".gguf").to_owned();
                 (model.name.clone(), name)

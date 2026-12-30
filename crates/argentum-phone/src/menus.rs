@@ -11,7 +11,7 @@ use argentum_view::{
     find::{Around, Deed as Does, Go, Row as Hit},
     jobs::Job,
     market::Kind,
-    panel::short,
+    panel::holds,
     say,
     settings::{Place, find},
     turn::Step,
@@ -91,20 +91,20 @@ impl Phone {
                 paper.trouble(why);
             }
             for model in models {
-                let note = match model.window {
-                    _ if model.free => tr!("Free").to_owned(),
-                    Some(window) => short(window),
-                    None => String::new(),
-                };
+                let free = model.free.then(|| tr!("Free").to_owned());
+                let facts = free.into_iter().chain(model.window.map(holds));
+                let facts = facts.collect::<Vec<_>>().join(", ");
+                let name = self.desk.short_name(&provider.id, &model.id, false);
                 let mark = self.desk.maker(&provider.id, &model.id);
                 let (profile, id) = (provider.id.clone(), model.id.clone());
                 paper
                     .open(
                         format!("{}/{}", provider.id, model.id),
-                        model.name,
-                        note,
+                        name,
+                        "",
                         move |phone| phone.choose_model(&profile, &id),
                     )
+                    .note(facts)
                     .mark(mark.map_or("", |maker| maker.mark()))
                     .icon("server")
                     .chosen(model.picked);
@@ -386,7 +386,7 @@ impl Phone {
     /// Writes the chat into the app's own folder. The screen then offers to share it.
     fn export(&mut self, chat: SessionId) {
         let name = self.desk.file_name(chat);
-        let folder = std::env::temp_dir().join("shared");
+        let folder = self.system.exports.clone();
         if let Err(why) = std::fs::create_dir_all(&folder) {
             return self.say(why.to_string());
         }
@@ -561,7 +561,7 @@ impl Phone {
                 paper
                     .section("")
                     .words(line.unwrap_or_default())
-                    .icon("quote")
+                    .icon("text-quote")
                     .press(
                         "drop",
                         tr!("Ask about the whole chat"),

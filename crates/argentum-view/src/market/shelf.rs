@@ -631,6 +631,25 @@ impl Shelf {
             .collect()
     }
 
+    /// From which version to which an update goes. A version that is only a commit says nothing
+    /// to a reader, so then it is a newer one.
+    pub fn update_note(&self, id: &str) -> String {
+        let Some((old, new)) = self
+            .have(id)
+            .and_then(|have| Some((&have.version, &have.update.as_ref()?.version)))
+        else {
+            return String::new();
+        };
+        let commit = |version: &str| {
+            version.len() >= 7 && version.bytes().all(|byte| byte.is_ascii_hexdigit())
+        };
+        if commit(new) {
+            tr!("Newer version").to_owned()
+        } else {
+            tr!("{old} to {new}", old, new)
+        }
+    }
+
     /// What an update changes in what an item can reach.
     pub fn update_review(&self, id: &str) -> Option<Review> {
         let have = self.have(id)?;

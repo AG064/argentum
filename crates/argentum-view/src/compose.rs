@@ -42,6 +42,8 @@ pub struct Seen {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Raw {
     File(PathBuf),
+    /// A copy that was made only to be read here. It goes after that, with its folder.
+    Copy(PathBuf),
     /// A picture that was copied somewhere, as it is stored in a file.
     Picture(Arc<Vec<u8>>),
 }
@@ -49,7 +51,7 @@ pub enum Raw {
 impl Raw {
     pub fn name(&self) -> String {
         match self {
-            Self::File(path) => path
+            Self::File(path) | Self::Copy(path) => path
                 .file_name()
                 .map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned()),
             Self::Picture(_) => "picture.png".into(),

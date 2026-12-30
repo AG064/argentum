@@ -242,10 +242,16 @@ impl Shell {
                 .child(
                     div()
                         .pb(look.space(6.))
+                        .flex()
+                        .justify_between()
                         .text_size(look.size(12.5))
-                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(look.text_2)
-                        .child(tr!("Messages")),
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(tr!("Messages")),
+                        )
+                        .child(super::panel::unit(tr!("Tokens each takes"), look)),
                 )
                 .children(rows)
                 .when(hidden > 0, |list| {

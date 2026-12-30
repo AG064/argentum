@@ -18,7 +18,7 @@ use argentum_view::{
 
 use crate::{
     Layer, Phone, look, name_of,
-    page::{Column, Last, Paper, Row, Share, Tone},
+    page::{Column, Count, Last, Paper, Row, Share, Tone},
     words::{Piece, code_piece},
 };
 
@@ -54,16 +54,6 @@ const fn color_in(part: Part) -> &'static str {
 fn thousandths(part: u64, whole: u64) -> u32 {
     let part = part.saturating_mul(1000) / whole.max(1);
     u32::try_from(part.min(1000)).unwrap_or(1000)
-}
-
-/// How many lines a change added and took away.
-fn counts(added: u32, removed: u32) -> String {
-    match (added, removed) {
-        (0, 0) => String::new(),
-        (added, 0) => format!("+{added}"),
-        (0, removed) => format!("-{removed}"),
-        (added, removed) => format!("+{added} -{removed}"),
-    }
 }
 
 /// The question whether files go back to what they were: its title, the yes and the no.
@@ -263,11 +253,11 @@ impl Phone {
             FileChangeKind::Modified => "",
         };
         let opens = file.clone();
-        let shown = counts(file.added, file.removed);
-        file_row(paper, &group, &file.path, shown, move |phone, group| {
+        file_row(paper, &group, &file.path, move |phone, group| {
             phone.unfold(group);
             phone.desk.want_changed(&opens);
         })
+        .lines((file.added, file.removed))
         .state(word)
         .folds(open);
         if !open {
@@ -425,15 +415,9 @@ impl Phone {
                 }
                 for path in &found.files {
                     let opens = path.clone();
-                    file_row(
-                        paper,
-                        &format!("file {path}"),
-                        path,
-                        String::new(),
-                        move |phone, _| {
-                            phone.view_file(&opens);
-                        },
-                    );
+                    file_row(paper, &format!("file {path}"), path, move |phone, _| {
+                        phone.view_file(&opens);
+                    });
                 }
                 if found.more {
                     paper.words(tr!("More files match")).tone("quiet");
@@ -550,10 +534,12 @@ impl Phone {
         let figure = Row::Figure {
             value: format!("{}%", filled.percent()),
         };
-        paper.row("context", tr!("Context"), figure).note(words);
+        paper
+            .row("context", tr!("Context used"), figure)
+            .note(words);
         let parts = filled.parts.iter().map(|(part, tokens)| Share {
             label: part.label().to_owned(),
-            shown: short(*tokens),
+            shown: tr!("{amount} tokens", amount = short(*tokens)),
             part: thousandths(*tokens, filled.window),
             color: color_in(*part),
         });
@@ -580,7 +566,9 @@ impl Phone {
         let all = self.desk.sizes();
         let read = all.iter().filter(|one| !one.left_out).count();
         let shows = if layer.is_open("messages") { read } else { FEW };
-        paper.section(tr!("Messages"));
+        paper
+            .section(tr!("Messages"))
+            .counts(tr!("Tokens each takes"));
         for (_, one) in all
             .iter()
             .enumerate()
@@ -638,35 +626,43 @@ impl Phone {
         let columns = bars.iter().enumerate().map(|(ix, one)| {
             let who = match one.purpose() {
                 Some(purpose) => purpose.to_owned(),
-                None => self.desk.name(&profile, &one.model),
+                None => self.desk.short_name(&profile, &one.model, false),
             };
             let mut facts = vec![
-                format!("{} {}", tr!("New"), short(one.new)),
-                format!("{} {}", tr!("From cache"), short(one.cached)),
-                format!("{} {}", tr!("Written"), short(one.written)),
+                tr!("{amount} new", amount = short(one.new)),
+                tr!("{amount} from cache", amount = short(one.cached)),
+                tr!("{amount} written", amount = short(one.written)),
             ];
             facts.extend(one.ms.map(time));
             facts.extend(one.speed().map(|speed| tr!("{speed} tokens/s", speed)));
+            let title = tr!(
+                "Request {at} of {count}, {who}",
+                at = ix + 1,
+                count = bars.len(),
+                who
+            );
             let cached = (one.cached_height * 1000.) as u32;
             Column {
-                label: tr!(
-                    "{at} of {count}, {who}",
-                    at = ix + 1,
-                    count = bars.len(),
-                    who
-                ),
-                about: facts.join(", "),
+                label: (ix + 1).to_string(),
+                about: format!("{title}\n{}", facts.join(", ")),
                 height: ((one.new_height * 1000.) as u32)
                     .saturating_add(cached)
                     .min(1000),
                 second: cached,
             }
         });
+        let most = bars.iter().map(|one| one.new.saturating_add(one.cached));
         let row = Row::Chart {
             columns: columns.collect(),
+            top: short(most.max().unwrap_or(0)),
+            names: vec![tr!(in "tokens", "New"), tr!("From cache")],
+            at: Some(bars.len() - 1),
             line: false,
         };
-        paper.section(tr!("Requests")).row("requests", "", row);
+        paper
+            .section(tr!("Requests"))
+            .counts(tr!("Tokens sent with each"))
+            .row("requests", "", row);
     }
 
     fn used_here(&self, paper: &mut Paper) {
@@ -676,27 +672,42 @@ impl Phone {
         if all.tokens == 0 {
             return;
         }
-        paper.section(tr!("This chat"));
-        paper.fact(tr!("Tokens"), short(all.tokens));
-        if let Some(cost) = all.cost {
+        let mut counts = vec![Count {
+            label: tr!("Tokens"),
+            value: short(all.tokens),
+            note: tr!("read and written"),
+        }];
+        counts.extend(all.cost.map(|cost| {
             let currency = settings.map_or("$", |settings| settings.currency.as_str());
-            let cost = say::cost(currency, cost);
-            paper.fact(
-                tr!("Cost"),
-                if all.partly {
-                    tr!("{cost} or more", cost)
+            Count {
+                label: tr!("Cost"),
+                value: say::cost(currency, cost),
+                note: if all.partly {
+                    tr!("or more")
                 } else {
-                    cost
+                    tr!("so far")
                 },
-            );
-        }
-        paper.fact(tr!("From cache"), format!("{}%", all.cached));
+            }
+        }));
+        counts.push(Count {
+            label: tr!("From cache"),
+            value: format!("{}%", all.cached),
+            note: tr!("of what was read"),
+        });
+        paper
+            .section(tr!("This chat"))
+            .row("used here", "", Row::Counts { all: counts });
         if used.len() > 1 {
             let profile = self.desk.profile().map(|profile| profile.id.clone());
             let profile = profile.unwrap_or_default();
             for one in used.iter().filter(|one| one.total_tokens > 0) {
-                let name = self.desk.name(&profile, &one.model);
-                paper.fact(name, short(one.total_tokens));
+                let name = self.desk.short_name(&profile, &one.model, false);
+                let amount = tr!("{amount} tokens", amount = short(one.total_tokens));
+                let maker = self.desk.maker(&profile, &one.model);
+                paper
+                    .fact(name, amount)
+                    .mark(maker.map_or("", |maker| maker.mark()))
+                    .icon("server");
             }
         }
     }
@@ -842,12 +853,11 @@ fn file_row<'a>(
     paper: &'a mut Paper,
     id: &str,
     path: &str,
-    shown: String,
     deed: impl Fn(&mut Phone, &str) + 'static,
 ) -> Last<'a> {
     let group = id.to_owned();
     paper
-        .open(id, name_of(path), shown, move |phone| deed(phone, &group))
+        .open(id, name_of(path), "", move |phone| deed(phone, &group))
         .note(folder_of(path))
 }
 

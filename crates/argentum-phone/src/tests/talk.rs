@@ -66,6 +66,94 @@ fn a_command_waits_for_a_yes_that_was_meant_for_it() {
 }
 
 #[test]
+fn an_answer_says_how_long_it_counts_and_the_first_is_for_once() {
+    let rig = asking();
+    let ask = rig.part("ask");
+    let answers = ask["answers"].as_array().expect("answers");
+    let all: Vec<_> = answers
+        .iter()
+        .map(|one| {
+            let word = |name: &str| one[name].as_str().unwrap_or_default().to_owned();
+            assert!(!word("covers").is_empty(), "{one}");
+            (
+                word("how"),
+                word("time"),
+                word("label"),
+                one["wide"] == true,
+            )
+        })
+        .collect();
+    let all: Vec<_> = all
+        .iter()
+        .map(|(how, time, label, wide)| (how.as_str(), time.as_str(), label.as_str(), *wide))
+        .collect();
+    assert_eq!(
+        all,
+        [
+            ("once", "Once", "Allow once", false),
+            ("wider:0", "This run", "Allow in this run", true),
+            ("wider:1", "This chat", "Allow in this chat", true),
+            ("always", "Always", "Always allow", false),
+        ]
+    );
+    assert_eq!(ask["project"], "argentum");
+}
+
+#[test]
+fn the_notification_follows_the_work() {
+    let mut rig = asking();
+    let works = rig.part("works");
+    assert_eq!(
+        (&works["live"], &works["asks"]),
+        (&json!(true), &json!(true)),
+        "{works}"
+    );
+    assert_eq!(works["text"], "Needs you");
+    assert!(
+        works["title"]
+            .as_str()
+            .is_some_and(|title| !title.is_empty())
+    );
+    std::thread::sleep(SETTLES);
+    let id = rig.part("ask")["id"].clone();
+    rig.act(json!({ "do": "answer", "id": id, "how": "once" }));
+    let over = rig.part("works");
+    assert_eq!(
+        (&over["live"], &over["asks"]),
+        (&json!(false), &json!(false)),
+        "{over}"
+    );
+    assert_eq!(over["text"], "Done");
+    assert_eq!(over["title"], works["title"]);
+}
+
+#[test]
+fn nothing_works_before_the_first_message() {
+    assert!(Rig::new().part("works").is_null());
+}
+
+#[test]
+fn the_microphone_closes_when_the_app_is_left() {
+    let mut rig = Rig::new();
+    rig.act(json!({ "do": "show", "what": "new" }));
+    for (starts, open) in [("dictate", "dictates"), ("talk", "talks")] {
+        rig.act(json!({ "do": starts }));
+        let shown = rig.part("box");
+        assert!(
+            shown[open] != json!(false) && !shown[open].is_null(),
+            "{starts}: {shown:#}"
+        );
+        rig.act(json!({ "do": "front", "is": false }));
+        let shown = rig.part("box");
+        assert!(
+            shown[open] == json!(false) || shown[open].is_null(),
+            "{starts}: {shown:#}"
+        );
+        rig.act(json!({ "do": "front", "is": true }));
+    }
+}
+
+#[test]
 fn a_no_runs_nothing() {
     let mut rig = asking();
     std::thread::sleep(SETTLES);
@@ -120,4 +208,44 @@ fn an_answer_can_be_copied_and_quoted() {
     assert!(copied["text"].as_str().unwrap().contains("busy_timeout"));
     rig.act(json!({ "do": "quote", "text": "one transaction", "aside": false }));
     assert!(rig.phone.desk.compose.text().contains("one transaction"));
+}
+
+#[test]
+fn folders_of_the_phone_wait_for_android() {
+    let mut rig = Rig::new();
+    rig.act(json!({ "do": "folders", "ever": true }));
+    let asked = rig.part("asks");
+    assert!(asked.to_string().contains("All files access"), "{asked:#}");
+    std::thread::sleep(SETTLES);
+    rig.act(json!({ "do": "say", "id": asked["id"], "yes": true }));
+    assert_eq!(
+        rig.wants().pop().expect("the settings")["kind"],
+        "all-files"
+    );
+
+    rig.act(json!({ "do": "folders", "ever": false }));
+    assert!(rig.part("asks").is_null());
+    assert!(rig.part("toast").to_string().contains("own folder"));
+}
+
+/// The module is on, and Android still has the last word.
+#[test]
+fn phone_use_says_that_android_has_it_off() {
+    let mut rig = Rig::new();
+    let page = |rig: &mut Rig| {
+        rig.act(json!({ "do": "back" }));
+        rig.phone.show_item(argentum_view::market::CONTROL.into());
+        rig.phone.settle();
+        rig.settle();
+        rig.page().to_string()
+    };
+    assert!(page(&mut rig).contains("Phone use"));
+    assert!(!page(&mut rig).contains("settings of Android"));
+    rig.press("page", "main", &json!("press"));
+    let access = rig.part("sheet").to_string();
+    assert!(access.contains("in the apps you allow"), "{access}");
+    rig.press("sheet", "yes", &json!("press"));
+    assert!(page(&mut rig).contains("settings of Android"));
+    rig.act(json!({ "do": "system", "languages": ["en-US"], "speech": true, "control": true }));
+    assert!(!page(&mut rig).contains("settings of Android"));
 }

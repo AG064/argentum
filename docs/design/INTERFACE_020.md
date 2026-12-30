@@ -64,6 +64,22 @@ the calm motion. The themes. The runtime, tools, policy, store and CLI.
 - Longer help is on the help site. The app has one entry for it: General, search
   and F1.
 
+### Numbers
+
+- A number never stands alone. Next to it stand its name, its unit and the time it
+  counts: "Tokens 612k, read and written", "Last 7 days", "31% of limit", "$18.40
+  left", "128k context".
+- Where a list has one unit for all its numbers, the unit stands once, at the right end
+  of its title: "Messages, tokens each takes".
+- The same number looks the same everywhere, on both apps and in the terminal.
+- What has no price says "No price", and a sum without it says so. A model on this
+  computer is "Free".
+- A chart has the value of its highest mark, a legend when it has two colors, and labels
+  only where they fit. What stands under the pointer or the finger is told in a full
+  line above or below it.
+- Models are called by their short names. The full name is a tooltip, and is shown in
+  the list when two would look the same.
+
 ### Look
 
 - Settings that belong together share one raised panel, with thin lines between
@@ -268,6 +284,11 @@ offers two choices before the same button:
 - What: this command, or any command with the same program and first word, such as
   any `cargo test`.
 - Where: this run, this chat, this project, or everywhere.
+
+On a phone the time is chosen first, in one row: "Once", "This run", "This chat",
+"Always". Once is chosen when a question comes. A line under the row says what the
+choice covers, with a warning sign where that is more than this one command, and the
+button repeats the choice: "Allow once", "Allow in this chat".
 
 A standing approval names what it covers, and the runtime checks exactly that. The
 wider form is new in the runtime, so it needs its own record type, tests and a

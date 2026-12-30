@@ -132,7 +132,7 @@ impl Settings {
             self.go(
                 None,
                 tr!("Widgets"),
-                (count > 0).then(|| count.to_string().into()),
+                Some(say::holds(Place::Widgets, count).into()),
                 Place::Widgets,
                 cx,
             )

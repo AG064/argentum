@@ -18,6 +18,8 @@ use argentum_domain::{
     usage_settings::cost_text, widgets::WidgetPlace, ThinkingMode, UsageWindow, UsageWindowKind,
 };
 
+use crate::settings::Place;
+
 /// A text of the window in the language of its owner.
 ///
 /// Where one English word stands for two things, `tr!(in "a list", "Open")` says which.
@@ -234,6 +236,22 @@ pub fn widget_place(place: WidgetPlace) -> &'static str {
         WidgetPlace::StatusBar => tr!("Status bar"),
         WidgetPlace::NewChat => tr!("New chat page"),
         WidgetPlace::Floating => tr!("Over the window"),
+    }
+}
+
+/// How much a page of the settings holds, for the row that opens it: "2 files", "4 saved".
+/// Empty when it holds nothing.
+pub fn holds(place: Place, count: usize) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    match place {
+        Place::Instructions => count!(count, "{n} file", "{n} files"),
+        Place::Checks | Place::Hooks => count!(count, "{n} command", "{n} commands"),
+        Place::Approvals => count!(count, "{n} approval", "{n} approvals"),
+        Place::Sources => count!(count, "{n} address", "{n} addresses"),
+        Place::Changes => count!(count, "{n} change", "{n} changes"),
+        _ => count!(count, "{n} saved", "{n} saved"),
     }
 }
 

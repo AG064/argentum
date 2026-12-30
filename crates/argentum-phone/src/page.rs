@@ -87,13 +87,27 @@ pub struct Swatch {
     pub name: String,
     /// The canvas, the panels, the message box, the text and the accent.
     pub colors: [String; 5],
+    /// Light behind it, in the four corners.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+}
+
+/// A number that says what it counts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Count {
+    pub label: &'static str,
+    pub value: String,
+    /// What of, or which part of it.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub note: &'static str,
 }
 
 /// One bar of a chart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Column {
+    /// What stands under it, where there is room.
     pub label: String,
-    /// What it stands for, in words.
+    /// What it stands for, in words and whole.
     pub about: String,
     /// The height in thousandths of the highest.
     pub height: u32,
@@ -167,6 +181,11 @@ pub enum Row {
         /// It opens rows under itself, and whether they are open.
         #[serde(skip_serializing_if = "Option::is_none")]
         open: Option<bool>,
+        /// Lines a change added and took away.
+        #[serde(skip_serializing_if = "is_none")]
+        added: u32,
+        #[serde(skip_serializing_if = "is_none")]
+        removed: u32,
     },
     /// A line with a button at its end, or several.
     Buttons {
@@ -213,8 +232,21 @@ pub enum Row {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         choices: Vec<String>,
     },
+    /// Some numbers side by side.
+    Counts {
+        all: Vec<Count>,
+    },
     Chart {
         columns: Vec<Column>,
+        /// How much the highest one is.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        top: String,
+        /// What the two colors of a column stand for, from the top.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        names: Vec<&'static str>,
+        /// The column that is looked at until another one is touched.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at: Option<usize>,
         /// A line through the points in place of columns.
         #[serde(skip_serializing_if = "is_false")]
         line: bool,
@@ -272,6 +304,9 @@ pub struct Section {
     /// The project the group counts for.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub only: String,
+    /// What its numbers count, or since when.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub counts: String,
     pub rows: Vec<Line>,
 }
 
@@ -384,6 +419,14 @@ impl Paper {
         }
     }
 
+    /// What the numbers of the last group count, or since when.
+    pub fn counts(&mut self, what: &str) -> &mut Self {
+        if let Some(section) = self.page.sections.last_mut() {
+            what.clone_into(&mut section.counts);
+        }
+        self
+    }
+
     /// The page without the groups that have nothing in them.
     pub fn done(mut self) -> Self {
         self.page
@@ -460,6 +503,8 @@ impl Paper {
             shown: shown.into(),
             chosen: false,
             open: None,
+            added: 0,
+            removed: 0,
         };
         self.acts(id, label, row, move |phone, _| deed(phone))
     }
@@ -616,6 +661,14 @@ impl Last<'_> {
     pub fn chosen(self, is: bool) -> Self {
         if let Row::Open { chosen, .. } = &mut self.line.row {
             *chosen = is;
+        }
+        self
+    }
+
+    /// How many lines a change added and took away.
+    pub fn lines(self, (plus, minus): (u32, u32)) -> Self {
+        if let Row::Open { added, removed, .. } = &mut self.line.row {
+            (*added, *removed) = (plus, minus);
         }
         self
     }

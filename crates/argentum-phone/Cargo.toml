@@ -11,15 +11,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[features]
-# Shows samples in place of a project, for pictures and tests of the screens.
-sample = ["dep:argentum-sample"]
-
 [dependencies]
 argentum-host.workspace = true
 argentum-platform.workspace = true
 argentum-providers.workspace = true
-argentum-sample = { workspace = true, optional = true }
 argentum-view.workspace = true
 serde.workspace = true
 serde_json.workspace = true

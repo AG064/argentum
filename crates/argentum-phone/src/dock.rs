@@ -145,10 +145,19 @@ impl Rows {
     }
 }
 
+/// One of the answers that allow something.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Answer<'a> {
+    /// What it is given back as.
+    how: String,
+    /// How long it counts, in a word or two.
+    time: &'a str,
+    /// The button that gives it.
     label: &'a str,
     covers: &'a str,
+    /// It covers more than what is asked about now.
+    #[serde(skip_serializing_if = "is_false")]
+    wide: bool,
 }
 
 /// A question about an approval. It is never short of what it is about.
@@ -161,18 +170,32 @@ struct Question<'a> {
     notes: &'a [String],
     /// It was answered and is on its way.
     sent: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    always: Option<Answer<'a>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    wider: Vec<Answer<'a>>,
+    /// The project it happens in.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    project: &'a str,
+    /// For this once, and then for longer and longer.
+    answers: Vec<Answer<'a>>,
 }
 
 impl<'a> Question<'a> {
-    fn new(ask: &'a Ask, sent: bool) -> Self {
-        let offer = |offer: &'a argentum_view::desk::Offer| Answer {
+    fn new(ask: &'a Ask, project: &'a str, sent: bool) -> Self {
+        let offer = |how: String, offer: &'a argentum_view::desk::Offer| Answer {
+            wide: how != "always",
+            how,
+            time: offer.time,
             label: offer.label,
             covers: &offer.covers,
         };
+        let once = Answer {
+            how: "once".to_owned(),
+            time: tr!("Once"),
+            label: tr!("Allow once"),
+            covers: tr!("Only this time"),
+            wide: false,
+        };
+        let wider = ask.wider.iter().enumerate();
+        let wider = wider.map(|(ix, one)| offer(format!("wider:{ix}"), one));
+        let always = ask.always.iter().map(|one| offer("always".to_owned(), one));
         Self {
             id: ask.id,
             icon: mark(ask.kind),
@@ -180,8 +203,8 @@ impl<'a> Question<'a> {
             what: ask.what.trim_end(),
             notes: &ask.notes,
             sent,
-            always: ask.always.as_ref().map(offer),
-            wider: ask.wider.iter().map(offer).collect(),
+            project,
+            answers: std::iter::once(once).chain(wider).chain(always).collect(),
         }
     }
 }
@@ -214,6 +237,8 @@ struct Composer {
     dictates: Option<i64>,
     /// What was said is written down now.
     writes: bool,
+    /// The agent listens to every sentence, so the screen stays on.
+    talks: bool,
     /// The skills that fit what is written after a slash.
     #[serde(skip_serializing_if = "Option::is_none")]
     slash: Option<Vec<Chip>>,
@@ -306,7 +331,8 @@ impl Phone {
 
         let ask = self.desk.ask();
         let id = ask.map(|ask| ask.id);
-        let question = ask.map(|ask| Question::new(ask, self.desk.answering(ask)));
+        let project = self.desk.project().map_or("", |project| &project.name);
+        let question = ask.map(|ask| Question::new(ask, project, self.desk.answering(ask)));
         let question = serde_json::to_string(&question).unwrap_or_default();
         if self.asked.map(|(id, _)| id) != id {
             self.asked = id.map(|id| (id, Instant::now()));
@@ -391,6 +417,7 @@ impl Phone {
                 _ => None,
             },
             writes: self.voice.ear() == Ear::Writing,
+            talks: self.voice.ear() == Ear::Live,
             slash,
         }
     }
@@ -444,7 +471,10 @@ impl Phone {
         {
             numbers.push(chip(
                 "context",
-                tr!("{left} left", left = short(window.saturating_sub(used))),
+                tr!(
+                    "{left} tokens left",
+                    left = short(window.saturating_sub(used))
+                ),
                 tr!(
                     "Of {short} tokens the model can hold",
                     short = short(window)
@@ -498,7 +528,7 @@ impl Phone {
         }
         self.no_model(rows);
         if let Some(trouble) = self.voice.trouble() {
-            rows.bar("voice", "mic-off", trouble.text.clone())
+            rows.bar("voice", "triangle-alert", trouble.text.clone())
                 .with(|bar| bar.whole = true);
             if let Some(fix) = trouble.fix {
                 rows.press("fix", fix.label(), Tone::Plain, "", move |phone| {

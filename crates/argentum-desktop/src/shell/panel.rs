@@ -25,7 +25,7 @@ use super::{
     *,
 };
 use crate::{
-    kit::{quiet, ring, tip},
+    kit::{counted, quiet, ring, tip},
     theme::Theme,
 };
 
@@ -110,6 +110,15 @@ pub(super) fn part(
                 .children(right),
         )
         .child(body)
+}
+
+/// What the numbers of a part count, at the right end of its title.
+pub(super) fn unit(words: &'static str, look: &Theme) -> Div {
+    div()
+        .flex_none()
+        .text_size(look.size(12.))
+        .text_color(look.text_3)
+        .child(words)
 }
 
 /// Words with their values, in two columns. A colour stands beside the word, so the
@@ -878,8 +887,17 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .items_start()
-                            .gap(look.space(10.))
-                            .child(div().text_color(look.text_2).child(words))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(tr!("Context used")),
+                            )
+                            .child(
+                                div()
+                                    .pb(look.space(10.))
+                                    .text_color(look.text_2)
+                                    .child(words),
+                            )
                             .child(if sums {
                                 div()
                                     .h(look.space(30.))
@@ -941,9 +959,9 @@ impl Shell {
         let one = &bars[at];
         let (new, cached) = (look.parts[0], look.text_3);
         let mut rows = vec![
-            (tr!("New"), short(one.new), Some(new)),
+            (tr!(in "tokens", "New"), short(one.new), Some(new)),
             (tr!("From cache"), short(one.cached), Some(cached)),
-            (tr!("Written"), short(one.written), None),
+            (tr!(in "tokens", "Written"), short(one.written), None),
         ];
         rows.extend(one.ms.map(|ms| (tr!("Time"), time(ms), None)));
         rows.extend(
@@ -961,8 +979,10 @@ impl Shell {
             purpose.to_owned()
         } else {
             let profile = self.desk.profile().map(|profile| profile.id.clone());
-            self.desk.name(&profile.unwrap_or_default(), &one.model)
+            let profile = profile.unwrap_or_default();
+            self.desk.short_name(&profile, &one.model, false)
         };
+        let most = bars.iter().map(|one| one.new.saturating_add(one.cached));
         let focus = look.accent_ink;
         let chart = div()
             .id("requests")
@@ -976,7 +996,8 @@ impl Shell {
             .flex()
             .items_end()
             .gap(px(2.))
-            .rounded(px(4.))
+            .border_t_1()
+            .border_color(look.line)
             .focus_visible(move |style| style.border_1().border_color(focus))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 let to = match event.keystroke.key.as_str() {
@@ -1020,20 +1041,24 @@ impl Shell {
                         }
                     }))
             }));
-        let right = div()
-            .min_w_0()
-            .truncate()
-            .child(tr!(
-                "{at} of {count}, {who}",
-                at = at + 1,
-                count = bars.len(),
-                who
-            ))
-            .into_any_element();
+        // How much the highest one is, where its top is.
+        let top = div()
+            .flex()
+            .justify_end()
+            .pb(px(2.))
+            .text_size(look.size(11.5))
+            .text_color(look.text_3)
+            .child(short(most.max().unwrap_or(0)));
+        let which = div().pt(look.space(10.)).truncate().child(tr!(
+            "Request {at} of {count}, {who}",
+            at = at + 1,
+            count = bars.len(),
+            who
+        ));
         part(
             tr!("Requests"),
-            Some(right),
-            div().child(chart).child(legend(
+            Some(unit(tr!("Tokens sent with each"), look).into_any_element()),
+            div().child(top).child(chart).child(which).child(legend(
                 rows.into_iter()
                     .map(|(word, value, color)| (word.into(), value.into(), color))
                     .collect(),
@@ -1051,36 +1076,36 @@ impl Shell {
             return None;
         }
         let currency = settings.map_or("$", |settings| settings.currency.as_str());
-        let mut rows = vec![(tr!("Tokens").to_owned(), short(all.tokens))];
-        if let Some(cost) = all.cost {
-            let cost = say::cost(currency, cost);
-            rows.push((
-                tr!("Cost").to_owned(),
-                if all.partly {
-                    tr!("{cost} or more", cost)
-                } else {
-                    cost
-                },
-            ));
-        }
-        rows.push((tr!("From cache").to_owned(), format!("{}%", all.cached)));
+        let mut counts = vec![(tr!("Tokens"), short(all.tokens), tr!("read and written"))];
+        counts.extend(all.cost.map(|cost| {
+            let about = if all.partly {
+                tr!("or more")
+            } else {
+                tr!("so far")
+            };
+            (tr!("Cost"), say::cost(currency, cost), about)
+        }));
+        let cached = format!("{}%", all.cached);
+        counts.push((tr!("From cache"), cached, tr!("of what was read")));
+        let mut rows = Vec::new();
         if used.len() > 1 {
             let profile = self.desk.profile().map(|profile| profile.id.clone());
             let profile = profile.unwrap_or_default();
             rows.extend(used.iter().filter(|one| one.total_tokens > 0).map(|one| {
                 (
-                    self.desk.name(&profile, &one.model),
-                    short(one.total_tokens),
+                    self.desk.short_name(&profile, &one.model, false),
+                    tr!("{amount} tokens", amount = short(one.total_tokens)),
                 )
             }));
         }
-        let rows = rows.into_iter().enumerate().map(|(ix, (word, value))| {
+        let rows = rows.into_iter().map(|(word, value)| {
             div()
                 .min_h(look.space(32.))
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .when(ix > 0, |row| row.border_t_1().border_color(look.line))
+                .border_t_1()
+                .border_color(look.line)
                 .child(
                     div()
                         .flex_1()
@@ -1091,7 +1116,10 @@ impl Shell {
                 )
                 .child(value)
         });
-        Some(part(tr!("This chat"), None, div().children(rows), look))
+        let body = div()
+            .child(div().pb(look.space(12.)).child(counted(counts, 20., look)))
+            .children(rows);
+        Some(part(tr!("This chat"), None, body, look))
     }
 }
 

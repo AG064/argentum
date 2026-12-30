@@ -948,7 +948,7 @@ impl Settings {
         self.pressable(label.clone(), cx, act)
             .children(mark.map(|mark| icon(mark, look.text_2)))
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .children(value.map(|value| {
+            .children(value.filter(|value| !value.is_empty()).map(|value| {
                 div()
                     .min_w_0()
                     .truncate()

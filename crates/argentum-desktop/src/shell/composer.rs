@@ -9,7 +9,7 @@ use argentum_view::say;
 use argentum_view::{
     desk::Choice,
     domain::{ThinkingMode, model_tiers::ChosenModel},
-    panel::Tab,
+    panel::{Tab, holds, short},
 };
 use gpui::{MouseButton, Stateful, uniform_list};
 
@@ -41,21 +41,6 @@ enum Entry {
     /// The provider, and why it gave no list.
     Provider(SharedString, Option<&'static str>, Option<SharedString>),
     Model(String, bool, Choice),
-}
-
-/// "128k", "1M": how much a model holds, at a glance.
-fn short(tokens: u64) -> String {
-    match tokens {
-        0..=999 => tokens.to_string(),
-        1_000..=999_999 => format!("{}k", tokens / 1_000),
-        _ => {
-            let tenths = tokens / 100_000;
-            match tenths % 10 {
-                0 => format!("{}M", tenths / 10),
-                rest => format!("{}.{rest}M", tenths / 10),
-            }
-        }
-    }
 }
 
 impl Shell {
@@ -342,7 +327,7 @@ impl Shell {
     pub fn plan_with_for_picture(&mut self, cx: &mut Context<Self>) {
         let model = argentum_view::domain::model_tiers::ChosenModel {
             profile_id: "anthropic".into(),
-            model: "claude-sonnet".into(),
+            model: "claude-sonnet-5-6".into(),
         };
         let command = argentum_view::domain::AppCommand::SetPlanModel { model: Some(model) };
         self.pass(argentum_view::desk::Order::App(command), cx);
@@ -611,20 +596,21 @@ impl Shell {
             Entry::Model(provider, local, model) => (provider.clone(), *local, model),
         };
         let (hover, focus) = (look.hover, look.accent_ink);
-        let (id, name) = (model.id.clone(), SharedString::from(model.name.clone()));
+        let name = self.desk.short_name(&provider, &model.id, false);
+        let full = (name != model.name).then(|| model.name.clone());
+        let (id, name) = (model.id.clone(), SharedString::from(name));
         let mark = self.desk.maker(&provider, &id);
         let mark = mark.and_then(|maker| brand(maker.mark()));
         let mark = mark.unwrap_or(if local { "cpu" } else { "server" });
-        let note = if model.free {
-            Some(tr!("Free").to_owned())
-        } else {
-            model.window.map(short)
-        };
+        let free = model.free.then(|| tr!("Free").to_owned());
+        let facts: Vec<_> = free.into_iter().chain(model.window.map(holds)).collect();
+        let note = (!facts.is_empty()).then(|| facts.join(", "));
         div()
             .id(("model", ix))
             .role(Role::MenuItemRadio)
             .named(name.clone())
             .aria_selected(model.picked)
+            .when_some(full, |row, full| row.tooltip(tip(full)))
             .tab_index(0)
             .w_full()
             .h(line)
@@ -785,22 +771,5 @@ impl Shell {
         self.desk.choose_mode(mode);
         self.settle(cx);
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::short;
-
-    #[test]
-    fn tokens_are_short() {
-        let all = [
-            0, 999, 31_000, 65_536, 999_999, 1_000_000, 1_048_576, 2_500_000,
-        ];
-        let shown = all.map(short);
-        assert_eq!(
-            shown,
-            ["0", "999", "31k", "65k", "999k", "1M", "1M", "2.5M"]
-        );
     }
 }

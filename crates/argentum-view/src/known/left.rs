@@ -53,6 +53,91 @@ pub struct Left {
     pub read: String,
 }
 
+/// How the owner stands with a provider, for a corner of the screen: the limit that is nearest,
+/// and what is left to pay with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Standing {
+    /// One or two short lines, each of which says what its number is.
+    pub lines: Vec<String>,
+    /// All of it, a line for each limit and for the balance.
+    pub about: Vec<String>,
+    /// How much of the nearest limit is used, from 0 to 1.
+    pub part: Option<f32>,
+    /// Nothing is left of one of them.
+    pub full: bool,
+}
+
+/// `month` is what was used this month, and the owner's limit for it.
+pub fn standing(
+    provider: &str,
+    left: Option<Left>,
+    month: Option<(u64, Option<u64>)>,
+    now: u64,
+) -> Option<Standing> {
+    let left = left.unwrap_or_default();
+    let mut all = Standing::default();
+    let nearest = |part: f32, full: bool, all: &mut Standing| {
+        all.part = Some(all.part.map_or(part, |other| other.max(part)).clamp(0., 1.));
+        all.full |= full;
+    };
+    for window in left.windows.iter().take(3) {
+        let (name, percent) = (say::allowance(window), window.percent);
+        all.about.push(match say::starts_anew_in(window, now) {
+            Some(time) => tr!(
+                "{name}: {percent}% used, resets in {time}",
+                name,
+                percent,
+                time
+            ),
+            None => tr!("{name}: {percent}% used", name, percent),
+        });
+        nearest(f32::from(percent) / 100., window.limited, &mut all);
+    }
+    match month {
+        Some((used, Some(limit))) => {
+            all.about.push(tr!(
+                "This month: {used} of {most} tokens with {name}",
+                used = short(used),
+                most = short(limit),
+                name = provider
+            ));
+            let part = used as f64 / limit.max(1) as f64;
+            nearest(part as f32, used >= limit, &mut all);
+        }
+        Some((used, None)) if left.windows.is_empty() => {
+            all.about.push(tr!(
+                "This month: {used} tokens with {name}",
+                used = short(used),
+                name = provider
+            ));
+            all.lines.push(tr!("{amount} tokens", amount = short(used)));
+            all.lines.push(tr!("this month").to_owned());
+        }
+        _ => {}
+    }
+    if let Some(part) = all.part {
+        let percent = (part * 100.).round() as u32;
+        all.lines.insert(0, tr!("{percent}% of limit", percent));
+    }
+    if let Some(balance) = left.balance.filter(|one| !one.short.is_empty()) {
+        let more = if balance.lines.is_empty() {
+            say::amount(&balance.remaining)
+        } else {
+            let lines = balance.lines.iter().map(|line| say::of_account(line));
+            lines.collect::<Vec<_>>().join(", ")
+        };
+        all.about
+            .push(tr!("Balance with {label}: {more}", label = provider, more));
+        // What is left to pay with says more than what was used.
+        all.lines.truncate(usize::from(all.part.is_some()));
+        all.lines
+            .push(tr!("{left} left", left = say::amount(&balance.short)));
+    }
+    all.about
+        .extend(Some(left.read).filter(|read| !read.is_empty()));
+    (!all.lines.is_empty()).then_some(all)
+}
+
 impl Known {
     /// Whether a provider says what is left, and can be asked for it.
     pub fn says_left(&self, profile: &str) -> bool {
@@ -321,5 +406,47 @@ mod tests {
         ];
         came(&mut known, Some(report), "");
         assert_eq!(line(&known, 1_000), "5h 42%, wk used up");
+    }
+
+    #[test]
+    fn a_corner_says_what_each_number_is() {
+        let weekly = |percent| UsageWindow::new(UsageWindowKind::Weekly, percent);
+        let money = AccountBalance {
+            remaining: "18.40 USD".into(),
+            short: "$18.40".into(),
+            ..AccountBalance::default()
+        };
+        let with = |windows: Vec<UsageWindow>, balance: Option<&AccountBalance>| {
+            let balance = balance.cloned();
+            Some(Left {
+                windows,
+                balance,
+                read: String::new(),
+            })
+        };
+        let lines = |left, month| standing("DeepSeek", left, month, 0).map(|all| all.lines);
+        assert_eq!(lines(None, None), None);
+        let used = Some((57_800_000, None));
+        assert_eq!(
+            lines(None, used),
+            Some(vec!["57.8M tokens".into(), "this month".into()])
+        );
+        assert_eq!(
+            lines(with(Vec::new(), Some(&money)), used),
+            Some(vec!["$18.40 left".into()])
+        );
+        assert_eq!(
+            lines(with(vec![weekly(42)], Some(&money)), used),
+            Some(vec!["42% of limit".into(), "$18.40 left".into()])
+        );
+
+        // The limit that is nearest is the one that is shown.
+        let near = Some((90, Some(100)));
+        let all = standing("DeepSeek", with(vec![weekly(42)], None), near, 0).unwrap();
+        assert_eq!(all.lines, ["90% of limit"]);
+        assert_eq!((all.part, all.full, all.about.len()), (Some(0.9), false, 2));
+        let over = standing("DeepSeek", None, Some((300, Some(100))), 0).unwrap();
+        assert_eq!((over.part, over.full), (Some(1.), true));
+        assert_eq!(over.lines, ["100% of limit"]);
     }
 }

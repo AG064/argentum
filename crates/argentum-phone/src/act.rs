@@ -167,6 +167,16 @@ pub enum Act {
         #[serde(default)]
         skill: bool,
     },
+    /// Android has not opened its folders to Argentum yet, or its version never does.
+    Folders {
+        ever: bool,
+        #[serde(default)]
+        skill: bool,
+    },
+    /// What the phone itself could not do.
+    Told {
+        text: String,
+    },
 }
 
 impl Phone {
@@ -193,6 +203,12 @@ impl Phone {
                     self.desk.came_back(now_ms());
                 } else {
                     self.leave();
+                    // The microphone is never open while nobody sees it.
+                    match self.voice.ear() {
+                        Ear::Dictating(_) => self.dictate(),
+                        Ear::Live => self.voice.close_ear(),
+                        Ear::Writing | Ear::Closed => {}
+                    }
                 }
             }
 
@@ -217,7 +233,7 @@ impl Phone {
             Act::Talk => self.voice.talk(),
             Act::Discard => self.hush(),
             Act::Files { files } => {
-                self.attach(files.into_iter().map(|file| Raw::File(file.path)).collect());
+                self.attach(files.into_iter().map(|file| Raw::Copy(file.path)).collect());
             }
             Act::DropFile { id } => {
                 self.desk.compose.remove_file(id);
@@ -312,6 +328,11 @@ impl Phone {
             Act::ChatMenu { id } => self.chat_menu(id),
             Act::Folder { path, skill: true } => self.skill_folder(&path.to_string_lossy()),
             Act::Folder { path, .. } => self.open_project(path),
+            Act::Folders { ever: true, skill } => self.ask_for_folders(skill),
+            Act::Folders { .. } => self.say(tr!(
+                "This version of Android keeps Argentum in its own folder"
+            )),
+            Act::Told { text } => self.fail(text),
         }
     }
 
@@ -500,6 +521,21 @@ impl Phone {
     }
 
     // Chats and projects
+
+    /// Folders of the phone are open only to apps their owner allows it.
+    fn ask_for_folders(&mut self, skill: bool) {
+        self.ask(
+            tr!("Open folders of this phone?"),
+            tr!(
+                "Android opens them only to apps with All files access. Turn it on for Argentum, then choose the folder."
+            ),
+            tr!("Open settings"),
+            move |phone| {
+                let what = if skill { "skill" } else { "" };
+                phone.want(&serde_json::json!({ "kind": "all-files", "for": what }));
+            },
+        );
+    }
 
     pub(crate) fn new_chat(&mut self) {
         self.close_all();

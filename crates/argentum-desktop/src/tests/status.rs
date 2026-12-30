@@ -33,9 +33,9 @@ impl Desk {
 fn the_status_bar_shows_the_numbers_that_are_chosen() {
     let mut desk = Desk::new();
     desk.shell(|shell, _, cx| shell.show_session(1, cx));
-    assert!(desk.with_words(" left").is_empty());
+    assert!(desk.with_words("tokens left").is_empty());
     desk.turn("shown.status-bar");
-    let left = desk.with_words("k left");
+    let left = desk.with_words("k tokens left");
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(desk.with_words("% from cache").is_empty());
     for item in ["bar.cost", "bar.limits", "bar.cache_hits"] {
@@ -44,7 +44,8 @@ fn the_status_bar_shows_the_numbers_that_are_chosen() {
     // A change of a setting is stored after a moment, and then the numbers come.
     desk.arrive();
     assert_eq!(desk.with_words("% from cache"), ["78% from cache"]);
-    assert_eq!(desk.with_words("$18.40 left"), ["$18.40 left"]);
+    let money = desk.with_words("$18.40 left");
+    assert_eq!(money, ["31% of limit, $18.40 left", "$18.40 left"]);
     // A number opens what tells more about it, and closes it again.
     let left = left[0].clone();
     desk.click(&left);
@@ -61,7 +62,7 @@ fn what_is_left_is_read_at_first_and_after_a_run() {
     let mut desk = Desk::new();
     assert_eq!(desk.reads(), 1);
     // The place of the month tells the money that is left too.
-    assert_eq!(desk.with_words("Balance $18.40").len(), 1);
+    assert_eq!(desk.with_words("$18.40 left").len(), 1);
     desk.types("Go on");
     desk.click("Send");
     desk.comes("Allow once");

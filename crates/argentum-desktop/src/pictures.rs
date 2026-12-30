@@ -736,10 +736,10 @@ fn failed(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
 fn notice(shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>) {
     shell.show_session(1, cx);
     let chat = shell.desk().open().expect("an open chat");
-    shell.desk().choose_model("anthropic", "claude-sonnet");
+    shell.desk().choose_model("anthropic", "claude-sonnet-5-6");
     let order = Box::new(argentum_view::domain::AppCommand::SetSessionModel {
         session_id: chat,
-        model: Some("claude-sonnet".into()),
+        model: Some("claude-sonnet-5-6".into()),
     });
     let error = "that model has no known context window as large as the selected model's limits";
     let error = error.into();

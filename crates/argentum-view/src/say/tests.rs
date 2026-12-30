@@ -240,6 +240,7 @@ fn wanted() -> All {
     for root in [
         "src",
         "../argentum-desktop/src",
+        "../argentum-android/src",
         "../argentum-host/src",
         "../argentum-phone/src",
     ] {

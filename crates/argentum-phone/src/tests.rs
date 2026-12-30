@@ -32,6 +32,7 @@ struct Glass(Rc<RefCell<Seen>>);
 impl Screen for Glass {
     fn show(&self, part: &'static str, json: &str) {
         let value: Value = serde_json::from_str(json).expect(part);
+        icons_are_there(&value);
         let mut seen = self.0.borrow_mut();
         match part {
             "chat" => {
@@ -46,6 +47,33 @@ impl Screen for Glass {
             "want" => seen.wants.push(value),
             _ => drop(seen.parts.insert(part, value)),
         }
+    }
+}
+
+/// The screen draws the icons of the window, so what is named here has to be there.
+fn icons_are_there(value: &Value) {
+    let assets =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../argentum-desktop/assets");
+    let there = |name: &str| match name.strip_prefix("brand-") {
+        Some(brand) => assets.join(format!("brands/{brand}.svg")).exists(),
+        None => assets.join(format!("icons/{name}.svg")).exists(),
+    };
+    match value {
+        Value::Object(fields) => {
+            for (field, value) in fields {
+                if let (true, Some(name)) = (field == "icon", value.as_str()) {
+                    // Two letters stand for what has no icon.
+                    let letters = name.chars().count() < 3;
+                    // The logo is a picture, and the step at work a dot with a color.
+                    let drawn = ["", "logo", "dot-here"].contains(&name);
+                    let fine = drawn || letters || there(name);
+                    assert!(fine, "no icon {name} for {value}");
+                }
+                icons_are_there(value);
+            }
+        }
+        Value::Array(all) => all.iter().for_each(icons_are_there),
+        _ => {}
     }
 }
 
@@ -75,7 +103,9 @@ impl Rig {
             glass,
             sent: Vec::new(),
         };
-        rig.act(json!({ "do": "system", "languages": ["en-US"], "speech": true }));
+        rig.act(
+            json!({ "do": "system", "languages": ["en-US"], "speech": true, "control": false }),
+        );
         let start = rig.stage.start();
         rig.phone
             .hear(start.into_iter().map(|(_, news)| news).collect());

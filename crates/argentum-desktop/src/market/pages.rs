@@ -18,7 +18,7 @@ use gpui::{
 
 use super::{Market, MarketEvent, Sheet, Tab};
 use crate::{
-    icons::{icon, icon_alone, icon_at, known},
+    icons::{brand, icon, icon_alone, icon_at, known},
     kit::{
         Named, OnPane, bar, button, button_for, icon_button, input, live_dot, main_button, name,
         panel, pressable, quiet, row, section, switch,
@@ -45,7 +45,10 @@ pub(super) fn plate(mark: &str, side: f32, cx: &App) -> Div {
         .border_1()
         .border_color(look.line)
         .shadow(vec![look.edge()]);
-    match known(mark) {
+    match mark
+        .strip_prefix("brand-")
+        .map_or_else(|| known(mark), brand)
+    {
         Some(mark) => plate.child(icon_alone(mark, px(side * 0.46), look.text_2)),
         None => plate
             .font_family(look.display.clone())
@@ -345,7 +348,7 @@ impl Market {
                             .text_size(px(11.))
                             .line_height(relative(1.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(count.to_string()),
+                            .child(count!(count, "{n} update", "{n} updates")),
                     )
                 })
         };
@@ -991,10 +994,7 @@ impl Market {
     fn update_row(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let look = theme(cx).clone();
         let shelf = self.shelf.read(cx);
-        let have = shelf.have(&item.id);
-        let old = have.map(|have| have.version.clone()).unwrap_or_default();
-        let new = have.and_then(|have| have.update.clone());
-        let new = new.map(|new| new.version).unwrap_or_default();
+        let versions = shelf.update_note(&item.id);
         let plain = shelf.is_plain_update(&item.id);
         let control = if let Some(progress) = how_much(shelf, item) {
             self.progress(item, progress, false, cx)
@@ -1021,7 +1021,7 @@ impl Market {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().child(SharedString::from(item.title())))
-                    .child(quietly(tr!("{old} to {new}", old, new), cx)),
+                    .child(quietly(versions, cx)),
             )
             .when(!plain, |row| {
                 row.child(

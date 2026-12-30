@@ -3,11 +3,10 @@
 
 //! The sidebar: the project, the chats and what this month used.
 
-use argentum_view::say;
 use argentum_view::{
     desk::{State, ago, group},
     domain::SessionId,
-    settings::Unit,
+    known,
 };
 use gpui::{MouseButton, Stateful, list};
 
@@ -268,7 +267,7 @@ impl Shell {
                             .cursor_pointer()
                             .hover(move |style| style.bg(hover))
                             .child(div().flex_1().child(tr!("Archived")))
-                            .child(count.to_string())
+                            .child(count!(*count, "{n} chat", "{n} chats"))
                             .child(crate::icons::icon_at(
                                 if self.archived {
                                     "chevron-down"
@@ -772,97 +771,20 @@ impl Shell {
         let profile = self.desk.profile()?;
         let now = u64::try_from(now_ms() / 1_000).unwrap_or(0);
         let left = self.settings.read(cx).known().left(&profile.id, now);
-        let left = left.unwrap_or_default();
-        let short = |tokens: u64| {
-            let shown = Unit::Tokens.show(i64::try_from(tokens).unwrap_or(i64::MAX));
-            shown.replace(&tr!("{amount} million", amount = ""), "M")
-        };
-        // What it is, how much, how much of what, how full, and more about it.
-        type Line = (String, String, String, Option<(f32, bool)>, String);
-        let mut lines: Vec<Line> = Vec::new();
-        for window in left.windows.iter().take(3) {
-            let resets = say::starts_anew_in(window, now);
-            let (name, percent) = (say::allowance(window), window.percent);
-            let about = match resets {
-                Some(time) => tr!(
-                    "{name}: {percent}% used, resets in {time}",
-                    name,
-                    percent,
-                    time
-                ),
-                None => tr!("{name}: {percent}% used", name, percent),
-            };
-            lines.push((
-                say::allowance(window),
-                format!("{}%", window.percent),
-                String::new(),
-                Some((f32::from(window.percent) / 100., window.limited)),
-                about,
-            ));
-        }
-        if let Some((used, limit)) = self.desk.month()
-            && (lines.is_empty() || limit.is_some())
-        {
-            lines.push((
-                say::month_alone(time::OffsetDateTime::now_utc().month()).to_owned(),
-                short(used),
-                limit.map_or_else(String::new, |limit| tr!("of {limit}", limit = short(limit))),
-                limit.map(|limit| (used as f32 / limit.max(1) as f32, used >= limit)),
-                match limit {
-                    Some(limit) => tr!(
-                        "This month: {used} of {most} tokens with {name}",
-                        used = short(used),
-                        most = short(limit),
-                        name = profile.label
-                    ),
-                    None => tr!(
-                        "This month: {used} tokens with {name}",
-                        used = short(used),
-                        name = profile.label
-                    ),
-                },
-            ));
-        }
-        if let Some(balance) = left.balance.filter(|one| !one.short.is_empty()) {
-            let more = match balance.lines.is_empty() {
-                true => say::amount(&balance.remaining),
-                false => {
-                    let lines = balance.lines.iter().map(|line| say::of_account(line));
-                    lines.collect::<Vec<_>>().join(", ")
-                }
-            };
-            lines.push((
-                tr!("Balance").to_owned(),
-                say::amount(&balance.short),
-                String::new(),
-                None,
-                tr!("Balance with {label}: {more}", label = profile.label, more),
-            ));
-        }
-        if lines.is_empty() {
-            return None;
-        }
-        // The limit that is nearest, and what is left to pay with.
-        let parts = lines
-            .iter()
-            .filter_map(|(.., full, _)| full.map(|(part, _)| part));
-        let fullest = parts.reduce(f32::max);
-        let mut shown: Vec<String> = Vec::new();
-        shown.extend(fullest.map(|part| format!("{:.0}%", part.min(1.) * 100.)));
-        let last = lines.last().filter(|(.., full, _)| full.is_none());
-        shown.extend(last.map(|(_, much, ..)| much.clone()));
-        let says = lines
-            .iter()
-            .map(|(what, much, of, ..)| format!("{what} {much} {of}").trim_end().to_owned());
-        let says = says.collect::<Vec<_>>().join(", ");
-        let about = lines.iter().map(|(.., about)| about.clone());
-        let mut about = about.collect::<Vec<_>>();
-        about.extend(Some(left.read).filter(|read| !read.is_empty()));
+        let known::Standing {
+            lines, about, part, ..
+        } = known::standing(&profile.label, left, self.desk.month(), now)?;
+        let shown = lines.iter().enumerate().map(|(ix, words)| {
+            div()
+                .line_height(relative(1.3))
+                .when(ix > 0, |line| line.text_color(look.text_3))
+                .child(words.clone())
+        });
         Some(
             div()
                 .id("budget")
                 .role(Role::Button)
-                .named(says)
+                .named(lines.join(", "))
                 .flex_none()
                 .h(look.space(34.))
                 .px(px(9.))
@@ -873,8 +795,8 @@ impl Shell {
                 .text_size(look.size(12.))
                 .text_color(look.text_2)
                 .tooltip(tip(about.join("\n")))
-                .children(fullest.map(|part| ring(part, px(15.), cx)))
-                .children(shown)
+                .children(part.map(|part| ring(part, px(15.), cx)))
+                .child(div().flex().flex_col().children(shown))
                 .tab_index(0)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))

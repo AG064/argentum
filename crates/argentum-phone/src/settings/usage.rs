@@ -11,15 +11,15 @@ use argentum_view::{
     },
     forms::Form,
     jobs::Job,
+    panel::short,
     say::{self, date, tokens},
     settings::Place,
 };
-use time::{OffsetDateTime, UtcOffset};
+use time::OffsetDateTime;
 
-use super::general::some_number;
 use crate::{
     Layer, Phone,
-    page::{Column, Paper, Row, Tone},
+    page::{Column, Count, Paper, Row, Tone},
     seconds,
 };
 
@@ -42,47 +42,71 @@ impl Phone {
         self.group(paper, Place::Usage, "Costs");
         self.way(paper, Place::Prices, "");
         let sources = self.known.usage_settings().map(|usage| usage.sources.len());
-        self.way(paper, Place::Sources, some_number(sources.unwrap_or(0)));
+        self.way(
+            paper,
+            Place::Sources,
+            say::holds(Place::Sources, sources.unwrap_or(0)),
+        );
         paper.section("");
         self.way(paper, Place::ToolLimits, "");
     }
 
     fn spent(&self, paper: &mut Paper, layer: &Layer) {
         let month = layer.is_open("month");
-        let offset = UtcOffset::from_whole_seconds(self.offset()).unwrap_or(UtcOffset::UTC);
         // The days are kept in UTC, so the last one is the one of UTC too.
-        let _ = offset;
         let today = OffsetDateTime::now_utc().date();
         let spent = self.known.spent(if month { 30 } else { 7 }, today);
-        let used = tokens(spent.tokens);
-        let (sum, about) = match spent.cost {
-            Some(cost) => (self.money(cost), tr!("{amount} tokens", amount = used)),
-            None => (used, tr!("tokens").to_owned()),
-        };
-        paper.section("");
-        paper.row("spent", about, Row::Figure { value: sum });
         let row = Row::Choice {
             chosen: Some(usize::from(month)),
             options: vec![tr!("7 days").to_owned(), tr!("30 days").to_owned()],
         };
-        paper.acts("days", "", row, move |phone, input| {
-            if (input.number() == 1) != month {
-                phone.unfold("month");
-            }
+        paper
+            .section("")
+            .acts("days", "", row, move |phone, input| {
+                if (input.number() == 1) != month {
+                    phone.unfold("month");
+                }
+            });
+        let mut all: Vec<Count> = Vec::new();
+        all.extend(spent.cost.map(|cost| Count {
+            label: tr!("Cost"),
+            value: self.money(cost),
+            note: if spent.is_partly() {
+                tr!("Some models have no price")
+            } else {
+                ""
+            },
+        }));
+        all.push(Count {
+            label: tr!("Tokens"),
+            value: short(spent.tokens),
+            note: tr!("read and written"),
         });
-        let most = spent.days.iter().map(|day| day.tokens).max().unwrap_or(1);
+        let period = if month {
+            tr!("Last 30 days")
+        } else {
+            tr!("Last 7 days")
+        };
+        paper.section(period).row("spent", "", Row::Counts { all });
+        let most = spent.days.iter().map(|day| day.tokens).max().unwrap_or(0);
         let last = spent.days.len().saturating_sub(1);
         let columns = spent.days.iter().enumerate().map(|(ix, day)| {
-            let amount = tr!("{amount} tokens", amount = tokens(day.tokens));
+            let when = date(day.date);
+            let used = tokens(day.tokens);
             Column {
+                about: match day.cost {
+                    Some(cost) => tr!(
+                        "{name}: {used} tokens, {price}",
+                        name = when,
+                        used,
+                        price = self.money(cost)
+                    ),
+                    None => tr!("{name}: {used} tokens", name = when, used),
+                },
                 label: if ix == last {
                     tr!("Today").to_owned()
                 } else {
-                    date(day.date)
-                },
-                about: match day.cost {
-                    Some(cost) => format!("{}, {amount}", self.money(cost)),
-                    None => amount,
+                    when
                 },
                 height: part_of(day.tokens, most),
                 second: 0,
@@ -90,20 +114,29 @@ impl Phone {
         });
         let row = Row::Chart {
             columns: columns.collect(),
+            top: short(most),
+            names: Vec::new(),
+            at: None,
             line: false,
         };
         paper.row("chart", tr!("Tokens for each day"), row);
+        paper.section(tr!("Models")).counts(period);
         for one in &spent.models {
             let amount = tr!("{amount} tokens", amount = tokens(one.tokens));
             let row = Row::Bar {
                 part: Some(part_of(one.tokens, spent.tokens)),
                 shown: match one.cost {
-                    Some(cost) => format!("{amount}, {}", self.money(cost)),
-                    None => amount,
+                    Some(cost) => self.money(cost),
+                    None if one.local => tr!("Free").to_owned(),
+                    None => tr!("No price").to_owned(),
                 },
                 all: Vec::new(),
             };
-            paper.row(format!("model:{}", one.model), &one.name, row);
+            paper
+                .row(format!("model:{}", one.model), &one.name, row)
+                .note(format!("{amount}, {}", spent.percent(one)))
+                .mark(one.maker.map_or("", |maker| maker.mark()))
+                .icon(if one.local { "cpu" } else { "server" });
         }
     }
 
@@ -116,7 +149,8 @@ impl Phone {
                 continue;
             }
             if let Some(balance) = &account.balance {
-                paper.fact(account.name.clone(), say::amount(&balance.remaining));
+                let left = say::amount(&balance.remaining);
+                paper.fact(account.name.clone(), tr!("{left} left", left));
             }
             for window in &account.windows {
                 let label = format!("{}, {}", account.name, say::allowance(window));
@@ -152,7 +186,9 @@ impl Phone {
             return;
         }
         used.sort_by_key(|(_, tokens)| std::cmp::Reverse(*tokens));
-        paper.section(tr!("Projects"));
+        paper
+            .section(tr!("Projects"))
+            .counts(tr!("Since the start"));
         for (project, used) in used.into_iter().take(6) {
             paper.fact(project, tr!("{amount} tokens", amount = tokens(used)));
         }
