@@ -23,7 +23,7 @@ use std::{collections::HashMap, sync::Arc};
 use argentum_view::jobs::Job;
 use argentum_view::{
     compose::{Attached, Loaded, Place, Raw},
-    desk::{News, Order},
+    desk::{News, Order, ToGoal},
     domain::{
         AppCommand, AppEvent, ApprovalRequest, ApprovalScope, Capability, ConversationMessage,
         ConversationMessageStatus, ConversationRole, ConversationSnapshot, FileChangeKind,
@@ -432,6 +432,7 @@ impl Stage {
             taken_back: chat.gone.as_ref().map(rewind::Gone::told),
             plan: chat.plan,
             recap: chat.recap.clone(),
+            questions: Vec::new(),
             undos: chat.undos.clone(),
             continues: chat.continues.clone(),
             compactions: chat.marks.clone(),
@@ -927,6 +928,10 @@ impl Stage {
         matches!(
             order,
             Order::App(AppCommand::CancelRun { .. })
+                | Order::Goal(ToGoal::Tell {
+                    what: AppCommand::PauseGoal,
+                    ..
+                })
                 | Order::Job(
                     Job::LeaveItem { .. }
                         | Job::LeaveModel
@@ -943,6 +948,10 @@ impl Stage {
         match order {
             Order::Send { run, .. } => Some(*run),
             Order::App(AppCommand::CancelRun { run_id }) => Some(*run_id),
+            Order::Goal(ToGoal::Tell {
+                chat,
+                what: AppCommand::PauseGoal,
+            }) => self.goals.run_of(*chat),
             Order::App(
                 AppCommand::ApproveTool { approval_id, .. }
                 | AppCommand::RejectTool { approval_id },
@@ -994,7 +1003,7 @@ impl Stage {
                 prompt,
                 files,
                 skill: _,
-                goal: _,
+                goal,
                 plan,
                 worktree,
                 back,
@@ -1003,6 +1012,9 @@ impl Stage {
                     (Some(chat), Some(back)) => self.go_back(chat, &back, run),
                     _ => Script::new(),
                 };
+                if let Some(chat) = chat.filter(|_| goal.is_some()) {
+                    self.goals.works(chat, run);
+                }
                 script.extend(self.send((run, task), chat, &prompt, files, plan));
                 self.begin_there(worktree, &mut script);
                 return script;
@@ -1160,26 +1172,28 @@ impl Stage {
             }
             AppCommand::ApproveTool { approval_id, .. } => return self.answered(approval_id, true),
             AppCommand::RejectTool { approval_id } => return self.answered(approval_id, false),
-            AppCommand::CancelRun { run_id } => {
-                self.held.retain(|held| held.run != run_id);
-                return vec![
-                    at_once(AppEvent::RunStatusChanged {
-                        run_id,
-                        lifecycle: TaskLifecycle::Cancelled,
-                    }),
-                    (
-                        0,
-                        News::Sent {
-                            run: run_id,
-                            taken: true,
-                            error: None,
-                        },
-                    ),
-                ];
-            }
+            AppCommand::CancelRun { run_id } => return self.cancelled(run_id),
             _ => {}
         }
         events.into_iter().map(at_once).collect()
+    }
+
+    fn cancelled(&mut self, run: RunId) -> Script {
+        self.held.retain(|held| held.run != run);
+        vec![
+            at_once(AppEvent::RunStatusChanged {
+                run_id: run,
+                lifecycle: TaskLifecycle::Cancelled,
+            }),
+            (
+                0,
+                News::Sent {
+                    run,
+                    taken: true,
+                    error: None,
+                },
+            ),
+        ]
     }
 
     fn job(&mut self, job: Job) -> Script {

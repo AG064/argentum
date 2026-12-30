@@ -432,6 +432,7 @@ fn a_steering_note_stays_in_the_transcript_and_in_reloaded_history() {
             plan: None,
             taken_back: None,
             recap: None,
+            questions: Vec::new(),
             undos: Vec::new(),
             continues: None,
             compactions: Vec::new(),

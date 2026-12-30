@@ -2,6 +2,7 @@
 // Copyright (C) 2026 AG064
 
 use argentum_domain::{
+    questions::{AskedChoice, AskedQuestion},
     reply_steps::{step_start, thought_mark, tool_mark},
     ApprovalRequest, ApprovalScope, Capability, ChangePreview, ConversationMessage, FileChangeKind,
     SessionSummary, Sha256Digest, SteeringStatus, Task, ToolResultState, ToolTrace,
@@ -108,6 +109,7 @@ impl Stage {
             plan: None,
             taken_back: None,
             recap: None,
+            questions: Vec::new(),
             undos: Vec::new(),
             continues: None,
             compactions: Vec::new(),
@@ -576,6 +578,29 @@ fn a_question_about_files_shows_what_would_change() {
 }
 
 #[test]
+fn what_went_wrong_is_said_in_the_language_that_is_spoken_now() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    let error = Some("provider returned retryable HTTP 429".to_owned());
+    let taken = true;
+    stage.desk.news(News::Sent { run, taken, error }, stage.now);
+    let said = |stage: &Stage| {
+        let turn = stage.desk.turn(0).unwrap();
+        turn.problem.as_ref().unwrap().text.clone()
+    };
+    let english = said(&stage);
+    say::speak_here(Some(say::Language::German));
+    stage.desk.say_anew();
+    assert_eq!(
+        said(&stage),
+        "Das Limit des Anbieters ist vorerst aufgebraucht."
+    );
+    say::speak_here(None);
+    stage.desk.say_anew();
+    assert_eq!(said(&stage), english);
+}
+
+#[test]
 fn a_question_about_a_server_shows_what_the_tool_gets() {
     let mut stage = Stage::new();
     let run = stage.send("Work");
@@ -758,9 +783,10 @@ fn a_question_waits_for_the_next_message() {
         run_id: run,
         question: "Which one?".into(),
         choices: vec!["A".into(), "B".into()],
+        questions: Vec::new(),
     });
     stage.state(run, TaskLifecycle::Complete);
-    assert_eq!(stage.desk.question().unwrap().choices.len(), 2);
+    assert_eq!(stage.desk.question().unwrap().shown().choices.len(), 2);
     assert_eq!(
         stage.desk.notes().len(),
         1,
@@ -775,6 +801,123 @@ fn a_question_waits_for_the_next_message() {
     let (_, step) = &asked.steps()[asked.answer().unwrap()];
     assert!(!asked.is_asking());
     assert!(matches!(step, Step::Said { text, .. } if text == "Which one?\n\n- A\n- B"));
+}
+
+#[test]
+fn questions_are_answered_one_after_the_other() {
+    let choice = |text: &str| AskedChoice {
+        text: text.into(),
+        recommended: false,
+    };
+    let ask = |stage: &mut Stage| {
+        let run_id = stage.send("Work");
+        stage.event(AppEvent::QuestionAsked {
+            run_id,
+            question: "Which one?".into(),
+            choices: vec!["A".into(), "B".into()],
+            questions: vec![
+                AskedQuestion {
+                    text: "Which one?".into(),
+                    choices: vec![choice("A"), choice("B")],
+                    several: false,
+                },
+                AskedQuestion {
+                    text: "What is it called?".into(),
+                    choices: Vec::new(),
+                    several: false,
+                },
+            ],
+        });
+        stage.state(run_id, TaskLifecycle::Complete);
+        stage.desk.out.clear();
+    };
+    let sent = |stage: &mut Stage| {
+        let out = std::mem::take(&mut stage.desk.out);
+        out.into_iter().find_map(|order| match order {
+            Order::Send { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+    };
+
+    // By its number in the message box, then in words of one's own.
+    let mut stage = Stage::new();
+    ask(&mut stage);
+    stage.desk.compose.write("2");
+    assert_eq!(stage.desk.numbered_answers(), [1]);
+    let told = stage.desk.heed("2".into(), NOW);
+    assert_eq!((told, sent(&mut stage)), (Told::Done, None));
+    let question = stage.desk.question().unwrap();
+    assert_eq!((question.at(), question.count()), (1, 2));
+    assert!(!stage.desk.answer_question(NOW), "nothing is answered yet");
+    stage.desk.write_answer("Import");
+    assert!(stage.desk.answer_question(NOW));
+    let text = "> Which one?\nB\n\n> What is it called?\nImport";
+    assert_eq!(sent(&mut stage).as_deref(), Some(text));
+    assert_eq!(stage.desk.question(), None);
+
+    // A message instead of the rest takes along what was answered.
+    let mut stage = Stage::new();
+    ask(&mut stage);
+    stage.desk.choose_answer(0);
+    assert!(!stage.desk.answer_question(NOW));
+    let told = stage.desk.heed("Call it as you like".into(), NOW);
+    let text = "> Which one?\nA\n\nCall it as you like";
+    assert_eq!(told, Told::Message(text.into()));
+
+    // Closed, it is only text in the chat.
+    let mut stage = Stage::new();
+    ask(&mut stage);
+    stage.desk.fold_question();
+    assert!(stage.desk.question().unwrap().folded);
+    stage.desk.close_question();
+    assert_eq!(stage.desk.question(), None);
+    let asked = stage.desk.turn(0).unwrap();
+    let (_, step) = &asked.steps()[asked.answer().unwrap()];
+    let list = "1. Which one?\n   - A\n   - B\n2. What is it called?";
+    assert!(matches!(step, Step::Said { text, .. } if text == list));
+    let told = stage.desk.heed("2".into(), NOW);
+    assert_eq!(told, Told::Message("2".into()));
+}
+
+#[test]
+fn a_question_is_there_again_after_a_restart() {
+    let mut stage = Stage::new();
+    let run = stage.send("Work");
+    stage.event(AppEvent::QuestionAsked {
+        run_id: run,
+        question: "Which one?".into(),
+        choices: vec!["A".into(), "B".into()],
+        questions: Vec::new(),
+    });
+    stage.state(run, TaskLifecycle::Complete);
+    let asked = stage.desk.question().unwrap().all().to_vec();
+
+    let mut again = Stage::new();
+    let stored = |stage: &mut Stage| {
+        let said = vec![
+            stage.message(0, run, ConversationRole::User, "Work"),
+            stage.message(
+                0,
+                run,
+                ConversationRole::Assistant,
+                "Which one?\n\n- A\n- B",
+            ),
+        ];
+        let snapshot = ConversationSnapshot {
+            questions: asked.clone(),
+            ..stage.snapshot(0, said, Vec::new())
+        };
+        stage.event(AppEvent::ConversationSnapshotLoaded(snapshot));
+    };
+    stored(&mut again);
+    let question = again.desk.question().expect("the question");
+    assert_eq!(question.shown().choices.len(), 2);
+    // It stands above the message box, so the chat does not say it too.
+    assert!(again.desk.turn(0).unwrap().is_asking());
+    again.desk.close_question();
+    assert!(!again.desk.turn(0).unwrap().is_asking());
+    stored(&mut again);
+    assert_eq!(again.desk.question(), None, "closed stays closed");
 }
 
 #[test]
@@ -847,6 +990,7 @@ fn older_messages_come_in_front() {
         plan: None,
         taken_back: None,
         recap: None,
+        questions: Vec::new(),
         undos: Vec::new(),
         continues: None,
         compactions: Vec::new(),
@@ -1029,6 +1173,7 @@ fn stored_files_come_with_their_message_and_are_read_once() {
         plan: None,
         taken_back: None,
         recap: None,
+        questions: Vec::new(),
         undos: Vec::new(),
         continues: None,
         compactions: Vec::new(),
@@ -1085,8 +1230,8 @@ mod goals {
 
     use super::*;
     use crate::{
-        desk::ToGoal,
-        goal::{Aim, Stand, Whole, Word},
+        desk::{ToGoal, Told},
+        goal::{Aim, Own, Stand, Whole, Word, GO_ON},
     };
 
     impl Stage {
@@ -1103,6 +1248,59 @@ mod goals {
                 session_id: self.chats[0],
                 goal: goal.cloned().map(Box::new),
             });
+        }
+
+        /// A run ends, and everything about it arrived.
+        fn ends(&mut self, run: RunId, lifecycle: TaskLifecycle) {
+            self.state(run, lifecycle);
+            let sent = News::Sent {
+                run,
+                taken: true,
+                error: None,
+            };
+            self.desk.news(sent, NOW);
+        }
+
+        /// What was ordered since this was asked last.
+        fn starts(&mut self) -> Vec<(RunId, Option<SessionId>, String, Option<GoalId>)> {
+            let orders = std::mem::take(&mut self.desk.out).into_iter();
+            let sent = orders.filter_map(|order| match order {
+                Order::Send {
+                    run,
+                    chat,
+                    prompt,
+                    goal,
+                    ..
+                } => Some((run, chat, prompt, goal)),
+                _ => None,
+            });
+            sent.collect()
+        }
+
+        fn told(&mut self) -> Vec<AppCommand> {
+            let orders = std::mem::take(&mut self.desk.out).into_iter();
+            let told = orders.filter_map(|order| match order {
+                Order::Goal(ToGoal::Tell { what, .. }) => Some(what),
+                _ => None,
+            });
+            told.collect()
+        }
+
+        fn writes(&mut self, text: &str) -> Told {
+            self.desk.heed(Message::from(text), NOW)
+        }
+
+        fn is_set(&mut self) {
+            let set = self.desk.out.iter().rev().find_map(|order| match order {
+                Order::Goal(ToGoal::Set { by, .. }) => Some(*by),
+                _ => None,
+            });
+            let set = News::GoalSet {
+                by: set.expect("a goal on its way"),
+                chat: Some(self.chats[0]),
+                error: None,
+            };
+            self.desk.news(set, NOW);
         }
 
         fn works(&mut self, goal: &Goal, state: GoalInvocationState, why: Option<&str>) {
@@ -1262,7 +1460,7 @@ mod goals {
         assert_eq!(word, Some(Word::Reached("It takes 2 seconds now.".into())));
         stage.desk.answer_goal(true, NOW);
         let confirm = AppCommand::ConfirmGoalReport { goal_id: goal.id };
-        assert_eq!(stage.desk.out.last(), Some(&Order::App(confirm)));
+        assert_eq!(stage.told(), [confirm]);
         goal.completion_report = None;
         stage.has_goal(Some(&goal));
         stage.works(
@@ -1278,6 +1476,331 @@ mod goals {
         assert_eq!(stage.desk.out.last(), Some(&Order::Goal(reached)));
         stage.has_goal(None);
         assert_eq!(stage.desk.goal_shown(NOW), None);
+    }
+
+    fn used_a_tool(goal: &mut Goal) {
+        let account = goal.accounting.as_mut().unwrap();
+        account.counters.tool_admissions += 1;
+    }
+
+    fn reports(goal: &mut Goal, run_id: RunId, status: GoalReportStatus) {
+        goal.completion_report = Some(GoalCompletionReport {
+            run_id,
+            status,
+            summary: "The import is fast.".into(),
+            reported_at: at(NOW),
+        });
+    }
+
+    #[test]
+    fn a_goal_goes_on_run_after_run_until_the_agent_says_it_is_reached() {
+        let mut stage = Stage::new();
+        let chat = stage.chat();
+        let mut goal = crate::goal::tests::goal("Import faster");
+        assert!(stage.desk.set_goal(aim("Import faster")));
+        stage.has_goal(Some(&goal));
+        stage.is_set();
+        let first = stage.starts().remove(0);
+        assert_eq!(
+            (first.2.as_str(), first.3),
+            ("Import faster", Some(goal.id))
+        );
+
+        // The step the runtime counted is known before the end of the run is.
+        used_a_tool(&mut goal);
+        reports(&mut goal, first.0, GoalReportStatus::Partial);
+        stage.has_goal(Some(&goal));
+        stage.state(first.0, TaskLifecycle::Complete);
+        assert!(stage.starts().is_empty(), "its last reports may still come");
+        stage.ends(first.0, TaskLifecycle::Complete);
+        let next = stage.starts().remove(0);
+        assert_eq!(next.1, Some(chat));
+        assert_eq!((next.2.as_str(), next.3), (GO_ON, Some(goal.id)));
+        let turn = stage.desk.turn(stage.desk.entries().len() - 1).unwrap();
+        assert_eq!(turn.own, Some(Own::Work));
+        assert_eq!(stage.desk.goal_shown(NOW).unwrap().stand, Stand::Working);
+        assert!(stage.desk.goal_ticks());
+
+        used_a_tool(&mut goal);
+        reports(&mut goal, next.0, GoalReportStatus::Complete);
+        stage.has_goal(Some(&goal));
+        stage.ends(next.0, TaskLifecycle::Complete);
+        assert!(stage.starts().is_empty(), "the person has the last word");
+        assert_eq!(stage.desk.state(chat), State::NeedsYou);
+        assert!(!stage.desk.goal_ticks());
+
+        // Going on answers what was said.
+        stage.desk.go_on(NOW);
+        let dismiss = AppCommand::DismissGoalReport { goal_id: goal.id };
+        assert!(stage.desk.goal().unwrap().completion_report.is_none());
+        assert_eq!(stage.told(), [dismiss]);
+    }
+
+    #[test]
+    fn a_goal_rests_when_two_runs_in_a_row_only_talk() {
+        let mut stage = Stage::new();
+        let goal = crate::goal::tests::goal("Import faster");
+        stage.has_goal(Some(&goal));
+        stage.desk.go_on(NOW);
+        let first = stage.starts().remove(0).0;
+        stage.ends(first, TaskLifecycle::Complete);
+        let second = stage.starts().remove(0).0;
+        stage.ends(second, TaskLifecycle::Complete);
+        assert!(stage.starts().is_empty());
+        let shown = stage.desk.goal_shown(NOW).unwrap();
+        assert!(matches!(shown.word, Some(Word::Stopped(_))) && shown.goes);
+        // The person wants it to go on, or writes something.
+        stage.desk.go_on(NOW);
+        let third = stage.starts().remove(0).0;
+        assert_eq!(stage.desk.goal_shown(NOW).unwrap().word, None);
+        stage.ends(third, TaskLifecycle::Complete);
+        assert_eq!(stage.starts().len(), 1);
+    }
+
+    #[test]
+    fn what_does_not_end_well_leaves_the_goal_to_the_person() {
+        let mut stage = Stage::new();
+        let mut goal = crate::goal::tests::goal("Import faster");
+        let mut ends = |stage: &mut Stage, how: TaskLifecycle, change: &dyn Fn(&mut Goal)| {
+            stage.has_goal(Some(&goal));
+            stage.desk.go_on(NOW);
+            let run = stage.starts().remove(0).0;
+            used_a_tool(&mut goal);
+            let mut changed = goal.clone();
+            change(&mut changed);
+            stage.has_goal(Some(&changed));
+            stage.ends(run, how);
+            stage.starts().len()
+        };
+        let same = |_: &mut Goal| {};
+        assert_eq!(ends(&mut stage, TaskLifecycle::Complete, &same), 1);
+        let run = stage.desk.working().unwrap();
+        stage.ends(run, TaskLifecycle::Failed);
+        assert_eq!(ends(&mut stage, TaskLifecycle::Failed, &same), 0);
+        assert_eq!(ends(&mut stage, TaskLifecycle::Cancelled, &same), 0);
+        // The hour it had is over.
+        let spent = |goal: &mut Goal| {
+            goal.time_budget_seconds = Some(3_600);
+            let account = goal.accounting.as_mut().unwrap();
+            account.counters.elapsed_milliseconds = 3_600_000;
+        };
+        assert_eq!(ends(&mut stage, TaskLifecycle::Complete, &spent), 0);
+        let shown = stage.desk.goal_shown(NOW).unwrap();
+        assert_eq!(shown.line(), "The time is used up.");
+        assert!(!shown.goes);
+        let paused = |goal: &mut Goal| goal.lifecycle = GoalLifecycle::Paused;
+        assert_eq!(ends(&mut stage, TaskLifecycle::Complete, &paused), 0);
+        // Hidden goals do nothing.
+        let counts = ends(&mut stage, TaskLifecycle::Complete, &same);
+        assert_eq!(counts, 1);
+        stage.desk.count_goals(false);
+        let run = stage.desk.working().unwrap();
+        used_a_tool(&mut goal);
+        stage.has_goal(Some(&goal));
+        stage.ends(run, TaskLifecycle::Complete);
+        assert!(stage.starts().is_empty());
+    }
+
+    #[test]
+    fn stopping_a_run_pauses_the_goal_it_works_for() {
+        let mut stage = Stage::new();
+        let chat = stage.chat();
+        let mut goal = crate::goal::tests::goal("Import faster");
+        stage.has_goal(Some(&goal));
+        stage.desk.go_on(NOW);
+        let run = stage.starts().remove(0).0;
+        stage.desk.stop();
+        assert!(stage
+            .desk
+            .out
+            .contains(&Order::App(AppCommand::CancelRun { run_id: run })));
+        assert_eq!(stage.told(), [AppCommand::PauseGoal]);
+        // Even when the run was just done, nothing starts anymore.
+        used_a_tool(&mut goal);
+        stage.has_goal(Some(&goal));
+        stage.ends(run, TaskLifecycle::Complete);
+        assert!(stage.starts().is_empty());
+        goal.lifecycle = GoalLifecycle::Paused;
+        stage.has_goal(Some(&goal));
+        assert_eq!(stage.desk.goal_shown(NOW).unwrap().stand, Stand::Paused);
+
+        // Meanwhile a message does not count, and stopping it changes no goal.
+        let other = stage.send("What time is it?");
+        assert_eq!(stage.starts()[0].3, None);
+        assert!(!stage.desk.goal_ticks());
+        stage.desk.stop();
+        assert_eq!(stage.told(), []);
+        // Going on now waits for that run, however it ends.
+        stage.desk.go_on(NOW);
+        let resume = ToGoal::Tell {
+            chat,
+            what: AppCommand::ResumeGoal,
+        };
+        assert_eq!(stage.desk.out, [Order::Goal(resume)]);
+        goal.lifecycle = GoalLifecycle::Active;
+        stage.has_goal(Some(&goal));
+        stage.desk.out.clear();
+        stage.ends(other, TaskLifecycle::Cancelled);
+        assert_eq!(stage.starts()[0].2, GO_ON);
+    }
+
+    #[test]
+    fn a_request_nobody_knows_the_use_of_counts_when_the_person_goes_on() {
+        let mut stage = Stage::new();
+        let mut goal = crate::goal::tests::goal("Import faster");
+        let account = goal.accounting.as_mut().unwrap();
+        account.counters.unresolved_tokens = 900;
+        account.stop_reason = Some("goal_usage_unresolved".into());
+        stage.has_goal(Some(&goal));
+        assert!(stage.desk.goal_shown(NOW).unwrap().goes);
+        stage.desk.go_on(NOW);
+        assert_eq!(
+            stage.desk.out[0],
+            Order::Goal(ToGoal::Tell {
+                chat: stage.chats[0],
+                what: AppCommand::ResumeGoal,
+            })
+        );
+        assert_eq!(stage.starts().len(), 1);
+    }
+
+    #[test]
+    fn a_message_that_waits_goes_before_the_next_run() {
+        let mut stage = Stage::new();
+        let mut goal = crate::goal::tests::goal("Import faster");
+        stage.has_goal(Some(&goal));
+        stage.desk.go_on(NOW);
+        let run = stage.starts().remove(0).0;
+        assert!(stage.desk.send_after("Mind the tests", NOW));
+        used_a_tool(&mut goal);
+        stage.has_goal(Some(&goal));
+        stage.ends(run, TaskLifecycle::Complete);
+        let sent = stage.starts();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            (sent[0].2.as_str(), sent[0].3),
+            ("Mind the tests", Some(goal.id))
+        );
+        stage.ends(sent[0].0, TaskLifecycle::Complete);
+        assert_eq!(stage.starts()[0].2, GO_ON);
+    }
+
+    #[test]
+    fn a_goal_goes_on_while_another_chat_is_open() {
+        let mut stage = Stage::new();
+        let (chat, other) = (stage.chats[0], stage.chats[1]);
+        let mut goal = crate::goal::tests::goal("Import faster");
+        stage.has_goal(Some(&goal));
+        stage.desk.go_on(NOW);
+        let run = stage.starts().remove(0).0;
+        assert!(stage.desk.send_after("Mind the tests", NOW));
+        stage.desk.open_chat(other);
+        used_a_tool(&mut goal);
+        stage.has_goal(Some(&goal));
+        stage.ends(run, TaskLifecycle::Complete);
+        let sent = stage.starts().remove(0);
+        assert_eq!((sent.1, sent.2.as_str()), (Some(chat), "Mind the tests"));
+        used_a_tool(&mut goal);
+        stage.has_goal(Some(&goal));
+        stage.ends(sent.0, TaskLifecycle::Complete);
+        let sent = stage.starts().remove(0);
+        assert_eq!((sent.1, sent.2.as_str()), (Some(chat), GO_ON));
+        // The open chat shows nothing of it, and the list says that it works.
+        assert_eq!(stage.desk.open(), Some(other));
+        assert!(stage.desk.entries().is_empty() && !stage.desk.is_busy());
+        assert_eq!(stage.desk.state(chat), State::Live);
+        stage.desk.open_chat(chat);
+        assert_eq!(stage.desk.working(), Some(sent.0));
+        assert_eq!(stage.desk.goal_shown(NOW).unwrap().stand, Stand::Working);
+    }
+
+    #[test]
+    fn a_message_can_set_a_goal() {
+        let mut stage = Stage::new();
+        let chat = stage.chat();
+        assert!(matches!(stage.writes("Say /goal"), Told::Message(_)));
+        assert!(matches!(stage.writes("/goal"), Told::Goal));
+        // Nothing to pause here.
+        assert!(matches!(stage.writes("/goal pause"), Told::Done));
+        assert_eq!(stage.desk.notice().unwrap().text, "This chat has no goal.");
+
+        assert!(matches!(stage.writes("./goal Import faster"), Told::Done));
+        let Some(Order::Goal(ToGoal::Set {
+            aim,
+            anew,
+            chat: of,
+            ..
+        })) = stage.desk.out.last()
+        else {
+            panic!("nothing set the goal");
+        };
+        assert_eq!(
+            (aim.text.as_str(), *anew, *of),
+            ("Import faster", true, Some(chat))
+        );
+        assert!(aim.is_open() && !aim.is_checked());
+        let goal = crate::goal::tests::goal("Import faster");
+        stage.has_goal(Some(&goal));
+        stage.is_set();
+        let run = stage.starts().remove(0);
+        assert_eq!((run.2.as_str(), run.3), ("Import faster", Some(goal.id)));
+
+        // Another one waits for the run, and then takes the place of this one.
+        assert!(matches!(stage.writes("/goal Export faster"), Told::Done));
+        assert_eq!(stage.desk.notes()[0].text, "/goal Export faster");
+        stage.ends(run.0, TaskLifecycle::Complete);
+        let set = stage.desk.out.iter().find_map(|order| match order {
+            Order::Goal(ToGoal::Set { aim, anew, .. }) => Some((aim.text.clone(), *anew)),
+            _ => None,
+        });
+        assert_eq!(set, Some(("Export faster".into(), true)));
+        assert!(stage.starts().is_empty() && stage.desk.notes().is_empty());
+    }
+
+    #[test]
+    fn a_message_that_sets_a_goal_comes_back_when_that_fails() {
+        let mut stage = Stage::new();
+        let chat = stage.chat();
+        assert!(matches!(stage.writes("/goal Import faster"), Told::Done));
+        let Some(Order::Goal(ToGoal::Set { by, .. })) = stage.desk.out.pop() else {
+            panic!("nothing set the goal");
+        };
+        let failed = News::GoalSet {
+            by,
+            chat: Some(chat),
+            error: Some("a goal or verified completion run is already active".into()),
+        };
+        stage.desk.news(failed, NOW);
+        assert_eq!(stage.desk.compose.text(), "/goal Import faster");
+        assert!(stage.desk.notice().is_some() && stage.starts().is_empty());
+        // While goals are hidden it is a message like any other.
+        stage.desk.count_goals(false);
+        assert!(matches!(stage.writes("/goal Import"), Told::Message(_)));
+    }
+
+    #[test]
+    fn a_goal_goes_away_with_the_run_that_works_for_it() {
+        let mut stage = Stage::new();
+        let mut goal = crate::goal::tests::goal("Import faster");
+        stage.has_goal(Some(&goal));
+        stage.desk.go_on(NOW);
+        let run = stage.starts().remove(0).0;
+        assert!(matches!(stage.writes("/goal clear"), Told::Done));
+        assert_eq!(stage.told(), [AppCommand::PauseGoal]);
+        assert_eq!(stage.desk.goal_shown(NOW), None);
+        goal.lifecycle = GoalLifecycle::Paused;
+        stage.has_goal(Some(&goal));
+        stage.ends(run, TaskLifecycle::Cancelled);
+        assert_eq!(stage.told(), [AppCommand::ClearGoal]);
+        stage.has_goal(None);
+        assert_eq!(stage.desk.goal(), None);
+
+        // It can come back, and nothing starts then.
+        assert!(stage.desk.return_goal(aim("Import faster")));
+        stage.has_goal(Some(&crate::goal::tests::goal("Import faster")));
+        stage.is_set();
+        assert!(stage.starts().is_empty());
+        assert_eq!(stage.desk.goal_shown(NOW).unwrap().stand, Stand::Waits);
     }
 
     #[test]

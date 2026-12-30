@@ -8,8 +8,19 @@ use super::*;
 
 const OBJECTIVE: &str = "Keep the changelog current";
 
+/// How the provider answers the next requests.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Answers {
+    #[default]
+    WithUsage,
+    WithoutUsage,
+    /// It begins and never ends.
+    Never,
+}
+
 struct UsageProvider {
     requests: Arc<Mutex<Vec<ModelRequest>>>,
+    answers: Arc<Mutex<Answers>>,
     /// Arguments for a report_goal_status call on a run's first request.
     report: Arc<Mutex<Option<String>>>,
 }
@@ -44,17 +55,30 @@ impl ModelProvider for UsageProvider {
                 .await
                 .map_err(|_| ProviderError::ConsumerClosed)?;
         }
-        for event in [
+        let answers = *self.answers.lock().unwrap();
+        if answers == Answers::Never {
+            sender
+                .send(ProviderEvent::Delta("I begin.".into()))
+                .await
+                .map_err(|_| ProviderError::ConsumerClosed)?;
+            return std::future::pending().await;
+        }
+        let usage =
             ProviderEvent::UsageObservation(argentum_domain::goal_accounting::ObservedUsage {
                 input_tokens: None,
                 output_tokens: None,
                 total_tokens: 40,
                 cached_input_tokens: None,
                 reasoning_tokens: None,
-            }),
-            ProviderEvent::Delta("Done.".into()),
-            ProviderEvent::Completed,
-        ] {
+            });
+        for event in (answers == Answers::WithUsage)
+            .then_some(usage)
+            .into_iter()
+            .chain([
+                ProviderEvent::Delta("Done.".into()),
+                ProviderEvent::Completed,
+            ])
+        {
             sender
                 .send(event)
                 .await
@@ -69,6 +93,7 @@ struct Fixture {
     runtime: TestRuntime,
     requests: Arc<Mutex<Vec<ModelRequest>>>,
     report: Arc<Mutex<Option<String>>>,
+    answers: Arc<Mutex<Answers>>,
 }
 
 impl Fixture {
@@ -79,10 +104,12 @@ impl Fixture {
         );
         let requests = Arc::new(Mutex::new(Vec::new()));
         let report = Arc::new(Mutex::new(None));
+        let answers = Arc::new(Mutex::new(Answers::default()));
         let mut providers = ProviderRegistry::default();
         providers.register(UsageProvider {
             requests: requests.clone(),
             report: report.clone(),
+            answers: answers.clone(),
         });
         let runtime = test_runtime(
             Store::open_in_memory().unwrap(),
@@ -96,7 +123,30 @@ impl Fixture {
             runtime,
             requests,
             report,
+            answers,
         }
+    }
+
+    fn answer(&self, answers: Answers) {
+        *self.answers.lock().unwrap() = answers;
+    }
+
+    /// Starts something and waits until the model has begun to answer it.
+    async fn begin(
+        &self,
+        command: AppCommand,
+    ) -> tokio::task::JoinHandle<Result<(), RuntimeError>> {
+        let before = self.request_count();
+        let mut events = self.runtime.subscribe();
+        let runtime = self.runtime.runtime.clone();
+        let running = tokio::spawn(async move { runtime.dispatch(command).await });
+        let begun =
+            async { while !matches!(events.recv().await, Ok(AppEvent::AssistantDelta { .. })) {} };
+        tokio::time::timeout(std::time::Duration::from_secs(10), begun)
+            .await
+            .expect("the model begins");
+        assert_eq!(self.request_count(), before + 1);
+        running
     }
 
     fn script_report(&self, arguments: &str) {
@@ -218,6 +268,125 @@ async fn composer_goal_lifecycle_runs_tasks_toward_the_goal() {
         Err(RuntimeError::GoalMissing)
     ));
     assert_eq!(fixture.request_count(), 2);
+}
+
+async fn ends(running: tokio::task::JoinHandle<Result<(), RuntimeError>>) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), running)
+        .await
+        .expect("the run ends")
+        .unwrap()
+        .expect("a stopped run is no failure");
+}
+
+fn counters(goal: &Goal) -> argentum_domain::goal_accounting::Counters {
+    goal.accounting.clone().unwrap().counters
+}
+
+#[tokio::test]
+async fn pausing_stops_the_run_of_a_goal_and_it_can_go_on() {
+    let fixture = Fixture::new().await;
+    let goal = fixture.set_goal().await;
+    fixture.answer(Answers::Never);
+    let task = |prompt: &str| AppCommand::SubmitGoalTask {
+        goal_id: goal.id,
+        prompt: prompt.into(),
+    };
+    let running = fixture.begin(task("Add the latest entry")).await;
+    fixture
+        .runtime
+        .dispatch(AppCommand::PauseGoal)
+        .await
+        .expect("a goal is paused while it is worked on");
+    ends(running).await;
+    let paused = fixture.goal().unwrap();
+    assert_eq!(paused.lifecycle, GoalLifecycle::Paused);
+    let used = counters(&paused);
+    assert_eq!((used.unresolved_tokens, used.outstanding_tokens), (0, 0));
+    assert!(
+        used.owner_accepted_tokens > 0,
+        "what was cut off counts in full"
+    );
+    assert_eq!(used.observed_tokens, 0, "nothing was reported");
+    assert_eq!(paused.accounting.unwrap().stop_reason.unwrap(), "cancelled");
+
+    fixture.answer(Answers::WithUsage);
+    fixture
+        .runtime
+        .dispatch(AppCommand::ResumeGoal)
+        .await
+        .expect("resume");
+    fixture.run(goal.id).await.expect("the goal goes on");
+    assert_eq!(counters(&fixture.goal().unwrap()).observed_tokens, 40);
+
+    // Stopping only the run leaves the goal as it is.
+    fixture.answer(Answers::Never);
+    let running = fixture.begin(task("And the next one")).await;
+    let run_id = *fixture
+        .runtime
+        .active_session_runs
+        .lock()
+        .unwrap()
+        .get(&goal.session_id)
+        .unwrap();
+    fixture
+        .runtime
+        .dispatch(AppCommand::CancelRun { run_id })
+        .await
+        .expect("stop");
+    ends(running).await;
+    fixture.answer(Answers::WithUsage);
+    fixture.run(goal.id).await.expect("and it still goes on");
+}
+
+#[tokio::test]
+async fn pausing_leaves_a_run_alone_that_does_not_count() {
+    let fixture = Fixture::new().await;
+    fixture.set_goal().await;
+    fixture.answer(Answers::Never);
+    let prompt = "An unrelated question".into();
+    let running = fixture.begin(AppCommand::SubmitTask { prompt }).await;
+    fixture
+        .runtime
+        .dispatch(AppCommand::PauseGoal)
+        .await
+        .expect("pause");
+    assert_eq!(fixture.goal().unwrap().lifecycle, GoalLifecycle::Paused);
+    assert!(!running.is_finished());
+    assert_eq!(fixture.runtime.active_session_runs.lock().unwrap().len(), 1);
+    running.abort();
+}
+
+#[tokio::test]
+async fn going_on_counts_what_no_provider_reported_in_full() {
+    let fixture = Fixture::new().await;
+    let goal = fixture.set_goal().await;
+    fixture.answer(Answers::WithoutUsage);
+    assert!(matches!(
+        fixture.run(goal.id).await,
+        Err(RuntimeError::GoalUsageUnresolved)
+    ));
+    fixture.answer(Answers::WithUsage);
+    assert!(
+        fixture.run(goal.id).await.is_err(),
+        "it waits for the owner"
+    );
+    let unknown = counters(&fixture.goal().unwrap()).unresolved_tokens;
+    assert!(unknown > 0);
+
+    fixture
+        .runtime
+        .dispatch(AppCommand::ResumeGoal)
+        .await
+        .expect("the owner goes on");
+    let used = counters(&fixture.goal().unwrap());
+    assert_eq!(used.unresolved_tokens, 0);
+    assert_eq!(used.owner_accepted_tokens, unknown);
+    fixture.run(goal.id).await.expect("the goal goes on");
+    // Nothing is left to count, and the goal was never paused.
+    assert!(matches!(
+        fixture.runtime.dispatch(AppCommand::ResumeGoal).await,
+        Err(RuntimeError::GoalNotResumable)
+    ));
 }
 
 #[tokio::test]

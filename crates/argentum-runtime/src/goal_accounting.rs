@@ -250,10 +250,20 @@ impl RuntimeService {
         let scope = self
             .goal_scope(charge.run_id)?
             .ok_or(RuntimeError::GoalAccountingUnresolved)?;
+        // Stopping or pausing cuts a request off on purpose. A deadline does not count
+        // as that, and neither does a provider that says nothing.
+        let stopped = usage.is_none()
+            && !invalid_usage
+            && self.cancellation_for_run(charge.run_id)?.is_cancelled()
+            && scope
+                .deadline
+                .is_none_or(|deadline| tokio::time::Instant::now() < deadline);
         let mut evidence = charge.clone();
         evidence.observed = usage.clone();
         evidence.state = argentum_domain::goal_accounting::ChargeState::Dispatched;
-        evidence.usage_quality = if invalid_usage {
+        evidence.usage_quality = if stopped {
+            "stopped_counted_in_full"
+        } else if invalid_usage {
             "invalid_or_conflicting_final_usage"
         } else if let Some(usage) = usage.as_ref() {
             usage.quality_label()
@@ -268,7 +278,9 @@ impl RuntimeService {
             persistence: "observed_settlement_pending".into(),
         };
         self.publish_transient(pending.clone());
-        let settlement = if invalid_usage {
+        let settlement = if stopped {
+            self.store.count_goal_request_in_full(charge.request_id)
+        } else if invalid_usage {
             self.store.settle_goal_invalid_usage(charge.request_id)
         } else {
             self.store.settle_goal_request(charge.request_id, usage)
@@ -291,7 +303,7 @@ impl RuntimeService {
         if let Some(scope) = self.goal_scope(charge.run_id)? {
             self.publish_goal_scope(scope.session)?;
         }
-        if settled.observed.is_none() {
+        if settled.observed.is_none() && !stopped {
             return Err(RuntimeError::GoalUsageUnresolved);
         }
         if settled.overrun_tokens > 0 {

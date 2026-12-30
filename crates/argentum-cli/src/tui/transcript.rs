@@ -63,7 +63,7 @@ impl TuiState {
                 .run_id
                 .and_then(|id| tools_by_run.remove(&id))
                 .unwrap_or_default();
-            if entry.kind == TimelineKind::User {
+            if entry.kind != TimelineKind::Assistant {
                 refreshed.push(entry);
                 refreshed.append(&mut tools);
             } else {
@@ -293,31 +293,33 @@ impl TuiState {
         {
             return;
         }
+        let mut reader = super::goal::Reader::default();
         let mut entries: Vec<_> = page
             .messages
             .into_iter()
-            .map(|message| TimelineEntry {
-                view_id: message.id,
-                message_id: Some(message.id),
-                kind: if message.role == ConversationRole::User {
-                    TimelineKind::User
-                } else {
-                    TimelineKind::Assistant
-                },
-                run_id: Some(message.run_id),
-                tool_call_id: None,
-                text: message.text,
-                detail: if message.truncated {
-                    "Message exceeds the display limit; remainder unavailable in this view.".into()
-                } else {
-                    String::new()
-                },
-                state: format!("{:?}", message.status).to_lowercase(),
+            .map(|message| {
+                let (kind, text) = reader.read(message.role, message.text);
+                TimelineEntry {
+                    view_id: message.id,
+                    message_id: Some(message.id),
+                    kind,
+                    run_id: Some(message.run_id),
+                    tool_call_id: None,
+                    text,
+                    detail: if message.truncated {
+                        "Message exceeds the display limit; remainder unavailable in this view."
+                            .into()
+                    } else {
+                        String::new()
+                    },
+                    state: format!("{:?}", message.status).to_lowercase(),
+                }
             })
             .collect();
         if latest {
             self.replace_messages_preserving_tools(entries);
             self.merge_current_streams();
+            self.hold_question();
             self.viewport.anchor = None;
             self.viewport.older = page.has_older;
             self.viewport.newer = page.has_newer;

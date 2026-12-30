@@ -132,7 +132,8 @@ fn a_goal_comes_back_as_it_was_written() {
 fn how_far_a_goal_is_fits_into_one_glance() {
     let mut goal = goal("Import faster");
     assert_eq!(used(&goal, 0), None);
-    assert_eq!(used(&goal, 200_000).as_deref(), Some("3 min"));
+    assert_eq!(used(&goal, 42_000).as_deref(), Some("42s of work"));
+    assert_eq!(used(&goal, 200_000).as_deref(), Some("3m 20s of work"));
     goal.time_budget_seconds = Some(3_600);
     let account = goal.accounting.as_mut().unwrap();
     account.counters.elapsed_milliseconds = 660_000;
@@ -154,6 +155,81 @@ fn how_far_a_goal_is_fits_into_one_glance() {
 }
 
 #[test]
+fn a_request_that_was_stopped_counts_for_a_limit_and_is_not_shown_without_one() {
+    let mut goal = goal("Import faster");
+    let account = goal.accounting.as_mut().unwrap();
+    account.counters.observed_tokens = 48_200;
+    account.counters.owner_accepted_tokens = 65_536;
+    let tokens = |goal: &Goal| facts(goal, 0)[1].value.clone();
+    assert_eq!(tokens(&goal), "48k");
+    goal.token_budget = Some(1_000_000);
+    assert_eq!(tokens(&goal), "114k of 1M");
+}
+
+#[test]
+fn a_message_says_what_it_wants_with_the_goal() {
+    let aim = |text: &str| Some(Asked::Aim(text.into()));
+    assert_eq!(asked("/goal Import faster"), aim("Import faster"));
+    assert_eq!(asked("./goal  Import\nfaster "), aim("Import\nfaster"));
+    assert_eq!(asked("/Goal\nImport faster"), aim("Import faster"));
+    assert_eq!(asked("/goal pause the import"), aim("pause the import"));
+    assert_eq!(asked(" /goal "), Some(Asked::Show));
+    assert_eq!(asked("/goal Pause"), Some(Asked::Pause));
+    assert_eq!(asked("./goal resume"), Some(Asked::GoOn));
+    assert_eq!(asked("/goal confirm"), Some(Asked::Confirm));
+    assert_eq!(asked("/goal clear"), Some(Asked::Remove));
+    for text in [
+        "goal",
+        "/goals",
+        "/goal-run 1 a",
+        "../goal a",
+        "Say /goal",
+        "",
+    ] {
+        assert_eq!(asked(text), None, "{text}");
+    }
+}
+
+#[test]
+fn every_limit_ends_the_work() {
+    let run = Uuid::new_v4();
+    let mut goal = goal("Import faster");
+    assert!(goes_on(&goal, run) && spent(&goal).is_none());
+    let counters = &mut goal.accounting.as_mut().unwrap().counters;
+    counters.elapsed_milliseconds = 60_000;
+    counters.owner_accepted_tokens = 10;
+    counters.request_attempts = 3;
+    counters.tool_admissions = 4;
+    counters.iterations = 5;
+    assert!(goes_on(&goal, run));
+    let full = |change: &dyn Fn(&mut Goal)| {
+        let mut goal = goal.clone();
+        change(&mut goal);
+        assert!(!goes_on(&goal, run));
+        spent(&goal).map(|reason| stopped(reason).unwrap())
+    };
+    let ends = |text| Some(text);
+    let time = full(&|goal| goal.time_budget_seconds = Some(60));
+    assert_eq!(time, ends("The time is used up."));
+    let tokens = full(&|goal| goal.token_budget = Some(10));
+    assert_eq!(tokens, ends("The tokens are used up."));
+    let tools = full(&|goal| goal.tool_budget = Some(4));
+    assert_eq!(tools, ends("The tool calls are used up."));
+    let requests = full(&|goal| goal.accounting.as_mut().unwrap().request_limit = Some(3));
+    assert_eq!(requests, ends("The requests are used up."));
+    let runs = full(&|goal| goal.accounting.as_mut().unwrap().iteration_limit = Some(5));
+    assert_eq!(runs, ends("The runs are used up."));
+    // What is not known, or belongs to somebody else to decide, ends it too.
+    let unknown = full(&|goal| {
+        let account = goal.accounting.as_mut().unwrap();
+        account.counters.unresolved_tokens = 1;
+    });
+    assert_eq!(unknown, None);
+    full(&|goal| goal.lifecycle = GoalLifecycle::Paused);
+    full(&|goal| goal.accounting = None);
+}
+
+#[test]
 fn a_goal_says_what_it_needs() {
     let mut goal = goal("Import\n  faster");
     let waits = shown(&goal, None, None);
@@ -164,9 +240,23 @@ fn a_goal_says_what_it_needs() {
     assert_eq!(waits.word, None);
     assert_eq!(shown(&goal, None, Some(5)).stand, Stand::Working);
 
-    goal.accounting.as_mut().unwrap().stop_reason = Some("goal_deadline_exceeded".into());
-    let word = shown(&goal, None, None).word;
-    assert_eq!(word, Some(Word::Stopped("The time is used up.".into())));
+    // Every run that ends as it should leaves this.
+    let ends = |goal: &mut Goal, reason: &str| {
+        goal.accounting.as_mut().unwrap().stop_reason = Some(reason.into());
+    };
+    ends(&mut goal, "task_finished_goal_not_verified");
+    assert_eq!(shown(&goal, None, None).word, None);
+    ends(&mut goal, "failed");
+    let failed = Word::Stopped("The last run failed.".into());
+    assert_eq!(shown(&goal, None, None).word, Some(failed));
+    ends(&mut goal, "goal_deadline_exceeded");
+    let stopped = shown(&goal, None, None);
+    let why = Word::Stopped("The time is used up.".into());
+    assert_eq!(stopped.word, Some(why));
+    assert_eq!(
+        (stopped.name(), stopped.line()),
+        ("Goal stopped", "The time is used up.")
+    );
 
     goal.completion_report = Some(GoalCompletionReport {
         run_id: Uuid::new_v4(),
@@ -174,14 +264,36 @@ fn a_goal_says_what_it_needs() {
         summary: " Which format? ".into(),
         reported_at: OffsetDateTime::UNIX_EPOCH,
     });
-    let word = shown(&goal, None, None).word;
-    assert_eq!(word, Some(Word::Asks("Which format?".into())));
+    let asks = shown(&goal, None, None);
+    assert_eq!(asks.word, Some(Word::Asks("Which format?".into())));
+    assert_eq!(
+        (asks.name(), asks.line()),
+        ("Goal needs your answer", "Which format?")
+    );
     // While it works, what was said before does not matter.
-    assert_eq!(shown(&goal, None, Some(5)).word, None);
+    let works = shown(&goal, None, Some(5));
+    assert_eq!((works.word.as_ref(), works.line()), (None, "Import faster"));
+    let report = goal.completion_report.as_mut().unwrap();
+    report.status = GoalReportStatus::Complete;
+    let done = shown(&goal, None, None);
+    assert_eq!(
+        (done.name(), done.line()),
+        ("Goal reached?", "Import faster")
+    );
+    goal.completion_report = None;
+    goal.accounting.as_mut().unwrap().stop_reason = None;
     goal.lifecycle = GoalLifecycle::Paused;
-    assert_eq!(shown(&goal, None, None).stand, Stand::Paused);
+    let paused = shown(&goal, None, None);
+    assert_eq!(
+        (paused.stand, paused.name()),
+        (Stand::Paused, "Paused goal")
+    );
     goal.lifecycle = GoalLifecycle::Complete;
-    assert_eq!(shown(&goal, None, None).stand, Stand::Reached);
+    let reached = shown(&goal, None, None);
+    assert_eq!(
+        (reached.stand, reached.name()),
+        (Stand::Reached, "Goal reached")
+    );
 }
 
 #[test]
@@ -193,6 +305,9 @@ fn messages_the_app_wrote_are_known() {
         own("Execute current declared goal verification; no model dispatch."),
         Some(Own::Check)
     );
+    assert_eq!(own(GO_ON), Some(Own::Work));
+    assert_eq!(own("Go on with the goal."), Some(Own::Work));
+    assert_eq!(own("Go on with the goal. Mind the tests."), None);
     assert_eq!(own("What does bounded_goal_continuation mean?"), None);
     assert_eq!(
         own(r#"{"kind":"other","text":"bounded_goal_continuation"}"#),

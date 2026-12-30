@@ -18,11 +18,12 @@ use argentum_domain::{
     context_budget::ModelBudget,
     known_thinking_levels, model_display_name,
     model_names::{model_maker, provider_mark, short_model_name_among, Maker},
-    AppCommand, AppEvent, ConversationMessageStatus, ConversationRole, ConversationSnapshot,
-    FileChangeOrigin, FileChangeRecord, GitStatusSnapshot, GitViewState, GoalId, MessageId,
-    ModelUsage, PlanStep, Project, ProjectOverview, ProviderCatalogSource, ProviderKind,
-    ProviderModel, ProviderProfile, RunId, SessionArchiveFilter, SessionId, SteeringLifecycle,
-    TaskId, TaskLifecycle, ThinkingMode, ToolCallId, UiPreferences, WorkspaceSnapshot,
+    questions, AppCommand, AppEvent, ConversationMessageStatus, ConversationRole,
+    ConversationSnapshot, FileChangeOrigin, FileChangeRecord, GitStatusSnapshot, GitViewState,
+    GoalId, MessageId, ModelUsage, PlanStep, Project, ProjectOverview, ProviderCatalogSource,
+    ProviderKind, ProviderModel, ProviderProfile, RunId, SessionArchiveFilter, SessionId,
+    SteeringLifecycle, TaskId, TaskLifecycle, ThinkingMode, ToolCallId, UiPreferences,
+    WorkspaceSnapshot,
 };
 use uuid::Uuid;
 
@@ -33,6 +34,7 @@ use crate::{
     goal::Own,
     jobs::{Job, Report},
     panel::changed,
+    question::Question,
     say,
     turn::{Act, Change, Outcome, Phase, Problem, Turn},
 };
@@ -42,6 +44,7 @@ mod ask;
 mod changing;
 mod goal;
 mod planning;
+mod question;
 mod reader;
 mod recap;
 mod rewind;
@@ -54,7 +57,7 @@ pub mod widgets;
 pub use aside::{quoted, quotes, Aside, Heard, Redraw, EXPLAIN};
 pub use ask::{Ask, Kind, Offer};
 pub use changing::{Changing, Sign};
-pub use goal::ToGoal;
+pub use goal::{ToGoal, Told};
 pub use reader::{Reader, Sheet, READER};
 pub use rewind::{Before, Rewind, Rewriting, Taken};
 pub use side::{sum_says, sum_title, Back, Earlier, Folder, Found, Leaf, Preview, Returned, Side};
@@ -267,21 +270,27 @@ pub struct Skill {
     pub about: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Question {
-    pub text: String,
-    pub choices: Vec<String>,
-    run: RunId,
+/// What fits the word that is written after a slash.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Slashed {
+    /// A goal can be set. It comes first.
+    pub goal: bool,
+    pub skills: Vec<Skill>,
 }
 
-/// A question as the runtime keeps it in the chat.
-fn written(question: &str, choices: &[String]) -> String {
-    let mut text = question.to_owned();
-    for (ix, choice) in choices.iter().enumerate() {
-        text.push_str(if ix == 0 { "\n\n- " } else { "\n- " });
-        text.push_str(choice);
+impl Slashed {
+    pub fn len(&self) -> usize {
+        usize::from(self.goal) + self.skills.len()
     }
-    text
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The skill at this place of the list, or nothing for the goal.
+    pub fn skill(&self, at: usize) -> Option<&Skill> {
+        self.skills.get(at.checked_sub(usize::from(self.goal))?)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -358,6 +367,8 @@ pub struct Desk {
     asks: Vec<Ask>,
     answered: HashSet<Uuid>,
     questions: HashMap<SessionId, Question>,
+    /// Runs whose question was closed.
+    closed: HashSet<RunId>,
     plans: HashMap<SessionId, Vec<PlanStep>>,
     notes: HashMap<SessionId, Vec<Note>>,
     /// Every change of the open chat, oldest first.
@@ -424,6 +435,14 @@ impl Desk {
         for ask in &mut self.asks {
             *ask = ask.anew();
         }
+        for turn in self.turns.values_mut() {
+            if turn.problem.is_some() {
+                let problem = &mut Arc::make_mut(turn).problem;
+                problem.iter_mut().for_each(Problem::say_anew);
+            }
+        }
+        self.asides.talks.values_mut().for_each(Aside::say_anew);
+        self.notice.iter_mut().for_each(Problem::say_anew);
         self.dirty.all = true;
         self.dirty.head = true;
         self.dirty.list = true;
@@ -616,10 +635,6 @@ impl Desk {
             .filter_map(|ask| ask.chat)
             .find(|chat| Some(*chat) != self.open)
             .and_then(|chat| self.row(chat))
-    }
-
-    pub fn question(&self) -> Option<&Question> {
-        self.questions.get(&self.open?)
     }
 
     /// The stages the agent wrote down for this chat, while there is something left.
@@ -1038,11 +1053,58 @@ impl Desk {
     }
 
     fn start(&mut self, message: Message, now: i64) {
-        self.start_for(message, self.counts(), now);
+        self.start_after(message, self.counts(), None, now);
     }
 
-    fn start_for(&mut self, message: Message, goal: Option<GoalId>, now: i64) {
-        self.start_after(message, goal, None, now);
+    /// Starts a run in a chat that may not be the open one. Opening it shows the run.
+    fn start_in(&mut self, chat: SessionId, message: Message, goal: Option<GoalId>, now: i64) {
+        if self.open == Some(chat) {
+            self.start_after(message, goal, None, now);
+            return;
+        }
+        let (run, task) = (Uuid::new_v4(), Uuid::new_v4());
+        self.begins(run, task, Some(chat), &message, now);
+        let own = crate::goal::own(&message.text).is_some();
+        self.goal_runs(run, goal, false, own);
+        self.out.push(Order::Send {
+            run,
+            task,
+            chat: Some(chat),
+            prompt: with_skill(&message.text, message.skill.as_deref()),
+            files: message.files,
+            skill: message.skill,
+            goal,
+            plan: false,
+            worktree: None,
+            back: None,
+        });
+    }
+
+    /// Keeps what is known of a run that is on its way.
+    fn begins(
+        &mut self,
+        run: RunId,
+        task: TaskId,
+        chat: Option<SessionId>,
+        message: &Message,
+        now: i64,
+    ) {
+        if let Some(row) = self.rows.iter_mut().find(|row| Some(row.id) == chat) {
+            row.updated = now;
+        }
+        self.unsettled.insert(run);
+        let turn = Turn::new(&message.text).with(message.files.clone(), message.skill.clone());
+        self.turns.insert(run, Arc::new(turn));
+        self.live.insert(
+            run,
+            Live {
+                task: Some(task),
+                chat,
+                began: now,
+                follow: Follow::default(),
+            },
+        );
+        self.dirty.list = true;
     }
 
     fn start_after(
@@ -1054,35 +1116,20 @@ impl Desk {
     ) -> RunId {
         let (run, task) = (Uuid::new_v4(), Uuid::new_v4());
         if let Some(chat) = self.open {
-            if let Some(question) = self.questions.remove(&chat) {
-                self.change(question.run, Change::Heard);
-            }
+            self.question_over(chat);
             self.plans.remove(&chat);
-            if let Some(row) = self.rows.iter_mut().find(|row| row.id == chat) {
-                row.updated = now;
-            }
         } else {
             self.making = Some(run);
         }
         self.notice = None;
-        self.unsettled.insert(run);
-        let turn = Turn::new(&message.text).with(message.files.clone(), message.skill.clone());
-        self.turns.insert(run, Arc::new(turn));
-        self.live.insert(
-            run,
-            Live {
-                task: Some(task),
-                chat: self.open,
-                began: now,
-                follow: Follow::default(),
-            },
-        );
+        self.begins(run, task, self.open, &message, now);
         let entry = self.fresh(run, now);
         self.entries.push(entry);
         self.dirty.changed.insert(self.entries.len() - 1);
         self.dirty.head = true;
-        self.dirty.list = true;
         let (plan, worktree) = (self.plans_anew(), self.gets_worktree());
+        let own = crate::goal::own(&message.text).is_some();
+        self.goal_runs(run, goal, plan, own);
         self.out.push(Order::Send {
             run,
             task,
@@ -1116,13 +1163,15 @@ impl Desk {
         };
         if let Some(at) = notes.iter().position(|note| note.into.is_none()) {
             let message = notes.remove(at).message();
-            self.start(message, now);
+            self.start_waiting(message, now);
         }
     }
 
+    /// Stops the run that works. A goal it works for is paused with it.
     pub fn stop(&mut self) {
         if let Some(run_id) = self.working() {
             self.out.push(Order::App(AppCommand::CancelRun { run_id }));
+            self.stopped_for_goal(run_id);
         }
     }
 
@@ -1151,9 +1200,9 @@ impl Desk {
         &self.skills
     }
 
-    /// The skills that fit what is written after a slash. Nothing while no skill is asked
+    /// What fits the word that is written after a slash. Nothing where nothing is asked
     /// for: "/usr/bin" is a path, and "/" alone always says what it is for.
-    pub fn slashed(&self) -> Option<Vec<Skill>> {
+    pub fn slashed(&self) -> Option<Slashed> {
         let text = self.compose.text().strip_prefix('/')?;
         if text.contains(char::is_whitespace) {
             return None;
@@ -1162,6 +1211,10 @@ impl Desk {
         let fits = |skill: &&Skill| skill.name.to_lowercase().contains(&text);
         let mut fits: Vec<_> = self.skills().iter().filter(fits).cloned().collect();
         fits.sort_by_key(|skill| !skill.name.to_lowercase().starts_with(&text));
+        let fits = Slashed {
+            goal: self.takes_goals() && crate::goal::WORD[1..].starts_with(&text),
+            skills: fits,
+        };
         (text.is_empty() || !fits.is_empty()).then_some(fits)
     }
 
@@ -1395,7 +1448,10 @@ impl Desk {
                 self.read_again();
             }
             News::Sending { run, chat } => self.made(run, chat),
-            News::Sent { run, taken, error } => self.sent(run, taken, error, now),
+            News::Sent { run, taken, error } => {
+                self.sent(run, taken, error, now);
+                self.goal_after(run, now);
+            }
             News::GoalSet { by, chat, error } => self.goal_set(by, chat, error, now),
             News::GoalRefused { chat, error } => self.goal_refused(chat, &error),
             News::NotSteered { id, .. } => self.not_given(id),
@@ -1441,6 +1497,7 @@ impl Desk {
                 self.rewinding_failed(&order);
                 self.planning_failed(&order);
                 self.recap_failed(&order);
+                self.goal_failed(&order);
                 if matches!(
                     *order,
                     AppCommand::ListSkillCatalog
@@ -1472,7 +1529,7 @@ impl Desk {
             News::NotOpened(why) => {
                 self.notice = Some(Problem {
                     text: why,
-                    act: None,
+                    ..Problem::default()
                 });
                 self.dirty.head = true;
             }
@@ -1569,6 +1626,7 @@ impl Desk {
         self.out.push(Order::App(AppCommand::LoadProviderUsage));
         self.widgets_after_run();
         let Some(chat) = chat else { return };
+        self.goal_run_over(run, chat, outcome);
         self.last_end = Some((chat, outcome));
         if self.open == Some(chat) {
             // Files, Git and what was recorded may all be other now.
@@ -1639,6 +1697,7 @@ impl Desk {
             self.git = None;
             self.side.leave_project();
             self.leave_asides();
+            self.goals.leave_project();
             self.skills.clear();
             self.compose = Compose::default();
             self.compose.turn();
@@ -1835,6 +1894,7 @@ impl Desk {
         self.rewound(snapshot);
         self.planned(snapshot.plan.as_ref());
         self.recapped(snapshot.recap.as_ref());
+        self.asked_stored(chat, &snapshot.questions);
         self.show_undos();
         // Nothing on screen moves when the last report only confirms what was seen.
         let same = loaded
@@ -2113,17 +2173,14 @@ impl Desk {
                 run_id,
                 question,
                 choices,
+                questions,
             } => {
-                if let Some(chat) = self.chat_of(*run_id) {
-                    self.questions.insert(
-                        chat,
-                        Question {
-                            text: question.clone(),
-                            choices: choices.clone(),
-                            run: *run_id,
-                        },
-                    );
-                    self.change(*run_id, Change::Asks(written(question, choices)));
+                let all = questions::recorded(question, choices, questions);
+                let text = questions::in_chat(&all);
+                let asked = self.chat_of(*run_id).zip(Question::new(*run_id, all));
+                if let Some((chat, question)) = asked {
+                    self.questions.insert(chat, question);
+                    self.change(*run_id, Change::Asks(text));
                     self.dirty.head = true;
                     self.dirty.list = true;
                 }

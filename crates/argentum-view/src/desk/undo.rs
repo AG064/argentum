@@ -96,7 +96,7 @@ impl Desk {
         self.undos.asked.remove(call_id);
         self.notice = Some(Problem {
             text: tr!("Not undone. {why}", why = of_core(&plain(why))),
-            act: None,
+            ..Problem::default()
         });
         self.dirty.head = true;
         true

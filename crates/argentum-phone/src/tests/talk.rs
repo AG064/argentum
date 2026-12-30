@@ -4,7 +4,11 @@
 //! Writing to the agent and reading what it does.
 
 use argentum_view::{
-    domain::{AppCommand, AppEvent, ChangePreview, FileChangeKind, summary_ask::SummaryPart},
+    domain::{
+        AppCommand, AppEvent, ChangePreview, FileChangeKind, TaskLifecycle,
+        questions::{AskedChoice, AskedQuestion},
+        summary_ask::SummaryPart,
+    },
     jobs::Job,
 };
 
@@ -401,4 +405,133 @@ fn a_model_gets_a_percentage_of_its_own_and_loses_it() {
         .to_owned();
     rig.press("page", &remove, &json!("press"));
     assert!(own(&rig).is_none());
+}
+
+/// A run that ends with two questions, the second one with more than one right answer.
+fn questioned() -> Rig {
+    let mut rig = asking();
+    std::thread::sleep(SETTLES);
+    let ask = rig.part("ask");
+    rig.act(json!({ "do": "answer", "id": ask["id"], "how": "once" }));
+    let run_id = rig.phone.desk.entries().last().expect("a run").run;
+    let asked = |text: &str, choices: &[&str], several| AskedQuestion {
+        text: text.into(),
+        choices: choices.iter().map(|one| AskedChoice::read(one)).collect(),
+        several,
+    };
+    let questions = vec![
+        asked(
+            "Which table?",
+            &["(Recommended) sessions", "archive"],
+            false,
+        ),
+        asked("Which columns can go?", &["one", "two"], true),
+    ];
+    let question = AppEvent::QuestionAsked {
+        run_id,
+        question: questions[0].text.clone(),
+        choices: Vec::new(),
+        questions,
+    };
+    let lifecycle = TaskLifecycle::Complete;
+    let ends = AppEvent::RunStatusChanged { run_id, lifecycle };
+    for event in [question, ends] {
+        rig.phone.hear(vec![News::Event(Box::new(event))]);
+    }
+    rig.settle();
+    rig
+}
+
+impl Rig {
+    fn answers(&mut self, what: &str) {
+        let id = self.part("asking")["id"].as_str().unwrap().to_owned();
+        self.press("dock", &format!("{id}:{what}"), &json!("press"));
+    }
+
+    fn last_own(&self) -> Value {
+        let lines = self.chat();
+        let own = lines.iter().rev().find(|line| line["kind"] == "own");
+        own.expect("a message").clone()
+    }
+
+    fn write(&mut self, text: &str) {
+        let turned = self.part("text")["turned"].clone();
+        self.act(json!({ "do": "write", "text": text, "turned": turned }));
+    }
+}
+
+#[test]
+fn questions_are_answered_one_after_the_other() {
+    let mut rig = questioned();
+    let first = rig.part("asking");
+    assert_eq!(first["text"], "Which table?");
+    assert_eq!(
+        (&first["place"], &first["ready"]),
+        (&json!("1 of 2"), &json!(false))
+    );
+    assert_eq!(first["choices"][0]["recommended"], true);
+    assert_eq!(first["choices"][0]["text"], "sessions");
+    rig.answers("go");
+    assert_eq!(rig.part("asking"), first, "there is no answer yet");
+    rig.answers("0");
+    rig.answers("go");
+    let second = rig.part("asking");
+    assert_eq!(
+        (&second["place"], &second["several"]),
+        (&json!("2 of 2"), &json!(true))
+    );
+    // A second press on what was shown before does nothing to this one.
+    rig.press(
+        "dock",
+        &format!("{}:skip", first["id"].as_str().unwrap()),
+        &json!("press"),
+    );
+    assert_eq!(rig.part("asking"), second);
+    rig.answers("fold");
+    assert_eq!(rig.part("asking")["folded"], true);
+    rig.answers("fold");
+    rig.answers("1");
+    let id = format!("{}:own", second["id"].as_str().unwrap());
+    rig.press("dock", &id, &json!({ "types": "three" }));
+    assert_eq!(rig.part("asking")["takes_own"], true);
+    rig.answers("go");
+    assert!(rig.part("asking").is_null());
+    let own = rig.last_own();
+    assert_eq!(
+        own["parts"],
+        json!([
+            { "quote": true, "text": "Which table?" },
+            { "text": "sessions" },
+            { "quote": true, "text": "Which columns can go?" },
+            { "text": "two\nthree" },
+        ])
+    );
+}
+
+#[test]
+fn a_goal_is_set_by_a_message_and_comes_back_when_it_was_removed() {
+    let mut rig = questioned();
+    rig.answers("close");
+    assert!(rig.part("asking").is_null());
+    rig.write("./goal The import shows its progress");
+    rig.act(json!({ "do": "send" }));
+    let goal = |rig: &Rig| {
+        let rows = rig.part("above");
+        let mut rows = rows.as_array().expect("rows").clone().into_iter();
+        rows.find(|row| row["id"] == "goal")
+    };
+    let row = goal(&rig).expect("the goal");
+    assert_eq!(row["on_box"], true);
+    assert_eq!(row["text"], "The import shows its progress");
+    assert_eq!(row["acts"][0]["icon"], "pause");
+    rig.press("dock", "goal:pause", &json!("press"));
+    assert_eq!(goal(&rig).expect("the goal")["text"], "Paused goal");
+    rig.press("dock", "goal", &json!("press"));
+    rig.press("dock", "goal-remove", &json!("press"));
+    assert_eq!(goal(&rig), None);
+    let toast = rig.part("toast");
+    assert_eq!(
+        (&toast["text"], &toast["act"]),
+        (&json!("Goal removed"), &json!("Undo"))
+    );
 }

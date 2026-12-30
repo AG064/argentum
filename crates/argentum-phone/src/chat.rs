@@ -13,7 +13,7 @@ use std::{
 use argentum_view::{
     code::CHANGES,
     compose::{Attached, Place, about},
-    desk::Desk,
+    desk::{Desk, quotes},
     domain::{MessageId, RunId, attachments::AttachmentKind, undo::ActionUndo},
     markdown::{Block, blocks},
     panel::{only_lines, summary_parts, summed_up},
@@ -39,6 +39,14 @@ impl Ending {
             failed: outcome == Outcome::Failed,
         })
     }
+}
+
+/// A part of what a person sent: something quoted, or their own words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Part {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quote: bool,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -141,6 +149,9 @@ pub enum Item {
     /// What a person sent.
     Own {
         text: String,
+        /// The same in parts, where some of it is quoted.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<Part>,
         files: Vec<File>,
         #[serde(skip_serializing_if = "Option::is_none")]
         skill: Option<String>,
@@ -533,11 +544,19 @@ impl Writer<'_> {
             let before = desk
                 .before()
                 .filter(|before| before.ix == Some(ix) && desk.can_bring_back());
+            let text = if turn.is_asked() {
+                turn.prompt.clone()
+            } else {
+                String::new()
+            };
+            let parts = quotes(&text).into_iter();
+            let parts: Vec<_> = parts.map(|(quote, text)| Part { quote, text }).collect();
             let item = Item::Own {
-                text: if turn.is_asked() {
-                    turn.prompt.clone()
+                text,
+                parts: if parts.iter().any(|part| part.quote) {
+                    parts
                 } else {
-                    String::new()
+                    Vec::new()
                 },
                 files: turn.files.iter().map(|one| file(desk, one)).collect(),
                 skill: turn.skill.clone(),

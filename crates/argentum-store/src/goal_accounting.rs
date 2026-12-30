@@ -127,6 +127,62 @@ fn write_run(tx: &Transaction<'_>, run: &RunAccounting) -> Result<(), StoreError
     Ok(())
 }
 
+/// How the usage of a request reads that counts with all that was reserved for it.
+const STOPPED_IN_FULL: &str = "stopped_counted_in_full";
+const OWNER_IN_FULL: &str = "owner_counted_in_full";
+
+/// Counts a request whose usage stays unknown with all that was reserved for it. What
+/// the provider reported stays empty.
+fn count_in_full(
+    tx: &Transaction<'_>,
+    goal: &mut Goal,
+    charge: &mut RequestCharge,
+    quality: &str,
+) -> Result<(), StoreError> {
+    let unresolved = match charge.state {
+        ChargeState::Dispatched => false,
+        ChargeState::Unresolved => true,
+        _ => return Err(rejected("goal_settlement_conflict")),
+    };
+    let mut run = read_run(tx, charge.run_id)?;
+    if charge.disposition.is_some()
+        || charge.observed.is_some()
+        || run.binding != charge.binding
+        || goal.id != charge.binding.goal_id
+    {
+        return Err(rejected("goal_settlement_conflict"));
+    }
+    let account = goal
+        .accounting
+        .as_mut()
+        .ok_or_else(|| rejected("legacy_usage_history_unavailable"))?;
+    for counters in [&mut account.counters, &mut run.counters] {
+        let held = if unresolved {
+            &mut counters.unresolved_tokens
+        } else {
+            &mut counters.outstanding_tokens
+        };
+        *held = held
+            .checked_sub(charge.reserved_tokens)
+            .ok_or_else(|| rejected("accounting_underflow"))?;
+        counters.owner_accepted_tokens =
+            add(counters.owner_accepted_tokens, charge.reserved_tokens)?;
+    }
+    // Formats before this one do not know tokens that count without a report.
+    account.version = ACCOUNTING_VERSION;
+    account.disposition_format = Some(1);
+    charge.state = ChargeState::Settled;
+    charge.usage_quality = quality.into();
+    tx.execute(
+        "UPDATE goal_requests SET payload = ?2 WHERE request_id = ?1",
+        params![
+            charge.request_id.to_string(),
+            serde_json::to_string(&charge)?
+        ],
+    )?;
+    write_run(tx, &run)
+}
+
 impl Store {
     pub fn inspect_goal_accounting(
         &self,
@@ -516,6 +572,81 @@ impl Store {
 
     pub fn settle_goal_invalid_usage(&self, request: Uuid) -> Result<RequestCharge, StoreError> {
         self.change_goal_charge(request, ChargeState::Unresolved, None, true)
+    }
+
+    /// A request that was stopped on purpose. Nobody will learn what it used, so it
+    /// counts with all that was reserved for it, and the goal can go on.
+    pub fn count_goal_request_in_full(&self, request: Uuid) -> Result<RequestCharge, StoreError> {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| StoreError::LockPoisoned)?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let payload: String = tx.query_row(
+            "SELECT payload FROM goal_requests WHERE request_id = ?1",
+            [request.to_string()],
+            |row| row.get(0),
+        )?;
+        let mut charge: RequestCharge = serde_json::from_str(&payload)?;
+        if charge.request_id != request {
+            return Err(rejected("goal_scope_mismatch"));
+        }
+        let mut goal = goal_by_id(&tx, charge.binding.goal_id)?;
+        count_in_full(&tx, &mut goal, &mut charge, STOPPED_IN_FULL)?;
+        write_goal(&tx, &mut goal)?;
+        tx.commit()?;
+        self.context_neutral_changes
+            .fetch_add(3, std::sync::atomic::Ordering::Relaxed);
+        Ok(charge)
+    }
+
+    /// The owner goes on with a goal although it is not known what some of its requests
+    /// used. Each of them counts with all that was reserved for it, so no limit can be
+    /// passed this way. Says whether there was any.
+    pub fn count_unknown_goal_usage(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+        goal_id: Uuid,
+    ) -> Result<bool, StoreError> {
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| StoreError::LockPoisoned)?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut goal = goal_by_id(&tx, goal_id)?;
+        if goal.project_id != project || goal.session_id != session {
+            return Err(rejected("goal_scope_mismatch"));
+        }
+        let unknown: Vec<String> = tx
+            .prepare(
+                "SELECT q.payload FROM goal_requests q JOIN goal_runs r ON q.run_id = r.run_id
+                 WHERE r.goal_id = ?1 AND json_extract(q.payload, '$.state') = 'unresolved'
+                   AND json_extract(q.payload, '$.disposition') IS NULL
+                   AND json_extract(r.payload, '$.finished_at') IS NOT NULL",
+            )?
+            .query_map([goal_id.to_string()], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        if unknown.is_empty() {
+            return Ok(false);
+        }
+        let count = unknown.len() as u64;
+        for payload in unknown {
+            let mut charge: RequestCharge = serde_json::from_str(&payload)?;
+            count_in_full(&tx, &mut goal, &mut charge, OWNER_IN_FULL)?;
+        }
+        if let Some(account) = goal.accounting.as_mut() {
+            if account.counters.unresolved_tokens == 0
+                && account.stop_reason.as_deref() == Some("goal_usage_unresolved")
+            {
+                account.stop_reason = Some("owner_accounting_disposition".into());
+            }
+        }
+        write_goal(&tx, &mut goal)?;
+        tx.commit()?;
+        self.context_neutral_changes
+            .fetch_add(count * 2 + 1, std::sync::atomic::Ordering::Relaxed);
+        Ok(true)
     }
 
     fn change_goal_charge(

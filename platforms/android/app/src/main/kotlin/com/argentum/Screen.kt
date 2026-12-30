@@ -47,6 +47,8 @@ object Screen {
         private set
     var card by mutableStateOf<Bar?>(null)
         private set
+    var asking by mutableStateOf<Asking?>(null)
+        private set
     var box by mutableStateOf(Composer.EMPTY)
         private set
     var ask by mutableStateOf<Ask?>(null)
@@ -102,6 +104,7 @@ object Screen {
             "beside" -> list.all(Card::of).let { { beside = it } }
             "above" -> list.all(Bar::of).let { { above = it } }
             "card" -> fields?.let(Bar::of).let { { card = it } }
+            "asking" -> fields?.let(Asking::of).let { { asking = it } }
             "box" -> Composer.of(fields!!).let { { box = it } }
             "text" -> {
                 val (count, text) = fields!!.getLong("turned") to fields.word("text")

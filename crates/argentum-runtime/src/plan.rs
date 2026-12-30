@@ -5,11 +5,14 @@
 //!
 //! `update_plan` replaces the stages of the current task with the agent's own
 //! list, shown in the app's Plan module and in `argentum chat`. `ask_user`
-//! puts a question to the owner and ends the run: the reply is the question,
-//! and the owner's answer arrives as their next message. Neither tool reads or
+//! puts questions to the owner and ends the run: the reply is the questions,
+//! and the owner's answers arrive as their next message. Neither tool reads or
 //! changes anything in the workspace, and neither grants authority.
 
-use argentum_domain::{AppEvent, PlanStep, RunId};
+use argentum_domain::{
+    questions::{in_chat, AskedChoice, AskedQuestion, MAX_CHOICES, MAX_QUESTIONS},
+    AppEvent, PlanStep, RunId,
+};
 use argentum_providers::{ModelToolCall, ModelToolDefinition, ModelToolResult};
 use serde::Deserialize;
 use serde_json::json;
@@ -22,9 +25,9 @@ pub(super) const ASK_TOOL_ID: &str = "ask_user";
 pub(super) const MAX_PLAN_STEPS: usize = 12;
 pub(super) const MAX_STEP_TITLE_BYTES: usize = 160;
 pub(super) const MAX_STEP_DETAIL_BYTES: usize = 400;
-pub(super) const MAX_QUESTION_BYTES: usize = 1_000;
-pub(super) const MAX_CHOICES: usize = 4;
-pub(super) const MAX_CHOICE_BYTES: usize = 80;
+// The model counts letters, and a letter has up to four bytes.
+const MAX_QUESTION_CHARS: usize = 600;
+const MAX_CHOICE_CHARS: usize = 160;
 
 pub(super) fn plan_tool_definition() -> ModelToolDefinition {
     ModelToolDefinition {
@@ -58,18 +61,32 @@ pub(super) fn plan_tool_definition() -> ModelToolDefinition {
 pub(super) fn ask_tool_definition() -> ModelToolDefinition {
     ModelToolDefinition {
         name: ASK_TOOL_ID.into(),
-        description: "Ask the owner one question when you cannot go on without their answer, such as a choice between approaches or a missing fact. The run stops here and the owner's answer comes as their next message. Give up to four short choices when the answer is one of a few.".into(),
+        description: "Ask the owner what you cannot go on without: a choice between approaches, or a missing fact. Ask all of it in one call. The run stops here and the answers come as the owner's next message.".into(),
         parameters: json!({
             "type": "object",
             "properties": {
-                "question": { "type": "string", "minLength": 1, "maxLength": MAX_QUESTION_BYTES },
-                "choices": {
+                "questions": {
                     "type": "array",
-                    "maxItems": MAX_CHOICES,
-                    "items": { "type": "string", "minLength": 1, "maxLength": MAX_CHOICE_BYTES }
+                    "minItems": 1,
+                    "maxItems": MAX_QUESTIONS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": { "type": "string", "minLength": 1, "maxLength": MAX_QUESTION_CHARS },
+                            "choices": {
+                                "type": "array",
+                                "maxItems": MAX_CHOICES,
+                                "items": { "type": "string", "minLength": 1, "maxLength": MAX_CHOICE_CHARS },
+                                "description": "Answers to choose from, the one you would take first and starting with (Recommended). The owner can always write another one."
+                            },
+                            "several": { "type": "boolean", "description": "More than one choice can be right." }
+                        },
+                        "required": ["question"],
+                        "additionalProperties": false
+                    }
                 }
             },
-            "required": ["question"],
+            "required": ["questions"],
             "additionalProperties": false
         }),
     }
@@ -105,29 +122,24 @@ struct QuestionInput {
     question: String,
     #[serde(default)]
     choices: Vec<String>,
+    #[serde(default)]
+    several: bool,
 }
 
-/// A question the agent put to the owner.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuestionsInput {
+    questions: Vec<QuestionInput>,
+}
+
+/// What the agent asks the owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Question {
-    pub text: String,
-    pub choices: Vec<String>,
-}
+pub(super) struct Questions(Vec<AskedQuestion>);
 
-impl Question {
-    /// The reply the owner sees: the question, then its choices.
+impl Questions {
+    /// The reply the owner sees: each question, then its choices.
     pub(super) fn reply_text(&self) -> String {
-        let mut text = self.text.clone();
-        if !self.choices.is_empty() {
-            text.push_str("\n\n");
-            for choice in &self.choices {
-                text.push_str("- ");
-                text.push_str(choice);
-                text.push('\n');
-            }
-            text.pop();
-        }
-        text
+        in_chat(&self.0)
     }
 }
 
@@ -191,20 +203,36 @@ pub(super) fn parse_plan(arguments: &str) -> Result<Vec<PlanStep>, &'static str>
         .collect()
 }
 
-pub(super) fn parse_question(arguments: &str) -> Result<Question, &'static str> {
-    let input: QuestionInput = serde_json::from_str(arguments)
-        .map_err(|_| "arguments must be {\"question\": string, \"choices\"?: [string]}")?;
-    if input.choices.len() > MAX_CHOICES {
-        return Err("give at most four choices");
+pub(super) fn parse_questions(arguments: &str) -> Result<Questions, &'static str> {
+    let input = serde_json::from_str::<QuestionsInput>(arguments)
+        .map(|input| input.questions)
+        // One question without the list around it says the same.
+        .or_else(|_| serde_json::from_str::<QuestionInput>(arguments).map(|one| vec![one]))
+        .map_err(|_| {
+            "arguments must be {\"questions\": [{\"question\": string, \"choices\"?: [string], \"several\"?: boolean}]}"
+        })?;
+    if input.is_empty() {
+        return Err("ask at least one question");
     }
-    Ok(Question {
-        text: clean(&input.question, MAX_QUESTION_BYTES, true)?,
-        choices: input
-            .choices
-            .iter()
-            .map(|choice| clean(choice, MAX_CHOICE_BYTES, false))
-            .collect::<Result<_, _>>()?,
-    })
+    if input.len() > MAX_QUESTIONS {
+        return Err("ask at most four questions at once");
+    }
+    let read = |one: QuestionInput| {
+        if one.choices.len() > MAX_CHOICES {
+            return Err("give at most six choices");
+        }
+        let choice = |text: &String| {
+            clean(text, MAX_CHOICE_CHARS * 4, false).map(|text| AskedChoice::read(&text))
+        };
+        Ok(AskedQuestion {
+            text: clean(&one.question, MAX_QUESTION_CHARS * 4, true)?,
+            several: one.several && one.choices.len() > 1,
+            choices: one.choices.iter().map(choice).collect::<Result<_, _>>()?,
+        })
+    };
+    Ok(Questions(
+        input.into_iter().map(read).collect::<Result<_, _>>()?,
+    ))
 }
 
 impl RuntimeService {
@@ -226,21 +254,23 @@ impl RuntimeService {
         ))
     }
 
-    /// Records the question. The caller ends the run after this round.
+    /// Records the questions. The caller ends the run after this round.
     pub(super) fn record_agent_question(
         &self,
         run: RunId,
         call: &ModelToolCall,
-    ) -> Result<(ModelToolResult, Option<Question>), RuntimeError> {
-        let question = match parse_question(&call.arguments) {
-            Ok(question) => question,
+    ) -> Result<(ModelToolResult, Option<Questions>), RuntimeError> {
+        let asked = match parse_questions(&call.arguments) {
+            Ok(asked) => asked,
             Err(reason) => return Ok((result(call.id.clone(), "rejected", reason), None)),
         };
+        let first = &asked.0[0];
         self.emit_for_run(
             AppEvent::QuestionAsked {
                 run_id: run,
-                question: question.text.clone(),
-                choices: question.choices.clone(),
+                question: first.text.clone(),
+                choices: first.choices.iter().map(|one| one.text.clone()).collect(),
+                questions: asked.0.clone(),
             },
             run,
         )?;
@@ -248,9 +278,9 @@ impl RuntimeService {
             result(
                 call.id.clone(),
                 "asked",
-                "The question is shown to the owner and this run ends now. Their answer arrives as their next message.",
+                "The owner sees this now, and the run ends here. The answers arrive as their next message.",
             ),
-            Some(question),
+            Some(asked),
         ))
     }
 }
@@ -288,21 +318,29 @@ mod tests {
 
     #[test]
     fn a_question_shows_its_choices_under_it() {
-        let question =
-            parse_question(r#"{"question":"Which database?","choices":["SQLite","Postgres"]}"#)
-                .unwrap();
+        let words = |arguments: &str| parse_questions(arguments).map(|asked| asked.reply_text());
         assert_eq!(
-            question.reply_text(),
+            words(r#"{"questions":[{"question":"Which database?","choices":["(Recommended) SQLite","Postgres"]}]}"#).unwrap(),
             "Which database?\n\n- SQLite\n- Postgres"
         );
         assert_eq!(
-            parse_question(r#"{"question":"Go on?"}"#)
-                .unwrap()
-                .reply_text(),
-            "Go on?"
+            words(r#"{"questions":[{"question":"Which database?"},{"question":"Which days?","choices":["Monday","Friday"],"several":true}]}"#).unwrap(),
+            "1. Which database?\n2. Which days?\n   - Monday\n   - Friday"
         );
-        assert!(parse_question(r#"{"question":""}"#).is_err());
-        assert!(parse_question(r#"{"question":"q","choices":["a","b","c","d","e"]}"#).is_err());
+        // One question can stand without the list.
+        assert_eq!(words(r#"{"question":"Go on?"}"#).unwrap(), "Go on?");
+        let long = "\u{44f}".repeat(MAX_CHOICE_CHARS);
+        let letters = format!(r#"{{"question":"Which?","choices":["{long}"]}}"#);
+        assert!(parse_questions(&letters).is_ok());
+        for refused in [
+            r#"{"question":""}"#,
+            r#"{"questions":[]}"#,
+            r#"{"questions":[{"question":"q","choices":["a",""]}]}"#,
+            r#"{"question":"q","choices":["a","b","c","d","e","f","g"]}"#,
+            r#"{"questions":[{"question":"q"},{"question":"q"},{"question":"q"},{"question":"q"},{"question":"q"}]}"#,
+        ] {
+            assert!(parse_questions(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

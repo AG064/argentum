@@ -191,6 +191,24 @@ impl FollowUps {
         Ok(id)
     }
 
+    /// Whether a message waits that goes next. It counts towards the goal then.
+    pub fn goes_for_goal(&mut self, target: &SubmissionTarget, goal_id: GoalId) -> bool {
+        let Some(queue) = self.sessions.get_mut(target) else {
+            return false;
+        };
+        if queue.in_flight.is_some() || queue.active_invocation.is_some() || self.uncertain_handoff
+        {
+            return false;
+        }
+        let Some(entry) = queue.pending.front_mut() else {
+            return false;
+        };
+        entry.goal_id = Some(goal_id);
+        queue.waiting_goal = None;
+        queue.paused = None;
+        true
+    }
+
     pub fn goal_for_run(&self, run_id: RunId) -> Option<argentum_domain::GoalId> {
         self.sessions
             .values()

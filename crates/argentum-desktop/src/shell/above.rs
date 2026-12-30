@@ -35,7 +35,6 @@ impl Shell {
         rows.extend(self.elsewhere(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.speaking(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.recap(&look, cx).map(IntoElement::into_any_element));
-        rows.extend(self.goal_row(&look, cx).map(IntoElement::into_any_element));
         rows.extend(self.plan(&look, cx).map(IntoElement::into_any_element));
         rows.extend(
             self.plan_ready(&look, cx)
@@ -83,10 +82,48 @@ impl Shell {
             all.push(self.question(ask, cx).into_any_element());
         } else if let Some(asks) = self.asks_to_restore(&look, cx) {
             all.push(asks.into_any_element());
-        } else if let Some(asks) = self.asks_back(&look, cx) {
-            all.push(asks.into_any_element());
         }
+        let mut tabs: Vec<_> = self.question_card(&look, cx).into_iter().collect();
+        tabs.extend(self.goal_line(&look, cx));
+        all.extend(self.on_box(tabs, &look));
         all
+    }
+
+    /// What belongs to the message box stands on it like a tab: a little narrower, and
+    /// open where the two meet.
+    fn on_box(&self, rows: Vec<AnyElement>, look: &Theme) -> Option<AnyElement> {
+        if rows.is_empty() {
+            return None;
+        }
+        let round = look.round(14.);
+        let tab = div()
+            .relative()
+            .w_full()
+            // The lower corners are cut off with the rest that hangs over.
+            .mb(-round)
+            .pb(round)
+            .stands_on(look.writing(), round)
+            .border_1()
+            .border_color(look.rim())
+            .block_mouse_except_scroll()
+            .text_size(look.size(13.))
+            .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                div()
+                    .w_full()
+                    .when(ix > 0, |slot| slot.border_t_1().border_color(look.line))
+                    .child(row)
+            }));
+        Some(
+            div()
+                .w_full()
+                .max_w(look.chat_width)
+                .flex_none()
+                .px(px(14.))
+                .pt(px(1.))
+                .overflow_hidden()
+                .child(tab)
+                .into_any_element(),
+        )
     }
 
     pub(super) fn bar(&self, look: &Theme) -> Div {
@@ -556,55 +593,5 @@ impl Shell {
                     )),
                 )
             })
-    }
-
-    /// The agent asks something, with answers to choose from. The message box takes
-    /// any other answer.
-    fn asks_back(&self, look: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let question = self.desk.question()?;
-        if self.live() {
-            return None;
-        }
-        Some(
-            div()
-                .id("agent asks")
-                .role(Role::Group)
-                .named(question.text.clone())
-                .w_full()
-                .max_w(look.chat_width)
-                .mb(px(10.))
-                .p(px(15.))
-                .stands_on(look.writing(), look.round(14.))
-                .border_1()
-                .border_color(look.rim())
-                .shadow(look.resting())
-                .block_mouse_except_scroll()
-                .child(
-                    div()
-                        .line_height(relative(1.5))
-                        .text_size(look.size(14.))
-                        .child(question.text.clone()),
-                )
-                .when(!question.choices.is_empty(), |card| {
-                    card.child(
-                        div()
-                            .pt(look.space(12.))
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(8.))
-                            .children(question.choices.iter().enumerate().map(|(ix, choice)| {
-                                let text = choice.clone();
-                                button(("choice", ix), choice.clone(), cx).on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if this.desk.send(&text, now_ms()) {
-                                            this.chat.update(cx, |chat, cx| chat.go_to_end(cx));
-                                        }
-                                        this.settle(cx);
-                                    },
-                                ))
-                            })),
-                    )
-                }),
-        )
     }
 }

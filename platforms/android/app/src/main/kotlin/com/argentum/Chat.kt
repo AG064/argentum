@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -189,7 +190,8 @@ private fun Own(line: ChatLine, own: Item.Own) {
                     }
                 }
             }
-            if (own.text.isNotEmpty()) Say(own.text, look.body)
+            if (own.parts.isNotEmpty()) Quoted(own.parts)
+            else if (own.text.isNotEmpty()) Say(own.text, look.body)
         }
         if (own.copies || own.rewrites || own.more || own.before != null) {
             DisableSelection {
@@ -213,6 +215,28 @@ private fun Own(line: ChatLine, own: Item.Own) {
                 }
             }
         }
+    }
+}
+
+/** What somebody sent, with the parts of it that quote something. */
+@Composable
+private fun Quoted(parts: List<Pair<Boolean, String>>) {
+    val look = LocalLook.current
+    val line = look.strongLine
+    parts.forEachIndexed { ix, (quote, text) ->
+        if (!quote) {
+            Say(text, look.body, Modifier.padding(top = if (ix > 0) 6.dp else 0.dp))
+            return@forEachIndexed
+        }
+        // A later quote belongs to what is said under it.
+        Say(
+            text,
+            look.body.copy(color = look.text2),
+            Modifier
+                .padding(top = if (ix > 0) 14.dp else 0.dp)
+                .drawBehind { drawRect(line, size = size.copy(width = 2.dp.toPx())) }
+                .padding(start = 12.dp),
+        )
     }
 }
 

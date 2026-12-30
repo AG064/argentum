@@ -40,6 +40,7 @@ pub mod model_tiers;
 pub mod module_cards;
 pub mod modules;
 pub mod process_job_contract;
+pub mod questions;
 pub mod recap;
 pub mod recovery;
 pub mod run_budget;
@@ -1917,6 +1918,9 @@ pub struct ConversationSnapshot {
     /// for the owner. The model does not read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recap: Option<recap::Recap>,
+    /// What the last run asked, while nothing was said since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<questions::AskedQuestion>,
     /// What the agent did beyond files and can be taken back, or was. Oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub undos: Vec<undo::ActionUndo>,
@@ -3924,13 +3928,17 @@ pub enum AppEvent {
         run_id: RunId,
         steps: Vec<PlanStep>,
     },
-    /// The agent asked the owner a question, and the run ends to wait for
+    /// The agent asked the owner something, and the run ends to wait for
     /// the answer, which arrives as the owner's next message.
     QuestionAsked {
         run_id: RunId,
+        /// The first question, and its answers to choose from.
         question: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         choices: Vec<String>,
+        /// All of them. A record from before version 0.2.0 has only the first.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        questions: Vec<questions::AskedQuestion>,
     },
     RunStatusChanged {
         run_id: RunId,

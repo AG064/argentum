@@ -279,6 +279,10 @@ pub(super) fn frame(state: &TuiState, width: u16, height: u16) -> Frame {
     let composer_end = (start + composer_space).min(composer.len());
     let shown = composer_end - start;
     let bottom = shown + reserved;
+    let goal = state
+        .goal_row(columns)
+        .filter(|_| state.overlay.is_none() && height >= 8);
+    let bottom = bottom + usize::from(goal.is_some());
     let approval = if state.overlay.is_none() {
         // A change is read where it is answered, so it may take more room.
         let most = if state.change_previews.is_empty() {
@@ -290,7 +294,12 @@ pub(super) fn frame(state: &TuiState, width: u16, height: u16) -> Frame {
     } else {
         Vec::new()
     };
-    let body_space = height.saturating_sub(bottom + approval.len());
+    let question = if framed && state.overlay.is_none() && approval.is_empty() {
+        state.question_rows(columns, height.saturating_sub(bottom + 2))
+    } else {
+        Vec::new()
+    };
+    let body_space = height.saturating_sub(bottom + approval.len() + question.len());
 
     let mut rows: Vec<Row> = Vec::new();
     if !state.viewport.notice.is_empty() && rows.len() < body_space {
@@ -328,12 +337,16 @@ pub(super) fn frame(state: &TuiState, width: u16, height: u16) -> Frame {
     if let Some(status) = status {
         rows.push(status);
     }
+    rows.extend(goal);
+    // The message box closes the card of a question.
+    let asks = !question.is_empty();
+    rows.extend(question);
 
     let empty = state.composer.is_empty();
     let placeholder = if state.pending_approval.is_some() {
         APPROVAL_PLACEHOLDER
     } else {
-        PLACEHOLDER
+        state.question_hint().unwrap_or(PLACEHOLDER)
     };
     let border = if state.pending_approval.is_some() {
         Tone::Danger
@@ -342,9 +355,14 @@ pub(super) fn frame(state: &TuiState, width: u16, height: u16) -> Frame {
     };
     if framed {
         let mut top = Row::default();
-        top.push("\u{256d}", border);
+        let (left, right) = if asks {
+            ("\u{251c}", "\u{2524}")
+        } else {
+            ("\u{256d}", "\u{256e}")
+        };
+        top.push(left, border);
         top.push(&"\u{2500}".repeat(columns.saturating_sub(2)), border);
-        top.push("\u{256e}", border);
+        top.push(right, border);
         rows.push(top);
     }
     let cursor_row = rows.len() + cursor.1 - start;
@@ -405,6 +423,10 @@ pub(super) fn frame(state: &TuiState, width: u16, height: u16) -> Frame {
                 "Reading | {} new updates | Ctrl+End latest",
                 state.viewport.updates
             )
+        } else if asks && state.question().is_some_and(|one| one.count() > 1) {
+            "Left/Right: other questions  /skip  Esc closes".into()
+        } else if asks {
+            "/skip leaves it to the agent  Esc closes".into()
         } else {
             "/ commands  F1 help  F2 access".into()
         };
@@ -757,6 +779,35 @@ mod tests {
             expires_at: None,
         });
         scenes.push(("approval", approval));
+        let goal = crate::tui::goal::tests::goal(
+            "Import 100,000 rows in under 3 seconds and keep the order",
+        );
+        let mut aims = conversation();
+        aims.active_session_id = Some(goal.session_id);
+        aims.goal_loaded(Some(goal));
+        scenes.push(("goal", aims));
+        let mut asks = conversation();
+        let choice = argentum_domain::questions::AskedChoice::read;
+        asks.questions_come(
+            RunId::new_v4(),
+            &[
+                argentum_domain::questions::AskedQuestion {
+                    text: "How should the import show how far it is?".into(),
+                    choices: vec![
+                        choice("(Recommended) A bar with the number of rows"),
+                        choice("Only a percentage"),
+                        choice("Nothing, the import is fast now"),
+                    ],
+                    several: false,
+                },
+                argentum_domain::questions::AskedQuestion {
+                    text: "What should happen when a row is broken?".into(),
+                    choices: Vec::new(),
+                    several: false,
+                },
+            ],
+        );
+        scenes.push(("asks", asks));
         let mut palette = conversation();
         palette.apply_input(InputEvent::Text("/".into()));
         scenes.push(("palette", palette));

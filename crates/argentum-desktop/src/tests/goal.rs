@@ -33,6 +33,12 @@ impl Desk {
         self.click("Allow once");
     }
 
+    /// Opens what the line on the message box says about the goal.
+    fn opens_goal(&mut self) {
+        self.write("/goal");
+        self.keys("enter");
+    }
+
     fn writes_goal(&mut self) {
         self.click("Add files and more");
         self.click("Goal");
@@ -60,7 +66,7 @@ fn a_goal_is_set_worked_on_and_confirmed() {
     desk.arrive();
     assert!(desk.spot("Confirm").is_none());
     assert_eq!(desk.goal().unwrap().lifecycle, GoalLifecycle::Active);
-    desk.click("Continue");
+    desk.click("Continue goal");
     desk.allows();
     desk.comes("Confirm");
     desk.click("Confirm");
@@ -89,6 +95,8 @@ fn with_checks_the_work_goes_on_by_itself_until_they_pass() {
     assert!(!texts.contains("bounded_goal"), "{texts}");
     desk.allows();
     desk.comes("Confirm");
+    assert!(!desk.sees("Every check passes."), "one line says enough");
+    desk.opens_goal();
     assert!(desk.sees("Every check passes."));
     desk.click("Confirm");
     desk.arrive();
@@ -143,12 +151,18 @@ fn a_goal_is_paused_changed_and_taken_away() {
         shell.give_goal(&aim, 12, |_| {}, cx);
     });
     desk.arrive();
-    desk.click("Goal. Nothing fails, 12 of 60 min");
-    desk.click("Pause");
+    // Nothing works for it, so it can go on or be left alone.
+    assert!(desk.spot("Goal. Nothing fails, 12 of 60 min").is_some());
+    assert!(desk.spot("Continue goal").is_some() && desk.spot("Pause goal").is_none());
+    desk.write("/goal pause");
+    desk.keys("enter");
     desk.arrive();
     assert_eq!(desk.goal().unwrap().lifecycle, GoalLifecycle::Paused);
-    assert!(desk.spot("Goal. Nothing fails, Paused").is_some());
-    desk.click("Edit");
+    assert!(
+        desk.spot("Paused goal. Nothing fails, 12 of 60 min")
+            .is_some()
+    );
+    desk.click("Edit goal");
     desk.keys("end");
     desk.types(" anymore");
     desk.sent();
@@ -159,16 +173,44 @@ fn a_goal_is_paused_changed_and_taken_away() {
     assert_eq!(desk.goal().unwrap().lifecycle, GoalLifecycle::Active);
 
     // While a run works for it, it stays as it is.
-    desk.click("Goal. Nothing fails anymore, 12 of 60 min");
-    assert!(desk.spot("Edit").is_none() && desk.spot("Remove").is_none());
-    desk.shell(|shell, _, cx| {
-        shell.show_session(2, cx);
-        shell.give_goal(&changed_back(), 0, |_| {}, cx);
-        shell.unfold_goal(cx);
-    });
-    desk.click("Remove");
+    assert!(desk.spot("Edit goal").is_none() && desk.spot("Remove goal").is_none());
+    desk.click("Pause goal");
+    desk.arrive();
+    desk.click("Remove goal");
     desk.arrive();
     assert!(desk.goal().is_none());
+    // It comes back as it was, and does nothing on its own.
+    desk.comes("Undo");
+    desk.click("Undo");
+    desk.arrive();
+    let back = desk.goal().unwrap();
+    assert_eq!(back.objective, "Nothing fails anymore");
+}
+
+#[test]
+fn a_message_that_starts_with_goal_sets_one_without_limits() {
+    let mut desk = Desk::new();
+    desk.write("./goal The import shows its progress");
+    desk.keys("enter");
+    let aim = desk.aims().remove(0);
+    assert_eq!(aim.text, "The import shows its progress");
+    assert!(aim.is_open() && aim.checks.is_empty());
+    assert_eq!(desk.written(), "");
+    desk.allows();
+    desk.comes("Confirm");
+    desk.write("/goal clear");
+    desk.keys("enter");
+    desk.arrive();
+    assert!(desk.goal().is_none());
+
+    // Alone it opens the dialog. From the list it is written out, for the goal to follow.
+    desk.write("/goal");
+    desk.keys("escape enter");
+    assert!(desk.spot("Cancel").is_some());
+    desk.keys("escape");
+    desk.write("/go");
+    desk.keys("tab");
+    assert_eq!(desk.written(), "/goal ");
 }
 
 fn changed_back() -> Aim {
@@ -204,7 +246,7 @@ fn hidden_goals_add_nothing() {
     desk.page(Place::Shown);
     desk.click("Goal");
     desk.keys("escape escape");
-    assert!(desk.spot("Continue").is_none());
+    assert!(desk.spot("Continue goal").is_none());
     assert!(counts(&mut desk)[0].is_none());
     desk.click("Add files and more");
     assert!(desk.spot("Goal").is_none());
