@@ -72,7 +72,12 @@ fn numbers_without_room_beside_the_chips_get_their_own_line() {
     desk.turn("shown.status-bar");
     let left = desk.with_words("k tokens left").remove(0);
     for (width, is_below) in [(1280., false), (520., true), (1280., false)] {
-        desk.shell(|_, window, _| window.resize(size(px(width), px(760.))));
+        let window = desk.any();
+        let resized = desk.cx.update_window(window, |_, window, cx| {
+            window.resize(size(px(width), px(760.)));
+            window.bounds_changed(cx);
+        });
+        resized.expect("a window");
         desk.draw();
         desk.draw();
         let access = desk.spot("Guided").expect("the access chip");
