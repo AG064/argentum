@@ -1375,7 +1375,7 @@ impl Desk {
                 session_id,
                 model: Some(model.to_owned()),
             },
-            _ => AppCommand::SelectProviderModel {
+            _ => AppCommand::ActivateProviderModel {
                 provider_id: provider.to_owned(),
                 model: model.to_owned(),
             },

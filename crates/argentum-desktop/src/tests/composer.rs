@@ -32,7 +32,10 @@ impl Desk {
         let mut chosen = (Vec::new(), Vec::new());
         for order in self.sent() {
             match order {
-                Order::App(AppCommand::SelectProviderModel { model, .. }) => chosen.0.push(model),
+                Order::App(
+                    AppCommand::SelectProviderModel { model, .. }
+                    | AppCommand::ActivateProviderModel { model, .. },
+                ) => chosen.0.push(model),
                 Order::App(AppCommand::SetSessionModel { model, .. }) => chosen.0.extend(model),
                 Order::App(AppCommand::SetPlanModel { model }) => {
                     chosen.1.push(model.map(|one| one.model));

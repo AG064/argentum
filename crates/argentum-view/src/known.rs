@@ -765,6 +765,7 @@ impl Known {
             AppCommand::SaveUsageSettings { .. } => AppCommand::LoadUsageSettings,
             AppCommand::SetLocalPreset { .. } => AppCommand::LoadLocalPresets,
             AppCommand::SelectProviderModel { .. }
+            | AppCommand::ActivateProviderModel { .. }
             | AppCommand::SaveProviderProfile { .. }
             | AppCommand::RemoveProviderProfile { .. }
             | AppCommand::AddProviderPreset { .. } => AppCommand::ListProviderProfiles,
@@ -1050,7 +1051,7 @@ impl Known {
                         model.clone_into(&mut profile.model);
                     }
                 }
-                out.push(Order::App(AppCommand::SelectProviderModel {
+                out.push(Order::App(AppCommand::ActivateProviderModel {
                     provider_id: provider.to_owned(),
                     model: model.to_owned(),
                 }));

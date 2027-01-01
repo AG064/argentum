@@ -58,6 +58,53 @@ fn begin(desk: &mut Desk, host: &Host, model: &Model) {
     desk.click("Start");
 }
 
+/// A saved local default must not pin the composer to this computer. Use the real
+/// host and store: the sample used to activate a provider even when the store did not.
+#[test]
+fn the_composer_can_leave_a_local_model_and_keeps_the_choice_after_restart() {
+    use argentum_view::domain::ProviderProfile;
+
+    let server = Model::start();
+    let root = tempfile::tempdir().expect("a temporary profile");
+    let (host, news) = Host::start(source(&root));
+    let mut desk = Desk::with(Source::Host(host.orders(), news));
+    begin(&mut desk, &host, &server);
+
+    let local = ProviderProfile {
+        model: "picker-local.gguf".into(),
+        ..ProviderProfile::default_llama_cpp()
+    };
+    host.orders()
+        .send(Order::App(AppCommand::SaveProviderProfile {
+            profile: local,
+        }))
+        .expect("an open host");
+    until(&mut desk, "the selected local model", |desk| {
+        desk.shell(|shell, _, _| shell.desk().model() == Some("picker-local.gguf"))
+    });
+    let label = desk.shell(|shell, _, _| shell.desk().model_name().expect("the local model"));
+    desk.click(&label);
+    until(&mut desk, "the other provider's catalog", |desk| {
+        desk.sees("stand-in-2")
+    });
+    desk.click("stand-in-2");
+
+    let switched = |desk: &mut Desk| {
+        desk.shell(|shell, _, _| {
+            let state = shell.desk();
+            state.profile().is_some_and(|p| p.id == "stand-in")
+                && state.model() == Some("stand-in-2")
+        }) && desk.sees("stand-in-2")
+    };
+    until(&mut desk, "the newly active provider and model", switched);
+    host.close();
+
+    let (host, news) = Host::start(source(&root));
+    let mut desk = Desk::with(Source::Host(host.orders(), news));
+    until(&mut desk, "the same choice from disk", switched);
+    host.close();
+}
+
 #[test]
 fn a_command_is_asked_for_and_runs_after_a_click() {
     let model = Model::start();

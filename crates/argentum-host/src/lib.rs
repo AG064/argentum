@@ -586,6 +586,7 @@ fn in_order(order: &Order) -> bool {
                 AppCommand::SelectSession { .. }
                     | AppCommand::SetSessionModel { .. }
                     | AppCommand::SelectProviderModel { .. }
+                    | AppCommand::ActivateProviderModel { .. }
                     | AppCommand::SelectProviderProfile { .. }
                     | AppCommand::SetThinkingMode { .. }
                     | AppCommand::UpdateUiPreferences { .. }

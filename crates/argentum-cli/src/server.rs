@@ -845,6 +845,7 @@ fn jsonl_command_is_permitted(command: &AppCommand) -> bool {
         | AppCommand::SetProjectListed { .. }
         | AppCommand::SelectProviderProfile { .. }
         | AppCommand::SelectProviderModel { .. }
+        | AppCommand::ActivateProviderModel { .. }
         | AppCommand::SaveProviderBudget { .. }
         | AppCommand::ResetProviderBudget { .. }
         | AppCommand::SaveProviderContext { .. }
