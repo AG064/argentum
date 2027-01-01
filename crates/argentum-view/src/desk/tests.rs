@@ -732,7 +732,7 @@ fn a_model_of_the_same_provider_is_for_this_chat() {
                 session_id: chat,
                 model: Some("other".into()),
             }),
-            Order::App(AppCommand::SelectProviderModel {
+            Order::App(AppCommand::ActivateProviderModel {
                 provider_id: "local".into(),
                 model: "small".into(),
             }),

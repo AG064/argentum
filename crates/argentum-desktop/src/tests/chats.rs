@@ -293,7 +293,8 @@ fn a_model_and_its_thinking_are_chosen_in_the_message_box() {
     desk.click("Claude Opus 5.6");
     assert!(matches!(
         &desk.commands()[..],
-        [AppCommand::SelectProviderModel { provider_id, .. }] if provider_id == "anthropic"
+        [AppCommand::ActivateProviderModel { provider_id, model }]
+            if provider_id == "anthropic" && model == "claude-opus-5-6"
     ));
     desk.click("Claude Opus 5.6");
     desk.click("Low");

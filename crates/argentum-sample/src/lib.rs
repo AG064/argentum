@@ -1158,6 +1158,7 @@ impl Stage {
             return events.into_iter().map(at_once).collect();
         }
         let mut events = Vec::new();
+        let activate = matches!(command, AppCommand::ActivateProviderModel { .. });
         match command {
             AppCommand::LoadUiPreferences => events.push(self.preferences()),
             AppCommand::SetThinkingMode { mode } => {
@@ -1222,10 +1223,13 @@ impl Stage {
                     model,
                 });
             }
-            AppCommand::SelectProviderModel { provider_id, model } => {
+            AppCommand::SelectProviderModel { provider_id, model }
+            | AppCommand::ActivateProviderModel { provider_id, model } => {
                 for profile in &mut self.profiles {
-                    profile.selected = profile.id == provider_id;
-                    if profile.selected {
+                    if activate {
+                        profile.selected = profile.id == provider_id;
+                    }
+                    if profile.id == provider_id {
                         profile.model.clone_from(&model);
                     }
                 }

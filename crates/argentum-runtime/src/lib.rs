@@ -3122,6 +3122,13 @@ impl RuntimeService {
                 // A new default model ends every session's own choice.
                 self.clear_session_models()
             }
+            AppCommand::ActivateProviderModel { provider_id, model } => {
+                self.update_provider_model(provider_id, model, true)?;
+                self.clear_session_models()?;
+                self.publish_provider_limits(false)?;
+                self.publish_harness_snapshot()?;
+                Ok(())
+            }
             AppCommand::SetSessionModel { session_id, model } => {
                 let result = self.set_session_model(session_id, model);
                 self.publish_profile_command_error(&result);
@@ -4378,6 +4385,15 @@ impl RuntimeService {
         provider_id: String,
         model: String,
     ) -> Result<(), RuntimeError> {
+        self.update_provider_model(provider_id, model, false)
+    }
+
+    fn update_provider_model(
+        &self,
+        provider_id: String,
+        model: String,
+        activate: bool,
+    ) -> Result<(), RuntimeError> {
         let provider_contains_control = provider_id.chars().any(char::is_control);
         let provider_id = provider_id.trim();
         let model_contains_control = model.chars().any(char::is_control);
@@ -4404,9 +4420,13 @@ impl RuntimeService {
                 {
                     return Err(RuntimeError::ProviderModelWithoutTools);
                 }
-                let profiles =
+                let profiles = if activate {
                     self.store
-                        .select_provider_model(self.project_id, provider_id, model)?;
+                        .activate_provider_model(self.project_id, provider_id, model)?
+                } else {
+                    self.store
+                        .select_provider_model(self.project_id, provider_id, model)?
+                };
                 self.publish_transient(AppEvent::ProviderProfilesSnapshot { profiles });
                 if let Some(models) = self.cached_profile_model_catalog(provider_id)? {
                     self.publish_transient(AppEvent::ProviderModelsSnapshot {
@@ -18928,6 +18948,85 @@ mod tests {
             })
             .await
             .expect("model without a tools flag");
+    }
+
+    #[tokio::test]
+    async fn switching_from_local_activates_the_picked_model_for_the_next_message() {
+        let mut providers = ProviderRegistry::default();
+        providers.register(CatalogProvider);
+        let (runtime, mut events) = runtime_with_providers(providers);
+        runtime
+            .dispatch(AppCommand::SaveProviderProfile {
+                profile: ProviderProfile {
+                    id: "catalog".into(),
+                    label: "Catalog".into(),
+                    kind: ProviderKind::OpenAiCompatible,
+                    endpoint: "https://catalog.example.test/v1/".into(),
+                    model: "model-b".into(),
+                    selected: false,
+                },
+            })
+            .await
+            .unwrap();
+        runtime
+            .dispatch(AppCommand::ListProviderModels {
+                provider_id: "catalog".into(),
+            })
+            .await
+            .unwrap();
+        let selected = || {
+            runtime
+                .provider_profiles()
+                .unwrap()
+                .into_iter()
+                .filter(|profile| profile.selected)
+                .map(|profile| (profile.id, profile.model))
+                .collect::<Vec<_>>()
+        };
+        let before = selected();
+        assert_eq!(before[0].0, "llama-cpp");
+
+        for (provider, model) in [("catalog", "model-c"), ("unknown", "model-a")] {
+            assert!(runtime
+                .dispatch(AppCommand::ActivateProviderModel {
+                    provider_id: provider.into(),
+                    model: model.into(),
+                })
+                .await
+                .is_err());
+            assert_eq!(
+                selected(),
+                before,
+                "a refused choice must not change who answers"
+            );
+        }
+        let _ = drain_events(&mut events);
+        runtime
+            .dispatch(AppCommand::ActivateProviderModel {
+                provider_id: "catalog".into(),
+                model: "model-a".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(selected(), [("catalog".to_owned(), "model-a".to_owned())]);
+        assert!(drain_events(&mut events).iter().any(|e| matches!(e,
+            AppEvent::ProviderProfilesSnapshot { profiles } if profiles.iter().any(|p|
+                p.id == "catalog" && p.model == "model-a" && p.selected))));
+        runtime
+            .dispatch(AppCommand::SubmitTask {
+                prompt: "report usage".into(),
+            })
+            .await
+            .unwrap();
+        let conversation = runtime.conversation_snapshot(runtime.session_id()).unwrap();
+        let message = conversation
+            .messages
+            .last()
+            .expect("a reply from the fake provider");
+        assert_eq!(
+            (message.profile_id.as_str(), message.model.as_str()),
+            ("catalog", "model-a")
+        );
     }
 
     #[tokio::test]

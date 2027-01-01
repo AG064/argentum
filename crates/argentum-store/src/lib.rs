@@ -2609,6 +2609,26 @@ impl Store {
         provider_id: &str,
         model: &str,
     ) -> Result<Vec<ProviderProfile>, StoreError> {
+        self.update_provider_model(project_id, provider_id, model, false)
+    }
+
+    /// Change the default provider and model together, or leave both as they were.
+    pub fn activate_provider_model(
+        &self,
+        project_id: ProjectId,
+        provider_id: &str,
+        model: &str,
+    ) -> Result<Vec<ProviderProfile>, StoreError> {
+        self.update_provider_model(project_id, provider_id, model, true)
+    }
+
+    fn update_provider_model(
+        &self,
+        project_id: ProjectId,
+        provider_id: &str,
+        model: &str,
+        activate: bool,
+    ) -> Result<Vec<ProviderProfile>, StoreError> {
         let model = model.trim();
         if !valid_storable_provider_id(provider_id) || !valid_storable_provider_model(model) {
             return Err(StoreError::InvalidRecord(
@@ -2626,11 +2646,18 @@ impl Store {
                 SELECT 1 FROM provider_profiles WHERE project_id=?1 AND profile_id=?2 AND model<>?3)",
             params![project_id.to_string(), provider_id, model],
         )?;
+        if activate {
+            transaction.execute(
+                "UPDATE provider_profiles SET selected = 0
+                 WHERE project_id = ?1 AND selected = 1 AND profile_id <> ?2",
+                params![project_id.to_string(), provider_id],
+            )?;
+        }
         let updated = transaction.execute(
             "UPDATE provider_profiles
-             SET model = ?1
+             SET model = ?1, selected = CASE WHEN ?4 THEN 1 ELSE selected END
              WHERE project_id = ?2 AND profile_id = ?3",
-            params![model, project_id.to_string(), provider_id],
+            params![model, project_id.to_string(), provider_id, activate],
         )?;
         if updated != 1 {
             return Err(StoreError::InvalidRecord(
@@ -8217,6 +8244,43 @@ mod tests {
                 && profile.model == argentum_domain::DEFAULT_MODEL
                 && profile.selected
         }));
+    }
+
+    #[test]
+    fn activating_a_model_with_the_same_id_on_another_provider_survives_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("argentum.db");
+        let store = Store::open(&db).unwrap();
+        let project_id = store
+            .resolve_workspace(directory.path())
+            .unwrap()
+            .snapshot
+            .project
+            .id;
+        let local = store
+            .selected_provider_profile(project_id)
+            .unwrap()
+            .unwrap();
+        let mut hosted = local.clone();
+        hosted.id = "hosted".into();
+        hosted.kind = ProviderKind::OpenAiCompatible;
+        hosted.endpoint = "https://example.test/v1/".into();
+        hosted.selected = false;
+        store.save_provider_profile(project_id, &hosted).unwrap();
+        store
+            .activate_provider_model(project_id, &hosted.id, &local.model)
+            .unwrap();
+        drop(store);
+
+        let reopened = Store::open(&db).unwrap();
+        let profiles = reopened.provider_profiles(project_id).unwrap();
+        assert_eq!(profiles.iter().filter(|p| p.selected).count(), 1);
+        assert!(profiles
+            .iter()
+            .any(|p| p.id == "hosted" && p.model == local.model && p.selected));
+        assert!(profiles
+            .iter()
+            .any(|p| p.id == local.id && p.model == local.model && !p.selected));
     }
 
     #[test]

@@ -3235,6 +3235,11 @@ pub enum AppCommand {
         provider_id: String,
         model: String,
     },
+    /// Choose the provider and its default model together for this project.
+    ActivateProviderModel {
+        provider_id: String,
+        model: String,
+    },
     /// Uses another model of the selected provider for one session only.
     /// `None` goes back to the selected model. Held in memory and dropped when
     /// the session is archived, the provider or default model changes, or the
