@@ -3231,6 +3231,7 @@ pub enum AppCommand {
         provider_id: String,
     },
     ListProviderPresets,
+    /// Update one profile's default model without changing which provider is active.
     SelectProviderModel {
         provider_id: String,
         model: String,

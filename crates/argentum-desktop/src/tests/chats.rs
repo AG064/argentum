@@ -288,8 +288,36 @@ fn a_model_and_its_thinking_are_chosen_in_the_message_box() {
     );
     let name = desk.shell(|shell, _, _| shell.desk().model_name().expect("a model"));
     assert_eq!(name, "DeepSeek V4.1 Pro");
-    // Another provider is for every chat.
+    // A real click into local models must still leave a way back to hosted ones.
     desk.click(&name);
+    desk.arrive();
+    let (local, model, label) = desk.shell(|shell, _, _| {
+        let state = shell.desk();
+        let local = state
+            .providers()
+            .into_iter()
+            .find(|p| p.local)
+            .expect("a local provider");
+        let model = local.models.first().expect("a local model").id.clone();
+        let label = state.short_name(&local.id, &model, false);
+        (local.id, model, label)
+    });
+    desk.sent();
+    desk.click(&label);
+    assert_eq!(
+        desk.commands(),
+        [AppCommand::ActivateProviderModel {
+            provider_id: local.clone(),
+            model: model.clone()
+        }]
+    );
+    let local_button = desk.shell(|shell, _, _| {
+        let state = shell.desk();
+        assert_eq!(state.profile().map(|p| &p.id), Some(&local));
+        assert_eq!(state.model(), Some(model.as_str()));
+        state.model_name().expect("the selected local model")
+    });
+    desk.click(&local_button);
     desk.click("Claude Opus 5.6");
     assert!(matches!(
         &desk.commands()[..],
